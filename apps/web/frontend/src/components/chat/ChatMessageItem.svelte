@@ -1,3 +1,15 @@
+<script module lang="ts">
+    const timeFormatters = new Map<string, Intl.DateTimeFormat>();
+    function formatMessageTime(ms: number, loc: string): string {
+        let fmt = timeFormatters.get(loc);
+        if (!fmt) {
+            fmt = new Intl.DateTimeFormat(loc, { hour: '2-digit', minute: '2-digit' });
+            timeFormatters.set(loc, fmt);
+        }
+        return fmt.format(ms);
+    }
+</script>
+
 <script lang="ts">
     import { tick } from 'svelte';
     import { locale, t } from '../../lib/i18n';
@@ -243,7 +255,7 @@
 
 {#snippet messageTime()}
     {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}
-        <time>{new Date(msg.createdAtMs).toLocaleTimeString($locale, { hour: '2-digit', minute: '2-digit' })}</time>
+        <time>{formatMessageTime(msg.createdAtMs, $locale)}</time>
     {/if}
 {/snippet}
 
@@ -420,7 +432,7 @@
                 <div class="reasoning-clip">
                     {#if reasoningOpen}
                         <div class="reasoning-prose" use:stickReasoningToBottom={isStreamingMessage ? msg.reasoning : ''}>
-                            <Markdown prose source={msg.reasoning} />
+                            <Markdown prose source={msg.reasoning} streaming={isStreamingMessage} />
                         </div>
                     {/if}
                 </div>
@@ -647,23 +659,13 @@
     }
     .disclosure-label { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
     .disclosure-label.shimmer {
-        background: linear-gradient(
-            90deg,
-            var(--muted) 0%,
-            var(--muted) 36%,
-            var(--content) 50%,
-            var(--muted) 64%,
-            var(--muted) 100%
-        );
-        background-size: 220% 100%;
-        -webkit-background-clip: text;
-        background-clip: text;
-        color: transparent;
-        animation: thinkingShimmer 2.2s linear infinite;
+        color: var(--content);
+        animation: thinkingShimmer 1.8s ease-in-out infinite;
+        will-change: opacity;
     }
     @keyframes thinkingShimmer {
-        0% { background-position: 100% 0; }
-        100% { background-position: -100% 0; }
+        0%, 100% { opacity: 0.58; }
+        50% { opacity: 1; }
     }
     .thinking-active-step {
         min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

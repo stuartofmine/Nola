@@ -183,12 +183,15 @@ fun SettingsMain(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle(initialValue = AppearancePreference.System)
     val readingFont by viewModel.readingFont.collectAsStateWithLifecycle(initialValue = com.nola.data.local.datastore.ReadingFontPreference.System)
+    val uiFont by viewModel.uiFont.collectAsStateWithLifecycle(initialValue = com.nola.data.local.datastore.ReadingFontPreference.System)
     SettingsContent(
         state = state,
         appearance = appearance,
         onAppearanceChange = viewModel::setAppearance,
         readingFont = readingFont,
         onReadingFontChange = viewModel::setReadingFont,
+        uiFont = uiFont,
+        onUiFontChange = viewModel::setUiFont,
         onRefresh = viewModel::refresh,
         onClearAllData = viewModel::clearAllData,
         onCreateExportArchive = viewModel::createExportArchive,
@@ -214,6 +217,8 @@ internal fun SettingsContent(
     onAppearanceChange: (AppearancePreference) -> Unit,
     readingFont: com.nola.data.local.datastore.ReadingFontPreference = com.nola.data.local.datastore.ReadingFontPreference.System,
     onReadingFontChange: (com.nola.data.local.datastore.ReadingFontPreference) -> Unit = {},
+    uiFont: com.nola.data.local.datastore.ReadingFontPreference = com.nola.data.local.datastore.ReadingFontPreference.System,
+    onUiFontChange: (com.nola.data.local.datastore.ReadingFontPreference) -> Unit = {},
     onRefresh: () -> Unit,
     onClearAllData: () -> Boolean = { false },
     onCreateExportArchive: suspend () -> java.io.File = { error("Export unavailable") },
@@ -462,6 +467,10 @@ internal fun SettingsContent(
                 NolaSectionTitle(title = stringResource(R.string.reading_font_title))
             }
             ReadingFontChoices(readingFont, onReadingFontChange)
+            Box(Modifier.padding(top = 8.dp)) {
+                NolaSectionTitle(title = stringResource(R.string.ui_font_title))
+            }
+            ReadingFontChoices(uiFont, onUiFontChange)
             Box(Modifier.padding(top = 8.dp)) {
                 ConversationListOrganizationControls(context)
             }

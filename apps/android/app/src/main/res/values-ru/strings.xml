@@ -1633,6 +1633,7 @@
     <string name="execution_stage_desktop_header">Действия на рабочем столе</string>
     <string name="execution_stage_desktop_done">Действия на рабочем столе · %1$d</string>
     <string name="reading_font_title">Шрифт текста</string>
+    <string name="ui_font_title">Шрифт интерфейса</string>
     <string name="reading_font_system">Системный</string>
     <string name="reading_font_serif">Засечки</string>
     <string name="reading_font_mono">Моно</string>

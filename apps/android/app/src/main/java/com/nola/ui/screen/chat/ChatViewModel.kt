@@ -230,6 +230,14 @@ class ChatViewModel @Inject constructor(
         runCatching { applicationRuntime.popNextQueuedMessage(conversationId) }.getOrNull()
     }
 
+    suspend fun executeSlashCommand(
+        conversationId: String?,
+        input: String,
+        locale: String,
+    ): Result<com.nola.data.local.AndroidApplicationRuntime.CoreSlashCommandResult> = withContext(Dispatchers.IO) {
+        runCatching { applicationRuntime.executeSlashCommand(conversationId, input, locale) }
+    }
+
     private inline fun <T> runCancellable(block: () -> T): Result<T> = try {
         Result.success(block())
     } catch (cancelled: CancellationException) {
@@ -716,7 +724,7 @@ class ChatViewModel @Inject constructor(
         val draftTicket = composerDrafts.prepareSubmission(capture)
         val previousAdmission = pendingExpertAdmissionByDraft.find(draftOwner, submittedState.conversationId)
         val conversationId = previousAdmission?.conversationId ?: ensureConversation(submittedState, draftOwner)
-        val conversation = requireNotNull(conversationRepo.getConversation(conversationId)) {
+        val conversation = requireNotNull(withContext(Dispatchers.IO) { conversationRepo.getConversation(conversationId) }) {
             context.getString(R.string.chat_conversation_unavailable)
         }
         check(submittedState.conversationId == null || submittedState.configurationRevision == conversation.configurationRevision) {
@@ -751,7 +759,7 @@ class ChatViewModel @Inject constructor(
             }
         }
         check(manifest.input.conversationId == conversationId && manifest.input.userMessageId == messageId)
-        val persisted = conversationRepo.getActiveMessages(conversationId)
+        val persisted = withContext(Dispatchers.IO) { conversationRepo.getActiveMessages(conversationId) }
         val canonical = persisted.singleOrNull { it.id == messageId && it.role == ChatRole.user && it.text == text }
             ?: error("Canonical user message was not visible after admission")
         conversationLoads.invalidate()
@@ -4379,11 +4387,16 @@ class ChatViewModel @Inject constructor(
                 var dispatchWitness: Pair<com.nola.data.remote.api.RemoteSubmissionIdentity, String>? = null
                 while (eligible()) {
                     if (!eligible()) return@launch
-                    val intent = conversationRepo.readRemoteSubmissionIntent(conversationId)
-                    val conversation = conversationRepo.getConversation(conversationId) ?: return@launch
-                    if (conversation.executionBackend != "nola") return@launch
-                    val configuration = resolveBoundHost(checkNotNull(conversation.executionHostBinding))
-                    val epoch = applicationRuntime.remoteUiEpoch(conversationId, configuration.expectedHostId) ?: return@launch
+                    val wakeContext = withContext(Dispatchers.IO) {
+                        val intent = conversationRepo.readRemoteSubmissionIntent(conversationId)
+                        val conversation = conversationRepo.getConversation(conversationId) ?: return@withContext null
+                        if (conversation.executionBackend != "nola") return@withContext null
+                        val configuration = resolveBoundHost(checkNotNull(conversation.executionHostBinding))
+                        val epoch = applicationRuntime.remoteUiEpoch(conversationId, configuration.expectedHostId) ?: return@withContext null
+                        Pair(Pair(intent, conversation), Pair(configuration, epoch))
+                    } ?: return@launch
+                    val (intent, conversation) = wakeContext.first
+                    val (configuration, epoch) = wakeContext.second
                     val queue = webAgentProvider.idleUiQueueHead(conversationId, configuration, epoch)
                     if (!eligible()) return@launch
                     val head = queue.head

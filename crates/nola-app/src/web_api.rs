@@ -396,14 +396,35 @@ pub(crate) fn session_usage_with_context(ctx: &Value) -> Value {
 pub use crate::model_catalog::infer_model_capabilities;
 
 pub fn session_to_conversation_json(store: &Store, s: &Session) -> Value {
+    session_to_conversation_json_with_config(store, s, None)
+}
+
+pub fn session_to_conversation_json_with_config(
+    store: &Store,
+    s: &Session,
+    preloaded_cfg: Option<&crate::config::AppliedConfig>,
+) -> Value {
     let history = history_summary(store, &s.id);
     let mut header = session_header_json(store, s);
-    let ctx = crate::daemon::context::context_usage_with_history(store, &s.id, 1, || {
-        history.estimated_tokens
-    });
+    let ctx = crate::daemon::context::context_usage_with_preloaded(
+        store,
+        &s.id,
+        1,
+        preloaded_cfg,
+        Some(s),
+        || history.estimated_tokens,
+    );
     header["tokenUsage"] = session_usage_with_context(&ctx);
     header["message_count"] = json!(history.total);
     header
+}
+
+pub fn sessions_to_conversation_json(store: &Store, sessions: &[Session]) -> Vec<Value> {
+    let cfg = crate::config::load_active_config(store);
+    sessions
+        .iter()
+        .map(|s| session_to_conversation_json_with_config(store, s, Some(&cfg)))
+        .collect()
 }
 
 /// Exclusive upper bound in projected messages, never raw event sequence numbers.

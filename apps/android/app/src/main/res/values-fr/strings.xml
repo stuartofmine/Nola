@@ -1633,6 +1633,7 @@
     <string name="execution_stage_desktop_header">Actions sur le bureau</string>
     <string name="execution_stage_desktop_done">Actions sur le bureau · %1$d</string>
     <string name="reading_font_title">Police de lecture</string>
+    <string name="ui_font_title">Police d\'interface</string>
     <string name="reading_font_system">Système</string>
     <string name="reading_font_serif">Serif</string>
     <string name="reading_font_mono">Mono</string>

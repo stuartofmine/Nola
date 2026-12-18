@@ -27,12 +27,15 @@ struct ChatAttachmentImportResult: Sendable {
 
 @MainActor
 enum ChatComposerAccessibility {
-    static func configure(_ view: UITextView) {
+    static func configure(_ view: UITextView, readingFont: AppleReadingFontPreference = .current) {
         view.adjustsFontForContentSizeCategory = true
         view.accessibilityLabel = L10n.chatInputPlaceholder
-        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
+        let base = UIFont.preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
+        let descriptor = base.fontDescriptor.withDesign(readingFont.uiFontDesign) ?? base.fontDescriptor
+        let font = UIFont(descriptor: descriptor, size: 0)
         if view.font != font {
             view.font = font
+            view.typingAttributes[.font] = font
             view.invalidateIntrinsicContentSize()
         }
     }
@@ -174,6 +177,11 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
     var mentionEditor = AppleMentionEditor()
     var onMarkedTextChange: (Bool) -> Void = { _ in }
     var onCommandSend: () -> Void = {}
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+
+    private var readingFont: AppleReadingFontPreference {
+        AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -181,7 +189,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
         let view = ChatPasteAwareTextView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
-        ChatComposerAccessibility.configure(view)
+        ChatComposerAccessibility.configure(view, readingFont: readingFont)
         view.textColor = UIColor(DesignTokens.contentColor)
         view.tintColor = UIColor(DesignTokens.actionColor)
         view.textContainerInset = UIEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
@@ -197,7 +205,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
         view.mentionCommand = mentionCommand
         view.onCommandSend = onCommandSend
         view.pastedText = mentionEditor.pasted
-        ChatComposerAccessibility.configure(view)
+        ChatComposerAccessibility.configure(view, readingFont: readingFont)
         let inkColor = UIColor(DesignTokens.contentColor)
         if view.textColor != inkColor { view.textColor = inkColor }
         let tint = UIColor(DesignTokens.actionColor)
@@ -509,6 +517,7 @@ struct ChatAttachmentMessagePayload: Codable, Equatable, Sendable {
 }
 
 struct ChatComposer<AccessControl: View>: View {
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.iosOpenAttachmentPreview) private var openAttachmentInInspector
@@ -673,7 +682,7 @@ struct ChatComposer<AccessControl: View>: View {
         ZStack(alignment: .topLeading) {
             if inputText.isEmpty && !hasMarkedText {
                 composerPrompt
-                    .font(.body)
+                    .font(.system(.body, design: (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign))
                     .padding(.top, 10)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)

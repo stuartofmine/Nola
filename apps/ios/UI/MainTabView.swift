@@ -45,22 +45,7 @@ struct MainTabView: View {
 
     var body: some View {
         Group {
-            if horizontalSizeClass == .compact {
-                IOSCompactTabContainer(selection: selectedTabBinding.wrappedValue,
-                    contentRevision: "\(colorScheme)-\(dynamicTypeSize)-\(locale.identifier)-\(layoutDirection)-\(selectedTabBinding.wrappedValue.rawValue)") { tab in
-                    AnyView(tabContent(tab, compact: true)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .environmentObject(container)
-                        .environment(\.colorScheme, colorScheme)
-                        .environment(\.dynamicTypeSize, dynamicTypeSize)
-                        .environment(\.locale, locale)
-                        .environment(\.layoutDirection, layoutDirection)
-                        .environment(\.symbolVariants, .none)
-                        .tint(DesignTokens.actionColor)
-                        .toggleStyle(NolaSwitchToggleStyle()))
-                }
-                .ignoresSafeArea(.container)
-            } else if #available(iOS 18.0, *) {
+            if horizontalSizeClass != .compact, #available(iOS 18.0, *) {
                 tabs
                     .tabViewStyle(.sidebarAdaptable)
             } else {
@@ -70,8 +55,6 @@ struct MainTabView: View {
         .environmentObject(container)
         .tint(DesignTokens.actionColor)
         .toggleStyle(NolaSwitchToggleStyle())
-        .toolbarBackground(.visible, for: .tabBar)
-        .toolbarBackground(DesignTokens.backgroundColor, for: .tabBar)
         .background(DesignTokens.backgroundColor.ignoresSafeArea())
         .onReceive(container.$pendingNotificationDedupeKey) { newVal in
             guard let key = newVal, !key.isEmpty else { return }

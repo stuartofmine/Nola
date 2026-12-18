@@ -102,62 +102,79 @@ internal val DarkColors = darkColorScheme(
     outlineVariant = Color(0xFF323238)
 )
 
-private val NolaTypography = Typography(
+fun com.nola.data.local.datastore.ReadingFontPreference.toComposeFontFamily(): androidx.compose.ui.text.font.FontFamily =
+    when (this) {
+        com.nola.data.local.datastore.ReadingFontPreference.System -> androidx.compose.ui.text.font.FontFamily.Default
+        com.nola.data.local.datastore.ReadingFontPreference.Serif -> androidx.compose.ui.text.font.FontFamily.Serif
+        com.nola.data.local.datastore.ReadingFontPreference.Mono -> androidx.compose.ui.text.font.FontFamily.Monospace
+    }
+
+private fun buildNolaTypography(fontFamily: androidx.compose.ui.text.font.FontFamily): Typography = Typography(
     headlineSmall = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 28.sp,
         lineHeight = 36.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     titleLarge = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 20.sp,
         lineHeight = 28.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     titleMedium = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 16.sp,
         lineHeight = 24.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     titleSmall = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 15.sp,
         lineHeight = 21.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     bodyLarge = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 17.sp,
         lineHeight = 31.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.sp
     ),
     bodyMedium = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 16.sp,
         lineHeight = 29.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.sp
     ),
     bodySmall = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 13.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.sp
     ),
     labelLarge = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 15.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     labelMedium = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 13.sp,
         lineHeight = 18.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     labelSmall = TextStyle(
+        fontFamily = fontFamily,
         fontSize = 12.sp,
         lineHeight = 18.sp,
         fontWeight = FontWeight.Medium,
@@ -174,6 +191,7 @@ fun NolaTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     readingFont: com.nola.data.local.datastore.ReadingFontPreference = com.nola.data.local.datastore.ReadingFontPreference.System,
+    uiFont: com.nola.data.local.datastore.ReadingFontPreference = com.nola.data.local.datastore.ReadingFontPreference.System,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
@@ -212,9 +230,10 @@ fun NolaTheme(
         }
     }
 
+    val typography = androidx.compose.runtime.remember(uiFont) { buildNolaTypography(uiFont.toComposeFontFamily()) }
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = NolaTypography,
+        typography = typography,
         shapes = Shapes(extraSmall = NolaContinuousShape(6.dp), small = NolaContinuousShape(10.dp),
             medium = NolaContinuousShape(16.dp), large = NolaContinuousShape(20.dp), extraLarge = NolaContinuousShape(26.dp))
     ) {

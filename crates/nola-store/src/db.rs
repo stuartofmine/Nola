@@ -1084,6 +1084,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, model_connection TEXT, model_id TEXT, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
              CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at_ms DESC, id);
              CREATE TABLE IF NOT EXISTS events (scope TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, PRIMARY KEY (scope, seq));
+             CREATE INDEX IF NOT EXISTS idx_events_scope_kind_seq ON events (scope, kind, seq DESC, created_at_ms);
              CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(scope_id UNINDEXED, seq UNINDEXED, kind UNINDEXED, text, tokenize='unicode61');
              CREATE TABLE IF NOT EXISTS event_watermarks (scope TEXT PRIMARY KEY, min_retained_seq INTEGER NOT NULL, max_seq INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS memory_items (id TEXT PRIMARY KEY, namespace TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, tags_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
@@ -1094,6 +1095,9 @@ impl Store {
              CREATE TABLE IF NOT EXISTS mcp_servers (id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS module_records (kind TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (kind, id));
              CREATE INDEX IF NOT EXISTS idx_module_records_kind_updated ON module_records (kind, updated_at_ms DESC);
+             CREATE INDEX IF NOT EXISTS idx_module_durable_task_parent ON module_records (json_extract(json, '$.parent_session_id')) WHERE kind = 'durable_task' AND json_valid(json);
+             CREATE INDEX IF NOT EXISTS idx_module_orch_run_conv ON module_records (json_extract(json, '$.conversation_id')) WHERE kind = 'orchestration_run' AND json_valid(json);
+             CREATE INDEX IF NOT EXISTS idx_module_orch_item_run ON module_records (json_extract(json, '$.run_id')) WHERE kind = 'orchestration_work_item' AND json_valid(json);
              CREATE TABLE IF NOT EXISTS sync_changes (id TEXT PRIMARY KEY, scope TEXT NOT NULL, entity_kind TEXT NOT NULL, entity_id TEXT NOT NULL, payload_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
              CREATE INDEX IF NOT EXISTS idx_sync_changes_pending ON sync_changes (resolved, created_at_ms ASC);
              CREATE TABLE IF NOT EXISTS sync_cursors (peer_id TEXT PRIMARY KEY, cursor TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
@@ -1280,26 +1284,46 @@ impl Store {
         &self, limit: usize, offset: usize, roots_only: bool, exclude_namespaced: bool, pins_first: bool,
     ) -> Result<Vec<Session>, StoreError> {
         self.with_conn(|conn| {
-            query_vec(
-                conn,
-                "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
-                 FROM sessions
-                 WHERE (NOT ?3 OR instr(sessions.id, ':') = 0) AND (NOT ?2 OR (
-                    NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM module_records
-                        WHERE kind='durable_task' AND id=substr(sessions.id,5)
-                          AND json_extract(json,'$.session_id')=sessions.id
-                          AND length(json_extract(json,'$.parent_session_id'))>0
-                    )
-                 ))
-                 ORDER BY CASE WHEN ?5 THEN COALESCE((
-                    SELECT json_extract(value_json, '$.isPinned') FROM kv
-                    WHERE key = 'conv_meta:' || sessions.id
-                 ), 0) END DESC, updated_at_ms DESC, id LIMIT ?1 OFFSET ?4",
-                params![limit.max(1) as i64, roots_only, exclude_namespaced, offset as i64, pins_first],
-                row_to_session,
-            )
+            if pins_first {
+                query_vec(
+                    conn,
+                    "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
+                     FROM sessions
+                     WHERE (NOT ?3 OR instr(sessions.id, ':') = 0) AND (NOT ?2 OR (
+                        NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
+                        AND NOT EXISTS (
+                            SELECT 1 FROM module_records
+                            WHERE kind='durable_task' AND id=substr(sessions.id,5)
+                              AND json_extract(json,'$.session_id')=sessions.id
+                              AND length(json_extract(json,'$.parent_session_id'))>0
+                        )
+                     ))
+                     ORDER BY COALESCE((
+                        SELECT json_extract(value_json, '$.isPinned') FROM kv
+                        WHERE key = 'conv_meta:' || sessions.id
+                     ), 0) DESC, updated_at_ms DESC, id LIMIT ?1 OFFSET ?4",
+                    params![limit.max(1) as i64, roots_only, exclude_namespaced, offset as i64],
+                    row_to_session,
+                )
+            } else {
+                query_vec(
+                    conn,
+                    "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
+                     FROM sessions
+                     WHERE (NOT ?3 OR instr(sessions.id, ':') = 0) AND (NOT ?2 OR (
+                        NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
+                        AND NOT EXISTS (
+                            SELECT 1 FROM module_records
+                            WHERE kind='durable_task' AND id=substr(sessions.id,5)
+                              AND json_extract(json,'$.session_id')=sessions.id
+                              AND length(json_extract(json,'$.parent_session_id'))>0
+                        )
+                     ))
+                     ORDER BY updated_at_ms DESC, id LIMIT ?1 OFFSET ?4",
+                    params![limit.max(1) as i64, roots_only, exclude_namespaced, offset as i64],
+                    row_to_session,
+                )
+            }
         })
     }
 

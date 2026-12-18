@@ -27,17 +27,20 @@ struct ChatSmoothStreamingMarkdownView: View {
         // the scheduler's penultimate (possibly incomplete) Markdown frame.
         let current = isStreaming ? presentation.snapshot :
             AppleMarkdownRenderSnapshot(content: content, isStreaming: false)
-        // Parse the same paragraph groups throughout the turn. Only normalize the
-        // unfinished suffix, so completion cannot replace the whole transcript.
-        let tail = current.isStreaming ? presentation.buffer.renderBlocks(settleTail: false).last : nil
-        let suffix = tail.flatMap { $0.isMutableTail ? $0.markdown : nil } ?? ""
-        let normalized = AppleStreamingMarkdownTailNormalizer.stabilize(suffix)
-        let source = normalized == suffix ? current.content : current.content + normalized.dropFirst(suffix.count)
         VStack(alignment: .leading, spacing: 6) {
-            ChatMarkdownView(content: source, isMutableTail: !suffix.isEmpty)
-                .environment(\.appleStreamingRevealMode, current.isStreaming ? .appendOnly :
-                    (presentation.hasStreamed ? .settling : .inactive))
-                .accessibilityIdentifier("chat.assistant.markdown.committed.0")
+            if !current.isStreaming {
+                ChatMarkdownView(content: current.content, isMutableTail: false)
+                    .environment(\.appleStreamingRevealMode, presentation.hasStreamed ? .settling : .inactive)
+                    .accessibilityIdentifier("chat.assistant.markdown.committed.0")
+            } else {
+                ForEach(presentation.buffer.renderBlocks(settleTail: false)) { block in
+                    let blockSource = block.isMutableTail
+                        ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
+                        : block.markdown
+                    ChatMarkdownView(content: blockSource, isMutableTail: block.isMutableTail)
+                        .environment(\.appleStreamingRevealMode, block.isMutableTail ? .appendOnly : .inactive)
+                }
+            }
             if showsActivity && current.isStreaming {
                 ChatStreamingActivityIndicator()
                     .frame(height: 8, alignment: .leading)
@@ -278,13 +281,15 @@ private final class ChatMarkdownInlineCacheEntry: NSObject {
 private enum ChatMarkdownInlineCache {
     private static let tokensCache: NSCache<NSString, ChatMarkdownInlineCacheEntry> = {
         let storage = NSCache<NSString, ChatMarkdownInlineCacheEntry>()
-        storage.countLimit = 4096
+        storage.countLimit = 1024
+        storage.totalCostLimit = 2 * 1024 * 1024
         return storage
     }()
 
     private static let attributedCache: NSCache<NSString, ChatMarkdownInlineCacheEntry> = {
         let storage = NSCache<NSString, ChatMarkdownInlineCacheEntry>()
-        storage.countLimit = 4096
+        storage.countLimit = 1024
+        storage.totalCostLimit = 2 * 1024 * 1024
         return storage
     }()
 
@@ -1074,6 +1079,52 @@ struct SelectableMessageText: UIViewRepresentable {
             }
         }
 
+        private struct RenderSignature: Equatable {
+            let value: AttributedString
+            let font: Font?
+            let spacing: CGFloat
+            let userBubble: Bool
+            let readingFontRaw: String
+            let isDark: Bool
+        }
+        private var lastRenderSignature: RenderSignature?
+
+        func matchesLastRender(
+            value: AttributedString,
+            font: Font?,
+            spacing: CGFloat,
+            userBubble: Bool,
+            readingFontRaw: String,
+            isDark: Bool
+        ) -> Bool {
+            lastRenderSignature == RenderSignature(
+                value: value,
+                font: font,
+                spacing: spacing,
+                userBubble: userBubble,
+                readingFontRaw: readingFontRaw,
+                isDark: isDark
+            )
+        }
+
+        func recordLastRender(
+            value: AttributedString,
+            font: Font?,
+            spacing: CGFloat,
+            userBubble: Bool,
+            readingFontRaw: String,
+            isDark: Bool
+        ) {
+            lastRenderSignature = RenderSignature(
+                value: value,
+                font: font,
+                spacing: spacing,
+                userBubble: userBubble,
+                readingFontRaw: readingFontRaw,
+                isDark: isDark
+            )
+        }
+
         var open: OpenURLAction?
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
@@ -1105,6 +1156,20 @@ struct SelectableMessageText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.open = openURL
+        let readingFontRaw = AppleReadingFontPreference.current.rawValue
+        let isDark = context.environment.colorScheme == .dark
+        let effectiveReveal: AppleStreamingRevealMode = reduceMotion ? .inactive : revealMode
+        if context.coordinator.matchesLastRender(
+            value: value,
+            font: font,
+            spacing: spacing,
+            userBubble: userBubble,
+            readingFontRaw: readingFontRaw,
+            isDark: isDark
+        ) {
+            context.coordinator.updateInk(in: view, mode: effectiveReveal, changed: false)
+            return
+        }
         let output = NSMutableAttributedString(attributedString: NSAttributedString(value))
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = spacing
@@ -1135,7 +1200,7 @@ struct SelectableMessageText: UIViewRepresentable {
                 resolved = face.resolve(in: context.environment.fontResolutionContext).ctFont as UIFont
             } else {
                 let base = UIFont.preferredFont(forTextStyle: .body)
-                let design: UIFontDescriptor.SystemDesign = intent.contains(.code) ? .monospaced : (userBubble ? .default : AppleReadingFontPreference.current.uiFontDesign)
+                let design: UIFontDescriptor.SystemDesign = intent.contains(.code) ? .monospaced : AppleReadingFontPreference.current.uiFontDesign
                 var descriptor = base.fontDescriptor.withDesign(design) ?? base.fontDescriptor
                 var traits = descriptor.symbolicTraits
                 if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
@@ -1149,7 +1214,15 @@ struct SelectableMessageText: UIViewRepresentable {
         // Replacing attributedText while the user drags a handle clears the selection.
         let changed = context.coordinator.source?.isEqual(to: output) != true
         if changed { context.coordinator.replace(output, in: view) }
-        context.coordinator.updateInk(in: view, mode: reduceMotion ? .inactive : revealMode, changed: changed)
+        context.coordinator.recordLastRender(
+            value: value,
+            font: font,
+            spacing: spacing,
+            userBubble: userBubble,
+            readingFontRaw: readingFontRaw,
+            isDark: isDark
+        )
+        context.coordinator.updateInk(in: view, mode: effectiveReveal, changed: changed)
         if userBubble {
             view.tintColor = color
             view.linkTextAttributes = [.foregroundColor: UIColor(red: 0.58, green: 0.77, blue: 1, alpha: 1)]

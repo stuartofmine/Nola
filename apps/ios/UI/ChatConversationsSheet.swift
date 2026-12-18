@@ -755,20 +755,11 @@ struct ChatConversationsList: View {
                     .padding(.leading, 20)
             }
         }
-        .padding(.horizontal, 14)
         .padding(.vertical, 2)
-        .glassSurface(
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous),
-            strong: isActive,
-            borderColor: isActive
-                ? DesignTokens.focusBorderColor(for: colorScheme)
-                : DesignTokens.hairlineBorderColor(for: colorScheme),
-            borderWidth: isActive ? 1.0 : 0.65,
-            interactive: false
-        )
-        .listRowSeparator(.hidden)
+        .listRowSeparator(.visible)
+        .listRowSeparatorTint(DesignTokens.hairlineBorderColor(for: colorScheme))
         .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: 4, leading: max(12, pageInset - 4), bottom: 4, trailing: max(12, pageInset - 4)))
+        .listRowInsets(EdgeInsets(top: 2, leading: pageInset, bottom: 2, trailing: pageInset))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             let pinned = isPinned(conversation)
             Button {

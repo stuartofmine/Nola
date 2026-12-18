@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Request, Response, StatusCode};
 
 use crate::config::{build_frozen_system_blocks, load_active_config, resolve_model_route};
-use crate::web_api::{build_agent_settings_snapshot, session_meta_key};
+use crate::web_api::session_meta_key;
 
 use crate::turn_attachments::TurnAttachments;
 use super::auth::{encode_sse_frame, respond_api_json};
@@ -254,7 +254,18 @@ pub(super) fn handle_sse_chat_turn(
         }
     };
 
-    let settings = build_agent_settings_snapshot(&store, &suite);
+    let settings = {
+        let mut s = store.get_kv("agent_settings").ok().flatten().unwrap_or_else(|| json!({}));
+        if let Some(obj) = s.as_object_mut() {
+            if !obj.contains_key("permission_profile") {
+                obj.insert(
+                    "permission_profile".into(),
+                    json!(crate::web_api::global_default_permission_profile(&store).as_str()),
+                );
+            }
+        }
+        s
+    };
     let body_perm_val = body.get("permissionProfile").or_else(|| body.get("permission_profile"));
     let explicit_body_profile = match body_perm_val
         .map(|v| PermissionProfile::parse_strict(v.as_str().unwrap_or("")))
@@ -1045,8 +1056,8 @@ pub(super) fn handle_sse_chat_turn(
                     }
                 }
             }
-            if let Ok(ev_val) = serde_json::to_value(&ev) {
-                let _ = tx.send(encode_sse_frame(&ev_val, crypto_for_stream.as_deref()));
+            if let Some(frame_bytes) = super::auth::encode_sse_serializable(&ev, crypto_for_stream.as_deref()) {
+                let _ = tx.send(frame_bytes);
             }
         };
         let mut external_reported_model = turn_execution_model.clone();

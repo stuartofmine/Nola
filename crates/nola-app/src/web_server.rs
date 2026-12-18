@@ -386,6 +386,8 @@ fn classify_request_pool(method: &Method, url: &str, accept_header: Option<&str>
     let path = normalized.as_deref().unwrap_or(raw_path);
 
     if path == "/api/health"
+        || path == "/api/chat/slash-commands"
+        || path == "/api/chat/slash-commands/execute"
         || path.ends_with("/cancel")
         || (path.starts_with("/api/chat/conversations/")
             && (path.ends_with("/runtime-state")
@@ -1484,12 +1486,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let directory = if path == "/api/sessions" { store.list_sessions(200) } else { store.list_root_directory(200) };
             match directory {
                 Ok(list) => {
-                    let project = if parse_query_str(query, "header_only").as_deref() == Some("true") {
-                        crate::web_api::session_header_json
+                    let conversations: Vec<Value> = if parse_query_str(query, "header_only").as_deref() == Some("true") {
+                        list.iter().map(|s| crate::web_api::session_header_json(&store, s)).collect()
                     } else {
-                        session_to_conversation_json
+                        crate::web_api::sessions_to_conversation_json(&store, &list)
                     };
-                    let conversations: Vec<Value> = list.iter().map(|s| project(&store, s)).collect();
                     reply(req, 200, &json!({"conversations": conversations, "sessions": list}));
                 }
                 Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
@@ -2008,6 +2009,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mut merged = with_body_field(body.get("input").unwrap_or(&body), "conversation_id", json!(conv_path_id(p, "/access")));
             if let Some(obj) = merged.as_object_mut() { obj.remove("input"); }
             core_err_msg(req, "set_conversation_access", merged);
+        }
+        (Method::Get, "/api/chat/slash-commands") => {
+            let locale = parse_query_str(query, "locale");
+            let running = query_flag(query, "running");
+            core_command(req, "slash_commands_list", json!({
+                "locale": locale,
+                "running": running,
+            }));
+        }
+        (Method::Post, "/api/chat/slash-commands/execute") => {
+            core_err_msg(req, "slash_command_execute", body);
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") => {
             core_command(req, "conversation_runtime_snapshot", json!({"conversation_id": conv_path_id(p, "/runtime-snapshot")}));

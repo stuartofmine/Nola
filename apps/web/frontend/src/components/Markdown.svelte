@@ -240,7 +240,7 @@
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }
     .markdown.prose {
-        --paper-font: var(--font-sans, inherit);
+        --paper-font: var(--font-reading, var(--font-sans-default, inherit));
     }
     :global(:root[data-reading-font='serif']) .markdown.prose {
         --paper-font: "Times New Roman", "Liberation Serif", Times, "Songti SC", SimSun, "Noto Serif CJK SC", serif;

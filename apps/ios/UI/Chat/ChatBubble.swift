@@ -92,6 +92,7 @@ extension EnvironmentValues {
 }
 
 struct ChatBubble: View {
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.iosExpertReplyAvailableWidth) private var expertReplyAvailableWidth
@@ -426,7 +427,7 @@ struct ChatBubble: View {
                         mentionTint: Color(red: 0.58, green: 0.77, blue: 1.0),
                         renderText: { AnyView(SelectableMessageText(value: $0, userBubble: true)) }
                     )
-                        .font(.body)
+                        .font(.system(.body, design: (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign))
                         .lineSpacing(IOSChatProseMetrics.lineSpacing)
                         .foregroundColor(DesignTokens.userBubbleForegroundColor)
                         .multilineTextAlignment(.leading)

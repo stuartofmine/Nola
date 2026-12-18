@@ -13,17 +13,19 @@
     font-display: swap;
 }
 :root {
-    --font-interface: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Nola Inter', system-ui, 'Segoe UI', 'Microsoft YaHei UI', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+    --font-sans-default: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Nola Inter', system-ui, 'Segoe UI', 'Microsoft YaHei UI', 'Noto Sans CJK SC', 'Noto Sans SC', sans-serif;
+    --font-serif-default: "Times New Roman", "Liberation Serif", Times, "Songti SC", SimSun, "Noto Serif CJK SC", serif;
+    --font-interface: var(--font-sans-default);
     --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Nola Inter', system-ui, sans-serif;
     --font-code: ui-monospace, 'SF Mono', 'Nola Code', Menlo, Consolas, monospace;
     --font-mono: var(--font-code);
+    --font-reading: var(--font-sans-default);
     --a2ui-font-family: var(--font-interface);
     --a2ui-font-family-monospace: var(--font-code);
     font-family: var(--font-interface);
     font-optical-sizing: auto;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
     color-scheme: light dark;
     --content: #111113;
     color: var(--content); background: var(--canvas); font-size: 100%; line-height: 1.5;
@@ -454,7 +456,22 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
 }
 
 :root[data-nola-desktop="windows"] {
-    --font-interface: 'Segoe UI Variable', 'Segoe UI', 'Nola Inter', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
+    --font-sans-default: 'Segoe UI Variable', 'Segoe UI', 'Nola Inter', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
+    --font-interface: var(--font-sans-default);
+}
+:root[data-reading-font="serif"] {
+    --font-reading: var(--font-serif-default);
+}
+:root[data-reading-font="mono"] {
+    --font-reading: var(--font-code);
+}
+:root[data-ui-font="serif"] {
+    --font-interface: var(--font-serif-default);
+    --font-display: var(--font-serif-default);
+}
+:root[data-ui-font="mono"] {
+    --font-interface: var(--font-code);
+    --font-display: var(--font-code);
 }
 :root[data-nola-desktop="windows"] ::-webkit-scrollbar { width: 7px; height: 7px; }
 :root[data-nola-desktop="windows"] body { user-select: text; }

@@ -1635,6 +1635,7 @@
     <string name="execution_stage_desktop_header">デスクトップ操作</string>
     <string name="execution_stage_desktop_done">デスクトップ操作 · %1$d</string>
     <string name="reading_font_title">本文フォント</string>
+    <string name="ui_font_title">UIフォント</string>
     <string name="reading_font_system">システム</string>
     <string name="reading_font_serif">セリフ</string>
     <string name="reading_font_mono">等幅</string>

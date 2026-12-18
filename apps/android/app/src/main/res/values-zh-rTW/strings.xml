@@ -1624,6 +1624,7 @@
     <string name="execution_stage_desktop_header">桌面操作</string>
     <string name="execution_stage_desktop_done">桌面操作 · %1$d</string>
     <string name="reading_font_title">正文字體</string>
+    <string name="ui_font_title">介面字體</string>
     <string name="reading_font_system">跟隨系統</string>
     <string name="reading_font_serif">襯線體</string>
     <string name="reading_font_mono">等寬</string>

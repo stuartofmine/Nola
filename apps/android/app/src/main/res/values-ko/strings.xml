@@ -1624,6 +1624,7 @@
     <string name="execution_stage_desktop_header">데스크톱 작업</string>
     <string name="execution_stage_desktop_done">데스크톱 작업 · %1$d</string>
     <string name="reading_font_title">본문 글꼴</string>
+    <string name="ui_font_title">인터페이스 글꼴</string>
     <string name="reading_font_system">시스템</string>
     <string name="reading_font_serif">세리프</string>
     <string name="reading_font_mono">고정폭</string>

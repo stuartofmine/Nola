@@ -61,6 +61,7 @@ struct MacConversationCanvas: View {
     @State private var viewportStore = MacTranscriptViewportStore()
     @State private var scrollTrigger: MacTranscriptScrollTrigger
     @State private var commandError: String?
+    @State private var slashCommandOutput: (title: String, output: String)?
     @State private var highlightedCommand: String?
     @State private var dismissedCommand: String?
     @State private var showsCommandHelp = false
@@ -618,6 +619,33 @@ struct MacConversationCanvas: View {
                     }
                     if showsComposer {
                     if let commandError { Text(commandError).foregroundStyle(MacDesignColor.danger).font(.callout) }
+                    if let slashResult = slashCommandOutput {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(slashResult.title)
+                                    .font(.callout.monospaced().weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Button {
+                                    slashCommandOutput = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            ScrollView {
+                                Text(slashResult.output)
+                                    .font(.callout)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(maxHeight: 200)
+                        }
+                        .padding(10)
+                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
                     if !modelSetupRequired || !model.selectedMessages.isEmpty { modelControls }
                     conversationControls
                     MacComposerView(
@@ -888,8 +916,48 @@ struct MacConversationCanvas: View {
     }
     private func executeCommand() -> Bool {
         guard let parsed = ComposerCommand.parse(model.draft) else { return false }
+        let rawDraft = model.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let command = parsed.command else {
             commandError = ComposerCommand.invalidMessage; return true
+        }
+        if command.runsInCore(argument: parsed.argument) {
+            let convID = model.selectedComposerState.conversationID
+            showsCommandHelp = false
+            commandError = nil
+            model.setDraft("", conversationID: convID)
+            do {
+                let result = try MacApplicationPort.shared.executeSlashCommand(
+                    conversationID: convID.isEmpty ? nil : convID,
+                    input: rawDraft
+                )
+                if !result.ok || result.kind == "error" {
+                    commandError = result.output ?? ComposerCommand.invalidMessage
+                } else if result.kind == "prompt", let prompt = result.prompt, !prompt.isEmpty {
+                    model.setDraft(prompt, conversationID: convID)
+                    model.send()
+                } else if result.kind == "action" {
+                    if let out = result.output, !out.isEmpty {
+                        slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                    }
+                    if result.action == "new_conversation" {
+                        slashCommandOutput = nil
+                        model.newConversation()
+                    } else if result.action == "stop" {
+                        _ = model.stopComposerRun(conversationID: convID)
+                    } else if result.action == "steer_now" {
+                        _ = model.stopComposerRun(conversationID: convID)
+                        if let prompt = result.prompt, !prompt.isEmpty {
+                            model.setDraft(prompt, conversationID: convID)
+                            model.send()
+                        }
+                    }
+                } else if let out = result.output, !out.isEmpty {
+                    slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                }
+            } catch {
+                commandError = error.localizedDescription
+            }
+            return true
         }
         if command == .model {
             guard MacExecutionBackendPolicy.requiresNolaModel(model.executionBackend.id),

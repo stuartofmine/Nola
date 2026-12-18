@@ -1441,6 +1441,19 @@ pub fn dispatch_command(
             to_json_val(&crate::runtime_state::hydrated_conversation_snapshot(store, &rt, req_conv_param(args)?))
         }
         "conversation_control_get" => to_json_val(&crate::runtime_state::load_conversation_control_state(store, req_conv_param(args)?)),
+        "slash_commands_list" => {
+            let locale = args.str_non_empty(&["locale"]);
+            let running = args.bool_any(&["running"]).unwrap_or(false);
+            Ok(crate::slash_commands::list_slash_commands(locale, running))
+        }
+        "slash_command_execute" => {
+            let conv_id = args.str_non_empty(&["conversation_id", "conversationId"]);
+            let input = args
+                .str_non_empty(&["input", "command", "text"])
+                .ok_or(("invalid_request", "missing input".to_string()))?;
+            let locale = args.str_non_empty(&["locale"]);
+            crate::slash_commands::execute_slash_command(store, suite, conv_id, input, locale)
+        }
         "execution_backends_list" => {
             let with_usage = args.bool_any(&["with_usage", "withUsage", "include_usage", "includeUsage"]).unwrap_or(false);
             Ok(json!({"backends": crate::execution_backends::inventory_with_usage(false, with_usage)}))

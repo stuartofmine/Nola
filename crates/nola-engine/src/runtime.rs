@@ -1819,9 +1819,12 @@ impl ConversationRuntime {
     pub fn apply_event(&self, conversation_id: &str, event: &AgentEvent) -> u64 {
         let now = now_ms();
         let mut map = self.conversations.lock().unwrap();
-        let entry = map
-            .entry(conversation_id.to_string())
-            .or_insert_with(ConversationEntry::new);
+        let entry = if let Some(existing) = map.get_mut(conversation_id) {
+            existing
+        } else {
+            map.entry(conversation_id.to_string())
+                .or_insert_with(ConversationEntry::new)
+        };
         match event {
             AgentEvent::SessionStarted { model, .. } => {
                 if let Some(ref mut turn) = entry.live_turn {
@@ -1863,8 +1866,31 @@ impl ConversationRuntime {
                     turn.reasoning.push_str(delta);
                     if !delta.is_empty() {
                         turn.record_stage(TurnActivityStage::Thinking, now);
-                        if let Some(headline) = extract_reasoning_headline(&turn.reasoning) {
-                            turn.stage_detail = Some(headline);
+                        let should_scan = turn.stage_detail.is_none()
+                            || delta.contains('\n')
+                            || delta.contains("**")
+                            || turn.reasoning.len() <= 512;
+                        if should_scan {
+                            let scan_slice = if turn.reasoning.len() > 1024 {
+                                let mut start = turn.reasoning.len() - 1024;
+                                while start < turn.reasoning.len() && !turn.reasoning.is_char_boundary(start) {
+                                    start += 1;
+                                }
+                                if let Some(rel_nl) = turn.reasoning[start..].find('\n') {
+                                    Some(&turn.reasoning[start + rel_nl + 1..])
+                                } else if turn.stage_detail.is_none() {
+                                    Some(&turn.reasoning[..])
+                                } else {
+                                    None
+                                }
+                            } else {
+                                Some(turn.reasoning.as_str())
+                            };
+                            if let Some(slice) = scan_slice {
+                                if let Some(headline) = extract_reasoning_headline(slice) {
+                                    turn.stage_detail = Some(headline);
+                                }
+                            }
                         }
                     }
                     turn.updated_at_ms = now;
@@ -1984,9 +2010,12 @@ impl ConversationRuntime {
 
     pub fn record_ui_surface(&self, conversation_id: &str, surface: Value) -> u64 {
         let mut map = self.conversations.lock().unwrap();
-        let entry = map
-            .entry(conversation_id.to_string())
-            .or_insert_with(ConversationEntry::new);
+        let entry = if let Some(existing) = map.get_mut(conversation_id) {
+            existing
+        } else {
+            map.entry(conversation_id.to_string())
+                .or_insert_with(ConversationEntry::new)
+        };
         if let Some(ref mut turn) = entry.live_turn {
             if let Some(sid) = surface
                 .pointer("/identity/surface_id")
@@ -2008,9 +2037,12 @@ impl ConversationRuntime {
 
     pub fn record_expert_reply(&self, conversation_id: &str, reply: Value) -> u64 {
         let mut map = self.conversations.lock().unwrap();
-        let entry = map
-            .entry(conversation_id.to_string())
-            .or_insert_with(ConversationEntry::new);
+        let entry = if let Some(existing) = map.get_mut(conversation_id) {
+            existing
+        } else {
+            map.entry(conversation_id.to_string())
+                .or_insert_with(ConversationEntry::new)
+        };
         if let Some(ref mut turn) = entry.live_turn {
             turn.expert_replies.push(reply);
             turn.updated_at_ms = now_ms();
@@ -2172,9 +2204,12 @@ impl ConversationRuntime {
         mut control: ConversationControlState,
     ) -> u64 {
         let mut map = self.conversations.lock().unwrap();
-        let entry = map
-            .entry(conversation_id.to_string())
-            .or_insert_with(ConversationEntry::new);
+        let entry = if let Some(existing) = map.get_mut(conversation_id) {
+            existing
+        } else {
+            map.entry(conversation_id.to_string())
+                .or_insert_with(ConversationEntry::new)
+        };
         if control.updated_at_ms == 0 {
             control.updated_at_ms = now_ms();
         }
@@ -2195,9 +2230,12 @@ impl ConversationRuntime {
         F: FnOnce(&mut ConversationControlState),
     {
         let mut map = self.conversations.lock().unwrap();
-        let entry = map
-            .entry(conversation_id.to_string())
-            .or_insert_with(ConversationEntry::new);
+        let entry = if let Some(existing) = map.get_mut(conversation_id) {
+            existing
+        } else {
+            map.entry(conversation_id.to_string())
+                .or_insert_with(ConversationEntry::new)
+        };
         f(&mut entry.control);
         entry.control.updated_at_ms = now_ms();
         entry.touch();
@@ -2211,9 +2249,7 @@ impl ConversationRuntime {
         conversation_id: &str,
         control: ConversationControlState,
     ) -> ConversationSnapshot {
-        let mut snap = self.snapshot(conversation_id);
-        snap.control = control;
-        snap
+        self.snapshot_inner(conversation_id, Some(control))
     }
 
     /// Enqueue a user message while a conversation is active.
@@ -2348,6 +2384,14 @@ impl ConversationRuntime {
 
     /// Read a consistent, client-agnostic `ConversationSnapshot` for `conversation_id`.
     pub fn snapshot(&self, conversation_id: &str) -> ConversationSnapshot {
+        self.snapshot_inner(conversation_id, None)
+    }
+
+    fn snapshot_inner(
+        &self,
+        conversation_id: &str,
+        override_control: Option<ConversationControlState>,
+    ) -> ConversationSnapshot {
         let pending = self.interactions.pending_for_conversation(conversation_id);
         let map = self.conversations.lock().unwrap();
         if let Some(entry) = map.get(conversation_id) {
@@ -2370,7 +2414,7 @@ impl ConversationRuntime {
                 active_run_id: entry.active_run_id.clone(),
                 live_turn,
                 pending_interactions: pending,
-                control: entry.control.clone(),
+                control: override_control.unwrap_or_else(|| entry.control.clone()),
                 queued_messages: entry.queued_messages.iter().cloned().collect(),
                 background_tasks: Vec::new(),
                 last_error: entry.last_error.clone(),
@@ -2390,7 +2434,7 @@ impl ConversationRuntime {
                 active_run_id: None,
                 live_turn: None,
                 pending_interactions: pending,
-                control: ConversationControlState::default(),
+                control: override_control.unwrap_or_default(),
                 queued_messages: Vec::new(),
                 background_tasks: Vec::new(),
                 last_error: None,

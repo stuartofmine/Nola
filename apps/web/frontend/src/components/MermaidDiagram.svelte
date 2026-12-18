@@ -38,12 +38,15 @@
             setTimeout(() => { copied = false; }, 1500);
         }
     }
+    let modalOpen = $state(false);
     function openModal() {
         modalZoom = 1;
+        modalOpen = true;
         dialog?.showModal();
     }
     function closeModal() {
         dialog?.close();
+        modalOpen = false;
     }
 </script>
 <svelte:window onmessage={receive} />
@@ -77,7 +80,7 @@
     {#if status === 'failed'}<p class="diag-status" role="status">{t($locale, 'a2ui.diagramFailed')}</p>{/if}
     {#if showSource || status === 'failed'}<pre class="diag-code"><code>{source}</code></pre>{/if}
 </section>
-<dialog bind:this={dialog} class="diagram-modal" onclick={e => { if (e.target === dialog) closeModal(); }}>
+<dialog bind:this={dialog} class="diagram-modal" onclose={() => { modalOpen = false; }} onclick={e => { if (e.target === dialog) closeModal(); }}>
     <div class="diagram-modal-head">
         <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
         <div class="diagram-actions">
@@ -89,7 +92,9 @@
         </div>
     </div>
     <div class="diagram-modal-body">
-        <iframe bind:this={modalFrame} title={t($locale, 'a2ui.diagram')} sandbox="allow-scripts" srcdoc={document} style:height="78vh"></iframe>
+        {#if modalOpen}
+            <iframe bind:this={modalFrame} title={t($locale, 'a2ui.diagram')} sandbox="allow-scripts" srcdoc={document} style:height="78vh"></iframe>
+        {/if}
     </div>
 </dialog>
 <style>
