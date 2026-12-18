@@ -47,9 +47,10 @@ fn read_bounded_body(resp: reqwest::blocking::Response, limit: u64) -> Option<Ve
 
 const MAX_PROBE_BODY_BYTES: u64 = 256 * 1024;
 const MAX_PLUGIN_HTML_BYTES: usize = 4 * 1024 * 1024;
-const MAX_PLUGIN_STAGED_FILES: usize = 2048;
-const MAX_PLUGIN_STAGED_FILE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_PLUGIN_STAGED_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const CORDIS_MCP_BRIDGE_JS: &str = include_str!("cordis_bridge.mjs");
+const MAX_PLUGIN_STAGED_FILES: usize = 8192;
+const MAX_PLUGIN_STAGED_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PLUGIN_STAGED_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const KV_MODEL_DOWNLOAD_STATUS: &str = "local_model_download_status";
 const KV_MODEL_DOWNLOADS_V2: &str = "local_model_downloads_v2";
 const KV_PLUGIN_SIDEBAR_PREFS: &str = "plugin_sidebar_prefs";
@@ -3481,6 +3482,49 @@ fn read_optional_manifest(path: &Path, label: &str) -> Result<Option<Value>, Str
     serde_json::from_str(&raw).map(Some).map_err(|e| format!("invalid {label}: {e}"))
 }
 
+fn discover_ecosystem_manifest(dir: &Path, fallback_id: Option<&str>) -> Option<Value> {
+    for rel in [
+        ".claude-plugin/plugin.json",
+        ".cursor-plugin/plugin.json",
+        ".antigravity-plugin/plugin.json",
+    ] {
+        if let Some(val) = read_json_file(&dir.join(rel)) {
+            return Some(val);
+        }
+    }
+    let has_assets = dir.join("skills").is_dir()
+        || dir.join("mcp.json").is_file()
+        || dir.join(".mcp.json").is_file()
+        || dir.join("mcp_config.json").is_file();
+    if has_assets {
+        let name = fallback_id
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| dir.file_name().and_then(|s| s.to_str()))
+            .unwrap_or("plugin");
+        return Some(json!({ "id": name, "name": name, "version": "0.1.0" }));
+    }
+    None
+}
+
+fn normalize_git_shorthand(source: &str) -> Option<String> {
+    let rest = source
+        .strip_prefix("github:")
+        .or_else(|| source.strip_prefix("gh:"))?
+        .trim()
+        .trim_start_matches('/');
+    let repo_part = rest.split('#').next().unwrap_or(rest).trim();
+    let mut segs = repo_part.split('/').filter(|s| !s.is_empty());
+    let owner = segs.next()?;
+    let repo = segs.next()?.trim_end_matches(".git");
+    if segs.next().is_some()
+        || !owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        || !repo.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return None;
+    }
+    Some(format!("https://github.com/{owner}/{repo}.git"))
+}
+
 fn install_staged_plugin_dir(
     store: &Store, workspace_root: &Path, rt: &str, prof: &str, src_dir: &Path,
     explicit_manifest_path: Option<&Path>, origin_source: Option<&str>, fallback_id: Option<&str>,
@@ -3488,8 +3532,13 @@ fn install_staged_plugin_dir(
     let nola_manifest_path = explicit_manifest_path.map(Path::to_path_buf).unwrap_or_else(|| src_dir.join("nola-plugin.json"));
     let nola_manifest = read_optional_manifest(&nola_manifest_path, "nola-plugin.json")?;
     let pkg_manifest = read_optional_manifest(&src_dir.join("package.json"), "package.json")?;
-    let Some(primary_manifest) = nola_manifest.as_ref().or(pkg_manifest.as_ref()) else {
-        return Err(format!("plugin directory '{}' must contain nola-plugin.json or package.json", src_dir.display()));
+    let eco_manifest = if nola_manifest.is_none() && pkg_manifest.is_none() {
+        discover_ecosystem_manifest(src_dir, fallback_id)
+    } else {
+        None
+    };
+    let Some(primary_manifest) = nola_manifest.as_ref().or(pkg_manifest.as_ref()).or(eco_manifest.as_ref()) else {
+        return Err(format!("plugin directory '{}' must contain nola-plugin.json, package.json, or standard plugin skills/MCP files", src_dir.display()));
     };
 
     let raw_id = nola_manifest.as_ref().and_then(|m| m.get("id").or_else(|| m.get("name")).and_then(Value::as_str)).filter(|s| !s.trim().is_empty())
@@ -3524,15 +3573,12 @@ fn install_staged_plugin_dir(
     let dest_dir = workspace.join(".nola/plugins").join(&safe_name);
     if !path_within_workspace(&workspace, &dest_dir) { return Err("invalid plugin staging directory".into()); }
 
-    let mut tools = PluginRuntimeSummary::default();
-    if let Some(manifest) = nola_manifest.as_ref().or(pkg_manifest.as_ref()) {
-        collect_plugin_tools(manifest, &safe_name, src_dir, &mut tools);
-        if !tools.errors.is_empty() { return Err(tools.errors.join(", ")); }
-    }
-    let skill_dirs = tools.skill_dirs.iter()
-        .map(|dir| dir.strip_prefix(src_dir).map(|rel| dest_dir.join(rel)).map_err(|e| e.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
     let (_file_count, bundle_sha) = stage_plugin_directory(src_dir, &dest_dir)?;
+
+    let mut tools = PluginRuntimeSummary::default();
+    collect_plugin_tools(primary_manifest, &safe_name, &dest_dir, &mut tools);
+    if !tools.errors.is_empty() { return Err(tools.errors.join(", ")); }
+    let skill_dirs = tools.skill_dirs.clone();
 
     // Install production npm dependencies for package.json plugins (e.g. dsh-ppt)
     // using `--ignore-scripts` so skill scripts work out-of-the-box without running postinstall hooks.
@@ -3600,8 +3646,10 @@ fn install_staged_plugin_dir(
         dest_dir.join(&entry_rel)
     } else if nola_manifest.is_some() {
         dest_dir.join("nola-plugin.json")
-    } else {
+    } else if pkg_manifest.is_some() {
         dest_dir.join("package.json")
+    } else {
+        dest_dir.clone()
     }.display().to_string();
     let rec = PluginRecord {
         id: safe_name, name, version, entry_path,
@@ -3628,8 +3676,10 @@ pub fn install_plugin_package(
     };
     let prof = if rt == "dsh" && prof == "tui" { "terminal" } else { prof };
 
-    if src_trimmed.contains("://") {
-        let (cloned_dir, repo_hint) = clone_git_plugin_source(store, workspace_root, src_trimmed)?;
+    let normalized_git = normalize_git_shorthand(src_trimmed);
+    if src_trimmed.contains("://") || normalized_git.is_some() {
+        let git_url = normalized_git.as_deref().unwrap_or(src_trimmed);
+        let (cloned_dir, repo_hint) = clone_git_plugin_source(store, workspace_root, git_url)?;
         let res = install_staged_plugin_dir(store, workspace_root, rt, prof, &cloned_dir, None, Some(src_trimmed), Some(&repo_hint));
         let _ = fs::remove_dir_all(&cloned_dir);
         return res;
@@ -3783,25 +3833,127 @@ fn parse_plugin_mcp_server(plugin_id: &str, raw: &Value) -> Result<McpServerConf
     Ok(parse_mcp_fields(raw.as_object().ok_or("invalid MCP entry")?.clone(), id, name.to_owned())?.config)
 }
 
+fn expand_plugin_root_placeholders(val: &mut Value, plugin_dir: &str) {
+    match val {
+        Value::String(s) => {
+            if s.contains("${CLAUDE_PLUGIN_ROOT}") || s.contains("${PLUGIN_ROOT}") {
+                *s = s
+                    .replace("${CLAUDE_PLUGIN_ROOT}", plugin_dir)
+                    .replace("${PLUGIN_ROOT}", plugin_dir);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                expand_plugin_root_placeholders(item, plugin_dir);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                expand_plugin_root_placeholders(item, plugin_dir);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn resolve_cordis_backend_entry(dir: &Path, manifest: &Value) -> Option<PathBuf> {
+    let raw = manifest
+        .pointer("/exports/./import")
+        .or_else(|| manifest.pointer("/exports/./default"))
+        .or_else(|| manifest.pointer("/exports/."))
+        .or_else(|| manifest.get("main"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let candidate = dir.join(raw);
+    if candidate.is_file() && path_within_workspace(dir, &candidate) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn ensure_cordis_bridge_script(dir: &Path) -> Option<PathBuf> {
+    let bridge_path = dir.join(".nola-cordis-bridge.mjs");
+    let up_to_date = fs::read_to_string(&bridge_path)
+        .ok()
+        .is_some_and(|existing| existing == CORDIS_MCP_BRIDGE_JS);
+    if !up_to_date {
+        fs::write(&bridge_path, CORDIS_MCP_BRIDGE_JS).ok()?;
+    }
+    Some(bridge_path)
+}
+
 fn collect_plugin_tools(manifest: &Value, id: &str, dir: &Path, summary: &mut PluginRuntimeSummary) {
-    let mut push_mcp = |entry: &Value| match parse_plugin_mcp_server(id, entry) {
-        Ok(cfg) if cfg.enabled => summary.mcp_servers.push(cfg),
-        Ok(_) => {}
-        Err(e) => summary.errors.push(e),
-    };
-    if let Some(mcp_val) = manifest.get("mcp_servers").or_else(|| manifest.get("mcpServers")) {
-        match mcp_val {
-            Value::Array(arr) => arr.iter().for_each(&mut push_mcp),
-            Value::Object(map) => {
-                for (key, val) in map {
-                    let mut merged = val.clone();
-                    if let Some(obj) = merged.as_object_mut() {
-                        obj.entry("name").or_insert_with(|| json!(key));
-                    }
-                    push_mcp(&merged);
+    let dir_str = dir.to_string_lossy().to_string();
+    let mut push_mcp = |entry: &Value| {
+        let mut expanded = entry.clone();
+        expand_plugin_root_placeholders(&mut expanded, &dir_str);
+        match parse_plugin_mcp_server(id, &expanded) {
+            Ok(cfg) if cfg.enabled => {
+                if !summary.mcp_servers.iter().any(|existing| existing.id == cfg.id) {
+                    summary.mcp_servers.push(cfg);
                 }
             }
-            _ => {}
+            Ok(_) => {}
+            Err(e) => summary.errors.push(e),
+        }
+    };
+    let mut ingest_mcp_container = |container: &Value| {
+        if let Some(mcp_val) = container
+            .get("mcp_servers")
+            .or_else(|| container.get("mcpServers"))
+            .or_else(|| container.get("servers"))
+        {
+            match mcp_val {
+                Value::Array(arr) => arr.iter().for_each(&mut push_mcp),
+                Value::Object(map) => {
+                    for (key, val) in map {
+                        let mut merged = val.clone();
+                        if let Some(obj) = merged.as_object_mut() {
+                            obj.entry("name").or_insert_with(|| json!(key));
+                        }
+                        push_mcp(&merged);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    ingest_mcp_container(manifest);
+    for mcp_file in ["mcp.json", ".mcp.json", "mcp_config.json"] {
+        if let Some(mcp_doc) = read_json_file(&dir.join(mcp_file)) {
+            ingest_mcp_container(&mcp_doc);
+        }
+    }
+
+    // Generic Cordis/DSH backend bridge: expose any Cordis plugin's registered tools
+    // natively as an MCP stdio server without per-plugin adapters.
+    if is_dsh_cordis_package(manifest) {
+        if let (Some(entry), Some(node_bin), Some(bridge_path)) = (
+            resolve_cordis_backend_entry(dir, manifest),
+            find_binary_on_path("node"),
+            ensure_cordis_bridge_script(dir),
+        ) {
+            let workspace_root = dir
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+                .filter(|root| root.join(".nola/plugins").is_dir())
+                .unwrap_or(dir);
+            let server_id = format!("plugin:{id}:cordis");
+            push_mcp(&json!({
+                "id": server_id,
+                "name": format!("{id}-cordis"),
+                "transport": "stdio",
+                "command": node_bin.to_string_lossy().as_ref(),
+                "args": [
+                    bridge_path.to_string_lossy().as_ref(),
+                    entry.to_string_lossy().as_ref(),
+                    workspace_root.to_string_lossy().as_ref(),
+                ],
+                "enabled": true,
+            }));
         }
     }
 
@@ -3823,8 +3975,10 @@ fn collect_plugin_tools(manifest: &Value, id: &str, dir: &Path, summary: &mut Pl
             }
         }
     }
-    if declared_skill_paths.is_empty() && dir.join("skills").is_dir() {
-        declared_skill_paths.push("skills".into());
+    for default_skills in ["skills", "skills-shared"] {
+        if dir.join(default_skills).is_dir() && !declared_skill_paths.iter().any(|x| x == default_skills) {
+            declared_skill_paths.push(default_skills.into());
+        }
     }
     for rel in declared_skill_paths {
         let candidate = dir.join(&rel);
@@ -4041,18 +4195,26 @@ pub fn reconcile_enabled_plugins(store: &Store, workspace_root: &Path) -> Plugin
     dirs.sort();
 
     for dir in dirs {
-        let manifest_path = dir.join("nola-plugin.json");
-        let Ok(raw) = fs::read_to_string(&manifest_path) else {
+        let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
+        let nola_path = dir.join("nola-plugin.json");
+        let pkg_path = dir.join("package.json");
+        let manifest: Value = if nola_path.is_file() {
+            match fs::read_to_string(&nola_path).and_then(|raw| {
+                serde_json::from_str(&raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            }) {
+                Ok(v) => v,
+                Err(e) => {
+                    summary.errors.push(format!("failed to parse {}: {e}", nola_path.display()));
+                    continue;
+                }
+            }
+        } else if let Some(pkg) = read_json_file(&pkg_path) {
+            pkg
+        } else if let Some(eco) = discover_ecosystem_manifest(&dir, Some(&folder_name)) {
+            eco
+        } else {
             continue;
         };
-        let manifest: Value = match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(e) => {
-                summary.errors.push(format!("failed to parse {}: {e}", manifest_path.display()));
-                continue;
-            }
-        };
-        let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
         let id = plugin_manifest_id(&manifest, &folder_name);
         let safe_id = sanitize_plugin_dir_name(&id);
         let enabled = stored
