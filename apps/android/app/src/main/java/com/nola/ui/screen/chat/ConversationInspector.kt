@@ -115,7 +115,7 @@ internal fun ConversationProgressPanel(
     }
     var refresh by remember(owner, host) { mutableIntStateOf(0) }
     LaunchedEffect(owner, host, refresh, state.coreTaskProjection.revision) {
-        failed = false; loading = owner != null
+        failed = false; loading = owner != null && value == null
         if (owner != null) {
             try {
                 value = load(owner)

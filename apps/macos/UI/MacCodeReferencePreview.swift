@@ -807,7 +807,7 @@ struct MacCodeReferenceInspector: View {
 
     @ViewBuilder
     private var content: some View {
-        if isLoading {
+        if isLoading && document == nil && previewImage == nil {
             MacLoadingState(String(localized: "Loading"))
         } else if errorMessage == nil, let previewImage {
             MacImageReferencePreviewView(image: previewImage, byteCount: previewImageByteCount)
@@ -859,12 +859,12 @@ struct MacCodeReferenceInspector: View {
         scopedURL?.stopAccessingSecurityScopedResource()
         scopedURL = reference.url.startAccessingSecurityScopedResource() ? reference.url : nil
         isLoading = true
-        document = nil
-        previewImage = nil
-        previewImageByteCount = nil
         errorMessage = nil
         if MacFilePreviewPolicy.usesDocumentPreview(reference.url) {
             if !FileManager.default.isReadableFile(atPath: reference.url.path) {
+                document = nil
+                previewImage = nil
+                previewImageByteCount = nil
                 errorMessage = MacCodeReferenceLoadError.unreadable.localizedDescription
             } else if MacFilePreviewPolicy.isImage(reference.url) {
                 let targetURL = reference.url
@@ -874,8 +874,13 @@ struct MacCodeReferenceInspector: View {
                     return (NSImage(contentsOf: targetURL), bytes)
                 }.value
                 guard !Task.isCancelled else { return }
+                document = nil
                 previewImage = result.0
                 previewImageByteCount = result.1
+            } else {
+                document = nil
+                previewImage = nil
+                previewImageByteCount = nil
             }
             isLoading = false
             return
@@ -889,9 +894,14 @@ struct MacCodeReferenceInspector: View {
             // on first paint for large documents; the picker still works.
             showMarkdown = MacFilePreviewPolicy.isMarkdown(reference.url)
                 && reference.line == nil && value.byteCount <= 256 * 1024
+            previewImage = nil
+            previewImageByteCount = nil
             document = value
         } catch {
             guard !Task.isCancelled else { return }
+            document = nil
+            previewImage = nil
+            previewImageByteCount = nil
             errorMessage = error.localizedDescription
         }
         isLoading = false

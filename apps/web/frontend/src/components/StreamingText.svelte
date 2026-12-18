@@ -48,9 +48,7 @@
 
     function paint(node: HTMLElement, piece: RevealPiece, now: number) {
         const remaining = reveal.remaining(piece, now);
-        const y = (2.5 * remaining).toFixed(2);
-        node.style.transform = `translate3d(0, ${y}px, 0)`;
-        node.style.opacity = String(1 - 0.86 * remaining);
+        node.style.opacity = String(1 - 0.88 * remaining);
     }
 
     function register(node: HTMLElement, piece: RevealPiece) {
@@ -94,15 +92,11 @@
 
 <style>
     .fresh {
-        display: inline-block;
-        white-space: pre-wrap;
-        will-change: transform, opacity;
+        display: inline;
     }
     @media (prefers-reduced-motion: reduce) {
         .fresh {
-            transform: none !important;
             opacity: 1 !important;
-            will-change: auto;
         }
     }
 </style>

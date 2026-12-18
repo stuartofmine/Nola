@@ -476,9 +476,11 @@ struct ModelsView: View {
 
     @MainActor
     private func refreshHostAgentSettings() async {
-        hostAgentSettings = nil
         guard let model = hostModels.first,
-              let connection = model.pairedHostConnection else { return }
+              let connection = model.pairedHostConnection else {
+            hostAgentSettings = nil
+            return
+        }
         let start = CFAbsoluteTimeGetCurrent()
         do {
             let settings = try await WebAgentProvider.fetchHostAgentSettings(

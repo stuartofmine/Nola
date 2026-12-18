@@ -1,3 +1,16 @@
+<script module lang="ts">
+    import type { EngineSetupState, LocalEngine, ModelDownload } from '../lib/modelAcquisition';
+    import type { V2ExecutionBackendUsageItem, V2ModelChoice } from '../lib/v2Chat';
+
+    type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number | null; flashAttention: boolean };
+    type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
+    type Catalog = { acquisition?: ModelDownload | null; downloads?: ModelDownload[]; engineSetup?: EngineSetupState | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
+
+    let cachedCatalog: Catalog | undefined;
+    let cachedExternalAgentUsage: V2ExecutionBackendUsageItem[] = [];
+    let cachedModelChoices: V2ModelChoice[] = [];
+</script>
+
 <script lang="ts">
     import { untrack, setContext } from 'svelte';
     setContext('nola.modelCenterToolbar', true);
@@ -23,14 +36,14 @@
         downloadActive, downloadSucceeded, engineName, sourceName, modelByteSize, modelMemorySize,
         defaultModelSource, friendlyRuntimeLabel, formatUnifiedGb, cleanModelName, formatEta,
         minLocalContextTokens,
-        type EngineSetupState, type EngineStatus, type LocalEngine, type ModelCandidate,
-        type ModelDownload, type ModelPlan, type ModelSource
+        type EngineStatus, type ModelCandidate,
+        type ModelPlan, type ModelSource
     } from '../lib/modelAcquisition';
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
     import { copyTextToClipboard } from '../lib/clipboard';
-    import { getV2ExecutionBackendsUsage, listV2ModelChoices, type V2ExecutionBackendUsageItem, type V2ModelChoice } from '../lib/v2Chat';
+    import { getV2ExecutionBackendsUsage, listV2ModelChoices } from '../lib/v2Chat';
     let confirmation: ConfirmationHandle;
-    let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>([]);
+    let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>(cachedExternalAgentUsage);
     let externalAgentUsageLoading = $state(false);
     let externalAgentError = $state('');
     let copiedInstallId = $state<string | null>(null);
@@ -66,13 +79,17 @@
             externalAgentError = t($locale, 'diagnostics.copyFailed');
         }
     }
-    let modelChoices = $state<V2ModelChoice[]>([]);
+    let modelChoices = $state<V2ModelChoice[]>(cachedModelChoices);
     let defaultModelSaving = $state(false);
     let defaultModelError = $state('');
     const activeDefaultModel = $derived(modelChoices.find(m => m.selected));
     async function loadModelChoices() {
         try {
-            modelChoices = await listV2ModelChoices();
+            const next = await listV2ModelChoices();
+            if (!disposed) {
+                modelChoices = next;
+                cachedModelChoices = next;
+            }
         } catch { /* Non-fatal when offline. */ }
     }
     async function startAndSelectLocalModel(id: string, isRunning: boolean) {
@@ -118,7 +135,11 @@
         externalAgentUsageLoading = true;
         externalAgentError = '';
         try {
-            externalAgentUsage = await getV2ExecutionBackendsUsage(force);
+            const next = await getV2ExecutionBackendsUsage(force);
+            if (!disposed) {
+                externalAgentUsage = next;
+                cachedExternalAgentUsage = next;
+            }
         } catch (cause) {
             if (!disposed) {
                 externalAgentError = errorMessage(cause) || t($locale, 'models.reloadFailed');
@@ -128,9 +149,6 @@
         }
     }
 
-    type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number | null; flashAttention: boolean };
-    type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
-    type Catalog = { acquisition?: ModelDownload | null; downloads?: ModelDownload[]; engineSetup?: EngineSetupState | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
     const initialParameters = untrack(() => pageLocation.read().searchParams);
     let tab = $state<'local' | 'api' | 'external'>(
         initialParameters.get('tab') === 'local' || (!initialParameters.has('tab') && initialParameters.has('configure'))
@@ -157,7 +175,7 @@
     });
     let linkedModelId = $state(initialParameters.get('configure') || '');
     let requestedEndpointName = $state('');
-    let catalog = $state<Catalog>();
+    let catalog = $state<Catalog | undefined>(cachedCatalog);
     let error = $state('');
     let actionError = $state<{name: string; message: string}>();
     let editorError = $state<string | ModelValidationIssue>('');
@@ -297,6 +315,7 @@
             if (disposed || !result) return;
             recordDownloadSpeeds(result.downloads ?? (result.acquisition ? [result.acquisition] : []));
             catalog = result;
+            cachedCatalog = result;
             error = '';
             if (tab === 'local' && linkedModelId) {
                 const linked = result.models.find(model => model.id === linkedModelId && model.installed);

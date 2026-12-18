@@ -639,7 +639,7 @@ impl ExternalAgentOrchestrator {
             };
             if backend != "nola" && !is_external_backend(Some(&backend)) {
                 return Err(format!(
-                    "unsupported execution backend '{}' (expected nola, codex, claude_code, antigravity, or opencode)",
+                    "unsupported execution backend '{}' (expected nola, codex, claude_code, antigravity, opencode, or dsh)",
                     backend
                 ));
             }

@@ -6742,6 +6742,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     }
     let permission_profile = base_policy.profile;
 
+    crate::execution_backends::ensure_external_expert_runner_registered();
     let subagents = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&raw_caller)).with_source_delivery_check(crate::check_source_delivery));
     let _ = subagents.reconcile_orphaned_tasks();
     subagents.configure_parent(route.clone(), base_policy.clone());

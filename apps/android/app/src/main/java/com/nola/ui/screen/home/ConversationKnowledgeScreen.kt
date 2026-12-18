@@ -83,9 +83,13 @@ internal class ConversationKnowledgeViewModel @Inject constructor(
     val uiState = state.asStateFlow()
     init { refresh() }
 
+    private var isRefreshing = false
+
     fun refresh() {
-        if (state.value.loading) return
-        state.value = state.value.copy(loading = true, failed = false)
+        if (isRefreshing) return
+        isRefreshing = true
+        val initialLoad = state.value.conversations == null
+        state.value = state.value.copy(loading = initialLoad, failed = false)
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -94,8 +98,14 @@ internal class ConversationKnowledgeViewModel @Inject constructor(
                         .sortedByDescending { it.lastActiveAt }
                 }
                 state.value = ConversationKnowledgeState(conversations = result)
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { state.value = state.value.copy(loading = false, failed = true) }
+            } catch (cancelled: CancellationException) {
+                if (initialLoad) state.value = state.value.copy(loading = false)
+                throw cancelled
+            } catch (_: Exception) {
+                state.value = state.value.copy(loading = false, failed = true)
+            } finally {
+                isRefreshing = false
+            }
         }
     }
 }
@@ -158,7 +168,7 @@ internal fun ConversationKnowledgeScreen(
                     )
                 }
             }
-            if (state.loading) item { CircularProgressIndicator() }
+            if (state.loading && state.conversations == null) item { CircularProgressIndicator() }
             if (state.failed) item {
                 Column {
                     Text(stringResource(R.string.workspace_knowledge_failed), color = MaterialTheme.colorScheme.error)

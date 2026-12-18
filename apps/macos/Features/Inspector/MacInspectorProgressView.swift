@@ -22,6 +22,22 @@ nonisolated struct MacInspectorRefreshState {
         failed = !succeeded
         controlsConfirmed = succeeded
     }
+
+    static func seeded(owner: String) -> MacInspectorRefreshState {
+        var state = MacInspectorRefreshState()
+        state.owner = owner
+        state.loaded = true
+        state.failed = false
+        state.controlsConfirmed = false
+        return state
+    }
+
+    mutating func seedLoaded(owner next: String) {
+        owner = next
+        loaded = true
+        failed = false
+        controlsConfirmed = false
+    }
 }
 
 nonisolated struct MacInspectorProgressSnapshot: Decodable, Equatable, Sendable {
@@ -156,15 +172,48 @@ nonisolated enum MacInspectorGoalControlPolicy {
 
 enum MacInspectorProgressMode { case progress, goal, combined }
 
+@MainActor
+private enum MacInspectorProgressCache {
+    struct Entry {
+        let snapshot: MacInspectorProgressSnapshot?
+        let todos: [MacInspectorProgressSnapshot.Todo]
+        let tasks: [MacInspectorProgressSnapshot.Tasks.Item]
+    }
+
+    static var byConversationID: [String: Entry] = [:]
+}
+
 struct MacInspectorProgressView: View {
     @Bindable var model: MacWorkspaceModel
     var mode: MacInspectorProgressMode = .progress
-    @State private var refresh = MacInspectorRefreshState()
+    @State private var refresh: MacInspectorRefreshState
     @State private var snapshot: MacInspectorProgressSnapshot?
-    @State private var todos: [MacInspectorProgressSnapshot.Todo] = []
-    @State private var tasks: [MacInspectorProgressSnapshot.Tasks.Item] = []
+    @State private var todos: [MacInspectorProgressSnapshot.Todo]
+    @State private var tasks: [MacInspectorProgressSnapshot.Tasks.Item]
     @State private var retry = 0
     var draftStore: MacInspectorGoalDraftStore? = nil
+
+    init(
+        model: MacWorkspaceModel,
+        mode: MacInspectorProgressMode = .progress,
+        draftStore: MacInspectorGoalDraftStore? = nil
+    ) {
+        self.model = model
+        self.mode = mode
+        self.draftStore = draftStore
+        if let owner = model.selectedConversationID,
+           let cached = MacInspectorProgressCache.byConversationID[owner] {
+            _refresh = State(initialValue: .seeded(owner: owner))
+            _snapshot = State(initialValue: cached.snapshot)
+            _todos = State(initialValue: cached.todos)
+            _tasks = State(initialValue: cached.tasks)
+        } else {
+            _refresh = State(initialValue: MacInspectorRefreshState())
+            _snapshot = State(initialValue: nil)
+            _todos = State(initialValue: [])
+            _tasks = State(initialValue: [])
+        }
+    }
     @State private var localDrafts = MacInspectorGoalDraftStore()
     @State private var goalToCancel: AppleGoalControl?
     @State private var isGoalComposerExpanded = false
@@ -235,7 +284,14 @@ struct MacInspectorProgressView: View {
         .task(id: "\(model.selectedConversationID ?? ""):\(model.inspectorSelectedConversationIsRunning):\(model.selectedStoredMessageCount):\(retry)") {
             let requestedOwner = model.selectedConversationID
             if refresh.begin(owner: requestedOwner) {
-                snapshot = nil; todos = []; tasks = []
+                if let requestedOwner, let cached = MacInspectorProgressCache.byConversationID[requestedOwner] {
+                    snapshot = cached.snapshot
+                    todos = cached.todos
+                    tasks = cached.tasks
+                    refresh.seedLoaded(owner: requestedOwner)
+                } else {
+                    snapshot = nil; todos = []; tasks = []
+                }
                 controlPending = false
             }
             guard let requestedOwner else { refresh.finish(succeeded: true); return }
@@ -279,6 +335,11 @@ struct MacInspectorProgressView: View {
                 if snapshot != decoded { snapshot = decoded }
                 if todos != decodedTodos { todos = decodedTodos }
                 if tasks != decodedTasks { tasks = decodedTasks }
+                MacInspectorProgressCache.byConversationID[requestedOwner] = .init(
+                    snapshot: decoded,
+                    todos: decodedTodos,
+                    tasks: decodedTasks
+                )
                 refresh.finish(succeeded: true)
             } catch {
                 guard !Task.isCancelled, model.selectedConversationID == requestedOwner else { return }

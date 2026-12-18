@@ -1,3 +1,9 @@
+<script module lang="ts">
+    import type { SecurityPolicySnapshot } from '../lib/securityPolicy';
+
+    let cachedPolicy: SecurityPolicySnapshot | null = null;
+</script>
+
 <script lang="ts">
     import { onMount } from 'svelte';
     import { api as unscopedApi, errorMessage, formatUserError } from '../lib/api';
@@ -22,7 +28,6 @@
         type PermissionProfileMode,
         type PiiRedactionMode,
         type SecurityPolicyPatch,
-        type SecurityPolicySnapshot,
     } from '../lib/securityPolicy';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -42,7 +47,7 @@
     }
 
     let activeSubTab = $state<SubTab>('data_boundary');
-    let policy = $state<SecurityPolicySnapshot | null>(null);
+    let policy = $state<SecurityPolicySnapshot | null>(cachedPolicy);
     let loading = $state(false);
     let saving = $state(false);
     let errorText = $state('');
@@ -51,11 +56,11 @@
     let controller: AbortController | undefined;
 
     // Editable workspace & prefix drafts
-    let defaultWorkspaceDraft = $state('');
-    let sharedRootsDraft = $state<string[]>([]);
+    let defaultWorkspaceDraft = $state(cachedPolicy ? (cachedPolicy.is_scratch_workspace ? '' : cachedPolicy.default_workspace_dir) : '');
+    let sharedRootsDraft = $state<string[]>(cachedPolicy ? [...cachedPolicy.allowed_dirs] : []);
     let newRootDir = $state('');
     let newRootCompositionEndMs = 0;
-    let bashPrefixesDraft = $state('');
+    let bashPrefixesDraft = $state(cachedPolicy ? cachedPolicy.bash_prefixes.join('\n') : '');
 
     // Directory picker modal state
     let pickerDialog = $state<HTMLDialogElement>();
@@ -64,7 +69,7 @@
     let pickerLoading = $state(false);
     let pickerError = $state('');
 
-    const busy = $derived(loading || saving);
+    const busy = $derived((loading && !policy) || saving);
     const isUsingSandboxDefault = $derived(!defaultWorkspaceDraft.trim());
     const workspaceDirty = $derived.by(() => {
         if (!policy) return false;
@@ -95,6 +100,7 @@
             const next = await fetchSecurityPolicy({ signal: controller.signal }, api);
             if (!disposed) {
                 policy = next;
+                cachedPolicy = next;
                 syncDrafts(next);
             }
         } catch (cause) {
@@ -115,6 +121,7 @@
             const next = await patchSecurityPolicy(patch, {}, api);
             if (!disposed) {
                 policy = next;
+                cachedPolicy = next;
                 syncDrafts(next);
                 noticeText = t($locale, successKey);
             }
@@ -173,9 +180,11 @@
             if (!disposed) {
                 if (updated) {
                     policy = updated;
+                    cachedPolicy = updated;
                     syncDrafts(updated);
                 } else if (policy) {
                     policy = { ...policy, permission_rules: ruleId ? policy.permission_rules.filter(r => r.id !== ruleId) : [] };
+                    cachedPolicy = policy;
                 }
                 noticeText = t($locale, ruleId ? 'securityPolicy.rules.revokedNotice' : 'securityPolicy.rules.clearedNotice');
             }

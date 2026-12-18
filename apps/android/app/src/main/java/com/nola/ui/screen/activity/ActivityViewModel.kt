@@ -64,7 +64,7 @@ internal data class ActivityDetail(val entry: ActivityEntry, val explanation: St
     val source_conversation_id: String?, val review_in_source: Boolean, val result_text: String? = null, val result_has_more: Boolean = false,
     val execution_host_id: String?, val context_scope: String)
 internal data class ActivityState(val entries: List<ActivityEntry> = emptyList(), val cursor: ActivityCursor? = null,
-    val loading: Boolean = false, val hasLoaded: Boolean = false, val failedRequest: ActivityQuery? = null) {
+    val loading: Boolean = false, val loadingMore: Boolean = false, val hasLoaded: Boolean = false, val failedRequest: ActivityQuery? = null) {
     val failed: Boolean get() = failedRequest != null
 }
 internal data class ActivityDetailState(val entry: ActivityEntry, val detail: ActivityDetail? = null,
@@ -94,7 +94,7 @@ internal class ActivityViewModel internal constructor(
 
     fun resume(source: String?, needsResponse: Boolean, search: String) {
         val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40)
-        if (requested == query && (mutableState.value.loading ||
+        if (requested == query && (mutableState.value.loading || listJob?.isActive == true ||
                 (!mutableState.value.failed && lastLoadedAt > 0L &&
                     elapsedRealtime() - lastLoadedAt < 30_000L))) return
         refresh(source, needsResponse, search)
@@ -106,15 +106,20 @@ internal class ActivityViewModel internal constructor(
         query = requested
         listGeneration++
         listJob?.cancel()
-        mutableState.value = if (sameQuery) mutableState.value.copy(loading = true, failedRequest = null)
-            else ActivityState(loading = true)
+        mutableState.value = if (sameQuery && mutableState.value.hasLoaded) {
+            mutableState.value.copy(loading = false, loadingMore = false, failedRequest = null)
+        } else if (sameQuery) {
+            mutableState.value.copy(loading = true, loadingMore = false, failedRequest = null)
+        } else {
+            ActivityState(loading = true)
+        }
         load(query, append = false)
     }
 
     fun loadMore() {
-        if (mutableState.value.loading) return
+        if (mutableState.value.loading || mutableState.value.loadingMore) return
         val cursor = mutableState.value.cursor ?: return
-        mutableState.value = mutableState.value.copy(loading = true, failedRequest = null)
+        mutableState.value = mutableState.value.copy(loadingMore = true, failedRequest = null)
         load(query.copy(cursor = cursor), append = true)
     }
 
@@ -141,7 +146,9 @@ internal class ActivityViewModel internal constructor(
                     hasLoaded = true)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
-                if (generation == listGeneration) mutableState.value = mutableState.value.copy(loading = false, failedRequest = input)
+                if (generation == listGeneration) {
+                    mutableState.value = mutableState.value.copy(loading = false, loadingMore = false, failedRequest = input)
+                }
             }
         }
     }

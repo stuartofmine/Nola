@@ -81,13 +81,18 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+private object PersonalIntelligenceSnapshotCache {
+    @Volatile
+    var lastSnapshot: JsonObject? = null
+}
+
 @Composable
 fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val intelligence = remember(context) { PersonalIntelligenceCore.from(context) }
-    var snapshot by remember(intelligence) { mutableStateOf<JsonObject?>(null) }
-    var isLoading by remember(intelligence) { mutableStateOf(true) }
+    var snapshot by remember(intelligence) { mutableStateOf<JsonObject?>(PersonalIntelligenceSnapshotCache.lastSnapshot) }
+    var isLoading by remember(intelligence) { mutableStateOf(snapshot == null) }
     var isClearing by remember(intelligence) { mutableStateOf(false) }
     var selectedFilter by rememberSaveable { mutableStateOf(IntelligenceFilter.All) }
     var memoryLimit by remember(selectedFilter) { mutableStateOf(24) }
@@ -96,9 +101,11 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
     var clearFailed by remember { mutableStateOf(false) }
 
     LaunchedEffect(intelligence) {
-        isLoading = true
+        if (snapshot == null) isLoading = true
         try {
-            snapshot = withContext(Dispatchers.IO) { intelligence.snapshot() }
+            val loaded = withContext(Dispatchers.IO) { intelligence.snapshot() }
+            PersonalIntelligenceSnapshotCache.lastSnapshot = loaded
+            snapshot = loaded
         } finally {
             isLoading = false
         }
@@ -146,9 +153,11 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                     onRefresh = {
                         if (!isLoading && !isClearing) {
                             scope.launch {
-                                isLoading = true
+                                if (snapshot == null) isLoading = true
                                 try {
-                                    snapshot = withContext(Dispatchers.IO) { intelligence.snapshot() }
+                                    val loaded = withContext(Dispatchers.IO) { intelligence.snapshot() }
+                                    PersonalIntelligenceSnapshotCache.lastSnapshot = loaded
+                                    snapshot = loaded
                                 } finally {
                                     isLoading = false
                                 }
@@ -158,7 +167,7 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                     onDismiss = onDismiss
                 )
 
-                if (isLoading || isClearing) {
+                if ((isLoading && snapshot == null) || isClearing) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
@@ -269,7 +278,9 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                                 try {
                                     val cleared = withContext(Dispatchers.IO) { intelligence.clear() }
                                     if (cleared) {
-                                        snapshot = withContext(Dispatchers.IO) { intelligence.snapshot() }
+                                        val loaded = withContext(Dispatchers.IO) { intelligence.snapshot() }
+                                        PersonalIntelligenceSnapshotCache.lastSnapshot = loaded
+                                        snapshot = loaded
                                         showClearConfirmation = false
                                     } else {
                                         clearFailed = true

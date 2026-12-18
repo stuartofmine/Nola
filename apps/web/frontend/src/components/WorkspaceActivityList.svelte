@@ -1,3 +1,25 @@
+<script module lang="ts">
+    import type { ActivityCursor, ActivityEntry } from '../lib/activity';
+
+    interface ActivityCacheEntry {
+        entries: ActivityEntry[];
+        cursor: ActivityCursor | null;
+        attentionCount?: number;
+    }
+
+    const activityCache = new Map<string, ActivityCacheEntry>();
+    const MAX_ACTIVITY_CACHE = 5;
+
+    function setActivityCache(key: string, value: ActivityCacheEntry) {
+        activityCache.delete(key);
+        activityCache.set(key, value);
+        if (activityCache.size > MAX_ACTIVITY_CACHE) {
+            const oldest = activityCache.keys().next().value;
+            if (oldest !== undefined) activityCache.delete(oldest);
+        }
+    }
+</script>
+
 <script lang="ts">
     import { onMount, untrack, tick } from 'svelte';
     import { displayConversationTitle } from '../lib/chatConversations';
@@ -10,8 +32,6 @@
         activityPath,
         activitySourcePath,
         activitySummaryText,
-        type ActivityCursor,
-        type ActivityEntry,
         type ActivityPage,
         type ActivityDetail,
         type ActivityOwner
@@ -21,11 +41,15 @@
     import Markdown from './Markdown.svelte';
     const ownDialog = workspaceDialog();
     let {onopen, full = false, requestedOwner}: {onopen: (path: string) => void; full?: boolean; requestedOwner?: ActivityOwner} = $props();
-    let entries = $state<ActivityEntry[]>([]), cursor = $state<ActivityCursor | null>(null);
     let error = $state(''), loading = $state(false), query = $state('');
     let activeTab = $state<'all' | 'attention' | 'background'>('all');
     const source = $derived(activeTab === 'background' ? 'background' : '');
     const needsResponse = $derived(activeTab === 'attention');
+    const queryKey = () => JSON.stringify([$locale, activityQueryKey(source, needsResponse, query)]);
+    const initialKey = untrack(() => queryKey());
+    const initialCached = activityCache.get(initialKey);
+    let entries = $state<ActivityEntry[]>(initialCached?.entries ?? []), cursor = $state<ActivityCursor | null>(initialCached?.cursor ?? null);
+    let hasCached = $state(Boolean(initialCached));
     let detail = $state<ActivityDetail | null>(null), detailError = $state(''), detailLoading = $state(false);
     let retryMore = $state(false);
     let searchInput: HTMLInputElement;
@@ -33,7 +57,7 @@
     const attentionEntries = $derived(entries.filter(e => e.section === 'attention'));
     const runningEntries = $derived(entries.filter(e => e.section === 'running'));
     const outcomeEntries = $derived(entries.filter(e => e.section === 'outcome'));
-    let attentionCount = $state(0);
+    let attentionCount = $state(initialCached?.attentionCount ?? 0);
     function clearFilters() {
         activeTab = 'all'; query = '';
         searchInput?.focus();
@@ -43,9 +67,9 @@
     let controller: AbortController | undefined, detailController: AbortController | undefined;
     let disposed = false;
     let pendingRefresh: ReturnType<typeof setTimeout> | undefined;
-    let snapshotQuery: string | undefined;
+    let snapshotQuery: string | undefined = initialCached ? initialKey : undefined;
     let requestedQuery: string | undefined;
-    const queryKey = () => JSON.stringify([$locale, activityQueryKey(source, needsResponse, query)]);
+    let prevQuery = '';
     const time = (ms: number) => new Date(ms).toLocaleString($locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     async function load(more = false) {
         const key = queryKey();
@@ -61,21 +85,42 @@
             if (!disposed && !request.signal.aborted && queryKey() === key) {
                 const nextEntries = more ? Array.from(new Map([...entries, ...response.entries].map(entry => [entry.run_id, entry])).values()) : response.entries;
                 entries = nextEntries;
-                if ((activeTab === 'all' || activeTab === 'attention') && !query.trim()) {
-                    attentionCount = nextEntries.filter(e => e.section === 'attention').length;
+                const nextAttentionCount = (activeTab === 'all' || activeTab === 'attention') && !query.trim()
+                    ? nextEntries.filter(e => e.section === 'attention').length
+                    : undefined;
+                if (nextAttentionCount !== undefined) {
+                    attentionCount = nextAttentionCount;
                 }
-                cursor = response.next_cursor; snapshotQuery = key;
+                cursor = response.next_cursor; snapshotQuery = key; hasCached = true;
+                setActivityCache(key, { entries: nextEntries, cursor: response.next_cursor, attentionCount: nextAttentionCount });
             }
         } catch (cause) { if (!disposed && !request.signal.aborted && queryKey() === key) { error = activityErrorKey(cause); retryMore = more; if (snapshotQuery !== key) entries = []; } }
         finally { if (!disposed && !request.signal.aborted && requestedQuery === key) loading = false; }
     }
     $effect(() => {
         const key = queryKey();
+        const currentQuery = query;
+        const shouldDebounce = untrack(() => currentQuery !== prevQuery);
         untrack(() => {
-            if (snapshotQuery !== key) { cursor = null; }
+            prevQuery = currentQuery;
+            const cached = activityCache.get(key);
+            if (cached) {
+                entries = cached.entries;
+                cursor = cached.cursor;
+                if (cached.attentionCount !== undefined) attentionCount = cached.attentionCount;
+                snapshotQuery = key;
+                hasCached = true;
+            } else {
+                hasCached = false;
+                if (snapshotQuery !== key) { cursor = null; }
+            }
             error = ''; loading = true;
         });
-        pendingRefresh = setTimeout(() => { void untrack(() => load()); }, 200);
+        if (shouldDebounce) {
+            pendingRefresh = setTimeout(() => { void untrack(() => load()); }, 200);
+        } else {
+            void untrack(() => load());
+        }
         return () => { clearTimeout(pendingRefresh); controller?.abort(); };
     });
     async function showDetail(owner: ActivityOwner) {
@@ -139,7 +184,7 @@
             <button type="button" class="act-refresh" onclick={() => load()} disabled={loading}>{t($locale, 'activity.refresh')}</button>
         </div>
     </div>
-    {#if loading && !entries.length}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
+    {#if loading && entries.length === 0 && !hasCached}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
     {#if error}<div class="act-glass-card is-failed" role="alert"><p class="error">{t($locale, error)}</p><button type="button" onclick={() => load(retryMore)}>{t($locale, 'activity.retry')}</button></div>{/if}
 
     {#snippet sectionGroup(titleKey: string, dotClass: string, list: ActivityEntry[])}

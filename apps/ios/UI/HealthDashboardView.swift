@@ -25,13 +25,15 @@ final class HealthDashboardStore: ObservableObject {
         self.loadSnapshot = loadSnapshot
     }
 
-    func load() async {
+    func load(forceSpinner: Bool = false) async {
         if let activeLoadTask {
             await activeLoadTask.value
             return
         }
 
-        isLoading = true
+        if forceSpinner || snapshot == nil {
+            isLoading = true
+        }
         errorMessage = nil
         let task = Task { @MainActor [weak self] in
             guard let self else { return }

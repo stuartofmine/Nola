@@ -1,15 +1,4 @@
-<script lang="ts">
-    import { onMount, tick } from 'svelte';
-    import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
-    import { workspacePageApi } from '../lib/workspacePageLocation';
-    import { locale, localizedToolName, t } from '../lib/i18n';
-    import { copyTextToClipboard } from '../lib/clipboard';
-    import ConfirmationDialog from './ConfirmationDialog.svelte';
-    import type { ConfirmationHandle } from '../lib/confirmation';
-
-    const api = workspacePageApi(unscopedApi);
-    let confirmation: ConfirmationHandle;
-
+<script module lang="ts">
     type DriverKind = 'http' | 'shell' | 'quick_js' | 'sqlite';
 
     interface CustomToolDef {
@@ -41,8 +30,28 @@
         enabled: boolean;
     }
 
-    let tools = $state<CustomToolDef[]>([]);
-    let toolsets = $state<ToolsetDef[]>([]);
+    let cachedTools: CustomToolDef[] = [];
+    let cachedToolsets: ToolsetDef[] = [];
+    let cachedBuiltinCatalog: string[] = [];
+    let cachedServers: string[] = [];
+    let cachedLoaded = false;
+</script>
+
+<script lang="ts">
+    import { onMount, tick } from 'svelte';
+    import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
+    import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { locale, localizedToolName, t } from '../lib/i18n';
+    import { copyTextToClipboard } from '../lib/clipboard';
+    import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import type { ConfirmationHandle } from '../lib/confirmation';
+
+    const api = workspacePageApi(unscopedApi);
+    let confirmation: ConfirmationHandle;
+
+    let tools = $state<CustomToolDef[]>(cachedTools);
+    let toolsets = $state<ToolsetDef[]>(cachedToolsets);
+    let loaded = $state(cachedLoaded);
     let loading = $state(false);
     let busy = $state(false);
     let error = $state('');
@@ -84,8 +93,8 @@
     let tsDesc = $state('');
     let editingSet = $state<ToolsetDef>();
     const missingSet = $derived(editingSet && !toolsets.some(set => set.id === editingSet?.id));
-    let builtinCatalog = $state<string[]>([]);
-    let servers = $state<string[]>([]);
+    let builtinCatalog = $state<string[]>(cachedBuiltinCatalog);
+    let servers = $state<string[]>(cachedServers);
     let selectedServers = $state<string[]>([]);
     let tsBuiltins = $state<string[]>([]);
     let tsExcluded = $state('');
@@ -157,6 +166,12 @@
             servers = setsRes.mcp_servers ?? [];
             tools = Array.isArray(toolsRes.tools) ? toolsRes.tools : [];
             toolsets = Array.isArray(setsRes.toolsets) ? setsRes.toolsets : [];
+            loaded = true;
+            cachedBuiltinCatalog = builtinCatalog;
+            cachedServers = servers;
+            cachedTools = tools;
+            cachedToolsets = toolsets;
+            cachedLoaded = true;
         } catch (cause) {
             error = errorMessage(cause);
         } finally {
@@ -532,7 +547,7 @@
             </form>
         {/if}
 
-        {#if !loading && tools.length === 0}
+        {#if (loaded || !loading) && tools.length === 0}
             <p class="ct-empty">{t($locale, 'customTools.emptyCustomTools')}</p>
         {:else}
             <div class="ct-cards">

@@ -1,3 +1,35 @@
+<script module lang="ts">
+    import type { V2ContextBreakdown, V2Message, V2TokenUsage } from '../lib/v2Chat';
+
+    interface ConversationMessageCacheEntry {
+        messages: V2Message[];
+        usage: V2TokenUsage;
+        contextBreakdown: V2ContextBreakdown | null;
+        beforeOrdinal: number | null;
+        eventSequence: number | null;
+    }
+
+    const MAX_CONVERSATION_CACHE = 5;
+    const conversationMessageCache = new Map<string, ConversationMessageCacheEntry>();
+
+    function getCachedConversation(id: string): ConversationMessageCacheEntry | undefined {
+        const entry = conversationMessageCache.get(id);
+        if (!entry) return undefined;
+        conversationMessageCache.delete(id);
+        conversationMessageCache.set(id, entry);
+        return entry;
+    }
+
+    function setCachedConversation(id: string, entry: ConversationMessageCacheEntry) {
+        conversationMessageCache.delete(id);
+        conversationMessageCache.set(id, entry);
+        if (conversationMessageCache.size > MAX_CONVERSATION_CACHE) {
+            const oldest = conversationMessageCache.keys().next().value;
+            if (oldest !== undefined) conversationMessageCache.delete(oldest);
+        }
+    }
+</script>
+
 <script lang="ts">
     import { onMount, tick } from 'svelte';
     import { locale, t } from '../lib/i18n';
@@ -67,10 +99,10 @@
         patchV2ConversationConfiguration, patchV2ConversationRuntimeState, reconcileCanonicalMessages, respondV2Permission,
         updateV2ConversationWorkspace, respondV2UserInput, streamV2ChatMessage, streamV2ConversationObserve,
         submitV2UiInteraction, updateV2ConversationPlan,
-        type V2AgentRoom, type V2Attachment, type V2ContextBreakdown, type V2ConversationPlan,
-        type V2ConversationRuntimeSnapshot, type V2Expert, type V2Message, type V2ExecutionBackendUsageItem,
+        type V2AgentRoom, type V2Attachment, type V2ConversationPlan,
+        type V2ConversationRuntimeSnapshot, type V2Expert, type V2ExecutionBackendUsageItem,
         type V2ModelChoice, type V2PermissionProfile, type V2PermissionPrompt, type V2PermissionResolution,
-        type V2ReasoningEffort, type V2StreamCallbacks, type V2TokenUsage, type V2UiActionPayload,
+        type V2ReasoningEffort, type V2StreamCallbacks, type V2UiActionPayload,
         type V2UserQuestion, type V2WorkspaceDirectoryListing,
     } from '../lib/v2Chat';
     import ChatConversationManager from '../components/ChatConversationManager.svelte';
@@ -1404,18 +1436,63 @@
         let pendingTextDelta = '';
         let pendingReasoningDelta = '';
         let flushRaf = 0;
+        let flushTimer = 0;
 
-        const flushDeltas = () => {
+        const takePacedSlice = (buf: string, minChars: number, maxChars: number, divisor: number): [string, string] => {
+            if (buf.length <= minChars) return [buf, ''];
+            let cut = Math.max(minChars, Math.min(maxChars, Math.ceil(buf.length / divisor)));
+            if (cut >= buf.length) return [buf, ''];
+            // Prefer a nearby whitespace or CJK/ASCII punctuation boundary so phrases flow like macOS.
+            const lookahead = Math.min(buf.length, cut + 8);
+            for (let i = cut; i < lookahead; i++) {
+                const ch = buf.charCodeAt(i);
+                if (ch === 0x20 || ch === 0x0a || ch === 0x2c || ch === 0x2e || ch === 0x3b || ch === 0x3a
+                    || ch === 0x3002 || ch === 0xff0c || ch === 0xff1b || ch === 0xff1a || ch === 0xff01 || ch === 0xff1f) {
+                    cut = i + 1;
+                    break;
+                }
+            }
+            // Never split a UTF-16 surrogate pair (emoji / CJK Extension B+).
+            const prev = buf.charCodeAt(cut - 1);
+            if (prev >= 0xd800 && prev <= 0xdbff && cut < buf.length) cut += 1;
+            return [buf.slice(0, cut), buf.slice(cut)];
+        };
+
+        const applyDeltas = (drainAll: boolean) => {
             if (flushRaf) {
                 cancelAnimationFrame(flushRaf);
                 flushRaf = 0;
             }
+            if (flushTimer) {
+                clearTimeout(flushTimer);
+                flushTimer = 0;
+            }
             if (!pendingTextDelta && !pendingReasoningDelta) return;
-            const textChunk = pendingTextDelta;
-            const reasoningChunk = pendingReasoningDelta;
-            pendingTextDelta = '';
-            pendingReasoningDelta = '';
-            if (serial !== generation) return;
+            const forceDrain = drainAll || (typeof document !== 'undefined' && document.hidden);
+            let textChunk = '';
+            let reasoningChunk = '';
+            if (forceDrain) {
+                textChunk = pendingTextDelta;
+                reasoningChunk = pendingReasoningDelta;
+                pendingTextDelta = '';
+                pendingReasoningDelta = '';
+            } else {
+                if (pendingTextDelta) {
+                    const [head, rest] = takePacedSlice(pendingTextDelta, 12, 28, 5);
+                    textChunk = head;
+                    pendingTextDelta = rest;
+                }
+                if (pendingReasoningDelta) {
+                    const [head, rest] = takePacedSlice(pendingReasoningDelta, 18, 48, 4);
+                    reasoningChunk = head;
+                    pendingReasoningDelta = rest;
+                }
+            }
+            if (serial !== generation) {
+                pendingTextDelta = '';
+                pendingReasoningDelta = '';
+                return;
+            }
             const target = messages.find(m => m.id === messageId);
             if (!target) return;
             if (textChunk) {
@@ -1432,10 +1509,18 @@
                 target.reasoning = (target.reasoning ?? '') + reasoningChunk;
             }
             if (typeof ResizeObserver === 'undefined') void scrollToBottom();
+            if (!forceDrain && (pendingTextDelta || pendingReasoningDelta)) {
+                scheduleFlush();
+            }
         };
+        const flushDeltas = () => applyDeltas(true);
+        const flushFrame = () => applyDeltas(false);
         const scheduleFlush = () => {
-            if (!flushRaf) {
-                flushRaf = requestAnimationFrame(flushDeltas);
+            if (flushRaf || flushTimer) return;
+            if (typeof document !== 'undefined' && document.hidden) {
+                flushTimer = window.setTimeout(flushDeltas, 50);
+            } else {
+                flushRaf = requestAnimationFrame(flushFrame);
             }
         };
 
@@ -2114,6 +2199,15 @@
     function beginConversation(conv: ChatConversation | null) {
         // Flush edits before switching the draft owner. Initial hydration must not schedule writes.
         flushAllDraftSyncTimers();
+        if (active?.conversationId && !loading && !streaming) {
+            setCachedConversation(active.conversationId, {
+                messages: $state.snapshot(messages),
+                usage: $state.snapshot(sessionUsage),
+                contextBreakdown: $state.snapshot(sessionContextBreakdown),
+                beforeOrdinal: historyCursor,
+                eventSequence: historySequence,
+            });
+        }
         leaveConversation();
         active = conv;
         messages = [];
@@ -2161,7 +2255,18 @@
         } else {
             syncUrl(conv.conversationId);
         }
-        loading = true;
+        const cached = getCachedConversation(conv.conversationId);
+        if (cached) {
+            messages = cached.messages;
+            sessionUsage = cached.usage;
+            sessionContextBreakdown = cached.contextBreakdown;
+            historyCursor = cached.beforeOrdinal;
+            historySequence = cached.eventSequence;
+            loading = false;
+            void scrollToBottom(true);
+        } else {
+            loading = true;
+        }
         const loadController = new AbortController();
         conversationLoadController = loadController;
         const loadSignal = loadController.signal;
@@ -2176,8 +2281,15 @@
                 if (serial !== generation || loadSignal.aborted) return;
                 messages = page.messages;
                 applyHistoryUsage(page);
+                setCachedConversation(conv.conversationId, {
+                    messages: page.messages,
+                    usage: page.usage,
+                    contextBreakdown: page.contextBreakdown ?? null,
+                    beforeOrdinal: page.beforeOrdinal,
+                    eventSequence: page.eventSequence,
+                });
                 loading = false;
-                void scrollToBottom(true);
+                if (!cached || isPinnedToBottom) void scrollToBottom(true);
             } catch (cause) {
                 if (serial !== generation || loadSignal.aborted) return;
                 error = errorMessage(cause);
@@ -3551,6 +3663,7 @@
                         if (ev.type === 'deleted') {
                             cancelDraftWrites(ev.conversationId);
                             conversationDrafts.delete(ev.conversationId);
+                            conversationMessageCache.delete(ev.conversationId);
                             if (ev.conversationId === active?.conversationId) {
                                 leaveConversation();
                                 active = null;
@@ -4516,7 +4629,8 @@
     .scroll-latest-btn:hover { background: var(--surface-elevated); transform: translateY(-1px); box-shadow: 0 6px 18px rgb(0 0 0 / 0.18); }
     .status-note { max-width: var(--transcript-width); margin: 24px auto; text-align: center; font-size: 13.5px; }
     .messages-list > .toolbar-btn { align-self: center; }
-    .messages-list { width: 100%; max-width: var(--transcript-width); margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    .messages-list { width: 100%; max-width: var(--transcript-width); margin: 0 auto; display: flex; flex-direction: column; gap: 20px; animation: messagesReveal 160ms ease-out; }
+    @keyframes messagesReveal { from { opacity: 0; } to { opacity: 1; } }
     .attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .attachment-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 12px; }
     .attachment-chip.has-thumb { border-radius: 10px; padding: 4px 8px 4px 4px; }

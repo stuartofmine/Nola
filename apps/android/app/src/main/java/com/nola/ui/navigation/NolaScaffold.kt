@@ -205,6 +205,7 @@ fun NolaScaffold(
 
                 NolaNavigationHost(
                     navController = navController,
+                    activityViewModel = activityViewModel,
                     onChatDetailChanged = { chatDetailVisible = it },
                     onSettingsDetailChanged = { settingsDetailVisible = it },
                     compact = !usesSideNavigation,
@@ -532,6 +533,7 @@ private fun NolaTabIcon(
 @Composable
 private fun NolaNavigationHost(
     navController: androidx.navigation.NavHostController,
+    activityViewModel: com.nola.ui.screen.activity.ActivityViewModel,
     onChatDetailChanged: (Boolean) -> Unit,
     onSettingsDetailChanged: (Boolean) -> Unit = {},
     compact: Boolean,
@@ -577,9 +579,11 @@ private fun NolaNavigationHost(
                 )
             }
             composable(NolaTab.Activity.route) {
-                com.nola.ui.screen.activity.ActivityScreen(onOpenPlans = { workspacePage = 2; navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } }, onOpenConversation = { owner ->
-                    openChat(owner)
-                })
+                com.nola.ui.screen.activity.ActivityScreen(
+                    onOpenPlans = { workspacePage = 2; navController.navigate(WORKSPACE_ROUTE) { launchSingleTop = true } },
+                    onOpenConversation = { owner -> openChat(owner) },
+                    viewModel = activityViewModel,
+                )
             }
             composable(NolaTab.Information.route) {
                 if (compact) InformationOverview(onOpen = { page ->

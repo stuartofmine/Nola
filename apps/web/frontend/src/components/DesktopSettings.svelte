@@ -1,17 +1,21 @@
+<script module lang="ts">
+    type LoginItem = { available: boolean; enabled: boolean; labels: { title: string; body: string; enabled: string; disabled: string; unavailable: string } };
+    let cachedLoginState: LoginItem | null = null;
+</script>
+
 <script lang="ts">
     import { onMount, untrack } from 'svelte';
     import { locale, t } from '../lib/i18n';
-    type LoginItem = { available: boolean; enabled: boolean; labels: { title: string; body: string; enabled: string; disabled: string; unavailable: string } };
     type Desktop = { platform: string; loginItem?: () => Promise<LoginItem | null>; setLoginItem?: (enabled: boolean) => Promise<{ available: boolean; enabled: boolean } | null> };
     let bridge: Desktop | undefined;
-    let loginState = $state<LoginItem | null>(null), busy = $state(false), failed = $state(false);
+    let loginState = $state<LoginItem | null>(cachedLoginState), busy = $state(false), failed = $state(false);
     let alive = true;
     let supported = $state(false);
     let loadedLocale = '';
     async function load() {
         if (!bridge?.loginItem || busy) return;
         busy = true; failed = false;
-        try { const value = await bridge.loginItem(); if (alive) { loginState = value; failed = value === null; } }
+        try { const value = await bridge.loginItem(); if (alive) { loginState = value; if (value) cachedLoginState = value; failed = value === null; } }
         catch { if (alive) failed = true; }
         finally { if (alive) busy = false; }
     }
@@ -38,12 +42,12 @@
         try {
             const next = await bridge.setLoginItem(requested);
             if (!next) throw new Error('unconfirmed');
-            if (alive && loginState) loginState = { ...loginState, ...next };
+            if (alive && loginState) { loginState = { ...loginState, ...next }; cachedLoginState = loginState; }
         } catch {
             if (alive) failed = true;
             // Query the saved preference after an uncertain write. A rejected
             // IPC must never leave the old button permanently disabled.
-            try { const actual = await bridge.loginItem?.(); if (alive && actual) { loginState = actual; failed = actual.enabled !== requested; } } catch { /* keep the last confirmed value */ }
+            try { const actual = await bridge.loginItem?.(); if (alive && actual) { loginState = actual; cachedLoginState = actual; failed = actual.enabled !== requested; } } catch { /* keep the last confirmed value */ }
         } finally { if (alive) busy = false; }
     }
 </script>
@@ -58,7 +62,7 @@
     <p class="muted">{loginState.labels.unavailable}</p>
     {/if}
     {/if}
-    {#if busy}<p role="status">{t($locale, 'rooms.loading')}</p>{/if}
+    {#if busy && !loginState}<p role="status">{t($locale, 'rooms.loading')}</p>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, 'settings.desktop.failed')}</p><button type="button" disabled={busy} onclick={load}>{t($locale, 'models.reload')}</button>{/if}
 </section>
 {/if}

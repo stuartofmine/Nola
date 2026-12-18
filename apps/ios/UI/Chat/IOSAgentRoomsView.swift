@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import SwiftUI
 
+@MainActor
+private enum IOSAgentRoomsCache {
+    static var agents: [IOSPersistentAgent] = []
+    static var models: [ModelInfo] = []
+    static var roleCatalog: AppleExpertRoleTemplateCatalog?
+}
+
 struct IOSAgentRoomsView: View {
     var embeddedInNavigationStack: Bool = false
     @EnvironmentObject private var container: ServiceContainer
@@ -8,7 +15,7 @@ struct IOSAgentRoomsView: View {
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
-    @State private var agents: [IOSPersistentAgent] = []
+    @State private var agents: [IOSPersistentAgent]
     @State private var editing: IOSPersistentAgent?
     @State private var isShowingEditor = false
     @State private var searchQuery = ""
@@ -18,8 +25,15 @@ struct IOSAgentRoomsView: View {
     @State private var initialBubbleColor: AppleExpertBubbleColor = .blue
     @State private var error: String?
     @State private var editorError: String?
-    @State private var models: [ModelInfo] = []
+    @State private var models: [ModelInfo]
     @State private var roleCatalog: AppleExpertRoleTemplateCatalog?
+
+    init(embeddedInNavigationStack: Bool = false) {
+        self.embeddedInNavigationStack = embeddedInNavigationStack
+        _agents = State(initialValue: IOSAgentRoomsCache.agents)
+        _models = State(initialValue: IOSAgentRoomsCache.models)
+        _roleCatalog = State(initialValue: IOSAgentRoomsCache.roleCatalog)
+    }
     private var roles: [AppleExpertRoleTemplate] { roleCatalog?.templates ?? [] }
     private var supportsExpertReasoning: Bool {
         roleCatalog?.features.reasoningEffort == true && roleCatalog?.features.explicitGenerationReasoning == true
@@ -708,6 +722,9 @@ struct IOSAgentRoomsView: View {
             agents = loaded.0
             models = loaded.1
             roleCatalog = loaded.2
+            IOSAgentRoomsCache.agents = loaded.0
+            IOSAgentRoomsCache.models = loaded.1
+            IOSAgentRoomsCache.roleCatalog = loaded.2
             if let catalogError = loaded.3 { self.error = catalogError }
             refreshReasoningEfforts()
         } catch {
@@ -774,6 +791,7 @@ struct IOSAgentRoomsView: View {
                         ).agents
                     }.value
                     agents = updated
+                    IOSAgentRoomsCache.agents = updated
                     try installEditor(updated.first { $0.id == editing.id })
                     editorError = nil
                 } catch {
@@ -854,6 +872,7 @@ struct IOSAgentRoomsView: View {
                         ).agents
                     }.value
                     agents = updated
+                    IOSAgentRoomsCache.agents = updated
                     let savedAgent = updated.first { $0.id == targetID }
                     if let savedAgent,
                        let nextAppearance = AppleExpertAppearance.saving(draftBubbleColor, agentID: savedAgent.id, in: appearanceData) {

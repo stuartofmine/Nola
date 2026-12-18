@@ -1,3 +1,12 @@
+<script module lang="ts">
+    import type { LocalTestModel } from '../lib/modelTest';
+    import type { RemoteProfile } from '../lib/modelProfiles';
+
+    let cachedProfiles: RemoteProfile[] = [];
+    let cachedLocalModels: LocalTestModel[] = [];
+    let cachedLoaded = false;
+</script>
+
 <script lang="ts">
     import { onMount, untrack } from 'svelte';
     import { get } from 'svelte/store';
@@ -6,8 +15,7 @@
     import { pushToast } from '../lib/toast';
     import { workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     import { locale, t } from '../lib/i18n';
-    import { activeApiTestModel, activeLocalTestModel, modelTestParametersUrl, type LocalTestModel } from '../lib/modelTest';
-    import type { RemoteProfile } from '../lib/modelProfiles';
+    import { activeApiTestModel, activeLocalTestModel, modelTestParametersUrl } from '../lib/modelTest';
     import {
         cancelV2Turn,
         createV2Conversation,
@@ -36,14 +44,14 @@
     let prompt = $state(t(get(locale), 'modelTest.defaultPrompt'));
     let output = $state('');
     let error = $state('');
-    let loading = $state(true);
+    let loading = $state(!cachedLoaded);
     let busy = $state(false);
     let startingLocal = $state(false);
     let firstTokenMs = $state<number | null>(null);
     let totalMs = $state<number | null>(null);
     let lastUsage = $state<V2TokenUsage | null>(null);
-    let profiles = $state<RemoteProfile[]>([]);
-    let localModels = $state<LocalTestModel[]>([]);
+    let profiles = $state<RemoteProfile[]>(cachedProfiles);
+    let localModels = $state<LocalTestModel[]>(cachedLocalModels);
     let selectedLocalId = $state(requestedModelId);
     let selectedRemoteId = $state(requestedProfileId);
     let activeConversationId: string | null = null;
@@ -178,7 +186,9 @@
     }
 
     async function load() {
-        loading = true;
+        if (!profiles.length && !localModels.length && !cachedLoaded) {
+            loading = true;
+        }
         error = '';
         try {
             const [remote, local] = await Promise.all([
@@ -189,6 +199,9 @@
             profiles = remote.profiles ?? [];
             if (profiles.length) void refreshCapabilities();
             localModels = local.models ?? [];
+            cachedProfiles = profiles;
+            cachedLocalModels = localModels;
+            cachedLoaded = true;
             if (!selectedLocalId) selectedLocalId = activeLocalTestModel(localModels)?.id ?? installedLocalModels[0]?.id ?? '';
             if (!selectedRemoteId) selectedRemoteId = activeApiTestModel(profiles)?.id ?? availableRemoteProfiles[0]?.id ?? '';
             if (!requestedProfileId && !requestedTarget && !requestedModelId && !availableRemoteProfiles.length && installedLocalModels.length) target = 'local';
@@ -221,6 +234,7 @@
                 const refreshed = await api<{ models?: LocalTestModel[] }>('/api/local-models');
                 if (!disposed && refreshed.models) {
                     localModels = refreshed.models;
+                    cachedLocalModels = localModels;
                 }
             } catch (cause) {
                 if (!disposed) error = errorMessage(cause);

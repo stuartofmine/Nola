@@ -205,6 +205,10 @@ fun SettingsMain(
         onLoadSecurityPolicy = viewModel::loadSecurityPolicy,
         onPatchSecurityPolicy = viewModel::patchSecurityPolicy,
         onRevokeSecurityPolicyRule = viewModel::revokeSecurityPolicyRule,
+        onRefreshSecurityPolicy = viewModel::refreshSecurityPolicy,
+        onApplySecurityPolicyPatch = viewModel::applySecurityPolicyPatch,
+        onApplySecurityPolicyPrefixEdit = viewModel::applySecurityPolicyPrefixEdit,
+        onApplyRevokeSecurityPolicyRule = viewModel::applyRevokeSecurityPolicyRule,
         detailState = detailState,
     )
 }
@@ -232,6 +236,10 @@ internal fun SettingsContent(
     onLoadSecurityPolicy: suspend () -> Result<AndroidSecurityPolicyState> = { Result.success(AndroidSecurityPolicyState.localFallback()) },
     onPatchSecurityPolicy: suspend (kotlinx.serialization.json.JsonObject) -> Result<AndroidSecurityPolicyState> = { Result.failure(UnsupportedOperationException("Offline")) },
     onRevokeSecurityPolicyRule: suspend (String?) -> Result<AndroidSecurityPolicyState> = { Result.failure(UnsupportedOperationException("Offline")) },
+    onRefreshSecurityPolicy: (() -> Unit)? = null,
+    onApplySecurityPolicyPatch: ((kotlinx.serialization.json.JsonObject) -> Unit)? = null,
+    onApplySecurityPolicyPrefixEdit: (((List<String>) -> List<String>) -> Unit)? = null,
+    onApplyRevokeSecurityPolicyRule: ((String?) -> Unit)? = null,
     detailState: androidx.compose.runtime.MutableState<String?> = rememberSaveable { mutableStateOf<String?>(null) }
 ) {
     val context = LocalContext.current
@@ -530,6 +538,13 @@ internal fun SettingsContent(
             onLoadPolicy = onLoadSecurityPolicy,
             onPatchPolicy = onPatchSecurityPolicy,
             onRevokeRule = onRevokeSecurityPolicyRule,
+            cachedPolicy = state.securityPolicy,
+            cachedLoading = state.securityPolicyLoading,
+            cachedError = state.securityPolicyError,
+            onRefreshPolicy = onRefreshSecurityPolicy,
+            onApplyPatch = onApplySecurityPolicyPatch,
+            onApplyPrefixEdit = onApplySecurityPolicyPrefixEdit,
+            onApplyRevokeRule = onApplyRevokeSecurityPolicyRule,
         )
 
         NolaCard(plain = true) {

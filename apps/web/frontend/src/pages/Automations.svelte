@@ -1,3 +1,11 @@
+<script module lang="ts">
+    import { automationCapabilities, type Automation } from '../lib/automations';
+
+    let cachedActions: Automation[] = [];
+    let cachedCapabilities = automationCapabilities(null);
+    let cachedLoaded = false;
+</script>
+
 <script lang="ts">
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import ActionDisclosure from '../components/ActionDisclosure.svelte';
@@ -15,9 +23,9 @@
         automationPermissionProfiles, automationCapabilityDomains, defaultApprovedCapabilitiesForFormat,
         automationFormatKnown, parseAutomations, newAutomationDraft, automationCreateRequest, automationScript,
         sameAutomationRevision, automationKnown, automationNeedsAuthorization, automationCanRun,
-        automationHistoryLink, automationWeekday, automationCapabilities, automationRunIntent,
+        automationHistoryLink, automationWeekday, automationRunIntent,
         parseStoredAutomationRunIntent, automationRunResponse, automationExecutionSpec, automationRunConversationLink,
-        type Automation, type AutomationCapabilityDomain, type AutomationRunIntent, type AutomationSkill,
+        type AutomationCapabilityDomain, type AutomationRunIntent, type AutomationSkill,
     } from '../lib/automations';
     import { parseSources, type DataSource } from '../lib/dataSources';
 
@@ -28,10 +36,11 @@
     const hostedInWorkspace = Boolean(pageLocation.key);
     const ownDialog = workspaceDialog();
     let confirmation: ConfirmationHandle;
-    let actions = $state<Automation[]>([]);
-    let capabilities = $state(automationCapabilities(null));
-    let loaded = $state(false);
+    let actions = $state<Automation[]>(cachedActions);
+    let capabilities = $state(cachedCapabilities);
+    let loaded = $state(cachedLoaded);
     let busy = $state(false);
+    let refreshing = $state(false);
     let error = $state('');
     let loadFailed = $state(false);
     let notice = $state('');
@@ -200,13 +209,24 @@
     let controller: AbortController | undefined;
     const visible = $derived(actions.filter(action => (!query.trim() || `${action.name} ${action.url} ${action.format} ${t($locale, `automation.format.${action.format}`)}`.toLocaleLowerCase($locale).includes(query.trim().toLocaleLowerCase($locale))) && (filter === 'all' || (filter === 'pending' ? automationNeedsAuthorization(action) : action.enabled === (filter === 'enabled')))));
     async function refresh() {
-        if (busy) return;
-        busy = true; error = ''; loadFailed = false;
+        if (refreshing || busy) return;
+        refreshing = true; error = ''; loadFailed = false;
         void loadDataSources();
         controller = new AbortController();
-        try { const payload = await api('/api/scheduled-actions', { signal: controller.signal }); const next = parseAutomations(payload); if (!disposed) { actions = next; capabilities = automationCapabilities(payload); loaded = true; } }
+        try {
+            const payload = await api('/api/scheduled-actions', { signal: controller.signal });
+            const next = parseAutomations(payload);
+            if (!disposed) {
+                actions = next;
+                capabilities = automationCapabilities(payload);
+                loaded = true;
+                cachedActions = actions;
+                cachedCapabilities = capabilities;
+                cachedLoaded = true;
+            }
+        }
         catch { if (!disposed) loadFailed = true; }
-        finally { if (!disposed) busy = false; }
+        finally { if (!disposed) refreshing = false; }
     }
     async function reloadEditing() {
         if (!editing || busy || !revisionConflict) return;
@@ -220,6 +240,7 @@
             if (disposed) return;
             const latest = parseAutomations(payload);
             actions = latest; capabilities = automationCapabilities(payload);
+            cachedActions = actions; cachedCapabilities = capabilities; cachedLoaded = true;
             const current = latest.find(item => item.id === editing?.id);
             if (!current || !automationCanEdit(current)) { error = 'automation.editUnavailable'; return; }
             void loadDataSources();
@@ -322,6 +343,7 @@
                     notice = operation === 'delete' ? 'automation.deleted' : 'automation.updated';
                 }
                 actions = parseAutomations(await api('/api/scheduled-actions'));
+                cachedActions = actions; cachedCapabilities = capabilities; cachedLoaded = true;
             }
         } catch (cause) {
             if (disposed) return;
@@ -376,7 +398,7 @@
         <header class="page-header">
             <div><h1>{t($locale, 'automation.title')}</h1><p class="muted">{t($locale, 'automation.subtitle')}</p></div>
             <div class="actions">
-                <button type="button" disabled={busy} onclick={refresh}>{t($locale, 'automation.refresh')}</button>
+                <button type="button" disabled={busy || refreshing} onclick={refresh}>{t($locale, 'automation.refresh')}</button>
                 {#if actions.length > 0 || !loaded}
                     <button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>
                 {/if}
@@ -385,7 +407,7 @@
     {:else if actions.length > 0 || loadFailed}
         <header class="page-header embedded-header">
             <div class="actions">
-                <button type="button" disabled={busy} onclick={refresh}>{t($locale, 'automation.refresh')}</button>
+                <button type="button" disabled={busy || refreshing} onclick={refresh}>{t($locale, 'automation.refresh')}</button>
                 {#if actions.length > 0}
                     <button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>
                 {/if}
@@ -533,7 +555,7 @@
         </div>
     </div>
     {/if}
-    {#if !loaded && busy}<p role="status">{t($locale, 'automation.loading')}</p>{:else if loaded && !loadFailed && !visible.length}
+    {#if !loaded && refreshing}<p role="status">{t($locale, 'automation.loading')}</p>{:else if loaded && !loadFailed && !visible.length}
         <div class="mac-empty-card">
             <div class="mac-empty-icon" aria-hidden="true">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>

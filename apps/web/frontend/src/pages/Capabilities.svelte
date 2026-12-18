@@ -1,3 +1,12 @@
+<script module lang="ts">
+    import type { CapabilitySettings } from '../lib/capabilities';
+
+    type ExecutionBackendInfo = { id: string; display_name: string; capabilities: { supports_permission_bridge: boolean } };
+
+    let cachedSettings: CapabilitySettings | undefined;
+    let cachedExecutionBackends: ExecutionBackendInfo[] = [];
+</script>
+
 <script lang="ts">
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { randomId } from '../lib/randomId';
@@ -14,7 +23,7 @@
     import { buildGithubSkillInstallPayload, parseGithubSkillInstallResponse, parseGithubSkillSearchResponse, type GithubSkillSearchResult } from '../lib/githubSkills';
     import { safeExternalHttpUrl } from '../lib/safeUrl';
     import { locale, t } from '../lib/i18n';
-    import type { Capability, CapabilityMode, CapabilitySettings } from '../lib/capabilities';
+    import type { Capability, CapabilityMode } from '../lib/capabilities';
     import HarnessPlugins from '../components/HarnessPlugins.svelte';
     import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
     import CustomToolsAndToolsets from '../components/CustomToolsAndToolsets.svelte';
@@ -25,6 +34,13 @@
         return raw === 'plugins' || raw === 'mcp' || raw === 'toolsets' || raw === 'experts' || raw === 'skills' ? raw : 'skills';
     });
     let activeTab = $state<CapabilityTab>(untrack(() => requestedTab));
+    let visitedTabs = $state<Record<CapabilityTab, boolean>>(untrack(() => ({
+        skills: requestedTab === 'skills' || requestedTab === 'mcp',
+        mcp: requestedTab === 'skills' || requestedTab === 'mcp',
+        toolsets: requestedTab === 'toolsets',
+        experts: requestedTab === 'experts',
+        plugins: requestedTab === 'plugins',
+    })));
     const plugins = $derived(activeTab === 'plugins');
     const experts = $derived(activeTab === 'experts');
     const toolsetsTab = $derived(activeTab === 'toolsets');
@@ -41,17 +57,19 @@
                 mode = next;
             }
         }
-        if (isCapabilityListTab && untrack(() => !settings && !busy)) {
+        visitedTabs[activeTab] = true;
+        if (isCapabilityListTab && untrack(() => !settings && !refreshing)) {
             void load();
         }
     });
-    let settings = $state<CapabilitySettings>();
-    let executionBackends = $state<Array<{id:string; display_name:string; capabilities:{supports_permission_bridge:boolean}}>>([]);
+    let settings = $state<CapabilitySettings | undefined>(cachedSettings);
+    let executionBackends = $state<ExecutionBackendInfo[]>(cachedExecutionBackends);
     let skillReview = $state<{ expected_revision: number; pending: boolean; previous: unknown; current: Capability[] }>();
     let reviewDialog = $state<HTMLDialogElement>(null!);
     let query = $state('');
     let source = $state('all');
     let busy = $state(false);
+    let refreshing = $state(false);
     let error = $state('');
     let errorDetail = $state('');
     let dialogError = $state('');
@@ -133,15 +151,17 @@
         }
     }
     async function load() {
-        if (busy) return;
+        if (refreshing || busy) return;
         read?.abort(); const controller = new AbortController(); read = controller;
-        busy = true;
+        refreshing = true;
         try {
             const result = capabilitySnapshot(await api<unknown>('/api/agent/settings', { signal: controller.signal }));
             if (!controller.signal.aborted) {
                 const restoreResultFocus = !!retryButton && document.activeElement === retryButton;
                 executionBackends = result.execution_backends;
                 settings = { skills: result.skills ?? [], mcp_servers: result.mcp_servers ?? [], skill_settings_backup_key: result.skill_settings_backup_key };
+                cachedExecutionBackends = executionBackends;
+                cachedSettings = settings;
                 error = ''; errorDetail = '';
                 await tick();
                 if (restoreResultFocus && !controller.signal.aborted && document.activeElement === document.body) pageElements.element('capability-panel')?.focus({ preventScroll: true });
@@ -155,7 +175,7 @@
                 }
             }
         }
-        finally { busy = false; }
+        finally { refreshing = false; }
     }
     onMount(() => { if (isCapabilityListTab) void load(); return () => { disposed = true; read?.abort(); reviewRead?.abort(); githubSearchRead?.abort(); }; });
     function openGithubInstall() {
@@ -275,6 +295,8 @@
             if (disposed) return;
             settings = result;
             executionBackends = result.execution_backends;
+            cachedSettings = settings;
+            cachedExecutionBackends = executionBackends;
             if (inDialog) { dialog.close(); original = undefined; }
             notice = replacement ? 'capability.saved' : 'capability.deleted';
         } catch (cause) {
@@ -300,8 +322,8 @@
         try { await persist(restoredSkill(original)); } catch (cause) { showError(cause, true); }
     }
     function switchTab(next: CapabilityTab) {
-        if (busy) return;
         activeTab = next;
+        visitedTabs[next] = true;
         if (next === 'skills' || next === 'mcp') {
             mode = next; source = 'all'; query = ''; notice = '';
             if (settings) { error = ''; errorDetail = ''; }
@@ -340,17 +362,20 @@
 <div class="content management-content" class:hosted-in-workspace={hostedInWorkspace}>
     <div class="capabilities-toolbar">
         <div class="tabs" role="tablist" aria-label={t($locale, 'capability.type')}>
-            {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} disabled={busy} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : value === 'toolsets' ? 'customTools.tabTitle' : value === 'experts' ? 'rooms.experts' : 'plugin.title')}</button>{/each}
+            {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : value === 'toolsets' ? 'customTools.tabTitle' : value === 'experts' ? 'rooms.experts' : 'plugin.title')}</button>{/each}
         </div>
         {#if hostedInWorkspace && isCapabilityListTab}{@render listActions()}{/if}
     </div>
-    {#if plugins}
-    <div id="capability-panel" role="tabpanel" aria-labelledby="capability-plugins"><HarnessPlugins /></div>
-    {:else if experts}
-    <div id="capability-panel" role="tabpanel" aria-labelledby="capability-experts"><ExpertRoomManager standalone={true} /></div>
-    {:else if toolsetsTab}
-    <div id="capability-panel" role="tabpanel" aria-labelledby="capability-toolsets"><CustomToolsAndToolsets /></div>
-    {:else}
+    {#if visitedTabs.plugins}
+    <div class="capability-panel" role="tabpanel" aria-labelledby="capability-plugins" hidden={!plugins}><HarnessPlugins /></div>
+    {/if}
+    {#if visitedTabs.experts}
+    <div class="capability-panel" role="tabpanel" aria-labelledby="capability-experts" hidden={!experts}><ExpertRoomManager standalone={true} /></div>
+    {/if}
+    {#if visitedTabs.toolsets}
+    <div class="capability-panel" role="tabpanel" aria-labelledby="capability-toolsets" hidden={!toolsetsTab}><CustomToolsAndToolsets /></div>
+    {/if}
+    <div class="capability-list-panel" hidden={!isCapabilityListTab}>
     <details class="scope-disclosure" aria-label={t($locale, 'execution.scope.host')}>
         <summary class="scope-disclosure-summary">
             <span>{t($locale, 'execution.scope.host')}</span>
@@ -366,10 +391,10 @@
     {#if skillReview?.pending}<p class="notice" role="status">{t($locale, 'capability.reviewHint')}</p>{/if}
 
     <div class="capability-filters"><label><span class="filter-caption">{t($locale, 'capability.search')}</span><input type="search" bind:value={query} placeholder={t($locale, 'capability.searchHint')} /></label>{#if mode === 'skills'}<label><span class="filter-caption">{t($locale, 'capability.source')}</span><select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label>{/if}</div>
-    {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={load} aria-disabled={busy}>{t($locale, 'capability.reload')}</button></div>{/if}
+    {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={load} aria-disabled={refreshing || busy}>{t($locale, 'capability.reload')}</button></div>{/if}
     {#if notice}<p role="status">{t($locale, notice, noticeParams)}</p>{/if}
-    <div id="capability-panel" role="tabpanel" aria-labelledby="capability-{mode}" aria-busy={busy}>
-        {#if !settings && busy}<p role="status">{t($locale, 'capability.loading')}</p>{:else if settings}
+    <div id="capability-panel" role="tabpanel" aria-labelledby="capability-{mode}" aria-busy={refreshing || busy}>
+        {#if !settings && refreshing}<p role="status">{t($locale, 'capability.loading')}</p>{:else if settings}
         {#each sections as section (section.id)}
         <section class="category" aria-label={t($locale, section.titleKey)}><h2>{t($locale, section.titleKey)} <span class="muted">{section.entries.length.toLocaleString($locale)}</span></h2>
         <div class="gallery">{#each section.entries as { item, index }}
@@ -401,7 +426,7 @@
         {:else}<div class="card"><h2>{t($locale, query || source !== 'all' ? 'capability.noMatches' : 'capability.empty')}</h2><p class="muted">{t($locale, query || source !== 'all' ? 'capability.noMatchesHint' : 'capability.emptyHint')}</p></div>{/each}
         {/if}
     </div>
-    {/if}
+    </div>
 </div>
 {#if isCapabilityListTab}
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, mode === 'skills' ? 'capability.skillSettings' : 'capability.mcpSettings')}>
@@ -537,7 +562,9 @@
     .capabilities-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
     .capabilities-toolbar > .tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; }
     .capabilities-toolbar > .tabs button { flex: none; padding-inline: 12px; }
-    #capability-panel { min-width: 0; }
+    #capability-panel, .capability-panel { min-width: 0; }
+    .capability-panel[hidden], .capability-list-panel[hidden] { display: none; }
+    .capability-list-panel { display: contents; }
     .capability { text-align: start; min-width: 0; overflow-wrap: anywhere; padding: 16px 20px; gap: 6px; }
 
     .capability-open { display: grid; align-content: start; gap: 10px; white-space: normal; min-width: 0; text-align: start; border: 0; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }

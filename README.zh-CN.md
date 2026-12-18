@@ -6,7 +6,7 @@
 
 ## 安装
 
-**Homebrew（macOS Apple Silicon / Linux）**
+**Homebrew（macOS Apple Silicon / Intel / Linux）**
 
 ```sh
 brew tap stuartofmine/nola https://github.com/stuartofmine/Nola.git
@@ -14,7 +14,7 @@ brew install stuartofmine/nola/nola          # 安装 CLI、TUI 与 Web Host
 brew install --cask stuartofmine/nola/nola   # 安装 macOS 桌面端
 ```
 
-**npm（macOS / Linux / Windows）** — 官方包名为 `nola-cli`（注意不是 `nola`）：
+**npm（macOS / Linux）** — 官方包名为 `nola-cli`（注意不是 `nola`）：
 
 ```sh
 npm install -g nola-cli   # 安装后直接使用 `nola` 命令

@@ -5,6 +5,17 @@
 import SwiftUI
 import AppKit
 
+@MainActor
+private enum MacModelConnectionsCache {
+    struct Entry {
+        let connections: [MacModelConnectionSnapshot]
+        let accounts: [MacModelAccountSnapshot]
+        let enabledByConnection: [String: Set<String>]
+    }
+
+    static var latest: Entry?
+}
+
 struct MacModelConnectionsView: View {
     private enum ProviderPreset: String, CaseIterable, Identifiable {
         case openai
@@ -104,13 +115,21 @@ struct MacModelConnectionsView: View {
         self.focusRevision = focusRevision
         self.pendingAction = pendingAction
         self.pendingActionRevision = pendingActionRevision
+        let cached = MacModelConnectionsCache.latest
+        _connections = State(initialValue: cached?.connections ?? [])
+        _accounts = State(initialValue: cached?.accounts ?? [])
+        _enabled = State(initialValue: cached?.enabledByConnection ?? [:])
+        _savedEnabled = State(initialValue: cached?.enabledByConnection ?? [:])
+        _selectedConnectionID = State(initialValue: cached?.connections.first?.id)
+        _hasLoadedOnce = State(initialValue: cached != nil)
     }
 
-    @State private var connections: [MacModelConnectionSnapshot] = []
-    @State private var accounts: [MacModelAccountSnapshot] = []
-    @State private var enabled: [String: Set<String>] = [:]
-    @State private var savedEnabled: [String: Set<String>] = [:]
+    @State private var connections: [MacModelConnectionSnapshot]
+    @State private var accounts: [MacModelAccountSnapshot]
+    @State private var enabled: [String: Set<String>]
+    @State private var savedEnabled: [String: Set<String>]
     @State private var selectedConnectionID: String?
+    @State private var hasLoadedOnce: Bool
     @State private var showsCompactDetail = false
     @State private var hoveredConnectionID: String?
     @State private var search = ""
@@ -199,9 +218,9 @@ struct MacModelConnectionsView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            if connections.isEmpty && busy {
+            if connections.isEmpty && (busy || !hasLoadedOnce) {
                 MacLoadingState(String(localized: "Loading models…", table: "ModelCenter"))
-            } else if connections.isEmpty && !busy {
+            } else if connections.isEmpty {
                 emptyWorkspace
             } else if geometry.size.width >= 760 {
                 HStack(spacing: 0) {
@@ -1944,6 +1963,12 @@ struct MacModelConnectionsView: View {
             accounts = inventory.accounts
             enabled = Self.refreshedSelection(draft: enabled, saved: savedEnabled, fresh: inventory.enabledByConnection)
             savedEnabled = inventory.enabledByConnection
+            hasLoadedOnce = true
+            MacModelConnectionsCache.latest = .init(
+                connections: inventory.connections,
+                accounts: inventory.accounts,
+                enabledByConnection: inventory.enabledByConnection
+            )
             if selectedConnectionID == nil || !connections.contains(where: { $0.id == selectedConnectionID }) {
                 selectedConnectionID = connections.first?.id
             }
@@ -1953,6 +1978,7 @@ struct MacModelConnectionsView: View {
             return
         } catch {
             guard generation == reloadGeneration else { return }
+            hasLoadedOnce = true
             self.error = error.localizedDescription
             Logger.shared.log(
                 .error,

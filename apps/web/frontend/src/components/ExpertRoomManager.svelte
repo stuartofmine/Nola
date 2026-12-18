@@ -1,3 +1,21 @@
+<script module lang="ts">
+    import type {
+        V2ExecutionBackendOption,
+        V2Expert,
+        V2ModelChoice,
+        V2RoleTemplate,
+    } from '../lib/v2Chat';
+
+    type ToolsetOption = { id: string; name: string; enabled: boolean; builtin_preset: boolean; read_only_only: boolean };
+
+    let cachedExperts: V2Expert[] = [];
+    let cachedRoleTemplates: V2RoleTemplate[] = [];
+    let cachedExecutionBackends: V2ExecutionBackendOption[] = [];
+    let cachedModels: V2ModelChoice[] = [];
+    let cachedSetOptions: ToolsetOption[] = [];
+    let cachedDirectoryLoaded = false;
+</script>
+
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
     import { randomId } from '../lib/randomId';
@@ -11,10 +29,6 @@
         listV2ModelChoices,
         upsertV2Expert,
         type V2AgentRoom,
-        type V2ExecutionBackendOption,
-        type V2Expert,
-        type V2ModelChoice,
-        type V2RoleTemplate,
     } from '../lib/v2Chat';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -38,12 +52,13 @@
     } = $props();
 
     let dialog = $state<HTMLDialogElement>();
-    let experts = $state<V2Expert[]>([]);
+    let experts = $state<V2Expert[]>(cachedExperts);
     const STANDARD_TOOL_SUITE = ['web_search', 'web_fetch', 'read_file', 'edit_file', 'write_file', 'grep', 'codebase_search', 'git', 'bash', 'memory_search', 'skill_load'];
 
-    let roleTemplates = $state<V2RoleTemplate[]>([]);
-    let executionBackends = $state<V2ExecutionBackendOption[]>([]);
-    let models = $state<V2ModelChoice[]>([]);
+    let roleTemplates = $state<V2RoleTemplate[]>(cachedRoleTemplates);
+    let executionBackends = $state<V2ExecutionBackendOption[]>(cachedExecutionBackends);
+    let models = $state<V2ModelChoice[]>(cachedModels);
+    let loaded = $state(cachedDirectoryLoaded);
     let loading = $state(false);
     let saving = $state(false);
     let expertSaveError = $state('');
@@ -75,7 +90,7 @@
     let editingExpertId = $state<string | null>(null);
     let editingExpert = $state<V2Expert>();
     let editorOpen = $state(false);
-    let setOptions = $state<{id: string; name: string; enabled: boolean; builtin_preset: boolean; read_only_only: boolean}[]>([]);
+    let setOptions = $state<ToolsetOption[]>(cachedSetOptions);
     let form = $state<ExpertForm>(defaultForm());
 
     const effortOptions = $derived((form.model ? models.find(m => m.id === form.model) : models.find(m => m.selected))?.efforts ?? []);
@@ -134,6 +149,13 @@
             roleTemplates = dir.roleTemplates;
             if (dir.executionBackends?.length) executionBackends = dir.executionBackends;
             models = modelList;
+            loaded = true;
+            cachedSetOptions = setOptions;
+            cachedExperts = experts;
+            cachedRoleTemplates = roleTemplates;
+            cachedExecutionBackends = executionBackends;
+            cachedModels = models;
+            cachedDirectoryLoaded = true;
             onupdated?.(dir.experts, dir.rooms);
         } catch (cause) {
             if (!disposed) error = errorMessage(cause);
@@ -226,6 +248,7 @@
             });
             if (disposed) return;
             experts = dir.experts;
+            cachedExperts = experts;
             onupdated?.(dir.experts, dir.rooms);
             notice = t($locale, 'chatKnowledge.saved');
             resetExpertForm();
@@ -258,6 +281,7 @@
             const dir = await deleteV2Expert(exp.id);
             if (disposed) return;
             experts = dir.experts;
+            cachedExperts = experts;
             if (editingExpertId === exp.id) resetExpertForm();
             onupdated?.(dir.experts, dir.rooms);
         } catch (cause) {
@@ -342,7 +366,7 @@
                         bind:value={searchQuery}
                     />
                 {/if}
-                {#if loading && !experts.length}
+                {#if loading && !loaded && !experts.length}
                     <p class="mgr-muted">{t($locale, 'rooms.loading')}</p>
                 {:else if filteredExperts.length === 0}
                     <p class="mgr-muted">{t($locale, 'rooms.noExperts')}</p>

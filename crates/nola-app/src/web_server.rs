@@ -745,6 +745,7 @@ pub fn run_web_server(
                 nola_modules::LocalModelProcessManager::verifies_local_route,
             ),
         );
+        crate::execution_backends::ensure_external_expert_runner_registered();
         let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
         let _ = mgr.reconcile_orphaned_tasks();
         mgr
@@ -2370,7 +2371,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 let (_, raw_events) = reconstruct_v2_messages(&store, &conv_id);
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
-                reply(req, 200, &json!({
+                let snap = conversation_runtime.snapshot(&conv_id);
+                let mut payload = json!({
                     "ok": true, "conversationId": conv_id, "source_host_id": host_id,
                     "active": conversation_runtime.is_conversation_active(&conv_id),
                     "needsResponse": needs_resp, "pendingPermission": pending_perm, "pendingQuestion": pending_q,
@@ -2378,7 +2380,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "planMode": is_plan_mode(&store, &conv_id), "goal": goal,
                     "goal_projection": goal_projection, "usage": session_usage_json(&store, &conv_id),
                     "eventCount": raw_events.len()
-                }));
+                });
+                if let Some(lt) = snap.live_turn {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("run_id".into(), json!(lt.run_id));
+                        obj.insert("text".into(), json!(lt.text));
+                        obj.insert("reasoning".into(), json!(lt.reasoning));
+                        obj.insert(
+                            "toolCalls".into(),
+                            json!(lt.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect::<Vec<_>>()),
+                        );
+                    }
+                }
+                reply(req, 200, &payload);
             }
         }
         (Method::Get, p) | (Method::Post, p)
@@ -2404,7 +2418,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let latest_seq = events.last().map(|e| e.seq).unwrap_or(0);
                 let recent: Vec<Value> = events.iter().rev().take(50).rev().filter_map(|e| serde_json::to_value(e).ok()).collect();
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
-                reply_ok(req, &json!({
+                let snap = conversation_runtime.snapshot(&conv_id);
+                let mut payload = json!({
                     "ok": true, "conversationId": conv_id, "source_host_id": host_id,
                     "source_store_epoch": ensure_source_store_epoch(&store),
                     "active": conversation_runtime.is_conversation_active(&conv_id),
@@ -2414,7 +2429,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "planMode": is_plan_mode(&store, &conv_id),
                     "goal": current_conversation_goal(&store, &conv_id).unwrap_or(Value::Null),
                     "recentEvents": recent
-                }), crypto_tok);
+                });
+                if let Some(lt) = snap.live_turn {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("run_id".into(), json!(lt.run_id));
+                        obj.insert("text".into(), json!(lt.text));
+                        obj.insert("reasoning".into(), json!(lt.reasoning));
+                        obj.insert(
+                            "toolCalls".into(),
+                            json!(lt.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect::<Vec<_>>()),
+                        );
+                    }
+                }
+                reply_ok(req, &payload, crypto_tok);
             }
         }
         (Method::Get, p) | (Method::Post, p)

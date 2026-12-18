@@ -203,6 +203,12 @@ nonisolated enum IOSConversationOrganizationStore {
     }
 }
 
+@MainActor
+enum IOSConversationDirectoryCache {
+    static var directorySnapshot: [IOSCanonicalConversationSummary]?
+    static var conversations: [IOSConversationDirectoryEntry] = []
+}
+
 /// The Chat tab's root list. It owns search/scroll state while a conversation is pushed.
 struct ChatConversationsList: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -216,7 +222,7 @@ struct ChatConversationsList: View {
     let onSelect: (UUID) -> Void
     var onContinueExpert: (IOSExpertHistoryContinuation) -> Void = { _ in }
     @State private var expandedParents: Set<UUID> = []
-    @State private var conversations: [IOSConversationDirectoryEntry] = []
+    @State private var conversations: [IOSConversationDirectoryEntry]
     private var pageInset: CGFloat { horizontalSizeClass == .regular ? 24 : 20 }
     @State private var previews: [UUID: IOSConversationListPreview] = [:]
     @State private var directorySnapshot: [IOSCanonicalConversationSummary]?
@@ -227,6 +233,8 @@ struct ChatConversationsList: View {
         self._search = search
         self.onSelect = onSelect
         self.onContinueExpert = onContinueExpert
+        self._directorySnapshot = State(initialValue: IOSConversationDirectoryCache.directorySnapshot)
+        self._conversations = State(initialValue: IOSConversationDirectoryCache.conversations)
     }
     @FocusState private var searchFocused: Bool
     @State private var pendingDelete: IOSConversationDirectoryEntry?
@@ -1013,6 +1021,8 @@ struct ChatConversationsList: View {
                 expandedParents.formIntersection(ids)
                 conversations = directory
                 directorySnapshot = snapshot
+                IOSConversationDirectoryCache.conversations = directory
+                IOSConversationDirectoryCache.directorySnapshot = snapshot
             }
             previewRefreshRevision += 1
             // History is local. A Host read can update pin metadata, never list membership.

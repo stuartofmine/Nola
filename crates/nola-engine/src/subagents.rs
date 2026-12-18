@@ -462,6 +462,7 @@ impl SubagentManager {
             };
         let caller = crate::expert_executor::resolve(
             &self.caller, &self.store, &mut route, expert_settings, options.model_override.as_deref(),
+            &ctx.workspace_root,
             ctx.network_allowed && policy.network_allowed,
         )?;
         if let Some(effort) = reasoning_effort {

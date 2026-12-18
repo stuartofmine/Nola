@@ -932,6 +932,7 @@ pub(super) fn handle_sse_chat_turn(
             if let Some(existing) = guard.as_ref() {
                 Arc::clone(existing)
             } else {
+                crate::execution_backends::ensure_external_expert_runner_registered();
                 let mgr = Arc::new(SubagentManager::new(store.clone(), Arc::clone(&caller)));
                 let _ = mgr.reconcile_orphaned_tasks();
                 *guard = Some(Arc::clone(&mgr));

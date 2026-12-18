@@ -997,6 +997,7 @@ pub(super) fn execute_agent_turn(
 
         let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path);
 
+        crate::execution_backends::ensure_external_expert_runner_registered();
         let mut subagents_builder = SubagentManager::new(store.clone(), Arc::clone(&caller))
             .with_source_delivery_check(crate::check_source_delivery);
         if let Some(ref rec) = atif_recorder {

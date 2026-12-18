@@ -299,14 +299,26 @@ enum MacWorkspaceFileBrowser {
     }
 }
 
+@MainActor
+private enum MacInspectorReviewCache {
+    struct Entry {
+        let snapshot: MacGitWorkspaceSnapshot?
+        let isNotRepository: Bool
+        let workspaceFiles: [MacWorkspaceFileEntry]
+        let workspaceFilesTruncated: Bool
+    }
+
+    static var byScopeKey: [String: Entry] = [:]
+}
+
 struct MacInspectorReviewView: View {
     @Bindable var model: MacWorkspaceModel
     let openReview: (URL) -> Void
     @Environment(\.macOpenFileReference) private var openFileReference
     @State private var snapshot: MacGitWorkspaceSnapshot?
-    @State private var isNotRepository = false
-    @State private var workspaceFiles: [MacWorkspaceFileEntry] = []
-    @State private var workspaceFilesTruncated = false
+    @State private var isNotRepository: Bool
+    @State private var workspaceFiles: [MacWorkspaceFileEntry]
+    @State private var workspaceFilesTruncated: Bool
     @State private var selected: String?
     @State private var diff = ""
     @State private var error: String?
@@ -315,9 +327,29 @@ struct MacInspectorReviewView: View {
     @State private var diffRequestID: UUID?
     @State private var loading = false
     @State private var loadRequestID: UUID?
-    @State private var loadedOwner = ""
+    @State private var loadedOwner: String
     @State private var retry = 0
     private var owner: String { (model.selectedConversationID ?? "") + "/" + model.effectiveWorkspaceURL.path }
+
+    init(model: MacWorkspaceModel, openReview: @escaping (URL) -> Void) {
+        self.model = model
+        self.openReview = openReview
+        let initialOwner = (model.selectedConversationID ?? "") + "/" + model.effectiveWorkspaceURL.path
+        let scopeKey = "\(initialOwner)/\(model.executionHost)/\(model.effectiveWorkspaceURL.path)"
+        if let cached = MacInspectorReviewCache.byScopeKey[scopeKey] {
+            _snapshot = State(initialValue: cached.snapshot)
+            _isNotRepository = State(initialValue: cached.isNotRepository)
+            _workspaceFiles = State(initialValue: cached.workspaceFiles)
+            _workspaceFilesTruncated = State(initialValue: cached.workspaceFilesTruncated)
+            _loadedOwner = State(initialValue: scopeKey)
+        } else {
+            _snapshot = State(initialValue: nil)
+            _isNotRepository = State(initialValue: false)
+            _workspaceFiles = State(initialValue: [])
+            _workspaceFilesTruncated = State(initialValue: false)
+            _loadedOwner = State(initialValue: "")
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if model.executionHost != .local {
@@ -347,7 +379,7 @@ struct MacInspectorReviewView: View {
                     Button { retry += 1 } label: { Image(systemName: "arrow.clockwise").frame(width: 32, height: 32) }
                         .buttonStyle(MacPressFeedbackButtonStyle()).help(String(localized: "Refresh")).accessibilityLabel(String(localized: "Refresh"))
                 }
-                if loading { ProgressView() }
+                if loading && snapshot == nil && !isNotRepository { ProgressView() }
                 if isNotRepository {
                     HStack(spacing: 8) {
                         Text(String(localized: "Not a Git repository"))
@@ -440,10 +472,18 @@ struct MacInspectorReviewView: View {
         .task(id: "\(owner)/\(retry)/\(model.executionHost)/\(model.effectiveWorkspaceURL.path)") {
             let scopeKey = "\(owner)/\(model.executionHost)/\(model.effectiveWorkspaceURL.path)"
             if loadedOwner != scopeKey {
-                snapshot = nil; workspaceFiles = []; workspaceFilesTruncated = false
+                if let cached = MacInspectorReviewCache.byScopeKey[scopeKey] {
+                    snapshot = cached.snapshot
+                    isNotRepository = cached.isNotRepository
+                    workspaceFiles = cached.workspaceFiles
+                    workspaceFilesTruncated = cached.workspaceFilesTruncated
+                } else {
+                    snapshot = nil; isNotRepository = false
+                    workspaceFiles = []; workspaceFilesTruncated = false
+                }
                 selected = nil; diff = ""; loadedOwner = scopeKey
             }
-            error = nil; loading = false; isNotRepository = false
+            error = nil; loading = false
             guard model.executionHost == .local else { return }
             let requestedOwner = owner, url = model.effectiveWorkspaceURL
             let requestID = UUID()
@@ -454,8 +494,15 @@ struct MacInspectorReviewView: View {
                     at: url, allowEnclosingRepository: !model.usesSessionSandbox)
                 guard !Task.isCancelled, owner == requestedOwner, loadRequestID == requestID else { return }
                 snapshot = result
+                isNotRepository = false
                 workspaceFiles = []
                 workspaceFilesTruncated = false
+                MacInspectorReviewCache.byScopeKey[scopeKey] = .init(
+                    snapshot: result,
+                    isNotRepository: false,
+                    workspaceFiles: [],
+                    workspaceFilesTruncated: false
+                )
             } catch MacWorkspaceGitError.notRepository {
                 guard !Task.isCancelled, owner == requestedOwner, loadRequestID == requestID else { return }
                 snapshot = nil
@@ -466,6 +513,12 @@ struct MacInspectorReviewView: View {
                 guard !Task.isCancelled, owner == requestedOwner, loadRequestID == requestID else { return }
                 workspaceFiles = listing.entries
                 workspaceFilesTruncated = listing.truncated
+                MacInspectorReviewCache.byScopeKey[scopeKey] = .init(
+                    snapshot: nil,
+                    isNotRepository: true,
+                    workspaceFiles: listing.entries,
+                    workspaceFilesTruncated: listing.truncated
+                )
             } catch {
                 guard !Task.isCancelled, owner == requestedOwner, loadRequestID == requestID else { return }
                 self.error = error.localizedDescription

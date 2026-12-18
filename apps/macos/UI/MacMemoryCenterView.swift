@@ -54,12 +54,29 @@ struct MacMemoryCenterPage: View {
     }
 }
 
+@MainActor
+private enum MacMemoryCenterCache {
+    static var recordsByDatabaseKey: [String: [MacAgentHostMemoryRecord]] = [:]
+
+    static func key(for databaseURL: URL?) -> String {
+        databaseURL?.standardizedFileURL.path ?? "__default__"
+    }
+}
+
 struct MacMemoryCenterView: View {
     var databaseURL: URL? = nil
 
-    @State private var records: [MacAgentHostMemoryRecord] = []
+    @State private var records: [MacAgentHostMemoryRecord]
+    @State private var hasLoadedOnce: Bool
     @State private var query = ""
     @State private var isLoading = false
+
+    init(databaseURL: URL? = nil) {
+        self.databaseURL = databaseURL
+        let cached = MacMemoryCenterCache.recordsByDatabaseKey[MacMemoryCenterCache.key(for: databaseURL)]
+        _records = State(initialValue: cached ?? [])
+        _hasLoadedOnce = State(initialValue: cached != nil)
+    }
     @State private var errorMessage: String?
     @State private var notice: String?
     @State private var editorRecord: MacAgentHostMemoryRecord?
@@ -153,7 +170,7 @@ struct MacMemoryCenterView: View {
                 })
             }
 
-            if isLoading && records.isEmpty {
+            if isLoading && records.isEmpty && !hasLoadedOnce {
                 ProgressView(macMemoryText("mac.memory.loading", "Loading memory…"))
                     .frame(maxWidth: .infinity, minHeight: 220)
             } else if let errorMessage, records.isEmpty {
@@ -282,7 +299,10 @@ struct MacMemoryCenterView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            records = try await MacAgentHostRuntime.shared.listMemoryRecords(databaseURL: databaseURL)
+            let loaded = try await MacAgentHostRuntime.shared.listMemoryRecords(databaseURL: databaseURL)
+            records = loaded
+            hasLoadedOnce = true
+            MacMemoryCenterCache.recordsByDatabaseKey[MacMemoryCenterCache.key(for: databaseURL)] = loaded
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription

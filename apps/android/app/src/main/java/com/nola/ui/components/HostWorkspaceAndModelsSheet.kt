@@ -113,7 +113,7 @@ internal fun HostWorkspaceAndModelsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     LaunchedEffect(directoryHostKey, selectedTab) {
-        if (directoryHostKey != null && selectedTab == 0 && !loading) onBrowse(null)
+        if (directoryHostKey != null && selectedTab == 0 && !loading && listing == null) onBrowse(null)
     }
     val isDark = NolaColors.isDark
     val blueTint = HostAccentBlue.copy(alpha = if (isDark) 0.16f else 0.10f)

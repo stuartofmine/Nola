@@ -447,10 +447,12 @@ where
                 Some(TransferEncoding::Chunked) => {
                     use chunked_transfer::Encoder;
 
-                    // Nola Web Host serves channel-backed SSE responses. The
-                    // upstream default buffers 8 KiB, which delays every short
-                    // stream until completion. Flush each io::copy write so an
-                    // SSE event reaches the browser as soon as it is emitted.
+                    // Nola Web Host serves channel-backed SSE responses. Flush HTTP
+                    // status + headers immediately before entering io::copy (which
+                    // may block on the SSE channel until the first event arrives),
+                    // and flush each io::copy write so every SSE event reaches the
+                    // browser/WebView as soon as it is emitted.
+                    writer.flush()?;
                     let mut socket_writer = FlushAfterWrite(writer);
                     let mut writer = Encoder::with_flush_after_write(&mut socket_writer);
                     io::copy(&mut reader, &mut writer)?;

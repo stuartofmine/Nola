@@ -177,6 +177,7 @@
       }
     },
     "Attempt" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1051,6 +1052,7 @@
       }
     },
     "policy.reason.computer_control" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1168,6 +1170,7 @@
       }
     },
     "policy.reason.delete_file" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1580,6 +1583,7 @@
       }
     },
     "policy.reason.require_escalated" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -1815,6 +1819,7 @@
       }
     },
     "Request" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

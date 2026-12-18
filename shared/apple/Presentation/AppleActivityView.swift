@@ -193,6 +193,17 @@ private extension View {
     }
 }
 
+@MainActor
+private enum AppleActivityCache {
+    struct Entry {
+        let entries: [AppleActivityEntry]
+        let cursor: AppleActivityCursor?
+        let loadedAt: Date
+    }
+
+    static var byKey: [String: Entry] = [:]
+}
+
 struct AppleActivityView: View {
     private enum InboxTab: String, CaseIterable {
         case all
@@ -208,12 +219,13 @@ struct AppleActivityView: View {
     let canOpenSource: (String) -> Bool
     let executeAction: (@MainActor (AppleActivityAction, AppleActivityEntry) async -> Void)?
     let horizontalInset: CGFloat
-    @State private var entries: [AppleActivityEntry] = []
+    @State private var entries: [AppleActivityEntry]
     @State private var cursor: AppleActivityCursor?
     private let initialTab: InboxTab
     @State private var selectedTab: InboxTab
     @State private var query = ""
     @State private var busy = false
+    @State private var isLoadingMore = false
     @State private var error: String?
     @State private var retryMore = false
     @State private var errorRequestKey: String?
@@ -267,6 +279,12 @@ struct AppleActivityView: View {
         let mapped: InboxTab = (source == "automation" || source == "agent" || source == "background") ? .background : .all
         self.initialTab = mapped
         self._selectedTab = State(initialValue: mapped)
+        let initialKey = "\(mapped.rawValue)|"
+        let cached = AppleActivityCache.byKey[initialKey]
+        self._entries = State(initialValue: cached?.entries ?? [])
+        self._cursor = State(initialValue: cached?.cursor)
+        self._loadedRequestKey = State(initialValue: cached != nil ? initialKey : nil)
+        self._loadedAt = State(initialValue: cached?.loadedAt)
     }
 
     private struct PartitionedEntries {
@@ -419,7 +437,7 @@ struct AppleActivityView: View {
                 .padding(.bottom, 28)
             }
             .overlay(alignment: .bottom) {
-                if busy || (waitingForCurrentQuery && errorForCurrentQuery == nil) {
+                if isLoadingMore || (currentEntries.isEmpty && (busy || (waitingForCurrentQuery && errorForCurrentQuery == nil))) {
                     ProgressView()
                         .padding(10)
                         .activityLiquidGlass(in: Capsule(), showShadow: true)
@@ -434,6 +452,12 @@ struct AppleActivityView: View {
         .background(DesignTokens.backgroundColor)
         #endif
         .task(id: requestKey) {
+            if loadedRequestKey != requestKey, let cached = AppleActivityCache.byKey[requestKey] {
+                entries = cached.entries
+                cursor = cached.cursor
+                loadedRequestKey = requestKey
+                loadedAt = cached.loadedAt
+            }
             guard loadedRequestKey != requestKey || loadedAt.map({ Date().timeIntervalSince($0) >= 30 }) ?? true else { return }
             guard activeRequestKey != requestKey else { return }
             let scheduledGeneration = loadGeneration
@@ -460,6 +484,7 @@ struct AppleActivityView: View {
             loadGeneration &+= 1
             activeRequestKey = nil
             busy = false
+            isLoadingMore = false
         }
     }
 
@@ -818,12 +843,14 @@ struct AppleActivityView: View {
         loadGeneration &+= 1
         let generation = loadGeneration
         busy = true
+        if more { isLoadingMore = true }
         activeRequestKey = key
         error = nil
         errorRequestKey = nil
         defer {
             if generation == loadGeneration {
                 busy = false
+                isLoadingMore = false
                 activeRequestKey = nil
             }
         }
@@ -844,8 +871,10 @@ struct AppleActivityView: View {
                 entries = page.entries
             }
             cursor = page.next_cursor
+            let now = Date()
             loadedRequestKey = key
-            loadedAt = Date()
+            loadedAt = now
+            AppleActivityCache.byKey[key] = .init(entries: entries, cursor: page.next_cursor, loadedAt: now)
             error = nil
         } catch is CancellationError {
         } catch {

@@ -13,6 +13,8 @@ pub enum ExternalAgentId {
     Antigravity,
     #[serde(rename = "opencode", alias = "open_code", alias = "open-code")]
     OpenCode,
+    #[serde(rename = "dsh", alias = "deepseek_harness", alias = "deepseek-harness")]
+    Dsh,
 }
 
 /// Vendor-recommended install command for an external agent CLI.
@@ -74,6 +76,10 @@ impl ExternalAgentSpec {
             (ExternalAgentId::Antigravity, _) => vec![InstallCommandSpec {
                 via: "url",
                 command: "https://antigravity.google/download",
+            }],
+            (ExternalAgentId::Dsh, _) => vec![InstallCommandSpec {
+                via: "npm",
+                command: "npm install -g @deepseek-ai/dsh@latest",
             }],
         }
     }
@@ -175,6 +181,17 @@ pub const SUPPORTED_EXTERNAL_AGENTS: &[ExternalAgentSpec] = &[
         supports_cancel: true,
         supports_resume: true,
     },
+    ExternalAgentSpec {
+        id: ExternalAgentId::Dsh,
+        canonical_id: "dsh",
+        display_name: "DeepSeek Harness",
+        binary_name: "dsh",
+        binary_env_override: Some("NOLA_DSH_BIN"),
+        aliases: &["dsh", "deepseek_harness", "deepseek-harness"],
+        supports_permission_bridge: false,
+        supports_cancel: true,
+        supports_resume: true,
+    },
 ];
 
 impl ExternalAgentId {
@@ -200,6 +217,7 @@ impl ExternalAgentId {
             Self::ClaudeCode => &SUPPORTED_EXTERNAL_AGENTS[1],
             Self::Antigravity => &SUPPORTED_EXTERNAL_AGENTS[2],
             Self::OpenCode => &SUPPORTED_EXTERNAL_AGENTS[3],
+            Self::Dsh => &SUPPORTED_EXTERNAL_AGENTS[4],
         }
     }
 

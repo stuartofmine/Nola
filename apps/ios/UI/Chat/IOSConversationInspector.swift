@@ -126,6 +126,17 @@ nonisolated struct IOSInspectorProgressSnapshot: Sendable {
     }
 }
 
+@MainActor
+private enum IOSInspectorProgressCache {
+    struct Entry {
+        let facts: IOSInspectorProgressFacts?
+        let plan: IOSInspectorProgressFacts.Plan?
+        let supportsGoalControl: Bool
+    }
+
+    static var byConversationID: [String: Entry] = [:]
+}
+
 struct IOSConversationInspector: View {
     let pane: IOSConversationInspectorPane
     let conversationID: String?
@@ -141,13 +152,48 @@ struct IOSConversationInspector: View {
     @State private var plan: IOSInspectorProgressFacts.Plan?
     @State private var loadedOwner: String?
     @State private var appliedInitialObjective = false
-    @State private var loading = true
+    @State private var loading: Bool
     @State private var failed = false
     @State private var retry = 0
-    @State private var supportsGoalControl = false
+    @State private var supportsGoalControl: Bool
     @State private var pendingGoalControl: AppleGoalControlIntent?
     @State private var goalControlNotice: String?
     @State private var sendingGoalControl = false
+
+    init(
+        pane: IOSConversationInspectorPane,
+        conversationID: String?,
+        loadProgress: @escaping @MainActor (String) async throws -> IOSInspectorProgressSnapshot,
+        submitGoalControl: (@MainActor (String, AppleGoalControl?) async throws -> Bool)? = nil,
+        discardGoalControl: (@MainActor (String) async throws -> Void)? = nil,
+        documents: [UserUploadedContextItem],
+        processingState: ChatProcessingState,
+        initialObjective: String = "",
+        embeddedInNavigationStack: Bool = false
+    ) {
+        self.pane = pane
+        self.conversationID = conversationID
+        self.loadProgress = loadProgress
+        self.submitGoalControl = submitGoalControl
+        self.discardGoalControl = discardGoalControl
+        self.documents = documents
+        self.processingState = processingState
+        self.initialObjective = initialObjective
+        self.embeddedInNavigationStack = embeddedInNavigationStack
+        if let conversationID, let cached = IOSInspectorProgressCache.byConversationID[conversationID] {
+            _facts = State(initialValue: cached.facts)
+            _plan = State(initialValue: cached.plan)
+            _loadedOwner = State(initialValue: conversationID)
+            _loading = State(initialValue: false)
+            _supportsGoalControl = State(initialValue: cached.supportsGoalControl)
+        } else {
+            _facts = State(initialValue: nil)
+            _plan = State(initialValue: nil)
+            _loadedOwner = State(initialValue: nil)
+            _loading = State(initialValue: true)
+            _supportsGoalControl = State(initialValue: false)
+        }
+    }
     private enum GoalSheet: String, Identifiable {
         case start
         case schedule
@@ -358,10 +404,17 @@ struct IOSConversationInspector: View {
         }
         .task(id: "\(conversationID ?? ""):\(retry)") {
             if loadedOwner != conversationID {
-                facts = nil; plan = nil; supportsGoalControl = false; pendingGoalControl = nil; goalControlNotice = nil
+                if let conversationID, let cached = IOSInspectorProgressCache.byConversationID[conversationID] {
+                    facts = cached.facts
+                    plan = cached.plan
+                    supportsGoalControl = cached.supportsGoalControl
+                } else {
+                    facts = nil; plan = nil; supportsGoalControl = false
+                }
+                pendingGoalControl = nil; goalControlNotice = nil
                 sendingGoalControl = false; activeGoalSheet = nil; goalObjective = ""; goalConstraints = ""; goalToCancel = nil
             }
-            loadedOwner = conversationID; loading = true; failed = false
+            loadedOwner = conversationID; loading = (facts == nil && plan == nil); failed = false
             guard pane != .resources, let owner = conversationID else { loading = false; return }
             repeat {
             do {
@@ -373,6 +426,11 @@ struct IOSConversationInspector: View {
                 }
                 facts = result.facts; plan = result.plan; loading = false; failed = false
                 supportsGoalControl = result.supportsGoalControl
+                IOSInspectorProgressCache.byConversationID[owner] = .init(
+                    facts: result.facts,
+                    plan: result.plan,
+                    supportsGoalControl: result.supportsGoalControl
+                )
                 if pendingGoalControl?.control.action == .start, result.pendingGoalControl == nil,
                    result.goalControlNotice == nil { goalObjective = "" }
                 pendingGoalControl = result.pendingGoalControl

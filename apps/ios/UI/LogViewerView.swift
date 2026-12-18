@@ -14,16 +14,28 @@
 
 import SwiftUI
 
+@MainActor
+private enum LogViewerCache {
+    static var lastLogText: String?
+}
+
 struct LogViewerView: View {
-    @State private var logText: String = ""
+    @State private var logText: String
     @State private var readError: String?
     @State private var writeError: String?
     @State private var actionError: String?
-    @State private var isLoading: Bool = true
-    @State private var hasLoaded: Bool = false
+    @State private var isLoading: Bool
+    @State private var hasLoaded: Bool
     @State private var sharedLog: SharedLog?
     @State private var shareError = false
     @State private var effectiveLevel = Logger.diagnostics.effectiveLevel()
+
+    init() {
+        let cached = LogViewerCache.lastLogText
+        _logText = State(initialValue: cached ?? "")
+        _hasLoaded = State(initialValue: cached != nil)
+        _isLoading = State(initialValue: cached == nil)
+    }
 
     private struct SharedLog: Identifiable {
         let url: URL
@@ -132,7 +144,7 @@ struct LogViewerView: View {
                     .foregroundColor(.secondary)
                 Spacer()
                 Button {
-                    Task { await reload() }
+                    Task { await reload(showSpinner: true) }
                 } label: {
                     HStack(spacing: 7) {
                         if isLoading {
@@ -153,7 +165,7 @@ struct LogViewerView: View {
             .background(.ultraThinMaterial)
         }
         .task {
-            await reload()
+            await reload(showSpinner: !hasLoaded)
         }
         .task {
             while !Task.isCancelled {
@@ -182,7 +194,7 @@ struct LogViewerView: View {
                     do { try await LogFileStore.shared.clear() }
                     catch { actionError = String(localized: "logs.clearFailed") + " " + LogFileStore.reason(error) }
                     searchText = ""
-                    await reload()
+                    await reload(showSpinner: true)
                 }
             }
             Button(L10n.cancel, role: .cancel) { }
@@ -191,17 +203,19 @@ struct LogViewerView: View {
         }
     }
 
-    private func reload() async {
-        isLoading = true
+    private func reload(showSpinner: Bool = false) async {
+        if showSpinner { isLoading = true }
         let store = LogFileStore.shared
         do {
             let snapshot = try await Task.detached(priority: .utility) {
                 try store.snapshot(at: store.logFileURL(), maxLines: 100, maxBytes: 250_000)
             }.value
-            logText = snapshot.text.split(whereSeparator: \Character.isNewline).map { line in
+            let formatted = snapshot.text.split(whereSeparator: \Character.isNewline).map { line in
                 guard line.first == "[", let end = line.firstIndex(of: "]") else { return String(line) }
                 return "[" + DiagnosticText.local(String(line.dropFirst()[..<end])) + String(line[end...])
             }.joined(separator: "\n")
+            logText = formatted
+            LogViewerCache.lastLogText = formatted
             readError = nil
             writeError = snapshot.writeError
         } catch {

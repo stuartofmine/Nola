@@ -999,7 +999,7 @@ class ModelsViewModel @Inject constructor(
             }
             return
         }
-        _uiState.update { it.copy(hostWorkspaceListing = null, hostWorkspaceLoading = true, hostWorkspaceError = null) }
+        _uiState.update { it.copy(hostWorkspaceLoading = true, hostWorkspaceError = null) }
         browseJob = viewModelScope.launch {
             try {
                 val listing = withContext(Dispatchers.IO) {

@@ -9,13 +9,23 @@
 //
 import SwiftUI
 
+@MainActor
+private enum ScheduledActionRunsCache {
+    static var byKey: [String: [LocalJSONStorage.ScheduledActionRunRecord]] = [:]
+
+    static func key(for actionId: String?) -> String {
+        actionId ?? "__all__"
+    }
+}
+
 struct ScheduledActionRunsView: View {
     @EnvironmentObject var container: ServiceContainer
 
     private let actionId: String?
     private let titleOverride: String?
 
-    @State private var runs: [LocalJSONStorage.ScheduledActionRunRecord] = []
+    @State private var runs: [LocalJSONStorage.ScheduledActionRunRecord]
+    @State private var hasLoadedOnce: Bool
     @State private var loadError: String? = nil
     @State private var isLoading: Bool = false
     @State private var searchText = ""
@@ -24,6 +34,9 @@ struct ScheduledActionRunsView: View {
     init(actionId: String? = nil, titleOverride: String? = nil) {
         self.actionId = actionId
         self.titleOverride = titleOverride
+        let cached = ScheduledActionRunsCache.byKey[ScheduledActionRunsCache.key(for: actionId)]
+        _runs = State(initialValue: cached ?? [])
+        _hasLoadedOnce = State(initialValue: cached != nil)
     }
 
     var body: some View {
@@ -59,7 +72,7 @@ struct ScheduledActionRunsView: View {
                 .listRowSeparatorTint(DesignTokens.borderColor)
             }
 
-            if isLoading && runs.isEmpty {
+            if isLoading && runs.isEmpty && !hasLoadedOnce {
                 Section {
                     HStack(spacing: 10) {
                         ProgressView()
@@ -162,6 +175,8 @@ struct ScheduledActionRunsView: View {
             }
             let all = try storage.getScheduledActionRuns(limit: 200, actionId: actionId)
             runs = all
+            hasLoadedOnce = true
+            ScheduledActionRunsCache.byKey[ScheduledActionRunsCache.key(for: actionId)] = all
             loadError = nil
         } catch {
             loadError = error.localizedDescription

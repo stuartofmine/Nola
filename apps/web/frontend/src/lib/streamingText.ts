@@ -32,7 +32,7 @@ function groups(text: string): string[] {
     let group = '', count = 0;
     for (const { segment } of graphemes.segment(text)) {
         group += segment;
-        if (++count === 4) { result.push(group); group = ''; count = 0; }
+        if (++count === 12) { result.push(group); group = ''; count = 0; }
     }
     if (group) result.push(group);
     return result;

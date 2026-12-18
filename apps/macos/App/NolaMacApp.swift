@@ -2761,6 +2761,7 @@ struct MacSettingsView: View {
                     Text(verbatim: "Claude Code").tag("claude_code")
                     Text(verbatim: "Antigravity").tag("antigravity")
                     Text(verbatim: "OpenCode").tag("opencode")
+                    Text(verbatim: "DeepSeek Harness").tag("dsh")
                 }
                 LabeledContent(macSettingsText("mac.settings.agent.default_permission", "Default permission mode")) {
                     Button(macSettingsText("mac.settings.agent.manage_permissions_button", "Manage in Permissions & Data →")) {

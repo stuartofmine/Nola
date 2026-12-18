@@ -378,46 +378,119 @@ fn codex_catalog_info() -> ExternalCatalogInfo {
     let default_reasoning_effort = config_raw
         .as_deref()
         .and_then(|raw| parse_toml_top_level_string(raw, "model_reasoning_effort"));
+    let custom_provider = config_raw
+        .as_deref()
+        .and_then(|raw| parse_toml_top_level_string(raw, "model_provider"))
+        .filter(|p| !p.eq_ignore_ascii_case("openai"));
+
+    let mut custom_models: Vec<String> = Vec::new();
+    if let Some(ref m) = default_model_id {
+        custom_models.push(m.clone());
+    }
+    if let Some(ref raw) = config_raw {
+        let mut in_profiles = false;
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed.starts_with('[') {
+                in_profiles = trimmed.starts_with("[profiles.");
+                continue;
+            }
+            if in_profiles {
+                if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                    if lhs.trim() == "model" {
+                        let val = rhs.split('#').next().unwrap_or("").trim();
+                        let unquoted = val
+                            .strip_prefix('"')
+                            .and_then(|s| s.strip_suffix('"'))
+                            .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                            .unwrap_or(val)
+                            .trim();
+                        if !unquoted.is_empty() && !custom_models.iter().any(|x| x == unquoted) {
+                            custom_models.push(unquoted.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let cache = codex_home()
         .and_then(|p| std::fs::File::open(p.join("models_cache.json")).ok())
         .and_then(|f| serde_json::from_reader::<_, Value>(f).ok());
-    let models: Vec<Value> = cache
-        .as_ref()
-        .and_then(|v| v["models"].as_array())
-        .into_iter()
-        .flatten()
-        .filter(|v| v["visibility"] == "list")
-        .filter_map(|v| {
-            let id = v["slug"].as_str()?;
-            let efforts: Vec<String> = v["supported_reasoning_levels"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|item| {
-                    item.as_str()
-                        .or_else(|| item["effort"].as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
+    let mut models: Vec<Value> = if custom_provider.is_some() && !custom_models.is_empty() {
+        custom_models
+            .iter()
+            .map(|id| {
+                json!({
+                    "id": id,
+                    "display_name": id,
+                    "is_default": default_model_id.as_deref() == Some(id.as_str()),
+                    "supports_reasoning": true,
+                    "reasoning_efforts": ["low", "medium", "high"],
+                    "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium"),
+                    "context_window": Value::Null
                 })
-                .collect();
-            let model_default_effort = v["default_reasoning_level"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            Some(json!({
-                "id": id,
-                "display_name": v["display_name"].as_str().or(Some(id))?,
-                "is_default": default_model_id.as_deref() == Some(id),
-                "supports_reasoning": !efforts.is_empty(),
-                "reasoning_efforts": efforts,
-                "default_reasoning_effort": model_default_effort,
-                "context_window": v["context_window"].as_u64()
-            }))
-        })
-        .collect();
+            })
+            .collect()
+    } else {
+        cache
+            .as_ref()
+            .and_then(|v| v["models"].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|v| v["visibility"] == "list")
+            .filter_map(|v| {
+                let id = v["slug"].as_str()?;
+                let efforts: Vec<String> = v["supported_reasoning_levels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| {
+                        item.as_str()
+                            .or_else(|| item["effort"].as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                    })
+                    .collect();
+                let model_default_effort = v["default_reasoning_level"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                Some(json!({
+                    "id": id,
+                    "display_name": v["display_name"].as_str().or(Some(id))?,
+                    "is_default": default_model_id.as_deref() == Some(id),
+                    "supports_reasoning": !efforts.is_empty(),
+                    "reasoning_efforts": efforts,
+                    "default_reasoning_effort": model_default_effort,
+                    "context_window": v["context_window"].as_u64()
+                }))
+            })
+            .collect()
+    };
+    if custom_provider.is_none() {
+        for id in custom_models {
+            if !models.iter().any(|m| m["id"].as_str() == Some(id.as_str())) {
+                models.insert(
+                    0,
+                    json!({
+                        "id": id,
+                        "display_name": id,
+                        "is_default": default_model_id.as_deref() == Some(id.as_str()),
+                        "supports_reasoning": true,
+                        "reasoning_efforts": ["low", "medium", "high"],
+                        "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium"),
+                        "context_window": Value::Null
+                    }),
+                );
+            }
+        }
+    }
     ExternalCatalogInfo {
         models: json!(models),
         default_model_id,
@@ -426,63 +499,131 @@ fn codex_catalog_info() -> ExternalCatalogInfo {
 }
 
 fn claude_catalog_info() -> ExternalCatalogInfo {
-    let settings = home_dir()
-        .and_then(|h| std::fs::read_to_string(h.join(".claude/settings.json")).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-    let default_model_id = settings
-        .as_ref()
-        .and_then(|v| v["model"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let default_reasoning_effort = settings
-        .as_ref()
-        .and_then(|v| v["effortLevel"].as_str().or_else(|| v["effort"].as_str()))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let load_json = |rel: &str| {
+        home_dir()
+            .and_then(|h| std::fs::read_to_string(h.join(rel)).ok())
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    };
+    let settings = load_json(".claude/settings.json");
+    let local_settings = load_json(".claude/settings.local.json");
+    let get_str = |key: &str| -> Option<String> {
+        local_settings
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                settings
+                    .as_ref()
+                    .and_then(|v| v.get(key))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    let get_env = |key: &str| -> Option<String> {
+        local_settings
+            .as_ref()
+            .and_then(|v| v.pointer(&format!("/env/{key}")))
+            .and_then(Value::as_str)
+            .or_else(|| {
+                settings
+                    .as_ref()
+                    .and_then(|v| v.pointer(&format!("/env/{key}")))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+
+    let custom_base_url = get_env("ANTHROPIC_BASE_URL").filter(|u| {
+        let lower = u.to_ascii_lowercase();
+        !lower.contains("api.anthropic.com")
+    });
+    let default_model_id = get_str("model")
+        .or_else(|| get_env("ANTHROPIC_MODEL"))
+        .or_else(|| get_env("ANTHROPIC_DEFAULT_SONNET_MODEL"));
+    let default_reasoning_effort = get_str("effortLevel").or_else(|| get_str("effort"));
     let efforts = ["low", "medium", "high", "xhigh", "max"];
-    let mut models = vec![
-        json!({
-            "id": "opus",
-            "display_name": "Claude Opus",
-            "is_default": default_model_id.as_deref() == Some("opus"),
-            "supports_reasoning": true,
-            "reasoning_efforts": efforts,
-            "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
-        }),
-        json!({
-            "id": "sonnet",
-            "display_name": "Claude Sonnet",
-            "is_default": default_model_id.as_deref() == Some("sonnet"),
-            "supports_reasoning": true,
-            "reasoning_efforts": efforts,
-            "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
-        }),
-        json!({
-            "id": "haiku",
-            "display_name": "Claude Haiku",
-            "is_default": default_model_id.as_deref() == Some("haiku"),
-            "supports_reasoning": true,
-            "reasoning_efforts": efforts,
-            "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("low")
-        }),
-    ];
-    if let Some(ref custom) = default_model_id {
-        if !["opus", "sonnet", "haiku"].contains(&custom.as_str()) {
-            models.insert(
-                0,
+
+    let mut custom_models: Vec<String> = Vec::new();
+    for candidate in [
+        default_model_id.clone(),
+        get_env("ANTHROPIC_MODEL"),
+        get_env("ANTHROPIC_DEFAULT_OPUS_MODEL"),
+        get_env("ANTHROPIC_DEFAULT_SONNET_MODEL"),
+        get_env("ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+        get_env("ANTHROPIC_SMALL_FAST_MODEL"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !custom_models.iter().any(|x| x == &candidate) {
+            custom_models.push(candidate);
+        }
+    }
+
+    let models: Vec<Value> = if custom_base_url.is_some() && !custom_models.is_empty() {
+        // Custom Anthropic-compatible provider configured via `~/.claude/settings.json`:
+        // expose the real configured models instead of hardcoded official Claude aliases.
+        custom_models
+            .into_iter()
+            .map(|id| {
                 json!({
-                    "id": custom,
-                    "display_name": custom,
-                    "is_default": true,
+                    "id": id,
+                    "display_name": id,
+                    "is_default": default_model_id.as_deref() == Some(id.as_str()),
                     "supports_reasoning": true,
                     "reasoning_efforts": efforts,
                     "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
-                }),
-            );
+                })
+            })
+            .collect()
+    } else {
+        let mut list = vec![
+            json!({
+                "id": "opus",
+                "display_name": "Claude Opus",
+                "is_default": default_model_id.as_deref() == Some("opus"),
+                "supports_reasoning": true,
+                "reasoning_efforts": efforts,
+                "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
+            }),
+            json!({
+                "id": "sonnet",
+                "display_name": "Claude Sonnet",
+                "is_default": default_model_id.as_deref() == Some("sonnet"),
+                "supports_reasoning": true,
+                "reasoning_efforts": efforts,
+                "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
+            }),
+            json!({
+                "id": "haiku",
+                "display_name": "Claude Haiku",
+                "is_default": default_model_id.as_deref() == Some("haiku"),
+                "supports_reasoning": true,
+                "reasoning_efforts": efforts,
+                "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("low")
+            }),
+        ];
+        for custom in custom_models.into_iter().rev() {
+            if !["opus", "sonnet", "haiku"].contains(&custom.as_str()) {
+                list.insert(
+                    0,
+                    json!({
+                        "id": custom,
+                        "display_name": custom,
+                        "is_default": default_model_id.as_deref() == Some(custom.as_str()),
+                        "supports_reasoning": true,
+                        "reasoning_efforts": efforts,
+                        "default_reasoning_effort": default_reasoning_effort.as_deref().unwrap_or("medium")
+                    }),
+                );
+            }
         }
-    }
+        list
+    };
     ExternalCatalogInfo {
         models: json!(models),
         default_model_id,
@@ -559,10 +700,110 @@ fn antigravity_catalog_info(bin: Option<&Path>) -> ExternalCatalogInfo {
     }
 }
 
-fn opencode_catalog_info() -> ExternalCatalogInfo {
-    let cfg = home_dir()
-        .and_then(|h| std::fs::read_to_string(h.join(".config/opencode/opencode.json")).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+fn opencode_models_cache() -> &'static Mutex<HashMap<BinaryStamp, Vec<String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, Vec<String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn binary_stamp(bin: &Path) -> Option<BinaryStamp> {
+    let real = std::fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
+    let meta = std::fs::metadata(&real).ok()?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(BinaryStamp {
+        canonical_path: real,
+        size: meta.len(),
+        mtime_nanos,
+    })
+}
+
+fn strip_jsonc_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            out.push(b as char);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            out.push(b as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn probe_opencode_models(bin: &Path) -> Vec<String> {
+    if let Some(stamp) = binary_stamp(bin) {
+        if let Ok(guard) = opencode_models_cache().lock() {
+            if let Some(cached) = guard.get(&stamp) {
+                return cached.clone();
+            }
+        }
+        let probed = run_command_with_timeout(bin, &["models"], Duration::from_secs(5))
+            .map(|out| {
+                out.lines()
+                    .map(str::trim)
+                    .filter(|line| {
+                        !line.is_empty()
+                            && !line.starts_with("http")
+                            && !line.contains(' ')
+                            && line.contains('/')
+                    })
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if let Ok(mut guard) = opencode_models_cache().lock() {
+            guard.insert(stamp, probed.clone());
+        }
+        return probed;
+    }
+    Vec::new()
+}
+
+fn opencode_catalog_info(bin: Option<&Path>) -> ExternalCatalogInfo {
+    let cfg = home_dir().and_then(|h| {
+        for rel in [".config/opencode/opencode.json", ".config/opencode/opencode.jsonc"] {
+            if let Ok(raw) = std::fs::read_to_string(h.join(rel)) {
+                if let Ok(v) = serde_json::from_str::<Value>(&strip_jsonc_comments(&raw)) {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    });
     let default_model_id = cfg
         .as_ref()
         .and_then(|v| v["model"].as_str())
@@ -570,12 +811,16 @@ fn opencode_catalog_info() -> ExternalCatalogInfo {
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
     let efforts = ["minimal", "low", "medium", "high", "max"];
+    let mut seen = std::collections::HashSet::new();
     let mut models = Vec::new();
     if let Some(providers) = cfg.as_ref().and_then(|c| c.get("provider")).and_then(Value::as_object) {
         for (prov_id, prov_val) in providers {
             if let Some(prov_models) = prov_val.get("models").and_then(Value::as_object) {
                 for (model_id, model_val) in prov_models {
                     let full_id = format!("{prov_id}/{model_id}");
+                    if !seen.insert(full_id.clone()) {
+                        continue;
+                    }
                     let display = model_val
                         .get("name")
                         .and_then(Value::as_str)
@@ -593,9 +838,111 @@ fn opencode_catalog_info() -> ExternalCatalogInfo {
             }
         }
     }
+    if let Some(bin_path) = bin {
+        for full_id in probe_opencode_models(bin_path) {
+            if !seen.insert(full_id.clone()) {
+                continue;
+            }
+            let display = full_id.split('/').nth(1).unwrap_or(&full_id);
+            models.push(json!({
+                "id": full_id,
+                "display_name": display,
+                "is_default": default_model_id.as_deref() == Some(full_id.as_str()),
+                "supports_reasoning": true,
+                "reasoning_efforts": efforts,
+                "default_reasoning_effort": Value::Null,
+                "context_window": Value::Null
+            }));
+        }
+    }
     ExternalCatalogInfo {
         models: json!(models),
         default_model_id,
+        default_reasoning_effort: None,
+    }
+}
+
+fn dsh_models_cache() -> &'static Mutex<HashMap<BinaryStamp, (Option<String>, Vec<(String, String)>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<BinaryStamp, (Option<String>, Vec<(String, String)>)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn dsh_catalog_info(bin: Option<&Path>) -> ExternalCatalogInfo {
+    let mut default_model_id: Option<String> = None;
+    let mut discovered: Vec<(String, String)> = Vec::new();
+    if let Some(bin_path) = bin {
+        if let Some(stamp) = binary_stamp(bin_path) {
+            let cached = dsh_models_cache()
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&stamp).cloned());
+            if let Some((def, list)) = cached {
+                default_model_id = def;
+                discovered = list;
+            } else {
+                if let Some(out) = run_command_with_timeout(
+                    bin_path,
+                    &["--profile", "headless", "--dump-config"],
+                    Duration::from_secs(5),
+                ) {
+                    let mut in_default_model = false;
+                    for raw_line in out.lines() {
+                        let trimmed = raw_line.trim();
+                        if trimmed.starts_with("- id:") {
+                            in_default_model = trimmed.contains("agent-default-model");
+                            continue;
+                        }
+                        if in_default_model && trimmed.starts_with("model:") {
+                            let val = trimmed
+                                .trim_start_matches("model:")
+                                .trim()
+                                .trim_matches(|c| c == '\'' || c == '"');
+                            if !val.is_empty() {
+                                default_model_id = Some(val.to_string());
+                            }
+                            in_default_model = false;
+                        }
+                    }
+                }
+                for (id, label) in [
+                    ("deepseek-flash", "DeepSeek-V4.1-Flash"),
+                    ("deepseek-v4-pro", "DeepSeek-V4-Pro"),
+                ] {
+                    discovered.push((id.to_string(), label.to_string()));
+                }
+                if let Some(ref def) = default_model_id {
+                    if !discovered.iter().any(|(id, _)| id == def) {
+                        discovered.insert(0, (def.clone(), def.clone()));
+                    }
+                }
+                if let Ok(mut guard) = dsh_models_cache().lock() {
+                    guard.insert(stamp, (default_model_id.clone(), discovered.clone()));
+                }
+            }
+        }
+    }
+    let resolved_default = default_model_id
+        .or_else(|| discovered.first().map(|(id, _)| id.clone()))
+        .or_else(|| Some("deepseek-flash".to_string()));
+    let efforts = ["low", "medium", "high"];
+    let models: Vec<Value> = discovered
+        .into_iter()
+        .map(|(id, display)| {
+            json!({
+                "id": id,
+                "display_name": display,
+                "is_default": resolved_default.as_deref() == Some(id.as_str()),
+                "supports_reasoning": true,
+                "reasoning_efforts": efforts,
+                "default_reasoning_effort": Value::Null,
+                "context_window": Value::Null
+            })
+        })
+        .collect();
+    ExternalCatalogInfo {
+        models: json!(models),
+        default_model_id: resolved_default,
         default_reasoning_effort: None,
     }
 }
@@ -612,7 +959,8 @@ fn catalog_info_for(agent: ExternalAgentId, bin: Option<&Path>) -> ExternalCatal
         ExternalAgentId::Codex => codex_catalog_info(),
         ExternalAgentId::ClaudeCode => claude_catalog_info(),
         ExternalAgentId::Antigravity => antigravity_catalog_info(bin),
-        ExternalAgentId::OpenCode => opencode_catalog_info(),
+        ExternalAgentId::OpenCode => opencode_catalog_info(bin),
+        ExternalAgentId::Dsh => dsh_catalog_info(bin),
     }
 }
 
@@ -899,6 +1247,22 @@ fn query_opencode_usage(available: bool) -> Value {
     })
 }
 
+fn query_dsh_usage(available: bool) -> Value {
+    if !available {
+        return json!({
+            "available": false,
+            "source": "dsh_local",
+            "queried_at_ms": now_ms()
+        });
+    }
+    json!({
+        "available": true,
+        "source": "dsh_local",
+        "summary": "Local CLI",
+        "queried_at_ms": now_ms()
+    })
+}
+
 fn cached_usage(
     agent: ExternalAgentId,
     bin: Option<&Path>,
@@ -926,6 +1290,7 @@ fn cached_usage(
         ExternalAgentId::ClaudeCode => query_claude_usage(),
         ExternalAgentId::Antigravity => query_antigravity_usage(bin, version),
         ExternalAgentId::OpenCode => query_opencode_usage(available),
+        ExternalAgentId::Dsh => query_dsh_usage(available),
     };
     if let Ok(mut guard) = usage_cache().lock() {
         guard.insert(id.to_string(), (Instant::now(), fresh.clone()));
@@ -1502,6 +1867,76 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                 }
             }
         }
+        ExternalAgentId::Dsh => {
+            if let Some(sid) = v["sessionId"]
+                .as_str()
+                .or_else(|| v["session_id"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
+            }
+            match v["type"].as_str().unwrap_or("") {
+                "thinking" => {
+                    if let Some(t) = v["text"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::ReasoningDelta(t.to_string()));
+                    }
+                }
+                "text" => {
+                    if let Some(t) = v["text"].as_str().filter(|s| !s.is_empty()) {
+                        events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
+                    }
+                }
+                "status" => {
+                    if v["phase"].as_str() == Some("step_end") {
+                        if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
+                            let input_tokens = json_u64_any(u, &["inputTokens", "input_tokens"]);
+                            let output_tokens = json_u64_any(u, &["outputTokens", "output_tokens"]);
+                            let cache_read_tokens =
+                                json_u64_any(u, &["cacheReadTokens", "cache_read_tokens"]);
+                            let cache_write_tokens =
+                                json_u64_any(u, &["cacheWriteTokens", "cache_write_tokens"]);
+                            let reasoning_tokens =
+                                json_u64_any(u, &["reasoningTokens", "reasoning_tokens"]);
+                            if input_tokens > 0 || output_tokens > 0 {
+                                events.push(ExternalAgentStreamEvent::Usage(
+                                    nola_types::TokenUsage {
+                                        input_tokens,
+                                        output_tokens,
+                                        cache_read_tokens,
+                                        cache_write_tokens,
+                                        reasoning_tokens,
+                                        usage_reported: true,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+                "final" => {
+                    let text = v["text"].as_str().unwrap_or("");
+                    if !text.is_empty() {
+                        events.push(ExternalAgentStreamEvent::FinalFallback(text.to_string()));
+                    } else if let Some(reason) = v["reason"].as_str() {
+                        if matches!(reason, "error" | "failed" | "aborted") {
+                            events.push(ExternalAgentStreamEvent::Error(format!(
+                                "DeepSeek Harness ended with reason: {reason}"
+                            )));
+                        }
+                    }
+                }
+                "error" => {
+                    let msg = v
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .or_else(|| v["error"].as_str())
+                        .or_else(|| v["message"].as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("DeepSeek Harness execution failed");
+                    events.push(ExternalAgentStreamEvent::Error(msg.to_string()));
+                }
+                _ => {}
+            }
+        }
     }
     events
 }
@@ -1588,6 +2023,16 @@ pub(crate) fn build_external_agent_args(
             }
             if let Some(sid) = clean_session {
                 args.push("--session".into());
+                args.push(sid.into());
+            }
+            args.push(prompt.into());
+        }
+        ExternalAgentId::Dsh => {
+            args.extend(
+                ["--profile", "headless", "--json", "--approval-policy", "never"].map(String::from),
+            );
+            if let Some(sid) = clean_session {
+                args.push("--session-id".into());
                 args.push(sid.into());
             }
             args.push(prompt.into());
@@ -1890,4 +2335,49 @@ where
         usage: acc_usage,
         cancelled: was_cancelled,
     })
+}
+
+/// Register the Core external execution backend runner into `nola-engine`'s
+/// `expert_executor` hook so `delegate_expert` and room/peer expert calls
+/// execute `claude_code` / `antigravity` / `opencode` / `codex` experts
+/// directly through `run_external_agent_turn`.
+pub(crate) fn ensure_external_expert_runner_registered() {
+    use std::sync::{Arc, Once};
+    static REGISTER: Once = Once::new();
+    REGISTER.call_once(|| {
+        nola_engine::expert_executor::register_external_runner(Arc::new(
+            |req: nola_engine::expert_executor::ExternalExpertTurnRequest,
+             on_delta: &mut dyn FnMut(nola_types::ModelStreamDelta)| {
+                let mut acc_reasoning = String::new();
+                let res = run_external_agent_turn(
+                    &req.backend,
+                    &req.prompt,
+                    &req.workspace,
+                    req.model.as_deref(),
+                    req.reasoning_effort.as_deref(),
+                    None,
+                    &req.cancel,
+                    |ev| match ev {
+                        ExternalAgentStreamEvent::TextDelta(t) => {
+                            on_delta(nola_types::ModelStreamDelta::Text(t));
+                        }
+                        ExternalAgentStreamEvent::ReasoningDelta(r) => {
+                            acc_reasoning.push_str(&r);
+                            on_delta(nola_types::ModelStreamDelta::Reasoning(r));
+                        }
+                        _ => {}
+                    },
+                )?;
+                if res.cancelled {
+                    return Err("cancelled".into());
+                }
+                Ok(nola_engine::expert_executor::ExternalExpertTurnResponse {
+                    final_text: res.final_text,
+                    reasoning: (!acc_reasoning.trim().is_empty()).then_some(acc_reasoning),
+                    model: res.reported_model,
+                    usage: res.usage,
+                })
+            },
+        ));
+    });
 }

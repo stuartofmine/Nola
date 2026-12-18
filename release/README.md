@@ -6,7 +6,7 @@
 
 ## GitHub Release 发布顺序
 
-0.0.1（build 5）发布了五个包。以下流程用于同一组目标：macOS Apple Silicon 安装包、Android arm64 APK、macOS arm64 CLI、Linux x86_64 和 arm64 CLI。软件版本、数据库格式和会话协议独立演进；数据库基线见[版本兼容策略](../docs/architecture/总体设计/VERSION_COMPATIBILITY.md)。
+以下流程用于发布以下目标：macOS Apple Silicon (`aarch64`) 与 Intel (`x86_64`) 安装包、Android arm64 APK、macOS (`aarch64` / `x86_64`) CLI、Linux `x86_64` 和 `arm64` CLI（共 7 个本地发布包；Windows 桌面安装包由 GitHub Actions 自动构建上传）。软件版本、数据库格式和会话协议独立演进；数据库基线见[版本兼容策略](../docs/architecture/总体设计/VERSION_COMPATIBILITY.md)。
 
 ### 1. 固定版本与源码
 
@@ -21,7 +21,7 @@ cargo metadata --locked --no-deps --format-version 1 >/dev/null
 
 审阅变更、提交并记录开发提交。用 `export_public.py --commit "$DEV_COMMIT" --destination "$SNAPSHOT"` 导出至新目录。在独立检出的公开 main 上应用并审阅快照差异，保留公开仓库独立维护的 feed、工作流及提交历史。推送后用 `git ls-remote origin refs/heads/main` 核对并记录完整 `PUBLIC_COMMIT`。从对应的源码构建制品。
 
-Windows 工作流由 `publish_public.sh` 从指定开发提交的 `scripts/releases/windows-release.yml` 同步至公开仓库的 `.github/workflows/windows-release.yml`，其他公开工作流照常保留。发布 Release 或手动指定标签时，Windows 仅构建并上传 x64 CPU 安装包和 CLI 压缩包。CUDA 版仍可在本地手动构建。
+Windows 工作流由 `publish_public.sh` 从指定开发提交的 `scripts/releases/windows-release.yml` 同步至公开仓库的 `.github/workflows/windows-release.yml`，其他公开工作流照常保留。发布 Release 或手动指定标签时，Windows 仅构建并上传 x64 CPU 桌面安装包（`Nola-windows-x86_64-V-setup.exe`），暂不发布 Windows CLI 压缩包。CUDA 版仍可在本地手动构建。
 
 ### 2. 准备制品
 
@@ -29,9 +29,9 @@ Windows 工作流由 `publish_public.sh` 从指定开发提交的 `scripts/relea
 
 | 文件（V 表示版本） | 构建和验收 |
 | --- | --- |
-| Nola-macos-aarch64-V.pkg | 从 Release 导出用 Developer ID Application 签名的 Nola.app，开启 Hardened Runtime 和可信时间戳，用下方命令生成签名、公证的安装包。 |
+| Nola-macos-aarch64-V.pkg、Nola-macos-x86_64-V.pkg | 分别从 Apple Silicon (`arm64`) 与 Intel (`x86_64`) 的 Release 导出用 Developer ID Application 签名的 Nola.app，开启 Hardened Runtime 和可信时间戳，用下方命令生成签名、公证的安装包。Intel 构建自动跳过 Apple Silicon 专属的 MLX 运行时。 |
 | Nola-android-V.apk | Android Release 构建使用 `NOLA_ANDROID_ABIS=arm64-v8a` 和 direct 分发模式；先 zipalign，再用既有发布密钥签名。用 `apksigner verify --verbose --print-certs` 与上版核对签名证书，用 aapt 检查 versionName/versionCode。 |
-| Nola-cli-macos-aarch64-V.tar.gz | 用对应架构的 Release 二进制和构建后的 Web 静态资源打 tar.gz，保留执行权限。 |
+| Nola-cli-macos-aarch64-V.tar.gz、Nola-cli-macos-x86_64-V.tar.gz | 分别用 `aarch64-apple-darwin` 与 `x86_64-apple-darwin` 的 Release 二进制和构建后的 Web 静态资源打 tar.gz，保留执行权限。 |
 | Nola-cli-linux-x86_64-V.tar.gz、Nola-cli-linux-aarch64-V.tar.gz | 分别用两种 Linux 架构构建，解包后在匹配环境运行 CLI。 |
 | Nola-cli-linux-x86_64-musl-V.tar.gz、Nola-cli-linux-aarch64-musl-V.tar.gz | 全静态链接（`static-pie` + `OPENSSL_STATIC=1`）Linux musl CLI，适用于 Alpine/任意容器和旧 glibc 环境；由 `.github/workflows/linux-musl-release.yml` 在 Release 发布后自动构建上传，也可用 `scripts/build_linux_musl_release.sh --arch x86_64\|aarch64 [--upload vV]` 本地构建。 |
 
@@ -55,7 +55,7 @@ codesign -dv --verbose=4 "$APP" 2>&1
 pkgbuild --component "$APP" --install-location /Applications --scripts scripts/releases/pkg_scripts "$COMPONENT_PKG"
 productbuild --package "$COMPONENT_PKG" "$UNSIGNED_PKG"
 export NOLA_INSTALLER_IDENTITY="Developer ID Installer: $SIGNER_NAME ($TEAM_ID)"
-scripts/releases/notarize_pkg.sh "$UNSIGNED_PKG" "$PACKAGES/Nola-macos-aarch64-$VERSION.pkg"
+scripts/releases/notarize_pkg.sh "$UNSIGNED_PKG" "$PACKAGES/Nola-macos-$ARCH-$VERSION.pkg"
 ```
 
 脚本等待 Apple 返回 Accepted，附票并用 stapler 和 Gatekeeper 验证后才生成最终文件。工作目录保留提交回执。若 Apple 拒绝，凭提交 ID 执行 `xcrun notarytool log "$ID" --keychain-profile Nola-Notary` 检查原因。
@@ -71,11 +71,11 @@ xcrun notarytool submit cli-notary.zip --keychain-profile Nola-Notary --wait
 codesign --verify --strict --check-notarization "$CLI"
 ```
 
-确认 Apple 返回 Accepted 后，将同一文件按 `nola-V-macos-aarch64/nola` 打入 tar.gz。裸 Mach-O 的公证票据由系统在线查询；GUI 安装包的票据只覆盖该安装包。发布器会从最终 tar.gz 中取出 CLI，检查 Developer ID Application 签名并在线核验公证。
+确认 Apple 返回 Accepted 后，将同一文件按 `nola-V-macos-<arch>/nola`（`aarch64` 或 `x86_64`）打入 tar.gz。裸 Mach-O 的公证票据由系统在线查询；GUI 安装包的票据只覆盖该安装包。发布器会从最终 tar.gz 中取出 CLI，检查 Developer ID Application 签名并在线核验公证。
 
 ### 4. 发布、重试与旧版清理
 
-在上述 macOS 发布机运行。发布器使用 GitHub token 或 Git 凭据助手。它检查公开提交的版本与构建号、安装包公证、五个文件的远端大小与 SHA-256，并在草稿上传完毕后公开为 Latest。
+在上述 macOS 发布机运行。发布器使用 GitHub token 或 Git 凭据助手。它检查公开提交的版本与构建号、macOS 安装包与 CLI 公证、全部本地发布包的远端大小与 SHA-256，并在草稿上传完毕后公开为 Latest。
 
 ```sh
 python3 scripts/releases/publish_release.py publish --packages "$PACKAGES" --public-commit "$PUBLIC_COMMIT"

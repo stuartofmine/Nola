@@ -104,6 +104,7 @@ nonisolated struct AppleReplyAttribution: Codable, Hashable, Sendable {
         case "antigravity", "agy": return "Antigravity"
         case "claude_code", "claude-code", "claude": return "Claude Code"
         case "opencode", "open_code", "open-code": return "OpenCode"
+        case "dsh", "deepseek_harness", "deepseek-harness": return "DeepSeek Harness"
         case "nola", "": return "Nola"
         default: return backendID
         }

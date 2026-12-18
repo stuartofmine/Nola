@@ -2266,6 +2266,8 @@ struct ChatView: View {
             return isDark ? Color(red: 129 / 255, green: 140 / 255, blue: 248 / 255) : Color(red: 0.31, green: 0.27, blue: 0.90)
         case "opencode":
             return isDark ? Color(red: 165 / 255, green: 180 / 255, blue: 252 / 255) : Color(red: 0.39, green: 0.40, blue: 0.95)
+        case "dsh":
+            return isDark ? Color(red: 96 / 255, green: 165 / 255, blue: 250 / 255) : Color(red: 0.15, green: 0.39, blue: 0.92)
         default:
             return DesignTokens.actionColor
         }

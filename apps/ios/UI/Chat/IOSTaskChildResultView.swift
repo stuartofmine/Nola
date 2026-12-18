@@ -49,7 +49,7 @@ struct IOSTaskChildResultView: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("chat.task.result.\(message.role == .assistant ? "assistant" : "instructions").\(message.id.uuidString)")
                 }
-                if loading { ProgressView().frame(maxWidth: .infinity) }
+                if loading && messages.isEmpty { ProgressView().frame(maxWidth: .infinity) }
                 if let failure {
                     Text(failure).font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("chat.task.result.error")
