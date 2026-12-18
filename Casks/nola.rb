@@ -1,17 +1,17 @@
 cask "nola" do
   arch arm: "aarch64"
 
-  version "0.1.0"
-  sha256 "77c309de686bdfb2ec386c286e12511fd35d41b9643485be2b7afffb32eef87b"
+  version "0.1.1"
+  sha256 "cdefb4afe0405807da4684b8db2315186480ad7db0a02a5dac6e251b79209964"
 
-  url "https://github.com/stuartofmine/Nola/releases/download/v0.1.0/Nola-macos-aarch64-0.1.0.pkg"
+  url "https://github.com/stuartofmine/Nola/releases/download/v0.1.1/Nola-macos-aarch64-0.1.1.pkg"
   name "Nola"
   desc "Local-first personal AI assistant desktop app"
   homepage "https://github.com/stuartofmine/Nola"
 
   depends_on arch: :arm64
 
-  pkg "Nola-macos-aarch64-0.1.0.pkg"
+  pkg "Nola-macos-aarch64-0.1.1.pkg"
 
   uninstall quit:    "com.nola.desktop",
             pkgutil: "com.nola.*"
