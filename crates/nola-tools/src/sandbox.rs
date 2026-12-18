@@ -471,6 +471,36 @@ pub fn os_sandbox_would_apply(mode: SandboxMode, profile: PermissionProfile) -> 
 ///   `--tmpfs`, and protecting `.git/hooks` + `.git/config` under non-AllowAll profiles.
 /// - macOS: `/usr/bin/sandbox-exec -p <SBPL> /bin/bash -lc <cmd>`.
 /// - Windows: native shell resolution (`pwsh.exe` / `powershell.exe` / Git Bash / `cmd.exe /C`).
+fn prepend_workspace_plugin_bins(cmd: &mut Command, workspace_root: &Path) {
+    let plugins_root = workspace_root.join(".nola/plugins");
+    let Ok(entries) = std::fs::read_dir(&plugins_root) else {
+        return;
+    };
+    let mut bin_dirs: Vec<std::path::PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for rel in ["node_modules/.bin", "bin"] {
+            let candidate = dir.join(rel);
+            if candidate.is_dir() {
+                bin_dirs.push(candidate);
+            }
+        }
+    }
+    if bin_dirs.is_empty() {
+        return;
+    }
+    bin_dirs.sort();
+    if let Some(existing) = std::env::var_os("PATH") {
+        bin_dirs.extend(std::env::split_paths(&existing));
+    }
+    if let Ok(joined) = std::env::join_paths(bin_dirs) {
+        cmd.env("PATH", joined);
+    }
+}
+
 pub fn build_shell_command(
     shell_cmd: &str,
     workspace_root: &Path,
@@ -503,13 +533,16 @@ pub fn build_shell_command(
         };
 
         if !use_seatbelt {
-            return Ok(build_unsandboxed_shell_command(shell_cmd, cwd));
+            let mut cmd = build_unsandboxed_shell_command(shell_cmd, cwd);
+            prepend_workspace_plugin_bins(&mut cmd, workspace_root);
+            return Ok(cmd);
         }
 
         let sbpl = build_seatbelt_profile(workspace_root, profile, network_allowed)?;
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
         cmd.args(["-p", &sbpl, "/bin/bash", "-lc", shell_cmd])
             .current_dir(cwd);
+        prepend_workspace_plugin_bins(&mut cmd, workspace_root);
         Ok(cmd)
     }
 
@@ -530,7 +563,9 @@ pub fn build_shell_command(
         };
 
         if !use_bwrap {
-            return Ok(build_unsandboxed_shell_command(shell_cmd, cwd));
+            let mut cmd = build_unsandboxed_shell_command(shell_cmd, cwd);
+            prepend_workspace_plugin_bins(&mut cmd, workspace_root);
+            return Ok(cmd);
         }
 
         let mut cmd = Command::new("bwrap");
@@ -541,6 +576,7 @@ pub fn build_shell_command(
             profile,
             network_allowed,
         ));
+        prepend_workspace_plugin_bins(&mut cmd, workspace_root);
         Ok(cmd)
     }
 
@@ -553,6 +589,8 @@ pub fn build_shell_command(
                     .into(),
             );
         }
-        Ok(build_unsandboxed_shell_command(shell_cmd, cwd))
+        let mut cmd = build_unsandboxed_shell_command(shell_cmd, cwd);
+        prepend_workspace_plugin_bins(&mut cmd, workspace_root);
+        Ok(cmd)
     }
 }

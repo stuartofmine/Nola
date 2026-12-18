@@ -460,9 +460,8 @@ pub(super) fn handle_plugin_cmd(
         Some("install") => {
             let name_or_path = args
                 .get(1)
-                .ok_or("usage: nola plugin install <name_or_entry_path> [--id <id>] [--version <ver>] [--entry <path>]")?;
-            let source = Path::new(name_or_path);
-            if args.len() == 2 && (source.is_dir() || source.file_name() == Some(std::ffi::OsStr::new("nola-plugin.json"))) {
+                .ok_or("usage: nola plugin install <package_or_repo_or_path> [--id <id>] [--version <ver>] [--entry <path>]")?;
+            if args.len() == 2 && !name_or_path.starts_with('-') {
                 let rec = install_plugin_package(store, &suite.workspace_root, "dsh", "web", name_or_path)?;
                 println!("{}", json!({"ok": true, "plugin": rec}));
                 return Ok(0);
