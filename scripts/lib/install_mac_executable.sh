@@ -22,20 +22,28 @@ nola_install_mac_executable() (
     # not arbitrary children of output directories. Declare this sibling in
     # outputPaths; it stays on the same filesystem for atomic rename.
     local staged="${destination}.nola-staging"
-    trap 'rm -f "$staged"' EXIT
+    local work_tmp=""
+    cleanup_install() {
+        rm -f "$staged"
+        [[ -n "$work_tmp" ]] && rm -f "$work_tmp"
+    }
+    trap cleanup_install EXIT
+    if [[ "$sign" == NO ]] && ! /usr/bin/codesign --verify "$source" 2>/dev/null \
+        && /usr/bin/file -b "$source" | grep -q 'Mach-O'; then
+        # x86_64 macOS linkers (Rust/Go) emit unsigned Mach-O binaries. Sign a
+        # temp copy in TMPDIR so Xcode's user-script sandbox does not block
+        # codesign's sibling `.cstemp` file inside BUILT_PRODUCTS_DIR.
+        work_tmp="$(mktemp "${TMPDIR:-/tmp}/nola-adhoc-sign.XXXXXX")" || exit 1
+        cp -c "$source" "$work_tmp" 2>/dev/null || cp "$source" "$work_tmp" || exit 1
+        chmod 755 "$work_tmp" || exit 1
+        /usr/bin/codesign --force --sign - --timestamp=none "$work_tmp" || exit 1
+        source="$work_tmp"
+    fi
     # Prefer APFS copy-on-write clone (new inode, zero block copy) and fall back to cp.
     cp -c "$source" "$staged" 2>/dev/null || cp "$source" "$staged" || exit 1
     chmod 755 "$staged" || exit 1
     if [[ "$sign" == YES ]]; then
         nola_sign_embedded_binary "$staged" || exit 1
-    elif ! /usr/bin/codesign --verify "$staged" 2>/dev/null; then
-        # x86_64 macOS linkers (Rust/Go) emit unsigned Mach-O binaries, unlike
-        # arm64 which ad-hoc signs automatically. Ad-hoc sign genuine Mach-O
-        # executables so staging verification succeeds while still rejecting
-        # non-Mach-O files.
-        if /usr/bin/file -b "$staged" | grep -q 'Mach-O'; then
-            /usr/bin/codesign --force --sign - --timestamp=none "$staged" || exit 1
-        fi
     fi
     /usr/bin/codesign --verify "$staged" || exit 1
     mv -f "$staged" "$destination" || exit 1
