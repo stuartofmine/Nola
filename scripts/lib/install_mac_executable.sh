@@ -28,6 +28,14 @@ nola_install_mac_executable() (
     chmod 755 "$staged" || exit 1
     if [[ "$sign" == YES ]]; then
         nola_sign_embedded_binary "$staged" || exit 1
+    elif ! /usr/bin/codesign --verify "$staged" 2>/dev/null; then
+        # x86_64 macOS linkers (Rust/Go) emit unsigned Mach-O binaries, unlike
+        # arm64 which ad-hoc signs automatically. Ad-hoc sign genuine Mach-O
+        # executables so staging verification succeeds while still rejecting
+        # non-Mach-O files.
+        if /usr/bin/file -b "$staged" | grep -q 'Mach-O'; then
+            /usr/bin/codesign --force --sign - --timestamp=none "$staged" || exit 1
+        fi
     fi
     /usr/bin/codesign --verify "$staged" || exit 1
     mv -f "$staged" "$destination" || exit 1
