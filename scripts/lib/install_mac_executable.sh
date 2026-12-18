@@ -25,7 +25,9 @@ nola_install_mac_executable() (
     local work_tmp=""
     cleanup_install() {
         rm -f "$staged"
-        [[ -n "$work_tmp" ]] && rm -f "$work_tmp"
+        if [[ -n "$work_tmp" ]]; then
+            rm -f "$work_tmp"
+        fi
     }
     trap cleanup_install EXIT
     if [[ "$sign" == NO ]] && ! /usr/bin/codesign --verify "$source" 2>/dev/null \
