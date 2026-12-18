@@ -1,3 +1,10 @@
+<script module lang="ts">
+    import type { ChatConversation } from '../lib/chatConversations';
+
+    let cachedConversations: ChatConversation[] = [];
+    let cachedConversationsLoaded = false;
+</script>
+
 <script lang="ts">
     import { listV2Conversations } from '../lib/v2Chat';
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
@@ -13,7 +20,7 @@
     import PrototypeIcon from './PrototypeIcon.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationAutoArchived } from '../lib/chatConversations';
-    import type { ChatConversation, ConversationOperationOwner } from '../lib/chatConversations';
+    import type { ConversationOperationOwner } from '../lib/chatConversations';
     import { conversationPinRequest, conversationPinConfirmed } from '../lib/chatConversations';
     import { committedConversationConfiguration } from '../lib/conversationConfigurationCommit';
     import { readWebPreferences, writeWebPreferences } from '../lib/webPreferences';
@@ -23,7 +30,8 @@
     let createButton: HTMLButtonElement;
     export function focusCreateEntry() { createButton?.focus(); }
     let confirmation = $state<ConfirmationHandle>();
-    let conversations = $state<ChatConversation[]>([]);
+    let conversations = $state<ChatConversation[]>(cachedConversations);
+    let loaded = $state(cachedConversationsLoaded);
     let loading = $state(false);
     let query = $state('');
     let error = $state('');
@@ -243,7 +251,8 @@
         loadController?.abort(); const request = new AbortController(); loadController = request;
         loading = true;
         try { const result = await listV2Conversations(request.signal); if (current(captured) && version === loadVersion) {
-                conversations = result; loadError = '';
+                conversations = result; loadError = ''; loaded = true;
+                cachedConversations = result; cachedConversationsLoaded = true;
                 const selected = result.find(item => item.conversationId === activeId);
                 if (selected) onchange?.({type: 'refreshed', conversationId: selected.conversationId, conversation: selected});
             } }
@@ -386,7 +395,7 @@
     </div>
 
     {#if error || loadError}<p class="error" role="alert">{t($locale, error || loadError)}</p>{/if}
-    {#if loading}<p role="status" class:sr-only={conversations.length > 0}>{t($locale, 'chatConversations.loading')}</p>{/if}
+    {#if loading}<p role="status" class:sr-only={loaded || conversations.length > 0}>{t($locale, 'chatConversations.loading')}</p>{/if}
     {#snippet conversationRow(conversation: ChatConversation)}
         <div class="conversation-row" data-conversation-id={conversation.conversationId}>
             <button type="button" class="conversation" aria-current={highlightSelection && activeId === conversation.conversationId ? 'true' : undefined} disabled={navigationDisabled || writing} onclick={() => selectConversation(conversation)}>

@@ -14,8 +14,85 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, OnceLock,
+};
 use std::time::{Duration, Instant};
+
+/// Request passed from `nola-engine` expert delegation to Core's external
+/// execution backend runner (`codex`, `claude_code`, `antigravity`, `opencode`).
+pub struct ExternalExpertTurnRequest {
+    pub backend: String,
+    pub prompt: String,
+    pub workspace: PathBuf,
+    pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Normalized result returned by Core's external execution backend runner.
+pub struct ExternalExpertTurnResponse {
+    pub final_text: String,
+    pub reasoning: Option<String>,
+    pub model: Option<String>,
+    pub usage: TokenUsage,
+}
+
+pub type ExternalExpertRunnerFn = Arc<
+    dyn Fn(
+            ExternalExpertTurnRequest,
+            &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<ExternalExpertTurnResponse, String>
+        + Send
+        + Sync,
+>;
+
+static EXTERNAL_EXPERT_RUNNER: OnceLock<ExternalExpertRunnerFn> = OnceLock::new();
+
+/// Register Core's external execution backend runner so `delegate_expert` and
+/// room/peer expert calls execute external-backend experts directly through
+/// `execution_backends.rs` without ever falling back to Nola's chat model.
+pub fn register_external_runner(runner: ExternalExpertRunnerFn) {
+    let _ = EXTERNAL_EXPERT_RUNNER.set(runner);
+}
+
+fn external_runner() -> Option<&'static ExternalExpertRunnerFn> {
+    EXTERNAL_EXPERT_RUNNER.get()
+}
+
+fn build_external_expert_caller(
+    ext: nola_types::ExternalAgentId,
+    model: Option<String>,
+    workspace: &std::path::Path,
+    route: &mut ModelRouteConfig,
+    network_allowed: bool,
+) -> Result<Arc<dyn ModelCaller>, String> {
+    if !network_allowed {
+        return Err("network_denied".into());
+    }
+    let Some(runner) = external_runner().cloned() else {
+        return Err(format!(
+            "unsupported_expert_executor: external backend '{}' must run via Core external execution_backends, never Nola chat fallback",
+            ext.as_str()
+        ));
+    };
+    let clean_model = model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
+    route.model = clean_model
+        .clone()
+        .unwrap_or_else(|| ext.as_str().to_string());
+    route.connection_id = ext.as_str().to_string();
+    route.reasoning_effort = None;
+    route.capabilities = ModelCapabilities::default();
+    Ok(Arc::new(ExternalAgentExecutor {
+        backend: ext.as_str().to_string(),
+        model: clean_model,
+        workspace: workspace.to_path_buf(),
+        runner,
+    }))
+}
 
 #[derive(Deserialize)]
 struct Binding {
@@ -30,6 +107,7 @@ pub fn resolve(
     route: &mut ModelRouteConfig,
     settings: Option<&Value>,
     selection: Option<&str>,
+    workspace: &std::path::Path,
     network_allowed: bool,
 ) -> Result<Arc<dyn ModelCaller>, String> {
     let explicit_top_backend = settings
@@ -59,12 +137,15 @@ pub fn resolve(
                     route.capabilities = ModelCapabilities::default();
                     return Ok(Arc::new(executor));
                 }
-                // External-agent isolation: NEVER silently fall back to Nola's chat model.
+                // External-agent isolation: run via Core external execution_backends, never Nola chat fallback.
                 Some(ext) => {
-                    return Err(format!(
-                        "unsupported_expert_executor: external backend '{}' must run via Core external execution_backends, never Nola chat fallback",
-                        ext.as_str()
-                    ));
+                    return build_external_expert_caller(
+                        ext,
+                        binding.model.or_else(|| selection.map(ToString::to_string)),
+                        workspace,
+                        route,
+                        network_allowed,
+                    );
                 }
                 None => return Err(format!("unsupported_expert_executor: {}", binding.backend)),
             }
@@ -87,10 +168,13 @@ pub fn resolve(
                 return Ok(Arc::new(executor));
             }
             Some(ext) => {
-                return Err(format!(
-                    "unsupported_expert_executor: external backend '{}' must run via Core external execution_backends, never Nola chat fallback",
-                    ext.as_str()
-                ));
+                return build_external_expert_caller(
+                    ext,
+                    selection.map(ToString::to_string),
+                    workspace,
+                    route,
+                    network_allowed,
+                );
             }
             None => return Err(format!("unsupported_expert_executor: {raw_backend}")),
         }
@@ -485,5 +569,145 @@ impl ModelCaller for CodexExecutor {
         _: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
         self.run(route, req, params)
+    }
+}
+
+struct ExternalAgentExecutor {
+    backend: String,
+    model: Option<String>,
+    workspace: PathBuf,
+    runner: ExternalExpertRunnerFn,
+}
+
+impl ExternalAgentExecutor {
+    fn format_prompt(req: &StructuredModelRequest) -> String {
+        let mut sections: Vec<String> = Vec::new();
+        let system_text: String = req
+            .frozen_system_prefix
+            .iter()
+            .map(|b| b.text.trim())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if !system_text.is_empty() {
+            sections.push(format!("[Expert Instructions]\n{system_text}"));
+        }
+        let mut convo: Vec<String> = Vec::new();
+        for msg in &req.history {
+            match msg {
+                nola_types::HistoryMessage::User { content, .. } => {
+                    let text = content.trim();
+                    if !text.is_empty() {
+                        convo.push(format!("User: {text}"));
+                    }
+                }
+                nola_types::HistoryMessage::Assistant { content, .. } => {
+                    let text = content.trim();
+                    if !text.is_empty() {
+                        convo.push(format!("Assistant: {text}"));
+                    }
+                }
+                nola_types::HistoryMessage::Tool {
+                    tool_name, payload, ..
+                } => {
+                    let text = match payload {
+                        nola_types::ToolModelPayload::Text(s) => s.trim(),
+                        nola_types::ToolModelPayload::Structured { ui_summary, .. } => {
+                            ui_summary.trim()
+                        }
+                    };
+                    if !text.is_empty() {
+                        convo.push(format!("Tool ({tool_name}): {text}"));
+                    }
+                }
+            }
+        }
+        if !convo.is_empty() {
+            if convo.len() == 1 && convo[0].starts_with("User: ") {
+                sections.push(convo[0].trim_start_matches("User: ").to_string());
+            } else {
+                sections.push(convo.join("\n\n"));
+            }
+        }
+        sections.join("\n\n")
+    }
+
+    fn run(
+        &self,
+        route: &ModelRouteConfig,
+        req: &StructuredModelRequest,
+        params: &CallParams,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<NormalizedModelResponse, LlmError> {
+        let mut input = req.clone();
+        if let Some(check) = &params.before_send {
+            check(&mut input)?;
+        }
+        let sanitized = PrivacyRedactor::sanitize_request_with_secrets(
+            "https://external.invalid",
+            &input,
+            &[&route.api_key],
+        );
+        let prompt = Self::format_prompt(&sanitized);
+        let workspace = if self.workspace.is_dir() {
+            self.workspace.clone()
+        } else {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        };
+        let cancel = params
+            .cancel
+            .clone()
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let response = (self.runner)(
+            ExternalExpertTurnRequest {
+                backend: self.backend.clone(),
+                prompt,
+                workspace,
+                model: self.model.clone(),
+                reasoning_effort: route.reasoning_effort.clone(),
+                cancel,
+            },
+            on_delta,
+        )
+        .map_err(|e| {
+            if e.eq_ignore_ascii_case("cancelled") {
+                LlmError::Cancelled
+            } else {
+                LlmError::Wire(e)
+            }
+        })?;
+        Ok(NormalizedModelResponse {
+            response_id: None,
+            response_model: response.model.or_else(|| self.model.clone()),
+            content: response.final_text,
+            reasoning: response.reasoning,
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: response.usage,
+            continuation: None,
+        })
+    }
+}
+
+impl ModelCaller for ExternalAgentExecutor {
+    fn call(
+        &self,
+        route: &ModelRouteConfig,
+        req: &StructuredModelRequest,
+        _: bool,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<NormalizedModelResponse, LlmError> {
+        self.run(route, req, &CallParams::default(), on_delta)
+    }
+
+    fn call_cancellable(
+        &self,
+        route: &ModelRouteConfig,
+        req: &StructuredModelRequest,
+        params: &CallParams,
+        _: bool,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<NormalizedModelResponse, LlmError> {
+        self.run(route, req, params, on_delta)
     }
 }

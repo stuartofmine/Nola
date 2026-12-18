@@ -10,6 +10,11 @@ extension EnvironmentValues {
     @Entry var desktopPluginClient = MacDesktopPluginClient()
 }
 
+@MainActor
+private enum MacPluginPageDocumentCache {
+    static var byPageID: [String: MacPluginPageDocument] = [:]
+}
+
 struct MacPluginPageHostView: View {
     let page: MacPluginPageSummary
     var applicationPort: MacApplicationPort = .shared
@@ -26,6 +31,19 @@ struct MacPluginPageHostView: View {
     @State private var toastLevel = "info"
     @State private var toastDismissTask: Task<Void, Never>?
     @State private var copiedInstallCommand = false
+
+    init(
+        page: MacPluginPageSummary,
+        applicationPort: MacApplicationPort = .shared,
+        onSendToChat: @escaping (_ prompt: String, _ newConversation: Bool) -> Void = { _, _ in },
+        onSetBadge: @escaping (_ pageID: String, _ count: Int?) -> Void = { _, _ in }
+    ) {
+        self.page = page
+        self.applicationPort = applicationPort
+        self.onSendToChat = onSendToChat
+        self.onSetBadge = onSetBadge
+        _document = State(initialValue: MacPluginPageDocumentCache.byPageID[page.id])
+    }
 
     private var effectiveRenderMode: String {
         let docMode = document?.renderMode.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -407,7 +425,7 @@ struct MacPluginPageHostView: View {
     private func loadDocument() async {
         loadError = nil
         if document?.id != page.id {
-            document = nil
+            document = MacPluginPageDocumentCache.byPageID[page.id]
         }
 
         let port = applicationPort
@@ -422,13 +440,14 @@ struct MacPluginPageHostView: View {
             }.value
             guard !Task.isCancelled else { return }
             document = loaded
+            MacPluginPageDocumentCache.byPageID[pageID] = loaded
             return
         } catch {
             // Fall back to legacy desktop CLI page reader for packages not yet served via Daemon.
             do {
                 let legacy = try await legacyPluginClient.document(pageID)
                 guard !Task.isCancelled else { return }
-                document = MacPluginPageDocument(
+                let wrapped = MacPluginPageDocument(
                     id: legacy.id,
                     pluginId: fallbackPluginID,
                     title: fallbackTitle,
@@ -437,11 +456,13 @@ struct MacPluginPageHostView: View {
                     url: page.url,
                     dshCliAvailable: page.dshCliAvailable
                 )
+                document = wrapped
+                MacPluginPageDocumentCache.byPageID[pageID] = wrapped
                 return
             } catch {
                 guard !Task.isCancelled else { return }
                 if page.renderMode.lowercased() == "dsh_cordis" && page.dshCliAvailable == false {
-                    document = MacPluginPageDocument(
+                    let missingDoc = MacPluginPageDocument(
                         id: page.id,
                         pluginId: page.pluginId,
                         title: page.title,
@@ -450,6 +471,8 @@ struct MacPluginPageHostView: View {
                         url: page.url,
                         dshCliAvailable: false
                     )
+                    document = missingDoc
+                    MacPluginPageDocumentCache.byPageID[pageID] = missingDoc
                 } else {
                     document = nil
                     loadError = error.localizedDescription

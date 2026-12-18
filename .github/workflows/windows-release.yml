@@ -81,19 +81,8 @@ jobs:
           $setupDest = Join-Path $outDir "Nola-windows-x86_64-$version-setup.exe"
           Copy-Item $setup.FullName $setupDest -Force
 
-          $cliStage = Join-Path $env:RUNNER_TEMP "nola-$version-windows-x86_64"
-          New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
-          $targetDir = (& cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).target_directory
-          $nolaExe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\nola.exe"
-          if (-not (Test-Path $nolaExe)) { throw "nola.exe not found at $nolaExe" }
-          Copy-Item $nolaExe (Join-Path $cliStage "nola.exe") -Force
-          Copy-Item "apps/web/app" (Join-Path $cliStage "web\app") -Recurse -Force
-          $zipDest = Join-Path $outDir "Nola-cli-windows-x86_64-$version.zip"
-          Compress-Archive -Path $cliStage -DestinationPath $zipDest -Force
-
           "installer=$setupDest" >> $env:GITHUB_OUTPUT
-          "cli=$zipDest" >> $env:GITHUB_OUTPUT
-          Get-Item -LiteralPath @($setupDest, $zipDest) | ForEach-Object {
+          Get-Item -LiteralPath $setupDest | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             Write-Host "$($_.Name)  size=$($_.Length)  sha256=$hash"
           }
@@ -102,9 +91,8 @@ jobs:
         shell: pwsh
         env:
           INSTALLER: ${{ steps.assets.outputs.installer }}
-          CLI_ZIP: ${{ steps.assets.outputs.cli }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
-          gh release upload $tag "$env:INSTALLER" "$env:CLI_ZIP"
+          gh release upload $tag "$env:INSTALLER"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

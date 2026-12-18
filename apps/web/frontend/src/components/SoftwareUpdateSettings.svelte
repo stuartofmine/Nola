@@ -1,3 +1,13 @@
+<script module lang="ts">
+    interface Snapshot {
+        status: string; current_version: string; current_build: number; channel: string; target: string;
+        release: { release_id: string; version: string; build: number; notes: string;
+            artifact: {kind: 'installer'|'archive'|'store';url: string;filename?: string;size?: number;sha256?: string} } | null;
+    }
+
+    let cachedSnapshot: Snapshot | undefined;
+</script>
+
 <script lang="ts">
     import { onMount, onDestroy } from 'svelte';
     import { api as baseApi, errorMessage } from '../lib/api';
@@ -5,13 +15,8 @@
     const api = workspacePageApi(baseApi);
     import { locale, t } from '../lib/i18n';
     import Markdown from './Markdown.svelte';
-    interface Snapshot {
-        status: string; current_version: string; current_build: number; channel: string; target: string;
-        release: { release_id: string; version: string; build: number; notes: string;
-            artifact: {kind: 'installer'|'archive'|'store';url: string;filename?: string;size?: number;sha256?: string} } | null;
-    }
-    let snapshot = $state<Snapshot>();
-    let busy = $state(false), failure = $state(''), downloaded = $state(false);
+    let snapshot = $state<Snapshot | undefined>(cachedSnapshot);
+    let busy = $state(false), manualCheck = $state(false), failure = $state(''), downloaded = $state(false);
     let generation = 0, disposed = false;
     let controller: AbortController | undefined;
     onDestroy(() => { disposed = true; generation++; controller?.abort(); });
@@ -19,13 +24,16 @@
         if (busy || disposed) return;
         const owner = ++generation;
         controller?.abort();
-        busy = true; failure = ''; downloaded = false; controller = new AbortController();
+        busy = true; manualCheck = network; failure = ''; downloaded = false; controller = new AbortController();
         try {
             const value = await api<Snapshot>(network ? '/api/software-update/check' : '/api/software-update',
                 network ? {method:'POST',body:'{}',signal:controller.signal} : {signal:controller.signal});
-            if (owner === generation && !disposed) snapshot = value;
-        } catch (error) { if (owner === generation && !disposed) { failure = errorMessage(error); snapshot = undefined; } }
-        finally { if (owner === generation && !disposed) busy = false; }
+            if (owner === generation && !disposed) {
+                snapshot = value;
+                cachedSnapshot = value;
+            }
+        } catch (error) { if (owner === generation && !disposed) { failure = errorMessage(error); } }
+        finally { if (owner === generation && !disposed) { busy = false; manualCheck = false; } }
     }
     function storeURL(value: string): string | undefined {
         try { const url = new URL(value); return url.protocol === 'https:' && ['apps.apple.com','testflight.apple.com','play.google.com'].includes(url.hostname) ? url.href : undefined; }
@@ -52,7 +60,7 @@
             {:else}<a class="button" href={`/api/software-update/package?release_id=${encodeURIComponent(snapshot.release.release_id)}`} download={snapshot.release.artifact.filename || ''} rel="noopener noreferrer" onclick={() => { downloaded = true; }}>{t($locale, downloaded ? 'softwareUpdate.downloadAgain' : 'softwareUpdate.download')}</a>{/if}
         {/if}
     {/if}
-    {#if busy}<p role="status">{t($locale,'softwareUpdate.working')}</p>{/if}
+    {#if busy && (!snapshot || manualCheck)}<p role="status">{t($locale,'softwareUpdate.working')}</p>{/if}
     {#if failure}<p role="alert" class="error">{t($locale,'softwareUpdate.failed')}</p><p class="detail">{failure}</p>{/if}
     {#if downloaded}<p role="status">{t($locale,'softwareUpdate.downloadRequested')}</p>{/if}
     <div class="actions"><button type="button" disabled={busy} onclick={() => check(true)}>{t($locale,'softwareUpdate.check')}</button></div>

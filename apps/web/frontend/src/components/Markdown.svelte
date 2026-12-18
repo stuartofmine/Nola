@@ -158,10 +158,10 @@
     {/each}
 {/snippet}
 
-{#snippet renderBlocks(nodes: readonly MarkdownBlock[], live: boolean, scope: string)}
+{#snippet renderBlocks(nodes: readonly MarkdownBlock[], live: boolean, scope: string, stableCount = 0)}
     {#each nodes as node, blockIndex (blockKey(node, scope, blockIndex))}
         {@const bKey = blockKey(node, scope, blockIndex)}
-        {@const blockLive = live}
+        {@const blockLive = live && blockIndex >= stableCount}
         {#if node.kind === 'paragraph'}<p data-script={proseScript(node.children)}>{@render inlines(node.children, blockLive)}</p>
         {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`} data-script={proseScript(node.children)}>{@render inlines(node.children, blockLive)}</svelte:element>
         {:else if node.kind === 'hr'}<hr />
@@ -218,7 +218,7 @@
     {/each}
 {/snippet}
 
-<div class="markdown" class:prose bind:this={container}>{@render renderBlocks(snapshot.stableBlocks, false, 's')}{@render renderBlocks(snapshot.tailBlocks, streaming, 't')}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
+<div class="markdown" class:prose bind:this={container}>{@render renderBlocks(snapshot.blocks, streaming, 'b', snapshot.stableBlocks.length)}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
 {#if expandedTable}
     <dialog bind:this={tableDialog} class="table-modal" onclose={closeTableModal} onclick={e => { if (e.target === tableDialog) closeTableModal(); }}>
         <div class="table-modal-head">

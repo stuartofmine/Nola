@@ -360,13 +360,25 @@ fun PermissionsAndDataSection(
     onPatchPolicy: suspend (JsonObject) -> Result<AndroidSecurityPolicyState>,
     onRevokeRule: suspend (String?) -> Result<AndroidSecurityPolicyState>,
     modifier: Modifier = Modifier,
+    cachedPolicy: AndroidSecurityPolicyState? = null,
+    cachedLoading: Boolean = false,
+    cachedError: String? = null,
+    onRefreshPolicy: (() -> Unit)? = null,
+    onApplyPatch: ((JsonObject) -> Unit)? = null,
+    onApplyPrefixEdit: (((List<String>) -> List<String>) -> Unit)? = null,
+    onApplyRevokeRule: ((String?) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val useHoistedState = onRefreshPolicy != null
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var policy by remember { mutableStateOf(AndroidSecurityPolicyState.localFallback()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var localPolicy by remember { mutableStateOf<AndroidSecurityPolicyState?>(null) }
+    var localIsLoading by remember { mutableStateOf(!useHoistedState) }
+    var localErrorMessage by remember { mutableStateOf<String?>(null) }
     var newBashPrefix by rememberSaveable { mutableStateOf("") }
+
+    val policy = if (useHoistedState) cachedPolicy else localPolicy
+    val isLoading = if (useHoistedState) cachedLoading else localIsLoading
+    val errorMessage = if (useHoistedState) cachedError else localErrorMessage
 
     // Serialize reads and writes. Build list edits from the last acknowledged
     // snapshot so rapid prefix edits cannot overwrite each other.
@@ -374,36 +386,61 @@ fun PermissionsAndDataSection(
     fun submit(refresh: Boolean = false, command: suspend () -> Result<AndroidSecurityPolicyState>) {
         scope.launch {
             commands.withLock {
-                if (!refresh && policy.usingLocalFallback) return@withLock
-                isLoading = true
+                val existing = localPolicy
+                if (!refresh && (existing == null || existing.usingLocalFallback)) return@withLock
+                val showSpinner = existing == null
+                if (showSpinner) localIsLoading = true
                 try {
                     command().onSuccess {
-                        policy = it
-                        errorMessage = null
+                        localPolicy = it
+                        localErrorMessage = null
                     }.onFailure { failure ->
-                        errorMessage = failure.localizedMessage ?: failure::class.java.simpleName
-                        policy = if (refresh) AndroidSecurityPolicyState.localFallback()
-                            else onLoadPolicy().getOrElse { AndroidSecurityPolicyState.localFallback() }
+                        localErrorMessage = failure.localizedMessage ?: failure::class.java.simpleName
+                        localPolicy = if (refresh) localPolicy ?: AndroidSecurityPolicyState.localFallback()
+                            else onLoadPolicy().getOrElse { localPolicy ?: AndroidSecurityPolicyState.localFallback() }
                     }
                 } finally {
-                    isLoading = false
+                    if (showSpinner) localIsLoading = false
                 }
             }
         }
     }
 
     fun patch(key: String, value: JsonElement) {
-        submit { onPatchPolicy(buildJsonObject { put(key, value) }) }
-    }
-
-    fun editPrefixes(edit: (List<String>) -> List<String>) {
-        submit {
-            val prefixes = edit(policy.bashPrefixes)
-            onPatchPolicy(buildJsonObject { put("bash_prefixes", JsonArray(prefixes.map(::JsonPrimitive))) })
+        val patchObj = buildJsonObject { put(key, value) }
+        if (onApplyPatch != null) {
+            onApplyPatch(patchObj)
+        } else {
+            submit { onPatchPolicy(patchObj) }
         }
     }
 
-    fun reload() = submit(refresh = true, command = onLoadPolicy)
+    fun editPrefixes(edit: (List<String>) -> List<String>) {
+        if (onApplyPrefixEdit != null) {
+            onApplyPrefixEdit(edit)
+        } else {
+            submit {
+                val prefixes = edit(localPolicy?.bashPrefixes.orEmpty())
+                onPatchPolicy(buildJsonObject { put("bash_prefixes", JsonArray(prefixes.map(::JsonPrimitive))) })
+            }
+        }
+    }
+
+    fun revokeRule(ruleId: String?) {
+        if (onApplyRevokeRule != null) {
+            onApplyRevokeRule(ruleId)
+        } else {
+            submit { onRevokeRule(ruleId) }
+        }
+    }
+
+    fun reload() {
+        if (onRefreshPolicy != null) {
+            onRefreshPolicy()
+        } else {
+            submit(refresh = true, command = onLoadPolicy)
+        }
+    }
     LaunchedEffect(Unit) { reload() }
 
     Column(
@@ -434,7 +471,7 @@ fun PermissionsAndDataSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (isLoading) {
+                if (isLoading && policy == null) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
                     IconButton(onClick = { reload() }, modifier = Modifier.size(32.dp)) {
@@ -447,7 +484,7 @@ fun PermissionsAndDataSection(
                 }
             }
 
-            if (policy.usingLocalFallback) {
+            if (policy?.usingLocalFallback == true) {
                 Spacer(Modifier.height(6.dp))
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -479,10 +516,11 @@ fun PermissionsAndDataSection(
             )
         }
 
-        if (policy.usingLocalFallback) return@Column
+        val resolvedPolicy = policy
+        if (resolvedPolicy == null || resolvedPolicy.usingLocalFallback) return@Column
         when (selectedTab) {
             0 -> DataBoundaryTab(
-                policy = policy,
+                policy = resolvedPolicy,
                 onSelectPiiMode = { patch("pii_redaction_mode", JsonPrimitive(it.wireValue)) },
                 onToggleAutoRecall = { patch("auto_recall_memory_default", JsonPrimitive(it)) },
                 onToggleRetrieval = { enabled ->
@@ -498,7 +536,7 @@ fun PermissionsAndDataSection(
                 },
             )
             1 -> ToolPermissionsTab(
-                policy = policy,
+                policy = resolvedPolicy,
                 onSelectProfile = { patch("default_permission_profile", JsonPrimitive(it.wireValue)) },
                 onToggleLocalDevTools = { patch("enable_local_dev_tools", JsonPrimitive(it)) },
                 onSelectDomainDecision = { domain, decision ->
@@ -506,11 +544,11 @@ fun PermissionsAndDataSection(
                 },
             )
             else -> SavedRulesTab(
-                policy = policy,
+                policy = resolvedPolicy,
                 newBashPrefix = newBashPrefix,
                 onNewBashPrefixChange = { newBashPrefix = it },
-                onRevokeRule = { id -> submit { onRevokeRule(id) } },
-                onClearAllRules = { submit { onRevokeRule(null) } },
+                onRevokeRule = { id -> revokeRule(id) },
+                onClearAllRules = { revokeRule(null) },
                 onAddBashPrefix = {
                     val trimmed = newBashPrefix.trim()
                     if (trimmed.isNotEmpty()) editPrefixes { (it + trimmed).distinct() }

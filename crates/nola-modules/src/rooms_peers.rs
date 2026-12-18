@@ -469,9 +469,11 @@ fn execute_single_expert_turn(
     user_message: &str,
 ) -> Value {
     let mut route = turn_ctx.base_route.clone();
+    let room_workspace = resolve_room_workspace(turn_ctx.suite, turn_ctx.room)
+        .unwrap_or_else(|_| turn_ctx.suite.workspace_root.clone());
     let caller = match nola_engine::expert_executor::resolve(
         turn_ctx.caller, &turn_ctx.suite.store, &mut route, Some(settings),
-        expert.model_override.as_deref(), turn_ctx.policy.network_allowed,
+        expert.model_override.as_deref(), &room_workspace, turn_ctx.policy.network_allowed,
     ) {
         Ok(caller) => caller,
         Err(error) => return json!({"room_id":turn_ctx.room.id, "expert_id":expert.id,

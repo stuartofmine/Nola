@@ -6,7 +6,7 @@
 
 ## Install
 
-**Homebrew (macOS Apple Silicon & Linux)**
+**Homebrew (macOS Apple Silicon & Intel, Linux)**
 
 ```sh
 brew tap stuartofmine/nola https://github.com/stuartofmine/Nola.git
@@ -14,7 +14,7 @@ brew install stuartofmine/nola/nola          # CLI, TUI and Web host
 brew install --cask stuartofmine/nola/nola   # macOS desktop app
 ```
 
-**npm (macOS, Linux & Windows)** — the official package name is `nola-cli` (not `nola`):
+**npm (macOS & Linux)** — the official package name is `nola-cli` (not `nola`):
 
 ```sh
 npm install -g nola-cli   # installs the `nola` command

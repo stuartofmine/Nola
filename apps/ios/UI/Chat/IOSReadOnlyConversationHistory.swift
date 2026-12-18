@@ -21,10 +21,11 @@ struct IOSReadOnlyConversationHistory: View {
                     if let error {
                         Text(error).foregroundStyle(.secondary)
                         Button("common.retry") { Task { await load() } }
-                    } else if loading || !loaded {
+                    } else if (loading || !loaded) && messages.isEmpty {
                         ProgressView().frame(maxWidth: .infinity)
                     } else if beforeOrdinal != nil {
                         Button("chat.history.loadEarlier") { Task { await load() } }
+                            .disabled(loading)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     } else if messages.isEmpty {
                         Text("chat.history.no_messages").foregroundStyle(.secondary)

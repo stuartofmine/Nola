@@ -45,6 +45,7 @@ data class ReplyAttribution(
                 "antigravity", "agy" -> "Antigravity"
                 "claude_code", "claude-code", "claude" -> "Claude Code"
                 "opencode", "open_code", "open-code" -> "OpenCode"
+                "dsh", "deepseek_harness", "deepseek-harness" -> "DeepSeek Harness"
                 else -> trimmed
             }
         }

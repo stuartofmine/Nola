@@ -114,7 +114,7 @@ class IntelligenceViewModel @Inject constructor(
 
     fun reloadProfile() {
         profileJob?.cancel()
-        _uiState.update { it.copy(isLoadingProfile = true, profileLoadError = null) }
+        _uiState.update { it.copy(isLoadingProfile = !it.hasLoadedProfile, profileLoadError = null) }
         profileJob = viewModelScope.launch {
             try {
             memoryProfileDataStore.profile.collect { profile ->

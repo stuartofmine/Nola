@@ -1,20 +1,28 @@
+<script module lang="ts">
+    import type { ProviderSummary } from '../lib/providerSummary';
+    let cachedSummary: ProviderSummary | undefined;
+</script>
+
 <script lang="ts">
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { onMount } from 'svelte';
     import { api as unscopedApi } from '../lib/api';
     import { locale, t } from '../lib/i18n';
-    import { providerSummary, type ProviderSummary } from '../lib/providerSummary';
-    let summary = $state<ProviderSummary>();
+    import { providerSummary } from '../lib/providerSummary';
+    let summary = $state<ProviderSummary | undefined>(cachedSummary);
     let loading = $state(false), failed = $state(false);
     let disposed = false;
     const controller = new AbortController();
     async function refresh() {
         if (loading) return;
-        loading = true; failed = false; summary = undefined;
+        loading = true; failed = false;
         try {
             const next = providerSummary(await api('/api/model-profiles', { signal: controller.signal }));
-            if (!disposed) summary = next;
+            if (!disposed) {
+                cachedSummary = next;
+                summary = next;
+            }
         } catch { if (!disposed) failed = true; }
         finally { if (!disposed) loading = false; }
     }
@@ -23,7 +31,7 @@
 <section class="card" aria-busy={loading}>
     <header><h2>{t($locale, 'settings.category.providers')}</h2><button type="button" disabled={loading} onclick={refresh}>{t($locale, 'models.reload')}</button></header>
     <p class="muted">{t($locale, 'settings.providers.detail')}</p>
-    {#if loading}<p role="status">{t($locale, 'settings.providers.loading')}</p>{/if}
+    {#if loading && !summary}<p role="status">{t($locale, 'settings.providers.loading')}</p>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, 'settings.providers.failed')}</p>{/if}
     {#if summary}
         <dl>

@@ -415,10 +415,20 @@ struct MacModelCenterView: View {
     }
 }
 
+@MainActor
+private enum MacExternalAgentsCache {
+    static var backends: [MacRemoteExecutionBackend] = []
+    static var hasLoadedOnce = false
+}
+
 private struct MacExternalAgentsUsageView: View {
-    @State private var backends: [MacRemoteExecutionBackend] = []
+    @State private var backends: [MacRemoteExecutionBackend]
     @State private var isLoading = false
     @State private var errorMessage: String?
+
+    init() {
+        _backends = State(initialValue: MacExternalAgentsCache.backends)
+    }
 
     var body: some View {
         ScrollView {
@@ -444,7 +454,7 @@ private struct MacExternalAgentsUsageView: View {
                         .foregroundStyle(.red)
                 }
 
-                if isLoading && backends.isEmpty {
+                if isLoading && backends.isEmpty && !MacExternalAgentsCache.hasLoadedOnce {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(String(localized: "Discovering Local Execution Units…", table: "Chat"))
@@ -475,7 +485,10 @@ private struct MacExternalAgentsUsageView: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            backends = try await MacLocalExecutionBackendCatalog.fetch()
+            let fetched = try await MacLocalExecutionBackendCatalog.fetch()
+            backends = fetched
+            MacExternalAgentsCache.backends = fetched
+            MacExternalAgentsCache.hasLoadedOnce = true
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -506,6 +519,10 @@ private struct MacExternalAgentCardView: View {
             return colorScheme == .dark
                 ? Color(red: 0.647, green: 0.706, blue: 0.988) // #A5B4FC
                 : Color(red: 0.39, green: 0.40, blue: 0.95)
+        case "dsh":
+            return colorScheme == .dark
+                ? Color(red: 0.376, green: 0.647, blue: 0.980) // #60A5FA
+                : Color(red: 0.145, green: 0.388, blue: 0.922) // #2563EB
         default: return .teal
         }
     }

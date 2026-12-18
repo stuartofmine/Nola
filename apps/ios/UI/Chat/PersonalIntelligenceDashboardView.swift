@@ -709,9 +709,27 @@ struct PersonalCapabilitiesLibraryView: View {
         }
     }
 
-    @State private var profile: ChatCapabilityLibrarySnapshot = .empty
-    @State private var libraryLoaded = false
+    @MainActor
+    private static var cachedProfile: ChatCapabilityLibrarySnapshot?
+
+    @State private var profile: ChatCapabilityLibrarySnapshot
+    @State private var libraryLoaded: Bool
     @State private var libraryReadFailed = false
+
+    init(
+        hostSkills: [UserUploadedContextItem] = [],
+        onUseSkill: ((String) -> Void)? = nil
+    ) {
+        self.hostSkills = hostSkills
+        self.onUseSkill = onUseSkill
+        let cached = Self.cachedProfile
+        _profile = State(initialValue: cached ?? .empty)
+        _libraryLoaded = State(initialValue: cached != nil)
+    }
+
+    private var hasLoadedCapabilityData: Bool {
+        libraryLoaded || !profile.uploadedSkills.isEmpty || !profile.mcpServers.isEmpty
+    }
     @State private var selectedKind: PersonalCapabilityKind = .skills
     @State private var activeSheet: ActiveSheet?
     @State private var pluginHosts: [ModelInfo] = []
@@ -767,7 +785,7 @@ struct PersonalCapabilitiesLibraryView: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("intelligence.capabilities.importSkill")
-                    .disabled(!libraryLoaded || libraryReadFailed)
+                    .disabled(!hasLoadedCapabilityData || libraryReadFailed)
 
                     Button {
                         notice = nil
@@ -1041,7 +1059,7 @@ struct PersonalCapabilitiesLibraryView: View {
                 .accessibilityIdentifier("intelligence.capabilities.retry")
             }
         }
-        if libraryLoaded {
+        if hasLoadedCapabilityData {
             capabilityGallery
                 .disabled(libraryReadFailed)
         } else if !libraryReadFailed {
@@ -1077,7 +1095,7 @@ struct PersonalCapabilitiesLibraryView: View {
             ? piText("personal.capabilities.add_skill", "Add Skill")
             : piText("personal.capabilities.add_mcp", "Add MCP"))
         .accessibilityIdentifier("intelligence.capabilities.add")
-        .disabled(!libraryLoaded || libraryReadFailed)
+        .disabled(!hasLoadedCapabilityData || libraryReadFailed)
     }
 
     @ViewBuilder
@@ -1398,6 +1416,7 @@ struct PersonalCapabilitiesLibraryView: View {
             }.value
             guard !Task.isCancelled else { return }
             profile = snapshot
+            Self.cachedProfile = snapshot
             libraryLoaded = true
             libraryReadFailed = false
         } catch {

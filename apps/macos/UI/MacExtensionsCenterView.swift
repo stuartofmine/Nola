@@ -163,16 +163,20 @@ struct MacExtensionsCenterView: View {
         store: MacApplicationPort = .shared
     ) {
         self.store = store
+        let resolvedWorkspace = activeWorkspaceURL ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()
         _catalog = StateObject(wrappedValue: catalog ?? MacExtensionsCatalogLoader(
             local: { try await MacExtensionsService.shared.localExtensions(workspaceURL: $0, store: store) },
             host: {
                 guard await remoteHost.isConfigured() else { return [] }
                 return try await remoteHost.fetchExtensions()
             },
-            removedSkills: { try MacBuiltInSkillRegistry.hasRemovedSkills(store: store) }
+            removedSkills: { try MacBuiltInSkillRegistry.hasRemovedSkills(store: store) },
+            useSharedCache: true,
+            initialIncludeHost: navigation.sourceFilter != .thisMac,
+            initialWorkspaceURL: resolvedWorkspace
         ))
         self.activeWorkspaceURL = activeWorkspaceURL
-        _workspaceURL = State(initialValue: activeWorkspaceURL ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace())
+        _workspaceURL = State(initialValue: resolvedWorkspace)
         visibleKinds = kinds
         self.showsPageHeader = showsPageHeader
         self.navigationAction = navigationAction
@@ -568,7 +572,7 @@ struct MacExtensionsCenterView: View {
 
     private func load(includeHost: Bool) async {
         await catalog.load(includeHost: includeHost, workspaceURL: workspaceURL)
-        guard !Task.isCancelled, !catalog.isLoading, catalog.errorMessage == nil else { return }
+        guard !Task.isCancelled, !catalog.isRefreshing, catalog.errorMessage == nil else { return }
         if let selectedID, !filteredItems.contains(where: { $0.id == selectedID }) {
             self.selectedID = nil
         }
@@ -1194,6 +1198,12 @@ private struct MacChromeExtensionManagerView: View {
     }
 }
 
+@MainActor
+private enum MacExtensionDocumentCache {
+    static var documents: [String: MacExtensionDocument] = [:]
+    static var builtInOverrides: [String: Bool] = [:]
+}
+
 private struct MacExtensionDetail: View {
     let item: MacExtensionItem
     let store: MacApplicationPort
@@ -1206,15 +1216,40 @@ private struct MacExtensionDetail: View {
     var onSaved: () -> Void = {}
 
     @State private var document: MacExtensionDocument?
-    @State private var draft = ""
-    @State private var savedContent = ""
+    @State private var draft: String
+    @State private var savedContent: String
     @State private var isLoading = false
     @State private var isSaving = false
     @State private var errorMessage: String?
-    @State private var hasBuiltInOverride = false
+    @State private var hasBuiltInOverride: Bool
     @StateObject private var exitState = MacExtensionEditorExitState()
     @State private var showsSavedConfirmation = false
     @State private var feedbackID = UUID()
+
+    init(
+        item: MacExtensionItem,
+        store: MacApplicationPort,
+        navigation: MacExtensionsNavigationState,
+        externalErrorMessage: Binding<String?>,
+        onClose: @escaping () -> Void,
+        onEnabledChange: @escaping (Bool) -> Void,
+        onRemove: @escaping () -> Void,
+        onSaved: @escaping () -> Void = {}
+    ) {
+        self.item = item
+        self.store = store
+        self.navigation = navigation
+        self._externalErrorMessage = externalErrorMessage
+        self.onClose = onClose
+        self.onEnabledChange = onEnabledChange
+        self.onRemove = onRemove
+        self.onSaved = onSaved
+        let cached = MacExtensionDocumentCache.documents[item.id]
+        _document = State(initialValue: cached)
+        _draft = State(initialValue: cached?.content ?? "")
+        _savedContent = State(initialValue: cached?.content ?? "")
+        _hasBuiltInOverride = State(initialValue: MacExtensionDocumentCache.builtInOverrides[item.id] ?? false)
+    }
 
     private var hasUnsavedChanges: Bool {
         document?.isEditable == true && draft != savedContent
@@ -1355,7 +1390,7 @@ private struct MacExtensionDetail: View {
     private var contentPanel: some View {
         if item.source == .connectedHost, let summary = item.mcpSummary {
             mcpCatalogPanel(summary)
-        } else if isLoading {
+        } else if isLoading && document == nil {
             MacLoadingState(macExtensionsText("mac.extensions.detail.loading", "Loading…"))
         } else if let document {
             VStack(spacing: 0) {
@@ -1514,12 +1549,16 @@ private struct MacExtensionDetail: View {
             guard !Task.isCancelled else { return }
             if preservingDraft && hasUnsavedChanges {
                 // Toggling enabled changes the record revision while leaving the draft open.
-                if loaded.content == savedContent { document = loaded }
+                if loaded.content == savedContent {
+                    document = loaded
+                    MacExtensionDocumentCache.documents[item.id] = loaded
+                }
                 return
             }
             document = loaded
             draft = loaded.content
             savedContent = loaded.content
+            MacExtensionDocumentCache.documents[item.id] = loaded
             if let skillID = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
                 let store = self.store
                 let overridePresent = await Task.detached(priority: .userInitiated) {
@@ -1527,9 +1566,11 @@ private struct MacExtensionDetail: View {
                 }.value
                 guard !Task.isCancelled else { return }
                 hasBuiltInOverride = overridePresent
+                MacExtensionDocumentCache.builtInOverrides[item.id] = overridePresent
             }
         } catch MacExtensionsServiceError.contentUnavailable {
             document = nil
+            MacExtensionDocumentCache.documents.removeValue(forKey: item.id)
         } catch {
             document = nil
             errorMessage = error.localizedDescription
@@ -1544,8 +1585,10 @@ private struct MacExtensionDetail: View {
             let saved = try await MacExtensionsService.shared.save(draft, for: item, expectedRevision: document?.canonicalSkillRevision, store: store)
             document = saved
             savedContent = saved.content
+            MacExtensionDocumentCache.documents[item.id] = saved
             if item.source == .builtIn {
                 hasBuiltInOverride = true
+                MacExtensionDocumentCache.builtInOverrides[item.id] = true
             }
             onSaved()
             showsSavedConfirmation = true

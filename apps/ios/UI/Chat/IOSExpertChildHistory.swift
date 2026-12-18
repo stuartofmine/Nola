@@ -116,7 +116,7 @@ struct IOSExpertChildrenBranch: View {
                     }.padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(NolaPressableButtonStyle()).accessibilityIdentifier("chat.child." + child.id)
             }
-            if state.isLoading { ProgressView().frame(minHeight: 44).accessibilityIdentifier("chat.children.loading") }
+            if state.isLoading && state.children.isEmpty { ProgressView().frame(minHeight: 44).accessibilityIdentifier("chat.children.loading") }
             if let error = state.error {
                 Text(error).font(.caption).foregroundStyle(.secondary)
                 Button("common.retry") { Task { await state.load(reload: true) } }.frame(minHeight: 44)

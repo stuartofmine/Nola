@@ -105,6 +105,7 @@
     } = $props();
 
     let activeTab = $state<InspectorRegion>('tasks');
+    let visitedTabs = $state<Record<InspectorRegion, boolean>>({ tasks: true, artifacts: false, context: false });
     let knowledgeSubTab = $state<'points' | 'wiki' | 'recall'>('points');
     let accessSectionOpen = $state(true);
     let memoryEnabledOverride = $state<boolean | null>(null);
@@ -115,12 +116,15 @@
     function setActiveTab(next: InspectorRegion) {
         if (activeTab === next) return;
         activeTab = next;
+        visitedTabs[next] = true;
         ontabchange?.(next);
     }
 
     $effect(() => {
         if (!initialTab) return;
-        activeTab = normalizeInspectorTab(initialTab);
+        const normalized = normalizeInspectorTab(initialTab);
+        activeTab = normalized;
+        visitedTabs[normalized] = true;
         if (initialTab === 'recall') knowledgeSubTab = 'recall';
         if (initialTab === 'knowledge') knowledgeSubTab = 'points';
     });
@@ -236,6 +240,7 @@
     let goalTitleDraft = $state('');
     let goalDescDraft = $state('');
     let goalLoading = $state(false);
+    let goalLoaded = $state(false);
     let goalSaving = $state(false);
     let goalError = $state('');
     let displayedTasks = $state<V2SubagentTask[]>([]);
@@ -320,6 +325,7 @@
     let wikiDraft = $state('');
     let savedWiki = $state('');
     let knowledgeLoading = $state(false);
+    let knowledgeLoaded = $state(false);
     let knowledgeSaving = $state(false);
     let knowledgeNotice = $state('');
     let knowledgeError = $state('');
@@ -351,8 +357,8 @@
         dataSourcesSaveController?.abort();
         dataSourcesSaveController = null;
         for (const k of Object.keys(actionTokens) as Array<keyof typeof actionTokens>) actionTokens[k]++;
-        goalLoading = planBusy = goalSaving = diffLoading = diffBusy = compacting = false;
-        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeSaving = accessLoading = accessSaving = showGoalEditor = false;
+        goalLoading = goalLoaded = planBusy = goalSaving = diffLoading = diffBusy = compacting = false;
+        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeLoaded = knowledgeSaving = accessLoading = accessSaving = showGoalEditor = false;
         stoppingTaskIds = new Set();
         conversationAccess = goal = selectedFocusTaskId = diffSnapshot = null;
         displayedTasks = [];
@@ -472,6 +478,7 @@
             if (goalRes.status === 'fulfilled') {
                 const wasGoalDirty = goalDirty;
                 goal = goalRes.value;
+                goalLoaded = true;
                 if (!wasGoalDirty) {
                     goalTitleDraft = goalRes.value?.title ?? '';
                     goalDescDraft = goalRes.value?.description ?? '';
@@ -772,6 +779,7 @@
             const wasKnowledgeDirty = knowledgeDirty;
             savedKeyPoints = cfg.keyPointsMarkdown;
             savedWiki = cfg.wikiMarkdown;
+            knowledgeLoaded = true;
             memoryEnabledOverride = cfg.memoryEnabledOverride ?? null;
             useRetrieval = cfg.useRetrieval ?? true;
             if (!wasKnowledgeDirty) {
@@ -1216,7 +1224,9 @@
                 </section>
                 {@render emptySection('chatInspector.tabKnowledge', 'chatInspector.noConversationSelected')}
             {/if}
-        {:else if activeTab === 'tasks'}
+        {:else}
+        {#if visitedTabs.tasks}
+        <div class="inspector-tab-pane" hidden={activeTab !== 'tasks'}>
             <!-- 1. Current Focus Spotlight Card -->
             <section class="focus-spotlight" data-status={currentFocusStatus} data-testid="inspector-focus-card">
                 <div class="focus-eyebrow-row">
@@ -1498,7 +1508,7 @@
                               : t($locale, 'chatInspector.setGoal')}
                     </button>
                 </div>
-                {#if goalLoading}
+                {#if goalLoading && !goal && !goalLoaded}
                     <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
                 {:else}
                     {#if goal}
@@ -1636,8 +1646,11 @@
                     </ul>
                 {/if}
             </section>
+        </div>
+        {/if}
 
-        {:else if activeTab === 'artifacts'}
+        {#if visitedTabs.artifacts}
+        <div class="inspector-tab-pane" hidden={activeTab !== 'artifacts'}>
             <InspectorArtifactsPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
 
             <InspectorBrowserPdfPanel section="documents" {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
@@ -1670,7 +1683,7 @@
                 {#if diffError}
                     <p class="inspector-error" role="alert">{diffError}</p>
                 {/if}
-                {#if diffLoading}
+                {#if diffLoading && !diffSnapshot}
                     <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
                 {:else if diffSnapshot}
                     {#if diffSnapshot.isGitRepository}
@@ -1739,7 +1752,11 @@
                 {refreshToken}
                 onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
             />
-        {:else if activeTab === 'context'}
+        </div>
+        {/if}
+
+        {#if visitedTabs.context}
+        <div class="inspector-tab-pane" hidden={activeTab !== 'context'}>
             <section class="inspector-section context-overview-section" data-testid="inspector-context-usage">
                 <div class="section-row">
                     <h3>
@@ -1872,7 +1889,7 @@
                     <div data-testid="inspector-recall-section">
                         <InspectorRecallPanel {conversationId} onjump={() => { if (overlay) onclose(); }} />
                     </div>
-                {:else if knowledgeLoading}
+                {:else if knowledgeLoading && !knowledgeLoaded}
                     <p class="inspector-muted">{t($locale, 'chatKnowledge.loading')}</p>
                 {:else}
                     {#if knowledgeSubTab === 'points'}
@@ -2035,7 +2052,7 @@
                 {#if dataSourcesNotice}
                     <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
                 {/if}
-                {#if dataSourcesLoading}
+                {#if dataSourcesLoading && !dataSources.length}
                     <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
                 {:else if dataSources.length === 0}
                     <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
@@ -2089,12 +2106,16 @@
 
             <!-- 5. Conditional Managed Browser (hidden when healthy/connected) -->
             <InspectorBrowserPdfPanel section="browser" hideWhenConnected={true} {conversationId} {messages} {refreshToken} />
+        </div>
+        {/if}
         {/if}
     </div>
     {/if}
 </aside>
 
 <style>
+    .inspector-tab-pane { display: contents; }
+    .inspector-tab-pane[hidden] { display: none; }
     /* Shared primitives: truncation, vertical stacks, flat lists, and surface cards */
     .preview-title-stack .inspector-title,
     .preview-subtitle,

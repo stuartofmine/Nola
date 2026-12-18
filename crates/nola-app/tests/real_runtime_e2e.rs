@@ -111,7 +111,7 @@ fn real_nola_web_isolated_macos_gui_env_e2e() {
         .as_array()
         .expect("backends array");
     let ids: Vec<&str> = backends.iter().filter_map(|b| b["id"].as_str()).collect();
-    for expected in ["codex", "claude_code", "antigravity", "opencode"] {
+    for expected in ["codex", "claude_code", "antigravity", "opencode", "dsh"] {
         assert!(
             ids.contains(&expected),
             "missing external backend '{expected}' in {ids:?}"
@@ -5507,4 +5507,198 @@ fn real_core_slash_commands_e2e() {
     assert_eq!(unknown["ok"], false);
     assert_eq!(unknown["kind"], "error");
     assert!(unknown["output"].as_str().unwrap_or("").contains("未知指令"));
+}
+
+#[test]
+fn real_daemon_load_session_projection_with_durable_subagent_task_matches_canonical_schema() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("projection-subtask-e2e.db");
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), ws.clone(), None);
+    let conv_id = "conv-subagent-proj-1";
+
+    store
+        .upsert_session(&nola_types::Session {
+            id: conv_id.into(),
+            title: "Subagent Progress Check".into(),
+            workspace_root: ws.to_string_lossy().into_owned(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_000_000,
+        })
+        .expect("create session");
+
+    // Persist a durable subagent task WITHOUT any `session_projection:{id}` KV record.
+    let task_id = "task_subagent_e2e_01";
+    store
+        .put_module_record(
+            "subagent_task",
+            task_id,
+            &serde_json::json!({
+                "id": task_id,
+                "owner_session_id": conv_id,
+                "session_id": format!("sub_{task_id}"),
+                "kind": "agent",
+                "state": "completed",
+                "title": "Python Fibonacci Helper",
+                "role": "Python Helper",
+                "created_at_ms": 1_700_000_000_100i64
+            }),
+        )
+        .expect("persist subagent_task");
+
+    let proj = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "load_session_projection",
+        &serde_json::json!({ "conversation_id": conv_id }),
+    )
+    .expect("load_session_projection");
+
+    // Verify every canonical field required by MacCanonicalSessionProjection / iOS / Android decoders.
+    assert_eq!(proj["conversation_id"], conv_id);
+    assert_eq!(proj["source"], "local");
+    assert!(proj["store_revision"].is_i64(), "store_revision missing: {proj}");
+    assert!(proj["core_revision"].is_u64(), "core_revision missing: {proj}");
+    assert!(proj["event_cursor"].is_u64(), "event_cursor missing: {proj}");
+    assert!(
+        proj["capability_catalog_revision"].is_u64(),
+        "capability_catalog_revision missing: {proj}"
+    );
+    assert!(
+        proj["checkpoint_created_at_ms"].is_u64(),
+        "checkpoint_created_at_ms missing: {proj}"
+    );
+    for obj_key in [
+        "conversation_projection",
+        "task_projection",
+        "goal_projection",
+        "memory_projection",
+        "memory_runtime_projection",
+        "skill_runtime_projection",
+        "permission_projection",
+        "permission_rule_set",
+        "context_usage",
+    ] {
+        assert!(proj[obj_key].is_object(), "{obj_key} must be object: {proj}");
+    }
+    let order = proj["task_projection"]["order"]
+        .as_array()
+        .expect("task_projection.order array");
+    assert_eq!(order.len(), 1);
+    assert_eq!(order[0], task_id);
+    assert_eq!(
+        proj["task_projection"]["tasks"][task_id]["title"],
+        "Python Fibonacci Helper"
+    );
+    assert!(proj["context_usage"]["used_tokens"].is_u64());
+    assert!(proj["context_usage"]["context_window_tokens"].is_u64());
+    assert!(proj["context_usage"]["prompt_token_limit"].is_u64());
+}
+
+#[test]
+fn real_all_four_external_agent_experts_resolve_via_core_without_fallback() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("external-experts-e2e.db");
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), ws.clone(), None);
+
+    // Dispatching any daemon command registers Core's external expert runner hook.
+    let _ = nola_app::daemon::dispatch_command(&store, &suite, "health", &serde_json::json!({}))
+        .expect("daemon health");
+
+    let parent_caller: std::sync::Arc<dyn nola_engine::ModelCaller> = std::sync::Arc::new(
+        nola_engine::HttpModelCaller::new(30).expect("http caller"),
+    );
+
+    let make_base_route = || nola_types::ModelRouteConfig {
+        connection_id: "nola-base".into(),
+        endpoint: "https://api.openai.com/v1".into(),
+        protocol: nola_types::ModelProtocol::OpenAiChat,
+        api_key: String::new(),
+        model: "gpt-4.1-mini".into(),
+        context_window: 128_000,
+        compact_threshold_tokens: None,
+        max_output_tokens: Some(4096),
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+        capabilities: nola_types::ModelCapabilities::default(),
+        headers: Default::default(),
+    };
+
+    for backend in ["codex", "claude_code", "antigravity", "opencode", "dsh"] {
+        // 1. Top-level `execution_backend` setting (used by saved Nola experts).
+        let settings_top = serde_json::json!({ "execution_backend": backend });
+        let mut route = make_base_route();
+        let resolved = nola_engine::expert_executor::resolve(
+            &parent_caller,
+            &store,
+            &mut route,
+            Some(&settings_top),
+            None,
+            &ws,
+            true,
+        );
+        assert!(
+            resolved.is_ok(),
+            "external backend '{backend}' (top-level) must resolve via Core external runner, got: {:?}",
+            resolved.err()
+        );
+        assert_eq!(
+            route.connection_id, backend,
+            "route must stay isolated to external backend '{backend}', never Nola fallback"
+        );
+
+        // 2. `defaults.expertExecutor` binding format.
+        let settings_binding = serde_json::json!({
+            "defaults": {
+                "expertExecutor": {
+                    "backend": backend
+                }
+            }
+        });
+        let mut route2 = make_base_route();
+        let resolved2 = nola_engine::expert_executor::resolve(
+            &parent_caller,
+            &store,
+            &mut route2,
+            Some(&settings_binding),
+            None,
+            &ws,
+            true,
+        );
+        assert!(
+            resolved2.is_ok(),
+            "external backend '{backend}' (defaults.expertExecutor) must resolve via Core external runner, got: {:?}",
+            resolved2.err()
+        );
+        assert_eq!(route2.connection_id, backend);
+
+        // 3. Offline / network_allowed=false must fail closed with `network_denied`.
+        let mut route3 = make_base_route();
+        let denied = nola_engine::expert_executor::resolve(
+            &parent_caller,
+            &store,
+            &mut route3,
+            Some(&settings_top),
+            None,
+            &ws,
+            false,
+        );
+        assert_eq!(
+            denied.err().as_deref(),
+            Some("network_denied"),
+            "external backend '{backend}' must reject when network_allowed=false"
+        );
+    }
 }

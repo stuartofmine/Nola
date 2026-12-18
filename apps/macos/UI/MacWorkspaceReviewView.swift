@@ -253,6 +253,15 @@ nonisolated enum MacUnifiedDiffParser {
 
 // MARK: - Main Workspace Review View
 
+@MainActor
+private enum MacWorkspaceReviewCache {
+    static var byPath: [String: MacGitWorkspaceSnapshot] = [:]
+
+    static func key(for path: String) -> String {
+        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
+    }
+}
+
 struct MacWorkspaceReviewView: View {
     let route: MacWorkspaceReviewRoute
     @Environment(\.macActivityApplicationClient) private var activityClient
@@ -325,6 +334,7 @@ struct MacWorkspaceReviewView: View {
     init(route: MacWorkspaceReviewRoute) {
         self.route = route
         _activePath = State(initialValue: route.path)
+        _snapshot = State(initialValue: MacWorkspaceReviewCache.byPath[MacWorkspaceReviewCache.key(for: route.path)])
     }
 
     private var activeWorkspaceURL: URL {
@@ -1282,6 +1292,7 @@ struct MacWorkspaceReviewView: View {
             let previousPath = preferredPath ?? selectedChange?.path
             snapshotToken = token
             snapshot = value
+            MacWorkspaceReviewCache.byPath[MacWorkspaceReviewCache.key(for: targetURL.path)] = value
             if let currentID = selectedChangeID, value.changes.contains(where: { $0.id == currentID }) {
                 // Keep exact selection
             } else if let previousPath, let sibling = value.changes.first(where: { $0.path == previousPath }) {
@@ -1421,7 +1432,11 @@ struct MacWorkspaceReviewView: View {
         commitSubject = draft?.subject ?? ""; commitDescription = draft?.description ?? ""; lastSuggestedCommitMessage = draft?.suggestion ?? ""
 
         snapshotGeneration &+= 1
-        snapshotToken = nil; self.snapshot = nil; isLoading = true
+        snapshotToken = nil
+        if let cached = MacWorkspaceReviewCache.byPath[MacWorkspaceReviewCache.key(for: targetPath)] {
+            self.snapshot = cached
+        }
+        isLoading = true
         worktrees = []; orchestrationRuns = []; undoCount = 0; redoCount = 0
         selectedChangeID = nil; diffRequestID = nil; isLoadingDiff = false; loadedDiffKey = nil
         diff = ""; parsedHunks = []; discardTarget = nil; showsPushConfirmation = false; showsNewWorktreeSheet = false

@@ -29,7 +29,7 @@ impl ToolHandler for DispatchExternalWorkTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "dispatch_external_work".into(),
-                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or external CLI agents (codex, claude_code, antigravity, opencode) with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks.".into(),
+                description: "Dispatch one or more tasks across Nola built-in models, saved Experts (expert_id), or external CLI agents (codex, claude_code, antigravity, opencode, dsh) with DAG depends_on, owned_paths conflict protection, and automatic Git worktree isolation for write tasks.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -46,7 +46,7 @@ impl ToolHandler for DispatchExternalWorkTool {
                                     "prompt": { "type": "string" },
                                     "role": { "type": "string", "enum": ["subagent", "expert"] },
                                     "expert_id": { "type": "string", "description": "Optional saved ExpertPeer ID; inherits its prompt, backend, isolation mode, and verify_cmd." },
-                                    "backend": { "type": "string", "enum": ["auto", "nola", "codex", "claude_code", "antigravity", "opencode"] },
+                                    "backend": { "type": "string", "enum": ["auto", "nola", "codex", "claude_code", "antigravity", "opencode", "dsh"] },
                                     "model": { "type": "string" },
                                     "workspace_mode": { "type": "string", "enum": ["worktree", "inherit"] },
                                     "owned_paths": { "type": "array", "items": { "type": "string" } },

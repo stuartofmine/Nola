@@ -271,22 +271,17 @@ struct ChatNavigationView<RootFooter: View>: View {
     private func selectConversation(_ id: UUID) {
         let started = ContinuousClock.now
         selection?.cancel()
+        selection = nil
         expertContinuation = nil
         initialHistory = nil
-        let runtime = container.applicationRuntime
-        let local = container.conversationStore is LocalConversationStore
-        selection = Task { @MainActor in
-            // A failed prefetch still opens the normal recovery/retry path.
-            let history = local ? try? await IOSOpeningHistory.read(owner: id, runtime: runtime, started: started) : nil
-            guard !Task.isCancelled, path.isEmpty else { return }
-            initialHistory = history
-            if container.chatManager.currentConversationId != id {
-                container.chatManager.currentConversationId = id
-            }
-            IOSOpeningHistory.log.debug("Selection to push \(String(describing: started.duration(to: .now)), privacy: .public)")
-            path.append(id)
-            selection = nil
+        // Fast first, slow later: push the conversation route immediately on the tap frame
+        // so navigation starts with zero delay, then let ChatView load & gracefully reveal messages.
+        if container.chatManager.currentConversationId != id {
+            container.chatManager.currentConversationId = id
         }
+        guard path.isEmpty else { return }
+        IOSOpeningHistory.log.debug("Selection to push \(String(describing: started.duration(to: .now)), privacy: .public)")
+        path.append(id)
     }
 
     var body: some View {

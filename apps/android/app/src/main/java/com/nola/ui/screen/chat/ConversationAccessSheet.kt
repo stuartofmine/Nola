@@ -24,6 +24,21 @@ import kotlinx.coroutines.launch
 
 internal data class ConversationAccessSource(val id: String, val name: String, val selected: Boolean, val available: Boolean, val reason: String?)
 
+private data class ConversationAccessCacheEntry(
+    val blocked: Set<String>,
+    val sources: List<ConversationAccessSource>,
+)
+
+private object ConversationAccessCache {
+    private val entries = java.util.concurrent.ConcurrentHashMap<String, ConversationAccessCacheEntry>()
+    fun get(key: String): ConversationAccessCacheEntry? = key.takeIf { it.isNotEmpty() }?.let(entries::get)
+    fun put(key: String, blocked: Set<String>, sources: List<ConversationAccessSource>) {
+        if (key.isEmpty()) return
+        if (entries.size > 64) entries.clear()
+        entries[key] = ConversationAccessCacheEntry(blocked, sources)
+    }
+}
+
 private val accessLabels = listOf(
     "web" to R.string.chat_host_tool_name_web_search,
     "memory" to R.string.chat_answer_source_memory,
@@ -48,15 +63,17 @@ internal fun ConversationAccessSheet(
     openSettings: () -> Unit,
     openHost: () -> Unit,
     dismiss: () -> Unit,
+    cacheKey: String = "",
 ) {
     val scope = rememberCoroutineScope()
-    var blocked by remember(remote) { mutableStateOf<Set<String>?>(null) }
-    var failed by remember(remote) { mutableStateOf(false) }
-    var sources by remember(remote) { mutableStateOf(emptyList<ConversationAccessSource>()) }
-    var saving by remember(remote) { mutableStateOf(false) }
+    val cached = remember(cacheKey, remote) { if (remote) null else ConversationAccessCache.get(cacheKey) }
+    var blocked by remember(cacheKey, remote) { mutableStateOf<Set<String>?>(cached?.blocked) }
+    var failed by remember(cacheKey, remote) { mutableStateOf(false) }
+    var sources by remember(cacheKey, remote) { mutableStateOf(cached?.sources.orEmpty()) }
+    var saving by remember(cacheKey, remote) { mutableStateOf(false) }
     var failedWrite by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(remote, attempt) {
+    LaunchedEffect(cacheKey, remote, attempt) {
         if (!remote) {
             failed = false
             try {
@@ -64,6 +81,7 @@ internal fun ConversationAccessSheet(
                 val resolvedSources = loadSources()
                 blocked = groups
                 sources = resolvedSources
+                ConversationAccessCache.put(cacheKey, groups, resolvedSources)
             }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { failed = true }
@@ -188,9 +206,11 @@ internal fun ConversationAccessSheet(
                                 accessLabels.forEachIndexed { idx, (group, label) ->
                                     AccessSwitchRow("chat.access.$group", stringResource(label), group !in current, !saving) { value ->
                                         persist {
-                                            blocked = change(group, value)
-                                            sources = emptyList()
-                                            sources = loadSources()
+                                            val updatedBlocked = change(group, value)
+                                            blocked = updatedBlocked
+                                            val updatedSources = loadSources()
+                                            sources = updatedSources
+                                            ConversationAccessCache.put(cacheKey, updatedBlocked, updatedSources)
                                         }
                                     }
                                     if (idx < accessLabels.lastIndex) {
@@ -247,7 +267,13 @@ internal fun ConversationAccessSheet(
                                             source.selected,
                                             !saving && source.available,
                                             detail,
-                                        ) { value -> persist { sources = changeSource(source.id, value) } }
+                                        ) { value ->
+                                            persist {
+                                                val updatedSources = changeSource(source.id, value)
+                                                sources = updatedSources
+                                                blocked?.let { ConversationAccessCache.put(cacheKey, it, updatedSources) }
+                                            }
+                                        }
                                         if (idx < sources.lastIndex) {
                                             HorizontalDivider(
                                                 modifier = Modifier.padding(horizontal = 16.dp),

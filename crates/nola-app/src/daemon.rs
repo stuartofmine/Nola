@@ -1429,6 +1429,7 @@ pub fn dispatch_command(
     cmd_type: &str,
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
+    crate::execution_backends::ensure_external_expert_runner_registered();
     match cmd_type {
         "health" => Ok(json!({"ok": true, "version": "2.0.0", "protocol_version": PROTOCOL_VERSION})),
         "command_receipt" => {
@@ -1841,6 +1842,7 @@ pub fn dispatch_command(
             Ok(load_conversation_settings_str(store, &eff_id).map(Value::String).unwrap_or(Value::Null))
         }
         "load_session_projection" => {
+            crate::execution_backends::ensure_external_expert_runner_registered();
             let id = args.req_str(&["conversation_id", "session_id", "id"], "invalid_argument", "missing conversation_id")?;
             let durable_proj = build_daemon_task_projection(suite, id, id);
             let has_durable_tasks = durable_proj.arr_any(&["order"]).is_some_and(|a| !a.is_empty());
@@ -1850,7 +1852,38 @@ pub fn dispatch_command(
                 }
                 return Ok(stored);
             }
-            Ok(if has_durable_tasks { json!({"conversation_id": id, "task_projection": durable_proj}) } else { Value::Null })
+            if !has_durable_tasks {
+                return Ok(Value::Null);
+            }
+            let rev = store
+                .kv_opt(&crate::web_api::session_meta_key(id))
+                .and_then(|v| v.i64_any(&["revision"]))
+                .unwrap_or(1)
+                .max(1);
+            let event_cursor = latest_projection_sequence(store, id);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            Ok(json!({
+                "conversation_id": id,
+                "source": "local",
+                "source_host_id": Value::Null,
+                "store_revision": rev,
+                "core_revision": rev as u64,
+                "event_cursor": event_cursor,
+                "capability_catalog_revision": 0u64,
+                "checkpoint_created_at_ms": now_ms,
+                "conversation_projection": {},
+                "task_projection": durable_proj,
+                "goal_projection": {},
+                "memory_projection": {},
+                "memory_runtime_projection": {},
+                "skill_runtime_projection": {},
+                "permission_projection": {},
+                "permission_rule_set": {},
+                "context_usage": build_context_usage_json(store, id, rev),
+            }))
         }
         "load_conversation_context_usage_v1" => {
             let id = args.req_str(&["conversation_id", "session_id", "id"], "invalid_argument", "missing conversation_id")?;

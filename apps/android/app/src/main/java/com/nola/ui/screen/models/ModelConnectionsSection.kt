@@ -35,7 +35,9 @@ internal fun ModelConnectionsSection(
             Text(stringResource(R.string.model_connections_title), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             TextButton(enabled = !state.connectionInventoryLoading, onClick = refresh) { Text(stringResource(R.string.model_connections_refresh)) }
         }
-        if (state.connectionInventoryLoading) Text(stringResource(R.string.model_connections_loading))
+        if (state.connectionInventoryLoading && state.connectionInventory == null) {
+            Text(stringResource(R.string.model_connections_loading))
+        }
         if (state.connectionInventoryFailed) Text(stringResource(R.string.model_connections_failed), color = MaterialTheme.colorScheme.error)
         Text(stringResource(R.string.model_connections_host_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (state.webHostUrl.isBlank() || state.webHostToken.isBlank()) {
@@ -69,6 +71,7 @@ internal fun ModelConnectionsSection(
             inventory.connections.forEach { connection ->
                 val sourceLabel = when (connection.source.lowercase()) {
                     "open_code", "opencode" -> "OpenCode"
+                    "dsh", "deepseek_harness", "deepseek-harness" -> "DeepSeek Harness"
                     "claude_code" -> "Claude Code"
                     "codex" -> "Codex"
                     else -> connection.source.replace('_', ' ').replaceFirstChar { it.uppercase() }

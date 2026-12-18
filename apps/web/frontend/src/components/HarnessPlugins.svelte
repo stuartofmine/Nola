@@ -1,3 +1,12 @@
+<script module lang="ts">
+    type Plugin = {id?: string; source: string; enabled?: boolean; pages: {id:string; title:string}[]; links: {title:string; url:string}[]};
+    type ListedPlugin = {id: string; name?: string; version?: string; entry_path?: string; enabled?: boolean};
+    type Profile = {runtime:string; profile:string; available:boolean; packages:Plugin[]; error?:string};
+
+    let cachedProfiles: Profile[] | undefined;
+    let cachedListedPlugins: ListedPlugin[] = [];
+</script>
+
 <script lang="ts">
     import { onMount, tick } from 'svelte';
     import { api as base, ApiError, errorMessage } from '../lib/api';
@@ -10,9 +19,6 @@
     import PrototypeIcon from './PrototypeIcon.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
-    type Plugin = {id?: string; source: string; enabled?: boolean; pages: {id:string; title:string}[]; links: {title:string; url:string}[]};
-    type ListedPlugin = {id: string; name?: string; version?: string; entry_path?: string; enabled?: boolean};
-    type Profile = {runtime:string; profile:string; available:boolean; packages:Plugin[]; error?:string};
     const RUNTIME_LABELS: Record<string, string> = {
         pi: 'Pi',
         dsh: 'DeepSeek Harness',
@@ -25,12 +31,13 @@
     }
     const api = workspacePageApi(base);
     const host = window.location.host;
-    let profiles = $state<Profile[]>();
-    let listedPlugins = $state<ListedPlugin[]>([]);
+    let profiles = $state<Profile[] | undefined>(cachedProfiles);
+    let listedPlugins = $state<ListedPlugin[]>(cachedListedPlugins);
     let chosen = $state('');
     let draft = $state('');
     let adding = $state(false);
     let busy = $state(false);
+    let refreshing = $state(false);
     let error = $state('');
     let readError = $state('');
     let disposed = false;
@@ -71,6 +78,8 @@
         if (!Array.isArray(response.profiles)) throw Error(t($locale,'plugin.readError'));
         profiles = response.profiles;
         listedPlugins = Array.isArray(response.plugins) ? response.plugins : [];
+        cachedProfiles = profiles;
+        cachedListedPlugins = listedPlugins;
         readError = '';
     }
     function matchListed(plugin: Plugin) {
@@ -119,12 +128,12 @@
         }
     }
     async function refresh() {
-        if (disposed || busy) return;
-        busy = true;
+        if (disposed || busy || refreshing) return;
+        refreshing = true;
         error = '';
         try { await read(); }
         catch (cause) { if (!disposed) { readError = errorMessage(cause); } }
-        finally { if (!disposed) busy = false; }
+        finally { if (!disposed) refreshing = false; }
     }
     async function begin() {
         if (disposed || busy || !!readError || !usable) return;
@@ -181,7 +190,7 @@
     <header>
         <h2>{t($locale,adding ? 'plugin.add' : 'plugin.title')}</h2>
         {#if !adding && profiles && !readError && !error && usable && !profileErrors.length}
-            <button type="button" class="library-refresh" disabled={busy} onclick={refresh}>{t($locale,'plugin.refresh')}</button>
+            <button type="button" class="library-refresh" disabled={busy || refreshing} onclick={refresh}>{t($locale,'plugin.refresh')}</button>
         {/if}
         {#if !adding && usable}
             <button type="button" class="primary add" bind:this={addButton} disabled={busy || !!readError} onclick={begin}><PrototypeIcon name="plus" size={16}/>{t($locale,'plugin.add')}</button>
@@ -242,10 +251,10 @@
             </p>
         {/if}
     {/if}
-    {#if busy}<p class="feedback" role="status">{t($locale,'plugin.working')}</p>{/if}
+    {#if busy || (refreshing && !profiles)}<p class="feedback" role="status">{t($locale,'plugin.working')}</p>{/if}
     {#if error || readError || profileErrors.length || (profiles && !usable && !adding)}
         <div class="feedback">{#if error || readError || profileErrors.length}<div role="alert">{#if error}<p>{error}</p>{/if}{#if readError}<p>{readError}</p>{/if}{#each profileErrors as profile}<p>{label(profile)} · {profile.error}</p>{/each}</div>{/if}
-            <button type="button" disabled={busy} onclick={refresh}>{t($locale,'plugin.refresh')}</button>
+            <button type="button" disabled={busy || refreshing} onclick={refresh}>{t($locale,'plugin.refresh')}</button>
         </div>
     {/if}
 </section>

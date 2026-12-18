@@ -12,6 +12,13 @@ func toolsText(_ key: String, _ fallback: String) -> String {
     return Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil)
 }
 
+@MainActor
+private enum AppleCustomToolsCache {
+    static var directory: AppleToolsetsListResponse?
+    static var customTools: [AppleCustomToolDef] = []
+    static var hasLoadedOnce = false
+}
+
 struct AppleCustomToolsAndToolsetsView: View {
     enum Section: String, CaseIterable, Identifiable {
         case toolsets
@@ -40,17 +47,25 @@ struct AppleCustomToolsAndToolsetsView: View {
     @State var selectedSection: Section = .toolsets
     @State var directory: AppleToolsetsListResponse?
     var toolsets: [AppleToolsetDef] { directory?.toolsets ?? [] }
-    @State var customTools: [AppleCustomToolDef] = []
+    @State var customTools: [AppleCustomToolDef]
+    @State var hasLoadedOnce: Bool
     @State var isLoading = false
+    @State var isMutating = false
     @State var errorMessage: String?
     @State var noticeMessage: String?
     @State var activeSheet: ActiveSheet?
     @State var pendingDeleteToolset: AppleToolsetDef?
     @State var pendingDeleteTool: AppleCustomToolDef?
 
+    init() {
+        _directory = State(initialValue: AppleCustomToolsCache.directory)
+        _customTools = State(initialValue: AppleCustomToolsCache.customTools)
+        _hasLoadedOnce = State(initialValue: AppleCustomToolsCache.hasLoadedOnce)
+    }
+
     var body: some View {
         platformContent
-            .disabled(isLoading)
+            .disabled(isMutating)
             .task { await reloadAll() }
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
@@ -108,6 +123,10 @@ struct AppleCustomToolsAndToolsetsView: View {
             }.value
             directory = result.0
             customTools = result.1
+            hasLoadedOnce = true
+            AppleCustomToolsCache.directory = result.0
+            AppleCustomToolsCache.customTools = result.1
+            AppleCustomToolsCache.hasLoadedOnce = true
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -138,8 +157,8 @@ struct AppleCustomToolsAndToolsetsView: View {
     }
 
     private func change(_ notice: String?, operation: @escaping @Sendable (AppleToolRuntime) throws -> Void) async {
-        isLoading = true
-        defer { isLoading = false }
+        isMutating = true
+        defer { isMutating = false }
         do { try await save(notice, operation: operation) }
         catch { noticeMessage = nil; errorMessage = error.localizedDescription }
     }
@@ -233,7 +252,7 @@ extension AppleCustomToolsAndToolsetsView {
     private var bannersAndMainContent: some View {
         if let errorMessage { statusBanner(message: errorMessage, isError: true) { self.errorMessage = nil } }
         if let noticeMessage { statusBanner(message: noticeMessage, isError: false) { self.noticeMessage = nil } }
-        if isLoading && toolsets.isEmpty && customTools.isEmpty {
+        if !hasLoadedOnce && directory == nil && customTools.isEmpty {
             HStack(spacing: 10) {
                 ProgressView()
                     #if os(macOS)

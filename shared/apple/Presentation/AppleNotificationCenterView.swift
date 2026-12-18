@@ -42,7 +42,7 @@ enum FilterMode: String {
 }
 
 struct NotificationHistoryPages {
-    struct Scope: Equatable {
+    struct Scope: Equatable, Hashable {
         let filter: FilterMode
         let query: String
     }
@@ -74,6 +74,11 @@ struct NotificationHistoryPages {
             throw error
         }
     }
+}
+
+@MainActor
+private enum IOSNotificationHistoryCache {
+    static var byScope: [NotificationHistoryPages.Scope: NotificationHistoryPages] = [:]
 }
 
 private struct NotificationCenterRoute: Hashable {
@@ -225,9 +230,9 @@ struct AppleNotificationCenterView: View {
                 .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             Text(appleNotifText("mac.notifications.title", "Notifications")).font(.headline)
             Spacer(minLength: 16)
-            if store.isLoading { ProgressView().controlSize(.small) }
+            if store.isLoading && store.items.isEmpty { ProgressView().controlSize(.small) }
             Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                .macToolbarIcon().disabled(store.isLoading)
+                .macToolbarIcon().disabled(store.isLoading && store.items.isEmpty)
                 .help(appleNotifText("mac.notifications.refresh", "Refresh"))
                 .accessibilityLabel(appleNotifText("mac.notifications.refresh", "Refresh"))
             Menu {
@@ -538,8 +543,8 @@ struct AppleNotificationCenterView: View {
     #elseif os(iOS)
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var container: ServiceContainer
-    @State private var history = NotificationHistoryPages()
-    @State private var isLoading = true
+    @State private var history: NotificationHistoryPages
+    @State private var isLoading: Bool
     @State private var isLoadingMore = false
     @State private var filter: FilterMode = .all
     @State private var query = ""
@@ -567,6 +572,9 @@ struct AppleNotificationCenterView: View {
         self.initialDeepLinkKey = initialDeepLinkKey
         self.ownsNavigationStack = ownsNavigationStack
         self.deepLinkRequestID = deepLinkRequestID
+        let cached = IOSNotificationHistoryCache.byScope[.init(filter: .all, query: "")]
+        _history = State(initialValue: cached ?? NotificationHistoryPages())
+        _isLoading = State(initialValue: cached == nil)
     }
 
     var body: some View {
@@ -692,13 +700,18 @@ struct AppleNotificationCenterView: View {
         .searchable(text: $query, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: Text(L10n.notificationsSearchPlaceholder))
         .task(id: deepLinkRequestID?.uuidString ?? initialDeepLinkKey ?? "") {
             let request = deepLinkRequestID?.uuidString ?? initialDeepLinkKey
-            await loadHistory(showLoading: items.isEmpty)
+            await loadHistory(showLoading: history.scope == nil)
             guard !Task.isCancelled, let request, request != handledDeepLinkRequest, let key = initialDeepLinkKey else { return }
             handledDeepLinkRequest = request
             let route = NotificationCenterRoute(lookupKey: key)
             if ownsNavigationStack { navPath.append(route) } else { embeddedDeepLink = route }
         }
-        .onChange(of: filter) { _, _ in Task { await loadHistory(showLoading: false) } }
+        .onChange(of: filter) { _, _ in
+            if let cached = IOSNotificationHistoryCache.byScope[scope] {
+                history = cached
+            }
+            Task { await loadHistory(showLoading: false) }
+        }
         .onChange(of: query) { _, _ in
             queryRefreshTask?.cancel()
             queryRefreshTask = Task { @MainActor in
@@ -822,6 +835,7 @@ struct AppleNotificationCenterView: View {
         guard scope == current, !Task.isCancelled else { return }
         if more && history.nextOffset != start { return }
         try history.read(scope: current, more: more, limit: pageSize) { _ in page }
+        IOSNotificationHistoryCache.byScope[current] = history
     }
 
     private func groupedByDay(_ list: [NotificationEntity]) -> [(String, [NotificationEntity])] {

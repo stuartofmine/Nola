@@ -1,3 +1,11 @@
+<script module lang="ts">
+    import type { CoreNotificationItem } from '../lib/notifications';
+
+    let cachedItems: CoreNotificationItem[] = [];
+    let cachedUnreadCount = 0;
+    let cachedLoaded = false;
+</script>
+
 <script lang="ts">
     import { onDestroy } from 'svelte';
     import { errorMessage } from '../lib/api';
@@ -9,14 +17,14 @@
         deleteCoreNotification,
         fetchCoreNotifications,
         markCoreNotificationsRead,
-        type CoreNotificationItem,
     } from '../lib/notifications';
 
     let { onopen }: { onopen?: (href: string) => void } = $props();
     let confirmation: ConfirmationHandle;
 
-    let items = $state<CoreNotificationItem[]>([]);
-    let unreadCount = $state(0);
+    let items = $state<CoreNotificationItem[]>(cachedItems);
+    let unreadCount = $state(cachedUnreadCount);
+    let loaded = $state(cachedLoaded);
     let filter = $state<'all' | 'unread' | 'attention'>('all');
     let loading = $state(false);
     let busy = $state(false);
@@ -40,6 +48,10 @@
             if (request.signal.aborted) return;
             items = res.items ?? [];
             unreadCount = res.unread_count ?? 0;
+            loaded = true;
+            cachedItems = items;
+            cachedUnreadCount = unreadCount;
+            cachedLoaded = true;
         } catch (cause) {
             if (!request.signal.aborted) error = errorMessage(cause);
         } finally {
@@ -138,7 +150,7 @@
 
     {#if error}<p role="alert" class="error">{error}</p>{/if}
 
-    {#if loading && !items.length}
+    {#if loading && !loaded && !items.length}
         <p class="muted" role="status">{t($locale, 'chatPage.loading')}</p>
     {:else if visibleItems.length === 0}
         <p class="muted">{t($locale, 'settings.notifications.inboxEmpty')}</p>

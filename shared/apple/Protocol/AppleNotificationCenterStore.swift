@@ -161,12 +161,22 @@ actor MacNotificationHistoryRepository {
 @MainActor
 @Observable
 final class MacNotificationCenterStore {
-    var items: [MacNotificationInboxItem] = []
-    var authorizationStatus: UNAuthorizationStatus = .notDetermined
+    private static var cachedItems: [MacNotificationInboxItem] = []
+    private static var cachedAuthorizationStatus: UNAuthorizationStatus = .notDetermined
+    private static var hasLoadedOnce = false
+
+    var items: [MacNotificationInboxItem]
+    var authorizationStatus: UNAuthorizationStatus
     var isLoading = false
+    var isRefreshing = false
     var errorMessage: String?
 
     private let center = UNUserNotificationCenter.current()
+
+    init() {
+        self.items = Self.cachedItems
+        self.authorizationStatus = Self.cachedAuthorizationStatus
+    }
 
     var delivered: [MacNotificationInboxItem] {
         items.filter { $0.deliveryState == .delivered }
@@ -181,10 +191,14 @@ final class MacNotificationCenterStore {
     }
 
     func refresh() async {
-        guard !isLoading else { return }
-        isLoading = true
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        isLoading = items.isEmpty && !Self.hasLoadedOnce
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            isRefreshing = false
+            isLoading = false
+        }
 
         let settings = await center.notificationSettings()
         let deliveredNotifications = await center.deliveredNotifications()
@@ -232,6 +246,9 @@ final class MacNotificationCenterStore {
             date: \.date,
             id: \.identifier
         )
+        Self.cachedItems = items
+        Self.cachedAuthorizationStatus = authorizationStatus
+        Self.hasLoadedOnce = true
         updateDockBadge()
     }
 
@@ -253,6 +270,7 @@ final class MacNotificationCenterStore {
         }
         await MacNotificationHistoryRepository.shared.remove(identifier: item.identifier)
         items.removeAll { $0.id == item.id }
+        Self.cachedItems = items
         updateDockBadge()
     }
 
@@ -260,6 +278,7 @@ final class MacNotificationCenterStore {
         center.removeAllDeliveredNotifications()
         await MacNotificationHistoryRepository.shared.clear()
         items.removeAll { $0.deliveryState != .scheduled }
+        Self.cachedItems = items
         updateDockBadge()
     }
 
@@ -269,6 +288,7 @@ final class MacNotificationCenterStore {
         if let index = items.firstIndex(where: { $0.identifier == item.identifier }) {
             items[index].isRead = true
         }
+        Self.cachedItems = items
         updateDockBadge()
     }
 
@@ -277,6 +297,7 @@ final class MacNotificationCenterStore {
         for index in items.indices where items[index].deliveryState != .scheduled {
             items[index].isRead = true
         }
+        Self.cachedItems = items
         updateDockBadge()
     }
 

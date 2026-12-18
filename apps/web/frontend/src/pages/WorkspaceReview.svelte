@@ -1,5 +1,28 @@
+<script module lang="ts">
+    import type { WorkspaceReview } from '../lib/workspaceReview';
+    import type { OrchestrationRun, V2WorkspaceCheckpoint } from '../lib/v2Chat';
+
+    interface ReviewCacheEntry {
+        review: WorkspaceReview;
+        checkpoints: V2WorkspaceCheckpoint[];
+        orchestrationRuns: OrchestrationRun[];
+    }
+
+    const reviewCache = new Map<string, ReviewCacheEntry>();
+    const MAX_REVIEW_CACHE = 5;
+
+    function saveReviewCache(id: string, entry: ReviewCacheEntry) {
+        reviewCache.delete(id);
+        reviewCache.set(id, entry);
+        if (reviewCache.size > MAX_REVIEW_CACHE) {
+            const oldest = reviewCache.keys().next().value;
+            if (oldest !== undefined) reviewCache.delete(oldest);
+        }
+    }
+</script>
+
 <script lang="ts">
-    import { onDestroy, onMount } from 'svelte';
+    import { onDestroy, onMount, untrack } from 'svelte';
     import { api, errorMessage } from '../lib/api';
     import { parseInitializationSession } from '../lib/chatInitialization';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -13,7 +36,7 @@
     } from '../lib/diffParser';
     import { pushToast } from '../lib/toast';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
-    import { parseWorkspaceReview, type WorkspaceReview } from '../lib/workspaceReview';
+    import { parseWorkspaceReview } from '../lib/workspaceReview';
     import {
         cancelOrchestrationRun,
         discardOrchestrationWork,
@@ -23,9 +46,7 @@
         mergeOrchestrationWork,
         redoV2Workspace,
         undoV2Workspace,
-        type OrchestrationRun,
         type OrchestrationWorkDiff,
-        type V2WorkspaceCheckpoint,
     } from '../lib/v2Chat';
     import WorkspaceWorktreesPanel from '../components/WorkspaceWorktreesPanel.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
@@ -57,12 +78,14 @@
     const location = workspacePageLocation();
     const selected = $derived(conversationId ?? location.read().searchParams.get('conversation') ?? '');
 
+    const initialCache = untrack(() => (selected ? reviewCache.get(selected) : undefined));
     let confirmation: ConfirmationHandle;
-    let review = $state<WorkspaceReview | null>(null);
+    let review = $state<WorkspaceReview | null>(initialCache?.review ?? null);
     let loading = $state(false);
     let failed = $state(false);
-    let checkpoints = $state<V2WorkspaceCheckpoint[]>([]);
-    let orchestrationRuns = $state<OrchestrationRun[]>([]);
+    let checkpoints = $state<V2WorkspaceCheckpoint[]>(initialCache?.checkpoints ?? []);
+    let orchestrationRuns = $state<OrchestrationRun[]>(initialCache?.orchestrationRuns ?? []);
+    let loadedId = untrack(() => (initialCache ? selected : ''));
     let orchestrationBusyId = $state('');
     let orchestrationError = $state('');
     let orchestrationNotice = $state('');
@@ -182,7 +205,13 @@
             epoch === sequence &&
             id === selected &&
             host === hostId;
-        review = null;
+        if (id !== loadedId) {
+            const cached = id ? reviewCache.get(id) : undefined;
+            review = cached?.review ?? null;
+            checkpoints = cached?.checkpoints ?? [];
+            orchestrationRuns = cached?.orchestrationRuns ?? [];
+            loadedId = id;
+        }
         loading = true;
         failed = false;
         checkpointNotice = '';
@@ -191,6 +220,7 @@
         orchestrationNotice = '';
         try {
             if (!id) {
+                review = null;
                 checkpoints = [];
                 orchestrationRuns = [];
                 loading = false;
@@ -209,10 +239,14 @@
                 fetchOrchestrationRuns(id, controller.signal),
             ]);
             if (!current()) return;
-            checkpoints = cpResult.status === 'fulfilled' ? cpResult.value : [];
-            orchestrationRuns = orchResult.status === 'fulfilled' ? orchResult.value : [];
+            const nextCheckpoints = cpResult.status === 'fulfilled' ? cpResult.value : checkpoints;
+            const nextOrch = orchResult.status === 'fulfilled' ? orchResult.value : orchestrationRuns;
+            checkpoints = nextCheckpoints;
+            orchestrationRuns = nextOrch;
             if (reviewResult.status === 'fulfilled') {
-                review = parseWorkspaceReview(reviewResult.value, ownerHost, id);
+                const parsed = parseWorkspaceReview(reviewResult.value, ownerHost, id);
+                review = parsed;
+                saveReviewCache(id, { review: parsed, checkpoints: nextCheckpoints, orchestrationRuns: nextOrch });
             } else {
                 failed = true;
             }
@@ -625,11 +659,11 @@
             </section>
         {/if}
 
-        {#if loading}
+        {#if loading && !review}
             <div class="review-empty-card" role="status">
                 <p class="muted">{t($locale, 'chatPage.loading')}</p>
             </div>
-        {:else if failed}
+        {:else if failed && !review}
             <div class="review-empty-card" role="alert">
                 <p class="error">{t($locale, 'chatInspector.reviewUnavailable')}</p>
             </div>

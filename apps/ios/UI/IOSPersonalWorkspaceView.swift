@@ -334,6 +334,11 @@ struct IOSInformationView: View {
 }
 
 
+@MainActor
+private enum IOSKnowledgePointsCache {
+    static var directory: [IOSConversationDirectoryEntry]?
+}
+
 /// A reading surface over existing conversation knowledge, with the conversation
 /// as the editing destination. No synthetic global knowledge store is introduced.
 private struct IOSKnowledgePointsView: View {
@@ -348,8 +353,11 @@ private struct IOSKnowledgePointsView: View {
     @State private var expandedIDs: Set<UUID> = []
 
     init(initialDirectory: [IOSConversationDirectoryEntry]?) {
-        _conversations = State(initialValue: Self.savedKnowledge(in: initialDirectory ?? []))
-        _hasLoaded = State(initialValue: initialDirectory != nil)
+        let seeded = initialDirectory
+            ?? IOSKnowledgePointsCache.directory
+            ?? (IOSConversationDirectoryCache.directorySnapshot != nil ? IOSConversationDirectoryCache.conversations : nil)
+        _conversations = State(initialValue: Self.savedKnowledge(in: seeded ?? []))
+        _hasLoaded = State(initialValue: seeded != nil)
     }
 
     private static func savedKnowledge(in directory: [IOSConversationDirectoryEntry]) -> [IOSConversationDirectoryEntry] {
@@ -467,6 +475,7 @@ private struct IOSKnowledgePointsView: View {
         do {
             let loaded = try await Task.detached { try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime) }.value
             try Task.checkCancellation()
+            IOSKnowledgePointsCache.directory = loaded
             conversations = Self.savedKnowledge(in: loaded)
             hasLoaded = true
             loadError = nil

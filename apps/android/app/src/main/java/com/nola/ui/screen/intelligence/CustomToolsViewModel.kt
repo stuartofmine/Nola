@@ -28,6 +28,7 @@ data class CustomToolsUiState(
     val toolsets: List<ToolsetDef> = emptyList(),
     val customTools: List<CustomToolDef> = emptyList(),
     val isLoading: Boolean = true,
+    val hasLoaded: Boolean = false,
     val isBusy: Boolean = false,
     val isTesting: Boolean = false,
     val testResult: CustomToolTestResult? = null,
@@ -49,7 +50,7 @@ class CustomToolsViewModel @Inject constructor(
 
     fun refresh() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoading = !it.hasLoaded, errorMessage = null) }
             try {
                 val (directory, tools) = withContext(Dispatchers.IO) {
                     repository.directory() to repository.listCustomTools()
@@ -59,6 +60,7 @@ class CustomToolsViewModel @Inject constructor(
                         toolsets = directory.sets, builtins = directory.builtins, servers = directory.servers,
                         customTools = tools,
                         isLoading = false,
+                        hasLoaded = true,
                     )
                 }
             } catch (cancel: CancellationException) {

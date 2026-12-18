@@ -732,20 +732,35 @@ nonisolated struct MacCanonicalSessionProjection: Decodable, Sendable {
 
     init(from decoder: Decoder) throws {
         let v = try decoder.container(keyedBy: CodingKeys.self)
-        conversationID = try v.decode(String.self, forKey: .conversationID); source = try v.decode(String.self, forKey: .source)
-        sourceHostID = try v.decodeIfPresent(String.self, forKey: .sourceHostID); storeRevision = try v.decode(Int64.self, forKey: .storeRevision)
-        coreRevision = try v.decode(UInt64.self, forKey: .coreRevision); eventCursor = try v.decode(UInt64.self, forKey: .eventCursor)
-        capabilityCatalogRevision = try v.decode(UInt64.self, forKey: .capabilityCatalogRevision)
-        checkpointCreatedAtMs = try v.decode(UInt64.self, forKey: .checkpointCreatedAtMs)
-        conversationProjection = try Self.encodedJSON(v, key: .conversationProjection)
-        taskProjection = try Self.encodedJSON(v, key: .taskProjection); goalProjection = try Self.encodedJSON(v, key: .goalProjection)
-        memoryProjection = try Self.encodedJSON(v, key: .memoryProjection); memoryRuntimeProjection = try Self.encodedJSON(v, key: .memoryRuntimeProjection)
-        skillRuntimeProjection = try Self.encodedJSON(v, key: .skillRuntimeProjection); permissionProjection = try Self.encodedJSON(v, key: .permissionProjection)
-        permissionRuleSet = try Self.encodedJSON(v, key: .permissionRuleSet); contextUsage = try v.decode(MacCanonicalContextUsage.self, forKey: .contextUsage)
+        conversationID = try v.decode(String.self, forKey: .conversationID)
+        source = try v.decodeIfPresent(String.self, forKey: .source) ?? "local"
+        sourceHostID = try v.decodeIfPresent(String.self, forKey: .sourceHostID)
+        storeRevision = try v.decodeIfPresent(Int64.self, forKey: .storeRevision) ?? 0
+        coreRevision = try v.decodeIfPresent(UInt64.self, forKey: .coreRevision) ?? 0
+        eventCursor = try v.decodeIfPresent(UInt64.self, forKey: .eventCursor) ?? 0
+        capabilityCatalogRevision = try v.decodeIfPresent(UInt64.self, forKey: .capabilityCatalogRevision) ?? 0
+        checkpointCreatedAtMs = try v.decodeIfPresent(UInt64.self, forKey: .checkpointCreatedAtMs) ?? 0
+        conversationProjection = try Self.encodedJSONIfPresent(v, key: .conversationProjection)
+        taskProjection = try Self.encodedJSON(v, key: .taskProjection)
+        goalProjection = try Self.encodedJSONIfPresent(v, key: .goalProjection)
+        memoryProjection = try Self.encodedJSONIfPresent(v, key: .memoryProjection)
+        memoryRuntimeProjection = try Self.encodedJSONIfPresent(v, key: .memoryRuntimeProjection)
+        skillRuntimeProjection = try Self.encodedJSONIfPresent(v, key: .skillRuntimeProjection)
+        permissionProjection = try Self.encodedJSONIfPresent(v, key: .permissionProjection)
+        permissionRuleSet = try Self.encodedJSONIfPresent(v, key: .permissionRuleSet)
+        contextUsage = try v.decodeIfPresent(MacCanonicalContextUsage.self, forKey: .contextUsage)
+            ?? MacCanonicalContextUsage(usedTokens: 0, contextWindowTokens: 1, promptTokenLimit: 1, usagePercent: 0, usageIsEstimated: true)
     }
 
     private static func encodedJSON(_ values: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) throws -> Data {
         try JSONEncoder().encode(try values.decode(MacCanonicalJSONValue.self, forKey: key))
+    }
+
+    private static func encodedJSONIfPresent(_ values: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) throws -> Data {
+        guard let value = try values.decodeIfPresent(MacCanonicalJSONValue.self, forKey: key) else {
+            return Data("{}".utf8)
+        }
+        return try JSONEncoder().encode(value)
     }
 }
 

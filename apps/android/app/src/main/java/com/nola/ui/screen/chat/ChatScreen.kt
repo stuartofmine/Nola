@@ -1100,6 +1100,7 @@ internal fun ChatScreen(
 
     if (showAccess) key(accessOwner, state.executionHostBinding, state.currentModel?.source) {
         ConversationAccessSheet(
+            cacheKey = accessOwner,
             remote = isWebHostModel || state.executionHostBinding != null,
             agentMode = state.agentMode,
             supportsTools = state.currentModel?.executionCapabilities?.toolCalls == true,
@@ -1194,14 +1195,14 @@ internal fun ChatScreen(
             conversations = conversationCatalog,
             currentConversationId = state.conversationId,
             onConversationSelected = {
+                setShowConversations(false)
                 dismissNavigationKeyboard()
                 viewModel.loadConversation(it)
-                setShowConversations(false)
             },
             onNewConversation = {
+                setShowConversations(false)
                 dismissNavigationKeyboard()
                 viewModel.newConversation()
-                setShowConversations(false)
             },
             onDeleteConversation = { viewModel.deleteConversation(it) },
             onRenameConversation = viewModel::renameConversation,
@@ -1967,6 +1968,7 @@ internal fun ChatScreen(
                         "claude_code" -> if (isDarkTheme) Color(0xFFE88B68) else Color(0xFFC96442)
                         "antigravity" -> if (isDarkTheme) Color(0xFF818CF8) else Color(0xFF4F46E5)
                         "opencode" -> if (isDarkTheme) Color(0xFFA5B4FC) else Color(0xFF6366F1)
+                        "dsh" -> if (isDarkTheme) Color(0xFF60A5FA) else Color(0xFF2563EB)
                         else -> primaryColor
                     }
                     val runtimeAccent = backendAccentColor(state.currentExecutionBackend)

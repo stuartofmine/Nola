@@ -1,3 +1,12 @@
+<script module lang="ts">
+    import type { DataSource, SourceUsage } from '../lib/dataSources';
+
+    let cachedSources: DataSource[] = [];
+    let cachedSourcesLoaded = false;
+    let cachedUsage: SourceUsage[] = [];
+    let cachedUsageLoaded = false;
+</script>
+
 <script lang="ts">
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -13,7 +22,6 @@
     import { resultTime } from '../lib/results';
     import { conversationHref } from '../lib/conversations';
     import { DataSourceError, newSourceId, parseSources, parseUsage, sourceDraft, sourcePayload, sourceReceipt, deletionReceipt, sourceState, disclosureKey, replaceSource, sourcePolicies, sourceKinds, imapProviderPresets, mobileInformationTabs } from '../lib/dataSources';
-    import type { DataSource, SourceUsage } from '../lib/dataSources';
     import RefreshButton from '../components/RefreshButton.svelte';
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
@@ -22,8 +30,8 @@
     let viewportWidth = $state(window.innerWidth);
     let confirmation: ConfirmationDialog;
     let dialog: HTMLDialogElement;
-    let sources = $state<DataSource[]>([]);
-    let usage = $state<SourceUsage[]>([]);
+    let sources = $state<DataSource[]>(cachedSources);
+    let usage = $state<SourceUsage[]>(cachedUsage);
     type InformationTab = 'overview' | 'knowledge' | 'sources' | 'memory' | 'usage';
     const desktopTabs: InformationTab[] = ['knowledge', 'sources', 'memory', 'usage'];
     const tabs = $derived<readonly InformationTab[]>(viewportWidth <= 760 ? mobileInformationTabs : desktopTabs);
@@ -126,7 +134,7 @@
         event.preventDefault(); selectTab(tabs[next]);
         (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
     }
-    let sourcesLoaded = $state(false), usageLoaded = $state(false);
+    let sourcesLoaded = $state(cachedSourcesLoaded), usageLoaded = $state(cachedUsageLoaded);
     let sourcesLoading = $state(false), usageLoading = $state(false);
     let sourcesError = $state<unknown>(), usageError = $state<unknown>(), formError = $state<unknown>();
     let notice = $state('');
@@ -170,7 +178,7 @@
         const version = ++sourcesVersion; sourcesLoading = true;
         try {
             const value = await sourceRead.run(async signal => parseSources(await api('/api/data-sources', { signal })));
-            if (value && !disposed) { sources = value; sourcesLoaded = true; sourcesError = undefined; }
+            if (value && !disposed) { sources = value; sourcesLoaded = true; sourcesError = undefined; cachedSources = value; cachedSourcesLoaded = true; }
         } catch (cause) { if (!disposed && version === sourcesVersion) sourcesError = cause; }
         finally { if (!disposed && version === sourcesVersion) sourcesLoading = false; }
     }
@@ -179,7 +187,7 @@
         const version = ++usageVersion; usageLoading = true;
         try {
             const value = await usageRead.run(async signal => parseUsage(await api('/api/data-sources/usage', { signal })));
-            if (value && !disposed) { usage = value; usageLoaded = true; usageError = undefined; }
+            if (value && !disposed) { usage = value; usageLoaded = true; usageError = undefined; cachedUsage = value; cachedUsageLoaded = true; }
         } catch (cause) { if (!disposed && version === usageVersion) usageError = cause; }
         finally { if (!disposed && version === usageVersion) usageLoading = false; }
     }
@@ -189,7 +197,11 @@
         if (section === 'sources' && !sourcesLoaded && !sourcesLoading) void loadSources();
         if (section === 'usage' && !usageLoaded && !usageLoading) void loadUsage();
     }
-    onMount(() => { readSection(tab); return () => { disposed = true; ++editorVersion; cancelReads(); }; });
+    onMount(() => {
+        if (tab === 'sources') void loadSources();
+        else if (tab === 'usage') void loadUsage();
+        return () => { disposed = true; ++editorVersion; cancelReads(); };
+    });
     let editorOpener: HTMLElement | undefined;
     async function edit(source?: DataSource) {
         if (busy || editorId) return;

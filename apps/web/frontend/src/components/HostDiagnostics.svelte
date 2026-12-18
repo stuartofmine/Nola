@@ -1,3 +1,10 @@
+<script module lang="ts">
+    import type { HostDiagnostics } from '../lib/hostDiagnostics';
+
+    let cachedSnapshot: HostDiagnostics | undefined;
+    let cachedCheckedAt = '';
+</script>
+
 <script lang="ts">
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -6,12 +13,12 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
-    import { hostDiagnostics, hostDiagnosticReport, type HostDiagnostics } from '../lib/hostDiagnostics';
+    import { hostDiagnostics, hostDiagnosticReport } from '../lib/hostDiagnostics';
     import { resultTime } from '../lib/results';
-    let snapshot = $state<HostDiagnostics>();
+    let snapshot = $state<HostDiagnostics | undefined>(cachedSnapshot);
     let loading = $state(false), failed = $state(false), logsError = $state(false);
     let copyNotice = $state('');
-    let checkedAt = $state('');
+    let checkedAt = $state(cachedCheckedAt);
     let canOpenLogs = $state(false);
     let controller: AbortController | undefined;
     let disposed = false;
@@ -35,7 +42,12 @@
         const request = new AbortController(); controller = request;
         try {
             const next = hostDiagnostics(await api('/api/health', { signal: request.signal }));
-            if (!disposed) { snapshot = next; checkedAt = new Date().toISOString(); }
+            if (!disposed) {
+                snapshot = next;
+                checkedAt = new Date().toISOString();
+                cachedSnapshot = next;
+                cachedCheckedAt = checkedAt;
+            }
         } catch { if (!disposed) failed = true; }
         finally { if (!disposed) loading = false; }
     }
@@ -57,13 +69,13 @@
     <header>
         <div class="diag-heading">
             <h2>{t($locale, 'settings.category.diagnostics')}</h2>
-            {#if !loading && !failed && snapshot}<span class="health-pill healthy"><span class="dot" aria-hidden="true"></span>{t($locale, 'diagnostics.healthy')}</span>
+            {#if !failed && snapshot}<span class="health-pill healthy"><span class="dot" aria-hidden="true"></span>{t($locale, 'diagnostics.healthy')}</span>
             {:else if !loading && failed}<span class="health-pill unhealthy"><span class="dot" aria-hidden="true"></span>{t($locale, 'diagnostics.failed')}</span>{/if}
         </div>
         <button type="button" disabled={loading} onclick={refresh}>{t($locale, 'models.reload')}</button>
     </header>
     <p class="muted">{t($locale, 'diagnostics.scope')}</p>
-    {#if loading}<p role="status">{t($locale, 'diagnostics.checking')}</p>
+    {#if loading && !snapshot}<p role="status">{t($locale, 'diagnostics.checking')}</p>
     {:else if failed}<p role="alert" class="error">{t($locale, snapshot ? 'diagnostics.stale' : 'diagnostics.failed')}</p>
     {:else if snapshot}<p role="status">{t($locale, 'diagnostics.reachable')}</p>{/if}
     {#if snapshot}

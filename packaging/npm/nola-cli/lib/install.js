@@ -32,13 +32,13 @@ function resolveTargetKey() {
     const plat = process.platform;
     const arch = process.arch;
     if (plat === "darwin" && arch === "arm64") return "cli-macos-aarch64";
+    if (plat === "darwin" && arch === "x64") return "cli-macos-x86_64";
     if (plat === "linux" && arch === "arm64") {
         return isLinuxMusl() ? "cli-linux-aarch64-musl" : "cli-linux-aarch64";
     }
     if (plat === "linux" && arch === "x64") {
         return isLinuxMusl() ? "cli-linux-x86_64-musl" : "cli-linux-x86_64";
     }
-    if (plat === "win32" && arch === "x64") return "cli-windows-x86_64";
     return null;
 }
 
@@ -155,8 +155,8 @@ async function ensureInstalled({ quiet = false } = {}) {
     if (!targetKey || !MANIFEST.targets[targetKey]) {
         throw new Error(
             `Unsupported platform ${process.platform}/${process.arch}. `
-            + `Supported: macOS arm64, Linux x64/arm64 (glibc & musl), Windows x64. `
-            + `See https://github.com/stuartofmine/Nola`
+            + `Supported: macOS (arm64 & x64), Linux (x64 & arm64, glibc & musl). `
+            + `For Windows, use the native desktop installer on https://github.com/stuartofmine/Nola/releases`
         );
     }
 

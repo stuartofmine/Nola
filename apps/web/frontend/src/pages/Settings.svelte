@@ -1,3 +1,23 @@
+<script module lang="ts">
+    import type { SettingsSession } from '../lib/settingsSession';
+
+    type HookEventName = 'PreToolUse' | 'PostToolUse' | 'SessionStart' | 'Stop';
+    type CommandHookItem = {
+        event: HookEventName;
+        matcher: string;
+        command: string;
+        timeout_ms: number;
+        fail_closed: boolean;
+    };
+
+    let cachedSession: SettingsSession | undefined;
+    let cachedUserHooks: CommandHookItem[] = [];
+    let cachedHooksEnabled = false;
+    let cachedPluginHooksEnabled = false;
+    let cachedHooksCount = 0;
+    let cachedAppVersion = '2.0.0';
+</script>
+
 <script lang="ts">
     import { appearance, readingFont, uiFont } from '../lib/appearance';
     import { workspacePageApi } from '../lib/workspacePageLocation';
@@ -19,7 +39,6 @@
     import { latestRequest } from '../lib/latestRequest';
     import { settingsSession, logoutConfirmed } from '../lib/settingsSession';
     import { visibleTabScrollLeft } from '../lib/settingsTabVisibility.ts';
-    import type { SettingsSession } from '../lib/settingsSession';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import PermissionsAndDataSettings from '../components/PermissionsAndDataSettings.svelte';
     import MessagingSettings from '../components/MessagingSettings.svelte';
@@ -43,20 +62,12 @@
             ? [...BASE_AUTO_ARCHIVE_OPTIONS]
             : [...BASE_AUTO_ARCHIVE_OPTIONS, webPrefs.conversationAutoArchiveDays].sort((a, b) => a - b)
     );
-    type HookEventName = 'PreToolUse' | 'PostToolUse' | 'SessionStart' | 'Stop';
-    type CommandHookItem = {
-        event: HookEventName;
-        matcher: string;
-        command: string;
-        timeout_ms: number;
-        fail_closed: boolean;
-    };
     const HOOK_EVENTS: readonly HookEventName[] = ['PreToolUse', 'PostToolUse', 'SessionStart', 'Stop'];
-    let hooksEnabled = $state(false);
-    let pluginHooksEnabled = $state(false);
-    let hooksCount = $state(0);
+    let hooksEnabled = $state(cachedHooksEnabled);
+    let pluginHooksEnabled = $state(cachedPluginHooksEnabled);
+    let hooksCount = $state(cachedHooksCount);
     let hooksBusy = $state(false);
-    let userHooks = $state<CommandHookItem[]>([]);
+    let userHooks = $state<CommandHookItem[]>(cachedUserHooks);
     let newHookEvent = $state<HookEventName>('PreToolUse');
     let newHookMatcher = $state('*');
     let newHookCommand = $state('');
@@ -68,6 +79,7 @@
             const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks');
             if (!disposed && Array.isArray(res?.user_hooks)) {
                 userHooks = res.user_hooks;
+                cachedUserHooks = userHooks;
             }
         } catch {
             // Keep existing list on transient read error
@@ -85,8 +97,12 @@
             });
             if (!disposed && Array.isArray(res?.user_hooks)) {
                 userHooks = res.user_hooks;
+                cachedUserHooks = userHooks;
                 const agentRes = await api<{ hooks_count?: number }>('/api/agent/settings').catch(() => null);
-                if (!disposed) hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
+                if (!disposed) {
+                    hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
+                    cachedHooksCount = hooksCount;
+                }
             }
         } catch (cause) {
             if (!disposed) hooksError = errorMessage(cause);
@@ -136,8 +152,12 @@
             });
             if (!disposed && Array.isArray(res?.user_hooks)) {
                 userHooks = res.user_hooks;
+                cachedUserHooks = userHooks;
                 const agentRes = await api<{ hooks_count?: number }>('/api/agent/settings').catch(() => null);
-                if (!disposed) hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
+                if (!disposed) {
+                    hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
+                    cachedHooksCount = hooksCount;
+                }
             }
         } catch (cause) {
             if (!disposed) hooksError = errorMessage(cause);
@@ -170,9 +190,9 @@
                 body: JSON.stringify(patch),
             });
             if (!disposed && res) {
-                if (typeof res.hooks_enabled === 'boolean') hooksEnabled = res.hooks_enabled;
-                if (typeof res.plugin_hooks_enabled === 'boolean') pluginHooksEnabled = res.plugin_hooks_enabled;
-                if (typeof res.hooks_count === 'number') hooksCount = res.hooks_count;
+                if (typeof res.hooks_enabled === 'boolean') { hooksEnabled = res.hooks_enabled; cachedHooksEnabled = hooksEnabled; }
+                if (typeof res.plugin_hooks_enabled === 'boolean') { pluginHooksEnabled = res.plugin_hooks_enabled; cachedPluginHooksEnabled = pluginHooksEnabled; }
+                if (typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
             }
         } catch (cause) {
             if (!disposed) {
@@ -216,11 +236,11 @@
         }
     }
     let confirmation: ConfirmationDialog;
-    let session = $state<SettingsSession>();
+    let session = $state<SettingsSession | undefined>(cachedSession);
     let loading = $state(false), busy = $state(false);
     let error = $state('');
     let disposed = false;
-    let appVersion = $state('2.0.0');
+    let appVersion = $state(cachedAppVersion);
     const platformLabel = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
         ? (navigator.userAgent.includes('Windows') ? 'Windows' : navigator.userAgent.includes('Mac') ? 'macOS' : 'Desktop')
         : 'Web';
@@ -303,7 +323,7 @@
         loading = true; error = '';
         try {
             const result = await reads.run(async signal => settingsSession(await api('/api/web/session', { signal })));
-            if (result && !disposed) session = result;
+            if (result && !disposed) { session = result; cachedSession = result; }
         } catch { if (!disposed) error = 'settings.sessionError'; }
         finally { if (!disposed) loading = false; }
     }
@@ -331,15 +351,16 @@
             .then(res => {
                 if (!disposed && typeof res?.version === 'string' && res.version.trim()) {
                     appVersion = res.version.trim();
+                    cachedAppVersion = appVersion;
                 }
             })
             .catch(() => {});
         void api<{ hooks_enabled?: boolean; plugin_hooks_enabled?: boolean; hooks_count?: number }>('/api/agent/settings')
             .then(res => {
                 if (disposed || !res) return;
-                if (typeof res.hooks_enabled === 'boolean') hooksEnabled = res.hooks_enabled;
-                if (typeof res.plugin_hooks_enabled === 'boolean') pluginHooksEnabled = res.plugin_hooks_enabled;
-                if (typeof res.hooks_count === 'number') hooksCount = res.hooks_count;
+                if (typeof res.hooks_enabled === 'boolean') { hooksEnabled = res.hooks_enabled; cachedHooksEnabled = hooksEnabled; }
+                if (typeof res.plugin_hooks_enabled === 'boolean') { pluginHooksEnabled = res.plugin_hooks_enabled; cachedPluginHooksEnabled = pluginHooksEnabled; }
+                if (typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
             })
             .catch(() => {});
         void api<{ autoArchiveDays?: number; groupByWorkspace?: boolean }>('/api/settings/conversations')
@@ -370,6 +391,7 @@
             if (disposed) return;
             if (!logoutConfirmed(result)) throw new Error('Unconfirmed logout');
             session = { ...session, sessionAuthenticated: false, authenticated: session.localTrust };
+            cachedSession = session;
             window.location.assign('/login?logged_out=1&next=%2Fsettings%3Fsection%3Dconnections');
         } catch { if (!disposed) error = 'settings.logoutError'; }
         finally { if (!disposed) busy = false; }
@@ -461,6 +483,7 @@
                         <option value="claude_code">Claude Code</option>
                         <option value="antigravity">Antigravity</option>
                         <option value="opencode">OpenCode</option>
+                        <option value="dsh">DeepSeek Harness</option>
                     </select>
                 </label>
                 <label>{t($locale, 'settings.agentDefaults.reasoning')}
@@ -569,7 +592,7 @@
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-connections" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-connections"} hidden={selected !== 'connections'}>
     <section class="card host-session" id="host-session" aria-busy={loading || busy}>
         <div class="row between"><h2>{t($locale, 'settings.session')}</h2><button type="button" disabled={loading || busy} onclick={load}>{t($locale, 'models.reload')}</button></div>
-        {#if loading}<p role="status">{t($locale, 'settings.loading')}</p>{/if}
+        {#if loading && !session}<p role="status">{t($locale, 'settings.loading')}</p>{/if}
         {#if error}<p role="alert" class="error">{t($locale, error)}</p>{/if}
         {#if session}
             <dl><dt>{t($locale, 'settings.host')}</dt><dd title={session.hostId}>{session.localTrust ? t($locale, 'chatOverview.localHost') : session.hostId}</dd><dt>{t($locale, 'settings.connection')}</dt><dd>{t($locale, session.sessionAuthenticated ? 'settings.signedIn' : session.localTrust ? 'settings.local' : 'settings.signedOut')}</dd></dl>

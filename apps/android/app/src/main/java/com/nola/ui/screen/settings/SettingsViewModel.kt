@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -41,6 +43,9 @@ data class SettingsUiState(
     val isExportingData: Boolean = false,
     val exportedArchiveFile: File? = null,
     val exportErrorMessage: String? = null,
+    val securityPolicy: AndroidSecurityPolicyState? = null,
+    val securityPolicyLoading: Boolean = false,
+    val securityPolicyError: String? = null,
 )
 
 @HiltViewModel
@@ -70,6 +75,7 @@ class SettingsViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+    private val securityPolicyMutex = Mutex()
 
     init {
         refresh()
@@ -92,6 +98,9 @@ class SettingsViewModel @Inject constructor(
                         isExportingData = current.isExportingData,
                         exportedArchiveFile = current.exportedArchiveFile,
                         exportErrorMessage = current.exportErrorMessage,
+                        securityPolicy = current.securityPolicy,
+                        securityPolicyLoading = current.securityPolicyLoading,
+                        securityPolicyError = current.securityPolicyError,
                     )
                 }
             }.onFailure { error ->
@@ -186,6 +195,72 @@ class SettingsViewModel @Inject constructor(
         // Android stops the process and clears all private stores together,
         // including the live Core database, credentials and WorkManager state.
         return context.getSystemService(ActivityManager::class.java).clearApplicationUserData()
+    }
+
+    fun refreshSecurityPolicy() {
+        submitSecurityPolicy(refresh = true) { loadSecurityPolicy() }
+    }
+
+    fun applySecurityPolicyPatch(patch: JsonObject) {
+        submitSecurityPolicy { patchSecurityPolicy(patch) }
+    }
+
+    fun applySecurityPolicyPrefixEdit(edit: (List<String>) -> List<String>) {
+        submitSecurityPolicy {
+            val currentPrefixes = _uiState.value.securityPolicy?.bashPrefixes.orEmpty()
+            val prefixes = edit(currentPrefixes)
+            patchSecurityPolicy(buildJsonObject { put("bash_prefixes", JsonArray(prefixes.map(::JsonPrimitive))) })
+        }
+    }
+
+    fun applyRevokeSecurityPolicyRule(ruleId: String?) {
+        submitSecurityPolicy { revokeSecurityPolicyRule(ruleId) }
+    }
+
+    private fun submitSecurityPolicy(
+        refresh: Boolean = false,
+        command: suspend () -> Result<AndroidSecurityPolicyState>,
+    ) {
+        viewModelScope.launch {
+            securityPolicyMutex.withLock {
+                val existing = _uiState.value.securityPolicy
+                if (!refresh && (existing == null || existing.usingLocalFallback)) return@withLock
+                val showSpinner = existing == null
+                if (showSpinner) {
+                    _uiState.update { it.copy(securityPolicyLoading = true) }
+                }
+                try {
+                    command().onSuccess { loaded ->
+                        _uiState.update {
+                            it.copy(
+                                securityPolicy = loaded,
+                                securityPolicyLoading = false,
+                                securityPolicyError = null,
+                            )
+                        }
+                    }.onFailure { failure ->
+                        val fallbackPolicy = if (refresh) {
+                            _uiState.value.securityPolicy ?: AndroidSecurityPolicyState.localFallback()
+                        } else {
+                            loadSecurityPolicy().getOrElse {
+                                _uiState.value.securityPolicy ?: AndroidSecurityPolicyState.localFallback()
+                            }
+                        }
+                        _uiState.update {
+                            it.copy(
+                                securityPolicy = fallbackPolicy,
+                                securityPolicyLoading = false,
+                                securityPolicyError = failure.localizedMessage ?: failure::class.java.simpleName,
+                            )
+                        }
+                    }
+                } finally {
+                    if (showSpinner) {
+                        _uiState.update { it.copy(securityPolicyLoading = false) }
+                    }
+                }
+            }
+        }
     }
 
     suspend fun loadSecurityPolicy(): Result<AndroidSecurityPolicyState> = withContext(Dispatchers.IO) {

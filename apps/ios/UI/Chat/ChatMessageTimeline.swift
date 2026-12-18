@@ -660,6 +660,8 @@ struct ChatMessageTimeline: View {
                     Color.clear.frame(height: 8)
                         .id(bottomAnchorID)
                 }
+                .transition(.opacity)
+                .animation(.easeOut(duration: 0.18), value: messages.isEmpty)
             }
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)

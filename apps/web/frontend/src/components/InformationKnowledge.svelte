@@ -1,20 +1,28 @@
+<script module lang="ts">
+    import type { ChatConversation } from '../lib/chatConversations';
+
+    let cachedConversations: ChatConversation[] = [];
+    let cachedLoaded = false;
+    let cachedSelected = '';
+    const cachedPoints = new Map<string, string>();
+</script>
+
 <script lang="ts">
     import { listV2Conversations } from '../lib/v2Chat';
     import { onMount } from 'svelte';
     import { api as unscopedApi } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { locale, t } from '../lib/i18n';
-    import { type ChatConversation } from '../lib/chatConversations';
     import { knowledgeDocument, knowledgeUrl } from '../lib/chatKnowledge';
     import { conversationHref } from '../lib/conversations';
     import RefreshButton from './RefreshButton.svelte';
     import Markdown from './Markdown.svelte';
 
     const api = workspacePageApi(unscopedApi);
-    let conversations = $state<ChatConversation[]>([]);
-    let selected = $state('');
-    let points = $state<string | null>(null);
-    let loading = $state(true), failed = $state<'' | 'list' | 'points'>(''), loaded = $state(false);
+    let conversations = $state<ChatConversation[]>(cachedConversations);
+    let selected = $state(cachedSelected);
+    let points = $state<string | null>(cachedSelected && cachedPoints.has(cachedSelected) ? cachedPoints.get(cachedSelected)! : null);
+    let loading = $state(!cachedLoaded), failed = $state<'' | 'list' | 'points'>(''), loaded = $state(cachedLoaded);
     let disposed = false, revision = 0;
     let controller: AbortController | undefined;
     async function loadList() {
@@ -24,10 +32,11 @@
             const rows = await listV2Conversations(request.signal);
             if (disposed || token !== revision) return;
             conversations = rows; loaded = true;
+            cachedConversations = rows; cachedLoaded = true;
             if (selected && rows.some(row => row.conversationId === selected)) {
                 await loadPoints(true);
             } else {
-                selected = ''; points = null;
+                selected = ''; cachedSelected = ''; points = null;
             }
         } catch { if (!disposed && token === revision) failed = 'list'; }
         finally { if (!disposed && token === revision) loading = false; }
@@ -35,13 +44,15 @@
     async function loadPoints(keepSnapshot = false) {
         controller?.abort(); const request = new AbortController(); controller = request;
         const token = ++revision, id = selected;
-        if (!keepSnapshot) points = null;
+        cachedSelected = id;
+        if (!keepSnapshot) points = id && cachedPoints.has(id) ? cachedPoints.get(id)! : null;
         failed = ''; loading = !!id;
         if (!id) return;
         try {
             const snapshot = knowledgeDocument(await api(knowledgeUrl(id), {signal: request.signal}), id);
             if (disposed || token !== revision || id !== selected) return;
             points = snapshot.document.knowledgePoints;
+            cachedPoints.set(id, points);
         } catch { if (!disposed && token === revision) failed = 'points'; }
         finally { if (!disposed && token === revision) loading = false; }
     }

@@ -1,3 +1,11 @@
+<script module lang="ts">
+    import type { WorkerSettings, Channel } from '../lib/messagingSettings';
+
+    let cachedSettings: WorkerSettings | undefined;
+    let cachedChannels: Channel[] = [];
+    let cachedChannelsLoaded = false;
+</script>
+
 <script lang="ts">
     import { workspaceBeforeUnload, workspaceDialog, workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -10,17 +18,17 @@
     import { latestRequest } from '../lib/latestRequest';
     import { resultTime } from '../lib/results';
     import { workerSnapshot, workerDraft, workerPayload, channelsSnapshot, channelDraft, channelPayload, channelReceipt, callbackURL, messagingErrorKey, providerFields, channelKinds } from '../lib/messagingSettings';
-    import type { WorkerSettings, WorkerDraft, Channel, ChannelDraft } from '../lib/messagingSettings';
+    import type { WorkerDraft, ChannelDraft } from '../lib/messagingSettings';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     let confirmation: ConfirmationDialog, dialog: HTMLDialogElement;
-    let settings = $state<WorkerSettings>(), draft = $state<WorkerDraft>();
+    let settings = $state<WorkerSettings | undefined>(cachedSettings), draft = $state<WorkerDraft | undefined>(cachedSettings ? workerDraft(cachedSettings) : undefined);
     let token = $state('');
     let clearToken = $state(false);
     let workerError = $state(''), connectionError = $state(''), editorError = $state('');
     let workerNotice = $state(''), connectionNotice = $state('');
     let workerLoading = $state(false), channelsLoading = $state(false), saving = $state(false), confirming = $state(false);
     let testingId = $state('');
-    let channels = $state<Channel[]>([]), channelsLoaded = $state(false);
+    let channels = $state<Channel[]>(cachedChannels), channelsLoaded = $state(cachedChannelsLoaded);
     let editing = $state<ChannelDraft>(), baseline = $state<Channel>();
     let savedDraft = $state('');
     let copyNotice = $state('');
@@ -50,7 +58,10 @@
         const version = ++workerVersion; workerLoading = true;
         try {
             const value = await workerRead.run(async signal => workerSnapshot(await api('/api/messaging-channel-worker', { signal })));
-            if (value && !disposed) { settings = value; draft = workerDraft(value); token = ''; clearToken = false; workerError = ''; workerUncertain = false; }
+            if (value && !disposed) {
+                settings = value; draft = workerDraft(value); token = ''; clearToken = false; workerError = ''; workerUncertain = false;
+                cachedSettings = value;
+            }
         } catch (cause) { if (!disposed && version === workerVersion) workerError = messagingErrorKey(cause); }
         finally { if (!disposed && version === workerVersion) workerLoading = false; }
     }
@@ -59,6 +70,7 @@
         if (!channelsConfigured) {
             channelsRead.cancel(); ++channelsVersion; channelsLoading = false;
             channels = []; channelsLoaded = false; connectionError = '';
+            cachedChannels = []; cachedChannelsLoaded = false;
             connectionNotice = 'messaging.setupRequired';
             return;
         }
@@ -66,7 +78,10 @@
         const version = ++channelsVersion; channelsLoading = true;
         try {
             const value = await channelsRead.run(async signal => channelsSnapshot(await api('/api/messaging-channels', { signal })));
-            if (value && !disposed) { channels = value; channelsLoaded = true; connectionError = ''; }
+            if (value && !disposed) {
+                channels = value; channelsLoaded = true; connectionError = '';
+                cachedChannels = value; cachedChannelsLoaded = true;
+            }
         } catch (cause) { if (!disposed && version === channelsVersion) connectionError = messagingErrorKey(cause) === 'messaging.authError' ? 'messaging.authError' : 'messaging.loadError'; }
         finally { if (!disposed && version === channelsVersion) channelsLoading = false; }
     }
@@ -77,7 +92,7 @@
     }
     async function reloadWorker() {
         if (busy || editing) return; if (workerDirty && !await confirmDiscard()) return;
-        workerUncertain = true; channelsRead.cancel(); ++channelsVersion; channelsLoading = false; channels = []; channelsLoaded = false;
+        workerUncertain = true; channelsRead.cancel(); ++channelsVersion; channelsLoading = false;
         await loadWorker(); if (!disposed && !workerUncertain) await loadChannels();
     }
     onMount(() => { void loadWorker().then(() => { if (!disposed) return loadChannels(); }); return () => { disposed = true; ++editorVersion; workerRead.cancel(); channelsRead.cancel(); token = ''; }; });
@@ -90,7 +105,8 @@
             const value = workerSnapshot(await api('/api/messaging-channel-worker', { method: 'PUT', body: JSON.stringify(payload) }));
             if (!disposed) {
                 settings = value; draft = workerDraft(value); token = ''; clearToken = false;
-                workerNotice = 'messaging.saved'; workerUncertain = false; channels = []; channelsLoaded = false;
+                cachedSettings = value;
+                workerNotice = 'messaging.saved'; workerUncertain = false;
                 await loadChannels();
             }
         } catch (cause) { if (!disposed) workerError = messagingErrorKey(cause); }
@@ -124,6 +140,7 @@
             const receipt = channelReceipt(await api('/api/messaging-channels', { method: 'PUT', body: JSON.stringify(payload) }), payload);
             if (disposed) return;
             channels = channels.some(channel => channel.connection_id === receipt.connection_id) ? channels.map(channel => channel.connection_id === receipt.connection_id ? receipt : channel) : [...channels, receipt];
+            cachedChannels = channels;
             baseline = receipt; editing = channelDraft(receipt); savedDraft = JSON.stringify(editing); connectionNotice = 'messaging.saved';
             dialog.close(); editing = undefined; baseline = undefined; ++editorVersion; await loadChannels();
         } catch (cause) { if (!disposed) editorError = messagingErrorKey(cause); }
@@ -147,6 +164,7 @@
             await api(`/api/messaging-channels/${encodeURIComponent(target.connection_id)}`, { method: 'DELETE' });
             if (disposed) return;
             channels = channels.filter(channel => channel.connection_id !== target.connection_id);
+            cachedChannels = channels;
             connectionNotice = 'messaging.deleted';
             dialog.close(); editing = undefined; baseline = undefined; ++editorVersion;
             await loadChannels();
@@ -180,7 +198,7 @@
         <summary>{t($locale, 'messaging.worker')}</summary>
         <form onsubmit={saveWorker} aria-busy={workerLoading || saving}>
             <div class="row between"><span class="muted">{t($locale, 'messaging.workerHint')}</span><button type="button" disabled={busy || workerLoading || !!editing} onclick={reloadWorker}>{t($locale, 'models.reload')}</button></div>
-            {#if workerLoading}<p role="status">{t($locale, 'remote.loading')}</p>{/if}
+            {#if workerLoading && !settings}<p role="status">{t($locale, 'remote.loading')}</p>{/if}
             {#if workerError}<p class="error" role="alert">{t($locale, workerError)}</p>{/if}
             {#if workerNotice}<p role="status">{t($locale, workerNotice)}</p>{/if}
             {#if draft && settings}<fieldset disabled={busy || workerLoading || !!editing}>
@@ -196,7 +214,7 @@
         </form>
     </details>
     <div class="row between"><h3>{t($locale, 'messaging.connections')}</h3><div class="actions"><button type="button" disabled={busy || channelsLoading || workerLoading || workerUncertain || !!workerError || !channelsConfigured} onclick={loadChannels}>{t($locale, 'models.reload')}</button><button type="button" disabled={busy || workerLoading || workerUncertain || !channelsLoaded} onclick={() => open()}>{t($locale, 'messaging.add')}</button></div></div>
-    {#if channelsLoading}<p role="status">{t($locale, 'remote.loading')}</p>{/if}
+    {#if channelsLoading && !channelsLoaded}<p role="status">{t($locale, 'remote.loading')}</p>{/if}
     {#if connectionError}<p role="alert" class="error">{t($locale, connectionError)}</p>{/if}
     {#if connectionNotice}<p role="status">{t($locale, connectionNotice)}</p>{/if}
     {#if channelsLoaded}{#each channels as channel (channel.connection_id)}

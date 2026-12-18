@@ -1,3 +1,13 @@
+<script module lang="ts">
+    import type { MemoryRecord } from '../lib/memoryCenter';
+
+    type CoreProfileItem = { id: string; title: string; content: string; kind?: string };
+
+    let cachedRecords: MemoryRecord[] = [];
+    let cachedCoreProfileItems: CoreProfileItem[] = [];
+    let cachedLoaded = false;
+</script>
+
 <script lang="ts">
     import { memoryKinds } from '../lib/memoryCenter';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
@@ -24,11 +34,10 @@
     let refreshButton = $state<HTMLButtonElement>();
     let removing = $state(false), deletionFailed = $state(false);
     let promoting = $state(false), promotionFailed = $state(false);
-    import type { MemoryRecord } from '../lib/memoryCenter';
-    let records = $state.raw<MemoryRecord[]>([]), query = $state('');
-    let coreProfileItems = $state<Array<{ id: string; title: string; content: string; kind?: string }>>([]);
+    let records = $state.raw<MemoryRecord[]>(cachedRecords), query = $state('');
+    let coreProfileItems = $state<CoreProfileItem[]>(cachedCoreProfileItems);
     let consolidating = $state(false), consolidateNotice = $state('');
-    let loading = $state(false), failed = $state(false), loaded = $state(false);
+    let loading = $state(false), failed = $state(false), loaded = $state(cachedLoaded);
     let disposed = false, controller: AbortController | undefined;
     let selectedKind = $state('');
     const pageSize = 50;
@@ -50,6 +59,9 @@
                 coreProfileItems = Array.isArray(profileResp?.items) ? profileResp.items : [];
                 loaded = true;
                 failed = false;
+                cachedRecords = records;
+                cachedCoreProfileItems = coreProfileItems;
+                cachedLoaded = true;
             }
         } catch {if (!disposed) failed = true;}
         finally {if (!disposed) loading = false;}
@@ -98,6 +110,7 @@
                 if (disposed) return;
                 if (!memoryDeletionConfirmed(receipt, id)) throw new Error('Unconfirmed deletion');
                 records = records.filter(record => record.id !== id);
+                cachedRecords = records;
             } catch {if (!disposed) deletionFailed = true;}
             if (!disposed) await load();
         } finally {
