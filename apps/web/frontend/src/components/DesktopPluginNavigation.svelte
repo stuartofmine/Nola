@@ -47,7 +47,7 @@
     onMount(() => {
         let previous = new Set<string>();
         return desktopPluginCatalog.subscribe(snapshot => {
-            pages = snapshot.pages;
+            pages = snapshot.pages.filter(page => page.sidebar?.pinned !== false);
             const current = new Set(pages.map(page => desktopPluginPath(page.id)));
             const removed = snapshot.ready
                 ? new Set([...previous].filter(path => !current.has(path)))

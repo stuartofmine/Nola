@@ -356,9 +356,50 @@ impl ToolHandler for WebFetchTool {
                     Some(json!({"url": current_url_str})),
                 );
             }
-            let (url, host, addrs) = match resolve_and_validate_public_url(&current_url_str) {
+            let resolve_res = {
+                let target_url = current_url_str.clone();
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                std::thread::spawn(move || {
+                    let _ = tx.send(resolve_and_validate_public_url(&target_url));
+                });
+                let dns_deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    if ctx
+                        .cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(Ordering::Relaxed))
+                    {
+                        break Err(("cancelled", "web_fetch cancelled by user".to_string()));
+                    }
+                    match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(Ok(v)) => break Ok(v),
+                        Ok(Err(e)) => break Err(("ssrf_blocked", e)),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if Instant::now() >= dns_deadline {
+                                break Err((
+                                    "fetch_error",
+                                    format!("DNS resolution timed out for {current_url_str}"),
+                                ));
+                            }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            break Err((
+                                "fetch_error",
+                                format!("DNS worker exited unexpectedly for {current_url_str}"),
+                            ));
+                        }
+                    }
+                }
+            };
+            let (url, host, addrs) = match resolve_res {
                 Ok(v) => v,
-                Err(e) => return ToolExecutionResult::err_structured("ssrf_blocked", e, None),
+                Err((code, e)) => {
+                    return ToolExecutionResult::err_structured(
+                        code,
+                        e,
+                        Some(json!({"url": current_url_str})),
+                    )
+                }
             };
             let client = match pinned_web_fetch_client(&host, &addrs) {
                 Ok(c) => c,
@@ -428,8 +469,23 @@ impl ToolHandler for WebFetchTool {
         } else {
             body
         };
-        let truncated = extracted.chars().count() > max_chars;
-        let mut text: String = extracted.chars().take(max_chars).collect();
+        // Bound UTF-8 byte length so CJK pages stay comfortably below the 24 KiB spill budget.
+        let max_utf8_bytes = if args.get("max_chars").is_some() {
+            max_chars.saturating_mul(4).min(64 * 1024)
+        } else {
+            18 * 1024
+        };
+        let mut text = String::new();
+        let mut char_count = 0usize;
+        let mut truncated = false;
+        for ch in extracted.chars() {
+            if char_count >= max_chars || text.len() + ch.len_utf8() > max_utf8_bytes {
+                truncated = true;
+                break;
+            }
+            text.push(ch);
+            char_count += 1;
+        }
         if truncated && is_html {
             if let Some(pos) = text.rfind('\n') {
                 if pos >= text.len() / 2 {

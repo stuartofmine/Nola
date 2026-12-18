@@ -1788,7 +1788,17 @@ impl ManagedBrowser {
     }
 
     fn is_running(&self) -> bool {
-        self.live_session().is_some()
+        match self.session.try_lock() {
+            Ok(mut guard) => {
+                if guard.as_mut().is_some_and(|s| !s.is_alive()) {
+                    *guard = None;
+                }
+                guard.is_some()
+            }
+            // If `session` is currently locked by an in-flight start/CDP call, it is active.
+            Err(std::sync::TryLockError::WouldBlock) => true,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().is_some(),
+        }
     }
 
     fn start(&self, headless: bool, profile_name: Option<&str>) -> Result<Value, String> {
@@ -1903,8 +1913,12 @@ impl ManagedBrowser {
     }
 
     fn stop(&self) -> Value {
-        let mut g = self.session.lock().unwrap();
-        let was_running = g.take().is_some();
+        let old = {
+            let mut g = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            g.take()
+        };
+        let was_running = old.is_some();
+        drop(old);
         json!({"stopped": was_running})
     }
 
@@ -3163,7 +3177,7 @@ impl ToolHandler for BrowserTool {
             explicit
         } else if matches!(action, "start" | "stop")
             || browser.is_running()
-            || args.get("ref").is_some()
+            || trimmed_str(&args, "ref").is_some()
         {
             "managed"
         } else if ctx.browser.is_attached_connected() {
@@ -3198,9 +3212,10 @@ impl ToolHandler for BrowserTool {
             };
             obj.remove("args");
             obj.insert("nola_owner_id".into(), json!(ctx.session_id));
-            if obj.contains_key("ref") {
+            if trimmed_str(&args, "ref").is_some() {
                 return ToolExecutionResult::err_structured("invalid_param", "attached requires a selector from snapshot, not a managed ref", None);
             }
+            obj.remove("ref");
             let operation = match action {
                 "status" => "status",
                 "tabs" => "list_pages",

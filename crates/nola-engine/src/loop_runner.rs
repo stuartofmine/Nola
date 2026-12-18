@@ -687,13 +687,22 @@ fn apply_live_workspace_switch(
     if !new_path.is_dir() {
         return false;
     }
-    if run_ctx.workspace_root != new_path {
-        run_ctx.workspace_root = new_path.clone();
-        if let Ok(mut ws) = live_workspace.write() {
-            *ws = new_path;
-        }
-        active_policy.apply_durable_grants(store, session_id, &run_ctx.workspace_root);
-        middleware.update_policy(active_policy.clone());
+    let current_canonical = std::fs::canonicalize(&run_ctx.workspace_root)
+        .unwrap_or_else(|_| run_ctx.workspace_root.clone());
+    let target_canonical = std::fs::canonicalize(&new_path).unwrap_or(new_path);
+    if current_canonical == target_canonical {
+        return false;
+    }
+    run_ctx.workspace_root = target_canonical.clone();
+    if let Ok(mut ws) = live_workspace.write() {
+        *ws = target_canonical.clone();
+    }
+    active_policy.apply_durable_grants(store, session_id, &run_ctx.workspace_root);
+    middleware.update_policy(active_policy.clone());
+    if let Ok(Some(mut sess)) = store.get_session(session_id) {
+        sess.workspace_root = target_canonical.display().to_string();
+        sess.updated_at_ms = now_ms();
+        let _ = store.upsert_session(&sess);
     }
     true
 }
@@ -2302,22 +2311,26 @@ impl AgentEngine {
                     let outcome =
                         middleware.execute(&self.registry, &run_ctx, &tc.name, tc.arguments.clone());
                     if tc.name == "set_workspace" && !outcome.result.is_error {
-                        if let Some(new_ws) = outcome
-                            .result
-                            .payload
-                            .to_model_value()
-                            .get("workspace_root")
-                            .and_then(Value::as_str)
-                        {
-                            apply_live_workspace_switch(
-                                &mut run_ctx,
-                                &live_workspace,
-                                &mut active_policy,
-                                &middleware,
-                                &self.store,
-                                &session_id,
-                                new_ws,
-                            );
+                        let val = outcome.result.payload.to_model_value();
+                        if val.get("switched").and_then(Value::as_bool) != Some(false) {
+                            if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
+                                if apply_live_workspace_switch(
+                                    &mut run_ctx,
+                                    &live_workspace,
+                                    &mut active_policy,
+                                    &middleware,
+                                    &self.store,
+                                    &session_id,
+                                    new_ws,
+                                ) {
+                                    pending_reminders.push(RuntimeReminder {
+                                        tag: "workspace_switched".into(),
+                                        text: format!(
+                                            "Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."
+                                        ),
+                                    });
+                                }
+                            }
                         }
                     }
                     collected.push(outcome);
@@ -2353,27 +2366,24 @@ impl AgentEngine {
                 }
                 if tc.name == "set_workspace" && !out.result.is_error {
                     let val = out.result.payload.to_model_value();
-                    if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
-                        if apply_live_workspace_switch(
-                            &mut run_ctx,
-                            &live_workspace,
-                            &mut active_policy,
-                            &middleware,
-                            &self.store,
-                            &session_id,
-                            new_ws,
-                        ) {
-                            if let Ok(Some(mut sess)) = self.store.get_session(&session_id) {
-                                sess.workspace_root = new_ws.to_string();
-                                sess.updated_at_ms = now_ms();
-                                let _ = self.store.upsert_session(&sess);
+                    if val.get("switched").and_then(Value::as_bool) != Some(false) {
+                        if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
+                            if apply_live_workspace_switch(
+                                &mut run_ctx,
+                                &live_workspace,
+                                &mut active_policy,
+                                &middleware,
+                                &self.store,
+                                &session_id,
+                                new_ws,
+                            ) {
+                                pending_reminders.push(RuntimeReminder {
+                                    tag: "workspace_switched".into(),
+                                    text: format!(
+                                        "Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."
+                                    ),
+                                });
                             }
-                            pending_reminders.push(RuntimeReminder {
-                                tag: "workspace_switched".into(),
-                                text: format!(
-                                    "Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."
-                                ),
-                            });
                         }
                     }
                 }

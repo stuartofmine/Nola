@@ -276,6 +276,7 @@ pub(crate) fn native_route(
         reasoning_effort,
         prompt_cache_key,
         capabilities,
+        headers: Default::default(),
     })
 }
 

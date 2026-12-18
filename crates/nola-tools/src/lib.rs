@@ -609,7 +609,7 @@ impl ToolHandler for SetWorkspaceTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "set_workspace".into(),
-                description: "Switch the active conversation workspace root to an existing local project directory (expands '~'). Use this when the user asks to work on a repository or folder outside the current workspace, or asks you to set/switch the workspace. Requires user approval in cautious mode and takes effect immediately for subsequent tools in this turn.".into(),
+                description: "Switch the active conversation workspace root to a DIFFERENT existing local project directory outside the current workspace (expands '~'). Do NOT call this if the target directory is already the current workspace root or a subdirectory inside it — use relative paths directly instead. Requires user approval in cautious mode and takes effect immediately for subsequent tools in this turn.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -636,13 +636,28 @@ impl ToolHandler for SetWorkspaceTool {
             .unwrap_or("");
         match resolve_and_validate_workspace_path(raw, &ctx.workspace_root) {
             Ok(canonical) => {
+                let current_canonical = std::fs::canonicalize(&ctx.workspace_root)
+                    .unwrap_or_else(|_| ctx.workspace_root.clone());
                 let new_ws = canonical.display().to_string();
-                let prev_ws = ctx.workspace_root.display().to_string();
+                let prev_ws = current_canonical.display().to_string();
+                if canonical == current_canonical {
+                    return ToolExecutionResult::ok_structured(
+                        json!({
+                            "workspace_root": new_ws,
+                            "previous_workspace_root": prev_ws,
+                            "switched": false,
+                            "already_active": true,
+                            "note": "Active workspace is already this directory. Do not call set_workspace again unless switching to a different directory."
+                        }),
+                        format!("Workspace already active at {new_ws} (no switch needed)"),
+                    );
+                }
                 ToolExecutionResult::ok_structured(
                     json!({
                         "workspace_root": new_ws,
                         "previous_workspace_root": prev_ws,
-                        "switched": true
+                        "switched": true,
+                        "already_active": false
                     }),
                     format!("Switched active workspace to {new_ws}"),
                 )

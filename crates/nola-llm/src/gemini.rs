@@ -37,9 +37,69 @@ const GEMINI_STRIPPED_SCHEMA_KEYS: &[&str] = &[
     "additionalProperties",
     "$schema",
     "$id",
+    "$defs",
+    "definitions",
+    "$comment",
     "default",
+    "title",
+    "examples",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minProperties",
+    "maxProperties",
+    "patternProperties",
+    "propertyNames",
+    "uniqueItems",
+    "contentEncoding",
+    "contentMediaType",
+    "readOnly",
+    "writeOnly",
+    "deprecated",
     "x-nola-read-only",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeminiThinkingFamily {
+    None,
+    Budget { min_budget: usize },
+    Level {
+        supports_minimal: bool,
+        supports_medium: bool,
+    },
+}
+
+fn gemini_thinking_family(model: &str) -> GeminiThinkingFamily {
+    let lower = model.trim().trim_start_matches("models/").to_ascii_lowercase();
+    if lower.contains("gemini-2.5") {
+        let min_budget = if lower.contains("pro") { 128 } else { 0 };
+        return GeminiThinkingFamily::Budget { min_budget };
+    }
+    if lower.contains("gemini-2.0-flash-thinking") {
+        return GeminiThinkingFamily::Budget { min_budget: 0 };
+    }
+    if lower.contains("gemini-1.") || lower.contains("gemini-2.0") || lower == "gemini-pro" {
+        return GeminiThinkingFamily::None;
+    }
+    if lower.contains("gemini-3") || lower.contains("gemini-4") {
+        let supports_minimal = lower.contains("flash") || lower.contains("lite");
+        let supports_medium =
+            supports_minimal || lower.contains("gemini-3.1") || lower.contains("gemini-4");
+        return GeminiThinkingFamily::Level {
+            supports_minimal,
+            supports_medium,
+        };
+    }
+    GeminiThinkingFamily::Level {
+        supports_minimal: false,
+        supports_medium: true,
+    }
+}
+
+fn is_gemini_3_plus(model: &str) -> bool {
+    let lower = model.trim().trim_start_matches("models/").to_ascii_lowercase();
+    lower.contains("gemini-3") || lower.contains("gemini-4")
+}
 
 fn gemini_endpoint(base: &str, model: &str, stream: bool) -> String {
     let trimmed = base.trim().trim_end_matches('/');
@@ -79,18 +139,204 @@ fn gemini_endpoint(base: &str, model: &str, stream: bool) -> String {
     } else {
         trimmed
     };
+    let (root_path, root_query) = root.split_once('?').unwrap_or((root, ""));
+    let root_path = root_path.trim_end_matches('/');
     let clean_model = model.trim().trim_start_matches("models/");
-    if root.ends_with("/v1beta/models") || root.ends_with("/v1/models") {
-        format!("{root}/{clean_model}:{action}")
-    } else if root.ends_with("/v1beta") || root.ends_with("/v1") {
-        format!("{root}/models/{clean_model}:{action}")
+    let base_url = if root_path.ends_with("/v1beta/models") || root_path.ends_with("/v1/models") {
+        format!("{root_path}/{clean_model}:{action}")
+    } else if root_path.ends_with("/v1beta") || root_path.ends_with("/v1") {
+        format!("{root_path}/models/{clean_model}:{action}")
     } else {
-        format!("{root}/v1beta/models/{clean_model}:{action}")
+        format!("{root_path}/v1beta/models/{clean_model}:{action}")
+    };
+    let extra_query: Vec<&str> = root_query
+        .split('&')
+        .filter(|kv| !kv.is_empty() && !kv.eq_ignore_ascii_case("alt=sse"))
+        .collect();
+    if extra_query.is_empty() {
+        base_url
+    } else if base_url.contains('?') {
+        format!("{base_url}&{}", extra_query.join("&"))
+    } else {
+        format!("{base_url}?{}", extra_query.join("&"))
+    }
+}
+
+fn sanitize_gemini_schema_node(val: &mut Value, is_root: bool) {
+    let Some(map) = val.as_object_mut() else {
+        return;
+    };
+    for key in GEMINI_STRIPPED_SCHEMA_KEYS {
+        map.remove(*key);
+    }
+
+    if let Some(const_val) = map.remove("const") {
+        if let Some(s) = const_val.as_str() {
+            map.entry("type".to_string())
+                .or_insert_with(|| Value::String("string".into()));
+            map.entry("enum".to_string())
+                .or_insert_with(|| json!([s]));
+        }
+    }
+
+    if let Some(one_of) = map.remove("oneOf") {
+        map.entry("anyOf".to_string()).or_insert(one_of);
+    }
+    if let Some(Value::Array(branches)) = map.remove("anyOf") {
+        let mut saw_null = false;
+        let mut kept = Vec::new();
+        for mut br in branches {
+            let is_null_branch = br
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.eq_ignore_ascii_case("null"));
+            if is_null_branch {
+                saw_null = true;
+            } else {
+                sanitize_gemini_schema_node(&mut br, false);
+                kept.push(br);
+            }
+        }
+        if kept.len() == 1 {
+            if let Value::Object(branch_obj) = kept.remove(0) {
+                for (k, v) in branch_obj {
+                    map.entry(k).or_insert(v);
+                }
+            }
+            if saw_null {
+                map.insert("nullable".into(), Value::Bool(true));
+            }
+        } else if kept.is_empty() {
+            map.insert("type".into(), Value::String("string".into()));
+            map.insert("nullable".into(), Value::Bool(true));
+        } else {
+            map.insert("anyOf".into(), Value::Array(kept));
+            if saw_null {
+                map.insert("nullable".into(), Value::Bool(true));
+            }
+        }
+    }
+
+    if let Some(Value::Array(type_arr)) = map.get("type").cloned() {
+        let mut saw_null = false;
+        let mut first_type: Option<String> = None;
+        for item in type_arr {
+            if let Some(t) = item.as_str() {
+                if t.eq_ignore_ascii_case("null") {
+                    saw_null = true;
+                } else if first_type.is_none() {
+                    first_type = Some(t.to_string());
+                }
+            }
+        }
+        map.insert(
+            "type".into(),
+            Value::String(first_type.unwrap_or_else(|| "string".into())),
+        );
+        if saw_null {
+            map.insert("nullable".into(), Value::Bool(true));
+        }
+    }
+
+    if map.get("type").and_then(Value::as_str) == Some("null") {
+        map.insert("type".into(), Value::String("string".into()));
+        map.insert("nullable".into(), Value::Bool(true));
+    }
+
+    if !map.contains_key("type") && !map.contains_key("anyOf") {
+        if map.contains_key("properties") {
+            map.insert("type".into(), Value::String("object".into()));
+        } else if map.contains_key("items") {
+            map.insert("type".into(), Value::String("array".into()));
+        } else {
+            map.insert("type".into(), Value::String("string".into()));
+        }
+    }
+
+    let type_name = map
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+
+    if let Some(Value::Array(enum_vals)) = map.get("enum").cloned() {
+        if type_name.as_deref() == Some("string") {
+            let string_vals: Vec<Value> = enum_vals
+                .into_iter()
+                .filter_map(|v| match v {
+                    Value::String(s) => Some(Value::String(s)),
+                    Value::Number(n) => Some(Value::String(n.to_string())),
+                    Value::Bool(b) => Some(Value::String(b.to_string())),
+                    _ => None,
+                })
+                .collect();
+            if string_vals.is_empty() {
+                map.remove("enum");
+            } else {
+                map.insert("enum".into(), Value::Array(string_vals));
+            }
+        } else {
+            map.remove("enum");
+        }
+    }
+
+    match type_name.as_deref() {
+        Some("array") => {
+            if let Some(items) = map.get_mut("items") {
+                if items.is_object() {
+                    sanitize_gemini_schema_node(items, false);
+                } else {
+                    *items = json!({ "type": "string" });
+                }
+            } else {
+                map.insert("items".into(), json!({ "type": "string" }));
+            }
+        }
+        Some("object") => {
+            let mut prop_keys = Vec::new();
+            if let Some(Value::Object(props)) = map.get_mut("properties") {
+                for (k, v) in props.iter_mut() {
+                    sanitize_gemini_schema_node(v, false);
+                    prop_keys.push(k.clone());
+                }
+            } else {
+                map.remove("properties");
+            }
+            if prop_keys.is_empty() {
+                map.remove("properties");
+                map.remove("required");
+                if !is_root {
+                    // Gemini's OpenAPI 3.0 Schema validator rejects nested OBJECT types
+                    // with empty/missing `properties` (HTTP 400).
+                    map.insert("type".into(), Value::String("string".into()));
+                }
+            } else if let Some(Value::Array(req_arr)) = map.get("required").cloned() {
+                let filtered: Vec<Value> = req_arr
+                    .into_iter()
+                    .filter(|v| {
+                        v.as_str()
+                            .is_some_and(|k| prop_keys.iter().any(|pk| pk == k))
+                    })
+                    .collect();
+                if filtered.is_empty() {
+                    map.remove("required");
+                } else {
+                    map.insert("required".into(), Value::Array(filtered));
+                }
+            }
+        }
+        _ => {}
     }
 }
 
 fn sanitize_gemini_schema(val: &mut Value) {
     strip_json_keys(val, GEMINI_STRIPPED_SCHEMA_KEYS);
+    sanitize_gemini_schema_node(val, true);
+}
+
+fn has_non_empty_object_properties(val: &Value) -> bool {
+    val.get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|p| !p.is_empty())
 }
 
 fn parse_gemini_function_call(fc: &Value, fallback_idx: usize) -> Option<ModelToolCall> {
@@ -237,9 +483,10 @@ impl ProviderWireAdapter for GeminiAdapter {
                     continuation,
                     ..
                 } => {
+                    let route_model_norm = route.model.trim().trim_start_matches("models/");
                     let parts = if let Some(cont) = continuation.as_ref().filter(|c| {
                         c.protocol == ModelProtocol::Gemini
-                            && c.model == route.model
+                            && c.model.trim().trim_start_matches("models/") == route_model_norm
                             && !c.items.is_empty()
                     }) {
                         cont.items.clone()
@@ -248,6 +495,7 @@ impl ProviderWireAdapter for GeminiAdapter {
                         if !content.is_empty() {
                             p.push(json!({"text": content}));
                         }
+                        let needs_thought_sig = is_gemini_3_plus(&route.model);
                         for tc in tool_calls {
                             let args = if tc.arguments.is_object() {
                                 tc.arguments.clone()
@@ -260,7 +508,15 @@ impl ProviderWireAdapter for GeminiAdapter {
                             }
                             fc.insert("name".into(), Value::String(tc.name.clone()));
                             fc.insert("args".into(), args);
-                            p.push(json!({ "functionCall": Value::Object(fc) }));
+                            let mut part_obj = serde_json::Map::new();
+                            part_obj.insert("functionCall".into(), Value::Object(fc));
+                            if needs_thought_sig {
+                                part_obj.insert(
+                                    "thoughtSignature".into(),
+                                    Value::String("skip_thought_signature_validator".into()),
+                                );
+                            }
+                            p.push(Value::Object(part_obj));
                         }
                         p
                     };
@@ -316,11 +572,15 @@ impl ProviderWireAdapter for GeminiAdapter {
                 .map(|t| {
                     let mut params = t.parameters.clone();
                     sanitize_gemini_schema(&mut params);
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": params
-                    })
+                    let mut decl = serde_json::Map::new();
+                    decl.insert("name".into(), Value::String(t.name.clone()));
+                    decl.insert("description".into(), Value::String(t.description.clone()));
+                    // Gemini rejects `parameters` with `type: "object"` and empty `properties`;
+                    // omit `parameters` entirely for parameterless functions per Gemini spec.
+                    if has_non_empty_object_properties(&params) {
+                        decl.insert("parameters".into(), params);
+                    }
+                    Value::Object(decl)
                 })
                 .collect();
             body.insert(
@@ -361,76 +621,89 @@ impl ProviderWireAdapter for GeminiAdapter {
             gen_cfg.insert("stopSequences".into(), json!(params.stop));
         }
         if route.capabilities.reasoning {
-            let model_lower = route.model.trim().to_ascii_lowercase();
-            let is_gemini_25 = model_lower.contains("gemini-2.5") || model_lower.contains("gemini-2.0");
-            let is_gemini_25_pro = model_lower.contains("gemini-2.5-pro");
-            if let Some(budget) = params.thinking_budget {
-                let effective = if is_gemini_25_pro && budget == 0 { 128 } else { budget };
-                gen_cfg.insert(
-                    "thinkingConfig".into(),
-                    json!({ "thinkingBudget": effective, "includeThoughts": effective > 0 }),
-                );
-            } else if let Some(effort) =
-                normalized_wire_reasoning_effort(route.reasoning_effort.as_deref())
-            {
-                let effort_lower = effort.to_ascii_lowercase();
-                if let Some(budget) = effort_lower
-                    .strip_prefix("budget:")
-                    .and_then(|n| n.trim().parse::<usize>().ok())
-                {
-                    let effective = if is_gemini_25_pro && budget == 0 { 128 } else { budget };
-                    gen_cfg.insert(
-                        "thinkingConfig".into(),
-                        json!({ "thinkingBudget": effective, "includeThoughts": effective > 0 }),
-                    );
-                } else if is_gemini_25 {
-                    let budget = match effort_lower.as_str() {
-                        "none" => if is_gemini_25_pro { 128 } else { 0 },
-                        "minimal" => 512,
-                        "low" => 2048,
-                        "medium" => 8192,
-                        "high" | "xhigh" | "max" | "ultra" => 24576,
-                        _ => 0,
-                    };
-                    if budget > 0 || effort_lower == "none" {
+            match gemini_thinking_family(&route.model) {
+                GeminiThinkingFamily::None => {}
+                GeminiThinkingFamily::Budget { min_budget } => {
+                    if let Some(budget) = params.thinking_budget {
+                        let effective = if budget == 0 { min_budget } else { budget.max(min_budget) };
                         gen_cfg.insert(
                             "thinkingConfig".into(),
-                            json!({ "thinkingBudget": budget, "includeThoughts": budget > 0 }),
+                            json!({ "thinkingBudget": effective, "includeThoughts": effective > 0 }),
                         );
+                    } else if let Some(effort) =
+                        normalized_wire_reasoning_effort(route.reasoning_effort.as_deref())
+                    {
+                        let effort_lower = effort.to_ascii_lowercase();
+                        if let Some(budget) = effort_lower
+                            .strip_prefix("budget:")
+                            .and_then(|n| n.trim().parse::<usize>().ok())
+                        {
+                            let effective = if budget == 0 { min_budget } else { budget.max(min_budget) };
+                            gen_cfg.insert(
+                                "thinkingConfig".into(),
+                                json!({ "thinkingBudget": effective, "includeThoughts": effective > 0 }),
+                            );
+                        } else {
+                            let (budget, include_thoughts) = match effort_lower.as_str() {
+                                "none" => (min_budget, false),
+                                "minimal" => (512usize.max(min_budget), true),
+                                "low" => (2048usize.max(min_budget), true),
+                                "medium" => (8192usize.max(min_budget), true),
+                                "high" | "xhigh" | "max" | "ultra" => (24576usize.max(min_budget), true),
+                                _ => (0, false),
+                            };
+                            if budget > 0 || effort_lower == "none" {
+                                gen_cfg.insert(
+                                    "thinkingConfig".into(),
+                                    json!({ "thinkingBudget": budget, "includeThoughts": include_thoughts }),
+                                );
+                            }
+                        }
                     }
-                } else {
-                    match effort_lower.as_str() {
-                        "none" => {
-                            gen_cfg.insert(
-                                "thinkingConfig".into(),
-                                json!({ "thinkingLevel": "MINIMAL", "includeThoughts": false }),
-                            );
+                }
+                GeminiThinkingFamily::Level {
+                    supports_minimal,
+                    supports_medium,
+                } => {
+                    if let Some(effort) =
+                        normalized_wire_reasoning_effort(route.reasoning_effort.as_deref())
+                    {
+                        let effort_lower = effort.to_ascii_lowercase();
+                        let minimal_level = if supports_minimal { "MINIMAL" } else { "LOW" };
+                        let medium_level = if supports_medium { "MEDIUM" } else { "HIGH" };
+                        match effort_lower.as_str() {
+                            "none" => {
+                                gen_cfg.insert(
+                                    "thinkingConfig".into(),
+                                    json!({ "thinkingLevel": minimal_level, "includeThoughts": false }),
+                                );
+                            }
+                            "minimal" => {
+                                gen_cfg.insert(
+                                    "thinkingConfig".into(),
+                                    json!({ "thinkingLevel": minimal_level, "includeThoughts": true }),
+                                );
+                            }
+                            "low" => {
+                                gen_cfg.insert(
+                                    "thinkingConfig".into(),
+                                    json!({ "thinkingLevel": "LOW", "includeThoughts": true }),
+                                );
+                            }
+                            "medium" => {
+                                gen_cfg.insert(
+                                    "thinkingConfig".into(),
+                                    json!({ "thinkingLevel": medium_level, "includeThoughts": true }),
+                                );
+                            }
+                            "high" | "xhigh" | "max" | "ultra" => {
+                                gen_cfg.insert(
+                                    "thinkingConfig".into(),
+                                    json!({ "thinkingLevel": "HIGH", "includeThoughts": true }),
+                                );
+                            }
+                            _ => {}
                         }
-                        "minimal" => {
-                            gen_cfg.insert(
-                                "thinkingConfig".into(),
-                                json!({ "thinkingLevel": "MINIMAL", "includeThoughts": true }),
-                            );
-                        }
-                        "low" => {
-                            gen_cfg.insert(
-                                "thinkingConfig".into(),
-                                json!({ "thinkingLevel": "LOW", "includeThoughts": true }),
-                            );
-                        }
-                        "medium" => {
-                            gen_cfg.insert(
-                                "thinkingConfig".into(),
-                                json!({ "thinkingLevel": "MEDIUM", "includeThoughts": true }),
-                            );
-                        }
-                        "high" | "xhigh" | "max" | "ultra" => {
-                            gen_cfg.insert(
-                                "thinkingConfig".into(),
-                                json!({ "thinkingLevel": "HIGH", "includeThoughts": true }),
-                            );
-                        }
-                        _ => {}
                     }
                 }
             }

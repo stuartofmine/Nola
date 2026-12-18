@@ -593,6 +593,24 @@ struct ChatMessageTimeline: View {
                     }
                     .disabled(earlierTask != nil || ownerIsRunning || sourceLookupInProgress)
                     .accessibilityIdentifier("chat.history.loadEarlier")
+                    .onAppear {
+                        guard !followsLatest,
+                              earlierTask == nil,
+                              !ownerIsRunning,
+                              !sourceLookupInProgress,
+                              let anchor = messages.first?.id else { return }
+                        let generation = followGeneration
+                        earlierTask = Task { @MainActor in
+                            defer { if !Task.isCancelled { earlierTask = nil } }
+                            do {
+                                guard try await onLoadEarlier() else { return }
+                                guard !Task.isCancelled, generation == followGeneration else { return }
+                                prependAnchor = ChatTimelineMessageIdentity(conversationID: conversationID, messageID: anchor)
+                            } catch {
+                                if !Task.isCancelled { sourceLookupMessage = String(localized: "chat.history.load_failed") }
+                            }
+                        }
+                    }
                 }
                 ChatTranscriptStack(compact: messages.count <= 12 && !hasEarlierHistory) {
                     ForEach(messages) { message in

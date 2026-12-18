@@ -680,10 +680,22 @@ impl LspPool {
         }
 
         let session = Arc::new(LspSession::spawn(spec, workspace_root)?);
+        let mut evicted: Vec<Arc<LspSession>> = Vec::new();
         {
-            let mut guard = self.sessions.lock().unwrap();
-            guard.retain(|_, s| s.is_healthy());
-            guard.insert(key, Arc::clone(&session));
+            let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let dead_keys: Vec<_> = guard
+                .iter()
+                .filter(|(_, s)| !s.is_healthy())
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in dead_keys {
+                if let Some(old) = guard.remove(&k) {
+                    evicted.push(old);
+                }
+            }
+            if let Some(old) = guard.insert(key, Arc::clone(&session)) {
+                evicted.push(old);
+            }
             while guard.len() > MAX_LSP_POOL_SESSIONS {
                 let victim = guard
                     .iter()
@@ -696,12 +708,15 @@ impl LspPool {
                     })
                     .map(|(k, _)| k.clone());
                 if let Some(k) = victim {
-                    guard.remove(&k);
+                    if let Some(old) = guard.remove(&k) {
+                        evicted.push(old);
+                    }
                 } else {
                     break;
                 }
             }
         }
+        drop(evicted);
         drop(_single_flight);
         drop(key_lock);
         if let Ok(mut locks) = self.spawn_locks.lock() {

@@ -904,37 +904,81 @@ fn run_git_bounded(
     });
 
     let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                    kill_process_group(&mut child, GIT_KILL_GRACE);
-                    return Err(GitRunError::Cancelled);
-                }
-                if Instant::now() >= deadline {
-                    kill_process_group(&mut child, GIT_KILL_GRACE);
-                    return Err(GitRunError::TimedOut(timeout.as_secs()));
-                }
-                thread::sleep(Duration::from_millis(15));
+    #[cfg(unix)]
+    let status = {
+        let mut reaped_status = None;
+        loop {
+            if crate::process_util::child_exited_without_reap(&child) {
+                break;
             }
-            Err(e) => {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 kill_process_group(&mut child, GIT_KILL_GRACE);
-                return Err(GitRunError::Io(e.to_string()));
+                return Err(GitRunError::Cancelled);
             }
+            if Instant::now() >= deadline {
+                kill_process_group(&mut child, GIT_KILL_GRACE);
+                return Err(GitRunError::TimedOut(timeout.as_secs()));
+            }
+            if let Ok(Some(st)) = child.try_wait() {
+                reaped_status = Some(st);
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        finish_pipe_readers(
+            &mut child,
+            reaped_status.is_some(),
+            t_out,
+            t_err,
+            Instant::now() + Duration::from_millis(250),
+            GIT_KILL_GRACE,
+            Duration::from_millis(150),
+            cancel,
+        );
+        match reaped_status {
+            Some(st) => st,
+            None => child
+                .try_wait()
+                .ok()
+                .flatten()
+                .or_else(|| child.wait().ok())
+                .ok_or_else(|| GitRunError::Io("failed to reap git child".into()))?,
         }
     };
-
-    finish_pipe_readers(
-        &mut child,
-        false,
-        t_out,
-        t_err,
-        Instant::now() + Duration::from_millis(250),
-        GIT_KILL_GRACE,
-        Duration::from_millis(150),
-        None,
-    );
+    #[cfg(not(unix))]
+    let status = {
+        let st = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        kill_process_group(&mut child, GIT_KILL_GRACE);
+                        return Err(GitRunError::Cancelled);
+                    }
+                    if Instant::now() >= deadline {
+                        kill_process_group(&mut child, GIT_KILL_GRACE);
+                        return Err(GitRunError::TimedOut(timeout.as_secs()));
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
+                Err(e) => {
+                    kill_process_group(&mut child, GIT_KILL_GRACE);
+                    return Err(GitRunError::Io(e.to_string()));
+                }
+            }
+        };
+        finish_pipe_readers(
+            &mut child,
+            true,
+            t_out,
+            t_err,
+            Instant::now() + Duration::from_millis(250),
+            GIT_KILL_GRACE,
+            Duration::from_millis(150),
+            cancel,
+        );
+        st
+    };
 
     let stdout = std::mem::take(&mut *out_buf.lock().unwrap());
     let stderr = std::mem::take(&mut *err_buf.lock().unwrap());

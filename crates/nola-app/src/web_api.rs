@@ -1553,6 +1553,7 @@ fn build_merged_model_profiles(
             provider: source,
             api_key: None,
             api_key_env: None,
+            headers: Default::default(),
             models: Vec::new(),
         };
         for (m_idx, m_val) in models_arr.iter().enumerate() {

@@ -33,7 +33,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         val current = catalog.firstOrNull { it.id == profileId }
             ?: error("The configured model is no longer available")
         require(current.revision == expectedRevision) { "The model changed; reload before editing capabilities" }
-        require(source(current).wireProtocol in setOf("chat_completions", "responses", "anthropic", "gemini")) {
+        require(source(current).wireProtocol in setOf("chat_completions", "responses", "siwc_responses", "anthropic", "gemini")) {
             "This device cannot edit execution capabilities for another protocol"
         }
         val fields = json.parseToJsonElement(current.sourceJson).jsonObject.toMutableMap()
@@ -61,7 +61,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
             "Endpoint and model names must be configured together"
         }
         validateInput(normalizedEndpoint, names)
-        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses", "anthropic", "gemini")) {
+        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses", "siwc_responses", "anthropic", "gemini")) {
             "Unsupported model wire protocol"
         }
         val catalog = runtime.listModelProfiles().filter {
@@ -84,7 +84,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         val normalizedEndpoint = endpoint.trim()
         val names = parseModelNames(models)
         validateInput(normalizedEndpoint, names)
-        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses", "anthropic", "gemini")) {
+        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses", "siwc_responses", "anthropic", "gemini")) {
             "Unsupported model wire protocol"
         }
         val catalog = runtime.listModelProfiles().filter {
@@ -133,7 +133,11 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         val catalog = runtime.listModelProfiles().filter {
             it.provider == "openai-compatible" && it.runtime == "remote" && it.deletedAtMs == null
         }
-        val remaining = catalog.filterNot { it.id == profileId }
+        val remainingRaw = catalog.filterNot { it.id == profileId }
+        val remaining = if (remainingRaw.none { it.selected }) {
+            val fallback = remainingRaw.firstOrNull { it.enabled }
+            remainingRaw.map { if (it.id == fallback?.id) it.copy(selected = true) else it }
+        } else remainingRaw
         val now = System.currentTimeMillis()
         runtime.replaceModelProfiles(
             "openai-compatible",

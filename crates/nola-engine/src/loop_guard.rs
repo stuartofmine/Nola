@@ -43,14 +43,21 @@ pub fn semantic_observation_arguments(tool_name: &str, args: &Value) -> String {
             "start_line": args.get("start_line").and_then(|v| v.as_u64()).unwrap_or(1),
             "end_line": args.get("end_line").and_then(|v| v.as_u64()).unwrap_or(0),
             "page": args.get("page").and_then(|v| v.as_u64()).unwrap_or(0),
+            "start_byte": args.get("start_byte").and_then(|v| v.as_u64()).unwrap_or(0),
+            "max_bytes": args.get("max_bytes").and_then(|v| v.as_u64()).unwrap_or(0),
+            "query": args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim(),
+            "image_index": args.get("image_index").and_then(|v| v.as_u64()).unwrap_or(0),
         }),
         "grep" => json!({
             "pattern": args.get("pattern").and_then(|v| v.as_str()).unwrap_or("").trim(),
             "path": args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim(),
+            "include": args.get("include").and_then(|v| v.as_str()).unwrap_or("").trim(),
+            "files_only": args.get("files_only").and_then(|v| v.as_bool()).unwrap_or(false),
             "case_insensitive": args.get("case_insensitive").and_then(|v| v.as_bool()).unwrap_or(false),
         }),
         "bash" => json!({
             "command": args.get("command").and_then(|v| v.as_str()).unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "),
+            "cwd": args.get("cwd").and_then(|v| v.as_str()).unwrap_or("").trim(),
         }),
         _ => canonicalize_json(args),
     };

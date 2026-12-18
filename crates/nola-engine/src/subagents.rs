@@ -1121,7 +1121,7 @@ impl SubagentManager {
             return Err("wait cancelled".into());
         }
         let entries: Vec<Option<Arc<SubagentEntry>>> = {
-            let map = self.tasks.lock().unwrap();
+            let map = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             task_ids
                 .iter()
                 .map(|id| map.get(id).cloned())
@@ -1147,37 +1147,54 @@ impl SubagentManager {
             if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
                 return Err("wait cancelled".into());
             }
-            let observed_seq = *lock.lock().unwrap();
+            let observed_seq = *lock.lock().unwrap_or_else(|e| e.into_inner());
             let snapshots: Vec<SubagentTaskSnapshot> = task_ids
                 .iter()
                 .zip(entries.iter())
                 .map(|(id, entry)| match entry {
-                    Some(e) => e.snapshot.lock().unwrap().clone(),
-                    None => self
-                        .store
-                        .get_module_record::<SubagentTaskSnapshot>("durable_task", id)
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| SubagentTaskSnapshot {
-                            task_id: id.clone(),
-                            role: String::new(),
-                            session_id: String::new(),
-                            status: TaskStatus::Interrupted,
-                            cancelling: false,
-                            output: String::new(),
-                            error: Some("task record missing".into()),
-                            steps: 0,
-                            started_at_ms: 0,
-                            ended_at_ms: Some(now_ms()),
-                            worktree_path: None,
-                            branch: None,
-                            parent_session_id: None,
-                            parent_task_id: None,
-                            prompt_summary: None,
-                            model: None,
-                            active_tool: None,
-                            last_event_summary: None,
-                        }),
+                    Some(e) => e.snapshot.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+                    None => {
+                        let mut snap = self
+                            .store
+                            .get_module_record::<SubagentTaskSnapshot>("durable_task", id)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| SubagentTaskSnapshot {
+                                task_id: id.clone(),
+                                role: String::new(),
+                                session_id: String::new(),
+                                status: TaskStatus::Interrupted,
+                                cancelling: false,
+                                output: String::new(),
+                                error: Some("task record missing".into()),
+                                steps: 0,
+                                started_at_ms: 0,
+                                ended_at_ms: Some(now_ms()),
+                                worktree_path: None,
+                                branch: None,
+                                parent_session_id: None,
+                                parent_task_id: None,
+                                prompt_summary: None,
+                                model: None,
+                                active_tool: None,
+                                last_event_summary: None,
+                            });
+                        // No live in-memory worker exists for this task; if SQLite still says
+                        // Running (orphaned after restart/crash), mark Interrupted immediately
+                        // instead of blocking on a Condvar that can never be notified.
+                        if snap.status == TaskStatus::Running {
+                            snap.status = TaskStatus::Interrupted;
+                            snap.cancelling = false;
+                            snap.ended_at_ms = Some(now_ms());
+                            if snap.error.is_none() {
+                                snap.error = Some(
+                                    "background task is no longer running in this runtime".into(),
+                                );
+                            }
+                            let _ = self.store.put_module_record("durable_task", id, &snap);
+                        }
+                        snap
+                    }
                 })
                 .collect();
 
@@ -1193,11 +1210,13 @@ impl SubagentManager {
             let wait_slice = if cancel.is_some() {
                 remaining.min(Duration::from_millis(50))
             } else {
-                remaining
+                remaining.min(Duration::from_millis(200))
             };
-            let seq = lock.lock().unwrap();
+            let seq = lock.lock().unwrap_or_else(|e| e.into_inner());
             if *seq == observed_seq {
-                let _ = cvar.wait_timeout(seq, wait_slice).unwrap();
+                let _ = cvar
+                    .wait_timeout(seq, wait_slice)
+                    .unwrap_or_else(|e| e.into_inner());
             }
         }
     }
@@ -1541,13 +1560,16 @@ pub fn register_subagent_tools(mgr: &Arc<SubagentManager>, registry: &mut ToolRe
     }));
 }
 
-pub fn is_callable_expert_record(v: &Value) -> bool {
-    let avail_ok = v
-        .get("availability")
+pub fn is_active_expert_record(v: &Value) -> bool {
+    v.get("availability")
         .and_then(|a| a.as_str())
         .is_none_or(|a| {
             !a.eq_ignore_ascii_case("disabled") && !a.eq_ignore_ascii_case("archived")
-        });
+        })
+}
+
+pub fn is_callable_expert_record(v: &Value) -> bool {
+    let avail_ok = is_active_expert_record(v);
     let callable_ok = v
         .pointer("/defaults/subagentCallable")
         .or_else(|| v.get("subagent_callable"))

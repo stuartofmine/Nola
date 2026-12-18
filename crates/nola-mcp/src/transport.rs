@@ -943,13 +943,57 @@ impl McpConnection {
     }
 
     fn send_cancelled(&self, request_id: u64) {
-        let _ = self.notify(
-            "notifications/cancelled",
-            json!({
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {
                 "requestId": request_id,
                 "reason": "Cancelled by caller"
-            }),
-        );
+            }
+        });
+        // Best-effort non-blocking cancellation notice: never stall caller cancellation
+        // for 30s+ when the remote MCP server or child stdin pipe is wedged.
+        match &self.backend {
+            TransportBackend::Stdio(s) => {
+                if let Ok(mut guard) = s.stdin.try_lock() {
+                    if let Some(stdin) = guard.as_mut() {
+                        if let Ok(line) = serde_json::to_string(&payload) {
+                            let _ = writeln!(stdin, "{line}");
+                            let _ = stdin.flush();
+                        }
+                    }
+                }
+            }
+            TransportBackend::StreamableHttp(http) => {
+                let url = http.url.clone();
+                let client = http.client.clone();
+                let hmap = http.request_headers().ok();
+                std::thread::spawn(move || {
+                    if let Some(hmap) = hmap {
+                        let _ = client
+                            .post(&url)
+                            .timeout(Duration::from_secs(2))
+                            .headers(hmap)
+                            .json(&payload)
+                            .send();
+                    }
+                });
+            }
+            TransportBackend::ServerSentEvents(sse) => {
+                let target_and_headers = sse.post_target_and_headers().ok();
+                let client = sse.client.clone();
+                std::thread::spawn(move || {
+                    if let Some((target, hmap)) = target_and_headers {
+                        let _ = client
+                            .post(&target)
+                            .timeout(Duration::from_secs(2))
+                            .headers(hmap)
+                            .json(&payload)
+                            .send();
+                    }
+                });
+            }
+        }
     }
 
     fn request_inner(

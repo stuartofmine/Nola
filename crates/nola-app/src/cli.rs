@@ -1192,6 +1192,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
         provider: Some(preset.id.to_string()),
         api_key: api_key.clone(),
         api_key_env: api_key_env.clone(),
+        headers: Default::default(),
         models: vec![ModelEntry {
             id: model_id.clone(),
             context_window: Some(preset.context_window),

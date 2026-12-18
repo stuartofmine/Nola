@@ -896,6 +896,7 @@ pub fn select_local_model(
             provider: Some("local".into()),
             api_key: None,
             api_key_env: None,
+            headers: Default::default(),
             models: vec![entry],
         });
     }
@@ -920,12 +921,12 @@ pub fn apply_local_parameters_to_model_entry(entry: &mut ModelEntry, params: Opt
     };
     let native_ctx = p.u64_any(&["nativeContextTokens", "native_context_tokens"])
         .and_then(|v| u32::try_from(v).ok());
-    let min_ctx = effective_min_local_context(native_ctx) as usize;
     if let Some(ctx) = p.u64_any(&["contextTokens", "maxContextLength", "context_window"])
         .map(|n| n as usize)
-        .filter(|&n| n >= min_ctx)
+        .filter(|&n| n >= 512)
     {
-        entry.context_window = Some(ctx);
+        let clamped = native_ctx.map_or(ctx, |native| ctx.min(native as usize));
+        entry.context_window = Some(clamped);
     }
     if let Some(compact) = p.u64_any(&["compactThresholdTokens", "compact_threshold_tokens"])
         .map(|n| n as usize)
@@ -1064,6 +1065,7 @@ pub fn delete_local_model_installation(
     let _ = LocalModelProcessManager::global().stop_local_model(id);
     if let Ok(Some(rec)) = suite.get_record::<Value>("local_model", id) {
         if let Some(path_str) = rec.str_any(&["path"]) {
+            nola_modules::ModelDownloadManager::global().cancel_download_for_path(store, path_str);
             remove_managed_local_model_files(path_str, models_dir);
         }
     }

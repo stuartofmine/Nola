@@ -286,17 +286,27 @@
     async function steerQueuedNow(itemId: string) {
         if (!active || queueBusy) return;
         const convId = active.conversationId;
+        const expectedGen = generation;
         queueBusy = true;
         try {
             const res = await steerV2QueuedMessageNow(convId, itemId);
             if (active?.conversationId === convId) {
                 queuedMessages = res.queued_messages ?? [];
                 if (res.cancelled_active) {
-                    active.cancelling = true;
+                    cancellationNotice = t($locale, 'chatPage.cancelling');
+                } else if (!streaming && !sending) {
+                    queueBusy = false;
+                    await drainNextQueuedMessage(convId, expectedGen);
+                    return;
                 }
             }
         } catch (cause) {
-            error = errorMessage(cause);
+            const msg = errorMessage(cause);
+            // If the previous turn finished a millisecond ago and already auto-drained this item,
+            // refresh quietly instead of flashing an error banner.
+            if (!/not[_\s]?found/i.test(msg)) {
+                error = msg;
+            }
         } finally {
             queueBusy = false;
         }
@@ -1115,6 +1125,17 @@
         } else if (top < lastScrollTop - 1) {
             isPinnedToBottom = false;
             cancelPendingScroll();
+        }
+        if (
+            !isPinnedToBottom
+            && top <= 96
+            && historyCursor
+            && !loading
+            && !sending
+            && !streaming
+            && !historyRequest
+        ) {
+            void loadEarlierMessages();
         }
         lastScrollTop = top;
     }

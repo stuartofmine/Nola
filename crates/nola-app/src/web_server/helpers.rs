@@ -1284,7 +1284,11 @@ pub(super) fn dispatch_selected_experts_parallel(
             created_at_ms: now,
             updated_at_ms: now,
         });
-    room.participant_expert_ids = participant_ids.clone();
+    for pid in &participant_ids {
+        if !room.participant_expert_ids.iter().any(|existing| existing == pid) {
+            room.participant_expert_ids.push(pid.clone());
+        }
+    }
     room.session_id = conversation_id.to_string();
     room.workspace_root = canonical_ws.display().to_string();
     room.updated_at_ms = now;

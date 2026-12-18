@@ -320,7 +320,10 @@ pub(super) fn handle_plugin_cmd(
                     .find(|r| {
                         r.id == target_trimmed
                             || r.name == target_trimmed
-                            || r.capabilities.iter().any(|cap| cap.strip_prefix("harness_remove:") == Some(target_trimmed))
+                            || r.capabilities.iter().any(|cap| {
+                                cap.strip_prefix("harness_remove:") == Some(target_trimmed)
+                                    || cap.strip_prefix("source:") == Some(target_trimmed)
+                            })
                             || local_source.as_deref() == Some(Path::new(&r.name))
                             || format!("{}@{}", r.name, r.version) == target_trimmed
                     })

@@ -438,6 +438,9 @@ fn commit(store: &Store, payload: &Value, args: &Value, import: bool, preview: b
         if let Some(key) = pick_str_non_empty(&[input, payload], &["api_key", "apiKey"]) {
             conn.api_key = Some(key.into());
             conn.api_key_env = None;
+            if let Some(extra) = cfg.connection_extras.get_mut(&id) {
+                extra.credential_ref = None;
+            }
         }
         if preview {
             if let Some(var) = payload.str_non_empty(&["api_key_env"]) {

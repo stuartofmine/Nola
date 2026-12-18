@@ -173,6 +173,20 @@
         }
         return t($locale, 'chatPage.thinking');
     });
+    const liveProcessingStatusLabel = $derived.by(() => {
+        const runningTool = (msg.toolCalls ?? []).findLast(tc => tc.status === 'running');
+        if (runningTool) {
+            const detail = runningTool.summary?.trim() || runningTool.name?.trim();
+            if (detail) return detail;
+        }
+        if (isActivelyThinking) {
+            return thinkingTriggerLabel;
+        }
+        if (msg.content?.trim()) {
+            return t($locale, 'chatPage.working');
+        }
+        return t($locale, 'chatPage.thinkingLive');
+    });
     const messageSources = $derived(
         !isStreamingMessage && msg.role === 'assistant' && msg.content
             ? extractMessageSources(msg.content)
@@ -496,8 +510,8 @@
     {/if}
     <div class="message-footer-slot" class:user-footer={msg.role === 'user'}>
         {#if msg.role === 'assistant' && isStreamingMessage}
-            <div class="reply-waiting" role="status">
-                <span class="sr-only">{t($locale, 'chatPage.working')}</span>
+            <div class="reply-waiting" role="status" aria-live="polite">
+                <span class="reply-waiting-label">{liveProcessingStatusLabel}</span>
                 <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
             </div>
         {/if}
@@ -542,7 +556,8 @@
     .message-footer-slot { display: grid; align-items: center; min-height: 32px; }
     .message-footer-slot > * { grid-area: 1 / 1; }
     .message-footer-slot.user-footer { justify-items: end; }
-    .reply-waiting { display: flex; align-items: center; min-height: 24px; font-size: 13px; color: var(--muted); transition: opacity 200ms ease; }
+    .reply-waiting { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; max-width: 100%; font-size: 12.5px; font-weight: 500; color: var(--muted); transition: opacity 200ms ease; }
+    .reply-waiting-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dots { display: flex; gap: 4px; contain: layout style paint; will-change: transform, opacity; transform: translateZ(0); }
     .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; contain: layout style paint; will-change: transform, opacity; transform: translateZ(0); }
     @media (prefers-reduced-motion: no-preference) {

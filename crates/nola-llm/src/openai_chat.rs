@@ -220,10 +220,33 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         }
 
         if let Some(tail) = format_tail_reminders(&req.ephemeral_tail_reminders) {
-            messages.push(json!({
-                "role": "user",
-                "content": tail
-            }));
+            // Merge into a trailing `user` message to preserve strict role alternation
+            // on OpenAI-compatible endpoints (Mistral, vLLM, llama.cpp Gemma/Qwen templates).
+            let mut merged = false;
+            if let Some(last) = messages.last_mut() {
+                if last.get("role").and_then(Value::as_str) == Some("user") {
+                    match last.get_mut("content") {
+                        Some(Value::String(prev)) => {
+                            if !prev.is_empty() {
+                                prev.push_str("\n\n");
+                            }
+                            prev.push_str(&tail);
+                            merged = true;
+                        }
+                        Some(Value::Array(parts)) => {
+                            parts.push(json!({"type": "text", "text": tail}));
+                            merged = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !merged {
+                messages.push(json!({
+                    "role": "user",
+                    "content": tail
+                }));
+            }
         }
 
         let mut body = serde_json::Map::new();
@@ -266,11 +289,13 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             if let Some(seed) = params.seed {
                 body.insert("seed".into(), json!(seed));
             }
-            if let Some(tk) = params.top_k.or(route.top_k) {
-                body.insert("top_k".into(), json!(tk));
-            }
-            if let Some(rp) = params.repetition_penalty {
-                body.insert("repetition_penalty".into(), json!(rp));
+            if !official_openai && !is_official_deepseek_host(route) {
+                if let Some(tk) = params.top_k.or(route.top_k) {
+                    body.insert("top_k".into(), json!(tk));
+                }
+                if let Some(rp) = params.repetition_penalty {
+                    body.insert("repetition_penalty".into(), json!(rp));
+                }
             }
         }
         if !params.stop.is_empty() {
@@ -435,7 +460,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
             else {
                 return Ok(());
             };
-            if let Some(fr) = str_field(choice, "finish_reason") {
+            if let Some(fr) = str_field(choice, "finish_reason").filter(|s| !s.trim().is_empty()) {
                 acc.stop_reason = map_finish_reason(fr);
                 acc.saw_terminal = true;
             }

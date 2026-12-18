@@ -1558,6 +1558,77 @@ pub fn dispatch_command(
         }
         "custom_tools_list" => Ok(json!({"ok": true, "tools": nola_modules::custom_tools::list_custom_tools(store).storage_err()?})),
         "plugin_pages_list" => Ok(json!({"ok": true, "pages": nola_modules::list_plugin_pages(store, &suite.workspace_root)})),
+        "plugin_model_providers_list" => Ok(json!({
+            "ok": true,
+            "providers": nola_modules::list_plugin_model_providers(store, &suite.workspace_root)
+        })),
+        "plugin_model_provider_activate" => {
+            let provider_id = args.req_str_non_empty(&["provider_id", "id"], "invalid_params", "missing provider_id")?;
+            let plugin_filter = args.str_non_empty(&["plugin_id"]);
+            let providers = nola_modules::list_plugin_model_providers(store, &suite.workspace_root);
+            let Some(spec) = providers.into_iter().find(|p| {
+                p.id == provider_id && plugin_filter.is_none_or(|pf| p.plugin_id == pf)
+            }) else {
+                return Err(("not_found", format!("plugin model provider '{provider_id}' not found")));
+            };
+            let explicit_key = args.str_non_empty(&["api_key", "apiKey"]).map(ToString::to_string);
+            let mut cfg = crate::config::load_active_config(store);
+            let conn_id = format!("plugin:{}:{}", spec.plugin_id, spec.id);
+            let models: Vec<crate::config::ModelEntry> = if spec.models.is_empty() {
+                spec.default_model
+                    .iter()
+                    .map(|mid| crate::config::ModelEntry {
+                        id: mid.clone(),
+                        ..Default::default()
+                    })
+                    .collect()
+            } else {
+                spec.models
+                    .iter()
+                    .map(|m| crate::config::ModelEntry {
+                        id: m.id.clone(),
+                        context_window: m.context_window,
+                        max_output_tokens: m.max_output_tokens,
+                        capabilities: Some(nola_types::ModelCapabilities {
+                            reasoning: m.reasoning,
+                            tool_calls: m.tool_calls,
+                            image_input: m.vision,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                    .collect()
+            };
+            let conn = crate::config::ConnectionConfig {
+                id: conn_id.clone(),
+                endpoint: spec.endpoint.clone(),
+                protocol: Some(spec.protocol.clone()),
+                provider: Some(spec.id.clone()),
+                api_key: explicit_key,
+                api_key_env: spec.api_key_env.clone(),
+                headers: spec.headers.clone(),
+                models,
+            };
+            if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
+                *existing = conn.clone();
+            } else {
+                cfg.llm.connections.push(conn.clone());
+            }
+            let applied = crate::config::prepare_applied_config(store, &cfg)
+                .map_err(|e| ("invalid_params", e))?;
+            store.set_kv(crate::config::KV_APPLIED_CONFIG, &applied).storage_err()?;
+            let canonical_rec = crate::model_control::connections::config_connection_to_canonical_record(
+                store,
+                &cfg,
+                &conn,
+            );
+            let _ = store.put_module_record("model_connection", &conn_id, &canonical_rec);
+            Ok(json!({
+                "ok": true,
+                "connection_id": conn_id,
+                "provider": spec
+            }))
+        }
         "plugin_page_read" => {
             let page_id = args.req_str_non_empty(&["id", "full_page_id", "page_id"], "invalid_params", "missing page id")?;
             nola_modules::read_plugin_page_document(store, &suite.workspace_root, page_id)

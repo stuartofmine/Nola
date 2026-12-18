@@ -226,6 +226,8 @@ pub struct ModelRouteConfig {
     pub capabilities: ModelCapabilities,
     pub reasoning_effort: Option<String>,
     pub prompt_cache_key: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for ModelRouteConfig {

@@ -786,8 +786,13 @@ pub(crate) fn dispatch_agent_room_command(
             if let Some(ws) = pick_str(&[input, payload], &["workspace_root"]) {
                 room.workspace_root = ws.to_string();
             }
+            let mut participants_changed = false;
             if let Some(arr) = pick_val(&[input, payload], &["participant_expert_ids", "participantExpertIds"]).and_then(Value::as_array) {
-                room.participant_expert_ids = arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect();
+                let next_participants: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect();
+                if next_participants != room.participant_expert_ids {
+                    room.participant_expert_ids = next_participants;
+                    participants_changed = true;
+                }
             }
             let prev_session_id = room.session_id.clone();
             if pick_bool(&[input, payload], &["detach"]).unwrap_or(false) {
@@ -807,6 +812,17 @@ pub(crate) fn dispatch_agent_room_command(
             }
             room.updated_at_ms = now_ms();
             suite.upsert_record("agent_room", id, &room).storage_err()?;
+            if participants_changed {
+                let _ = store.set_kv(&format!("room_participants:{id}"), &json!(room.participant_expert_ids));
+                let next_rev = store
+                    .get_kv(&format!("room_revision:{id}"))
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                let _ = store.set_kv(&format!("room_revision:{id}"), &json!(next_rev));
+            }
             Ok(json!({"ok": true, "room": room}))
         }
         "submit" | "submission" | "select_recipient" | "prepare_execution" | "execution_intent"
@@ -832,7 +848,17 @@ pub(crate) fn dispatch_agent_room_command(
             let id = pick_str_non_empty(&[input, payload], keys)
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let deleted = if op == "delete_room" {
-                suite.delete_record("agent_room", id).storage_err()?
+                let existing = store.get_module_record::<AgentRoom>("agent_room", id).ok().flatten();
+                let removed = suite.delete_record("agent_room", id).storage_err()?;
+                if removed {
+                    let _ = store.delete_kv(&format!("room_participants:{id}"));
+                    let _ = store.delete_kv(&format!("room_historical_participants:{id}"));
+                    let _ = store.delete_kv(&format!("room_revision:{id}"));
+                    if let Some(sess_id) = existing.map(|r| r.session_id).filter(|s| !s.is_empty()) {
+                        let _ = store.delete_kv(&format!("conv_room:{sess_id}"));
+                    }
+                }
+                removed
             } else {
                 delete_expert_and_prune_rooms(store, id).storage_err()?
             };

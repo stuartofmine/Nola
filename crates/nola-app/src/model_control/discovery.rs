@@ -56,6 +56,8 @@ pub(crate) fn request(
     }
     if is_gemini {
         parsed.set_query(Some("pageSize=1000"));
+    } else if is_anthropic {
+        parsed.set_query(Some("limit=1000"));
     }
     let url = parsed.to_string();
     let client = catalog_client(&url)?;

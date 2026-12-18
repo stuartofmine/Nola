@@ -1464,11 +1464,31 @@ pub(crate) fn perform_text_generation_probe(
         None => return Err(nola_llm::LlmError::Wire("invalid HTTP protocol".into())),
     };
     let mut capabilities = nola_types::ModelCapabilities::default();
-    let reasoning_effort = if protocol == ModelProtocol::Gemini {
+    let lower = model_id.trim().trim_start_matches("models/").to_ascii_lowercase();
+    let inferred_reasoning = infer_model_capabilities(model_id, None).reasoning
+        || lower.contains("qwen3")
+        || lower.contains("qwq")
+        || lower.contains("gpt-oss");
+    let (probe_output_tokens, reasoning_effort) = if protocol == ModelProtocol::Gemini {
+        if lower.contains("gemini-2.5")
+            || lower.contains("gemini-2.0-flash-thinking")
+            || lower.contains("gemini-3")
+            || lower.contains("gemini-4")
+        {
+            capabilities.reasoning = true;
+            (512, Some("none".to_string()))
+        } else {
+            (512, None)
+        }
+    } else if inferred_reasoning {
         capabilities.reasoning = true;
-        Some("minimal".to_string())
+        let effort = match protocol {
+            ModelProtocol::OpenAiResponses | ModelProtocol::SiwcResponses => Some("low".to_string()),
+            _ => None,
+        };
+        (1024, effort)
     } else {
-        None
+        (PROBE_OUTPUT_TOKENS, None)
     };
     let route = ModelRouteConfig {
         connection_id: conn_id.to_string(),
@@ -1478,13 +1498,14 @@ pub(crate) fn perform_text_generation_probe(
         model: model_id.to_string(),
         context_window: 32_768,
         compact_threshold_tokens: None,
-        max_output_tokens: Some(PROBE_OUTPUT_TOKENS),
+        max_output_tokens: Some(probe_output_tokens),
         temperature: None,
         top_p: None,
         top_k: None,
         reasoning_effort,
         prompt_cache_key: None,
         capabilities,
+        headers: Default::default(),
     };
     let client = client.with_max_retries(0).with_max_timeout_retries(0);
     let req = nola_types::StructuredModelRequest {
@@ -1498,7 +1519,7 @@ pub(crate) fn perform_text_generation_probe(
             media: Vec::new(),
         }],
         ephemeral_tail_reminders: Vec::new(),
-        max_output_tokens: PROBE_OUTPUT_TOKENS,
+        max_output_tokens: probe_output_tokens,
         json_schema: None,
     };
     let mut noop = |_delta: nola_types::ModelStreamDelta| {};

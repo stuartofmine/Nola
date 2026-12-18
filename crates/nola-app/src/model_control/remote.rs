@@ -160,7 +160,7 @@ pub fn replace_remote_catalog(
             .ok_or_else(invalid)?;
         let mut conn = previous.remove(id).unwrap_or_else(|| ConnectionConfig {
             id: id.into(), endpoint: String::new(), protocol: None, provider: None,
-            api_key: None, api_key_env: None, models: Vec::new(),
+            api_key: None, api_key_env: None, headers: Default::default(), models: Vec::new(),
         });
         if id.starts_with("local:") || managed.contains(id) || preserved.iter().any(|c| c.id == id) {
             return Err(conflict());

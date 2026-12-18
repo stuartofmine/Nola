@@ -32,6 +32,11 @@ pub fn resolve(
     selection: Option<&str>,
     network_allowed: bool,
 ) -> Result<Arc<dyn ModelCaller>, String> {
+    let explicit_top_backend = settings
+        .and_then(|s| s.get("execution_backend").or_else(|| s.get("executionBackend")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("nola"));
     let binding = settings
         .and_then(|s| s.pointer("/defaults/expertExecutor"))
         .filter(|v| !v.is_null());
@@ -54,18 +59,76 @@ pub fn resolve(
                     route.capabilities = ModelCapabilities::default();
                     return Ok(Arc::new(executor));
                 }
-                // CLI-only external agents (Claude Code, Antigravity, OpenCode) do not expose
-                // Nola's structured host-tool subagent execution loop; fall back cleanly to the
-                // parent Nola model caller using the expert's configured model selection (if any).
-                Some(_) => {}
+                // External-agent isolation: NEVER silently fall back to Nola's chat model.
+                Some(ext) => {
+                    return Err(format!(
+                        "unsupported_expert_executor: external backend '{}' must run via Core external execution_backends, never Nola chat fallback",
+                        ext.as_str()
+                    ));
+                }
                 None => return Err(format!("unsupported_expert_executor: {}", binding.backend)),
             }
+        }
+    } else if let Some(raw_backend) = explicit_top_backend {
+        match nola_types::ExternalAgentId::parse(raw_backend) {
+            Some(nola_types::ExternalAgentId::Codex) => {
+                if !network_allowed {
+                    return Err("network_denied".into());
+                }
+                let executor = CodexExecutor::new(Binding {
+                    backend: raw_backend.to_string(),
+                    model: selection.map(ToString::to_string),
+                    model_provider: None,
+                })?;
+                route.model = executor.model.clone().unwrap_or_else(|| "codex".into());
+                route.connection_id = "codex".into();
+                route.reasoning_effort = None;
+                route.capabilities = ModelCapabilities::default();
+                return Ok(Arc::new(executor));
+            }
+            Some(ext) => {
+                return Err(format!(
+                    "unsupported_expert_executor: external backend '{}' must run via Core external execution_backends, never Nola chat fallback",
+                    ext.as_str()
+                ));
+            }
+            None => return Err(format!("unsupported_expert_executor: {raw_backend}")),
         }
     }
     if let Some(model) = selection.filter(|s| !s.trim().is_empty()) {
         *route = parent.expert_route(store, route, model)?;
     }
     Ok(Arc::clone(parent))
+}
+
+fn resolve_codex_binary() -> std::path::PathBuf {
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join("codex");
+            if cand.is_file() {
+                return cand;
+            }
+        }
+    }
+    let home = std::env::var_os("NOLA_REAL_HOME")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from);
+    let mut extras = vec![
+        std::path::PathBuf::from("/opt/homebrew/bin/codex"),
+        std::path::PathBuf::from("/usr/local/bin/codex"),
+    ];
+    if let Some(h) = home {
+        extras.push(h.join(".local/bin/codex"));
+        extras.push(h.join(".npm-global/bin/codex"));
+        extras.push(h.join(".bun/bin/codex"));
+        extras.push(h.join(".cargo/bin/codex"));
+    }
+    for cand in extras {
+        if cand.is_file() {
+            return cand;
+        }
+    }
+    std::path::PathBuf::from("codex")
 }
 
 struct CodexExecutor {
@@ -166,7 +229,8 @@ impl CodexExecutor {
         serde_json::to_writer(&mut stdin, &input)?;
         stdin.rewind()?;
         let result = dir.path().join("answer.json");
-        let mut cmd = Command::new("codex");
+        let codex_bin = resolve_codex_binary();
+        let mut cmd = Command::new(codex_bin);
         if let Some(real_home) = std::env::var_os("NOLA_REAL_HOME")
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)

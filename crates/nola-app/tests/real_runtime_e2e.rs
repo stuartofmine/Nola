@@ -4925,3 +4925,491 @@ fn real_core_message_queue_steer_now_and_cli_sessions_table_e2e() {
     assert!(stdout.contains("sess-alp") && stdout.contains("Alpha Architecture Review"), "missing sess-alpha in:\n{stdout}");
     assert!(stdout.contains("sess-bet") && stdout.contains("Beta Queue Spec"), "missing sess-beta in:\n{stdout}");
 }
+
+#[test]
+fn real_e2e_gemini_wire_schema_sanitization_thinking_and_probe() {
+    use nola_llm::{adapter_for, LlmClient};
+    use nola_types::{
+        FrozenSystemBlock, GenerationParams, HistoryMessage, ModelCapabilities, ModelProtocol,
+        ModelRouteConfig, StructuredModelRequest,
+    };
+
+    fn assert_strict_gemini_schema(node: &Value, path: &str) {
+        let obj = node
+            .as_object()
+            .unwrap_or_else(|| panic!("{path}: schema must be JSON object, got {node}"));
+        for forbidden in [
+            "additionalProperties",
+            "$schema",
+            "$id",
+            "default",
+            "const",
+            "oneOf",
+            "x-nola-read-only",
+        ] {
+            assert!(
+                !obj.contains_key(forbidden),
+                "{path}: forbidden Gemini schema key `{forbidden}` present in {node}"
+            );
+        }
+        let typ = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{path}: missing string `type` in {node}"));
+        if typ.eq_ignore_ascii_case("object") {
+            let props = obj
+                .get("properties")
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("{path}: OBJECT schema missing `properties`: {node}"));
+            assert!(
+                !props.is_empty(),
+                "{path}: OBJECT schema has empty `properties`: {node}"
+            );
+            for (k, v) in props {
+                assert_strict_gemini_schema(v, &format!("{path}.properties.{k}"));
+            }
+            if let Some(req) = obj.get("required").and_then(Value::as_array) {
+                for r in req {
+                    let key = r.as_str().expect("required key string");
+                    assert!(
+                        props.contains_key(key),
+                        "{path}: required key `{key}` missing from properties"
+                    );
+                }
+            }
+        } else if typ.eq_ignore_ascii_case("array") {
+            let items = obj
+                .get("items")
+                .unwrap_or_else(|| panic!("{path}: ARRAY schema missing `items`: {node}"));
+            assert_strict_gemini_schema(items, &format!("{path}.items"));
+        }
+    }
+
+    // 1. Validate EVERY real built-in Nola tool schema through GeminiAdapter.
+    use nola_store::Store;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = tmp.path().join("gemini.db");
+    let store = Store::open(&db).expect("open store");
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(store.clone(), tmp.path().to_path_buf(), None));
+    let mut registry = nola_tools::ToolRegistry::with_builtin_tools();
+    suite.register_tools(&mut registry);
+    let tools: Vec<nola_types::ToolSchema> = registry
+        .all_specs()
+        .into_iter()
+        .map(|s| s.schema)
+        .collect();
+    assert!(!tools.is_empty(), "expected real built-in tools");
+
+    let adapter = adapter_for(ModelProtocol::Gemini);
+    let mut caps = ModelCapabilities::default();
+    caps.tool_calls = true;
+    caps.reasoning = true;
+
+    let route_3_pro = ModelRouteConfig {
+        connection_id: "gemini".into(),
+        endpoint: "https://generativelanguage.googleapis.com/v1beta".into(),
+        protocol: ModelProtocol::Gemini,
+        api_key: "test-key".into(),
+        model: "gemini-3-pro-preview".into(),
+        context_window: 1_000_000,
+        compact_threshold_tokens: None,
+        max_output_tokens: Some(4096),
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: Some("minimal".into()),
+        prompt_cache_key: None,
+        capabilities: caps.clone(),
+        headers: Default::default(),
+    };
+    let req = StructuredModelRequest {
+        frozen_system_prefix: vec![FrozenSystemBlock {
+            id: "sys".into(),
+            text: "You are Nola.".into(),
+        }],
+        prefix_stable_tools: tools,
+        history: vec![HistoryMessage::User {
+            content: "Hello".into(),
+            media: Vec::new(),
+        }],
+        ephemeral_tail_reminders: Vec::new(),
+        max_output_tokens: 4096,
+        json_schema: None,
+    };
+
+    let built = adapter
+        .build_request_with_params(&route_3_pro, &req, &GenerationParams::default(), true)
+        .expect("build gemini-3-pro request");
+    assert_eq!(
+        built.url,
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:streamGenerateContent?alt=sse"
+    );
+    // gemini-3-pro does NOT support MINIMAL; must clamp to LOW.
+    assert_eq!(
+        built.body.pointer("/generationConfig/thinkingConfig/thinkingLevel"),
+        Some(&json!("LOW")),
+        "gemini-3-pro must not emit MINIMAL thinkingLevel: {}",
+        built.body["generationConfig"]
+    );
+    let decls = built
+        .body
+        .pointer("/tools/0/functionDeclarations")
+        .and_then(Value::as_array)
+        .expect("functionDeclarations");
+    assert!(!decls.is_empty());
+    for decl in decls {
+        let name = decl["name"].as_str().unwrap_or("<unnamed>");
+        if let Some(params) = decl.get("parameters") {
+            assert_strict_gemini_schema(params, &format!("tool:{name}.parameters"));
+        }
+    }
+
+    // 2. Non-thinking Gemini 2.0 Flash must NOT emit thinkingConfig even when capabilities.reasoning is true.
+    let mut route_20_flash = route_3_pro.clone();
+    route_20_flash.model = "gemini-2.0-flash".into();
+    let built_20 = adapter
+        .build_request_with_params(&route_20_flash, &req, &GenerationParams::default(), false)
+        .expect("build gemini-2.0-flash request");
+    assert!(
+        built_20.body.pointer("/generationConfig/thinkingConfig").is_none(),
+        "gemini-2.0-flash must not emit thinkingConfig: {}",
+        built_20.body["generationConfig"]
+    );
+
+    // 3. Real local HTTP server validating Gemini v1beta SSE streaming + x-goog-api-key header + functionCall + thoughtSignature.
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("bind gemini http server");
+    let addr = server.server_addr().to_ip().expect("ip addr");
+    let handle = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let mut request = server.recv().expect("recv gemini request");
+            let has_key = request
+                .headers()
+                .iter()
+                .any(|h| h.field.equiv("x-goog-api-key") && h.value.as_str() == "real-gemini-key");
+            assert!(has_key, "missing x-goog-api-key header");
+            let mut body_str = String::new();
+            request.as_reader().read_to_string(&mut body_str).expect("read body");
+            let body_json: Value = serde_json::from_str(&body_str).expect("parse json");
+            if let Some(decls) = body_json.pointer("/tools/0/functionDeclarations").and_then(Value::as_array) {
+                for d in decls {
+                    if let Some(p) = d.get("parameters") {
+                        assert_strict_gemini_schema(p, "server-checked");
+                    }
+                }
+            }
+            if request.url().contains(":streamGenerateContent?alt=sse") {
+                let sse = concat!(
+                    "data: {\"responseId\":\"resp_g1\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Thinking...\",\"thought\":true}]}}]}\n\n",
+                    "data: {\"responseId\":\"resp_g1\",\"modelVersion\":\"gemini-2.5-pro\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"OK from Gemini\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":20,\"candidatesTokenCount\":5,\"thoughtsTokenCount\":3}}\n\n"
+                );
+                let resp = tiny_http::Response::from_string(sse).with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..]).unwrap(),
+                );
+                request.respond(resp).expect("respond sse");
+            } else {
+                let json_body = json!({
+                    "responseId": "resp_g2",
+                    "modelVersion": "gemini-2.5-pro",
+                    "candidates": [{
+                        "content": { "role": "model", "parts": [{ "text": "OK" }] },
+                        "finishReason": "STOP"
+                    }],
+                    "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 2 }
+                })
+                .to_string();
+                let resp = tiny_http::Response::from_string(json_body).with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap(),
+                );
+                request.respond(resp).expect("respond json");
+            }
+        }
+    });
+
+    let mut live_route = route_3_pro.clone();
+    live_route.endpoint = format!("http://{addr}/v1beta");
+    live_route.api_key = "real-gemini-key".into();
+    live_route.model = "gemini-2.5-pro".into();
+    let client = LlmClient::new(30).expect("llm client").with_max_retries(0);
+    let mut streamed = String::new();
+    let sse_resp = client
+        .complete(&live_route, &req, true, &mut |delta| {
+            if let nola_types::ModelStreamDelta::Text(t) = delta {
+                streamed.push_str(&t);
+            }
+        })
+        .expect("gemini SSE complete");
+    assert_eq!(sse_resp.content, "OK from Gemini");
+    assert_eq!(streamed, "OK from Gemini");
+    assert_eq!(sse_resp.reasoning.as_deref(), Some("Thinking..."));
+    assert_eq!(sse_resp.usage.reasoning_tokens, 3);
+
+    // Non-streaming generateContent probe path
+    let mut noop = |_| {};
+    let non_stream_resp = client
+        .complete(&live_route, &req, false, &mut noop)
+        .expect("gemini non-stream complete");
+    assert_eq!(non_stream_resp.content, "OK");
+    handle.join().expect("server thread");
+}
+
+#[test]
+fn real_e2e_background_tasks_no_deadlock_or_hang_on_check_and_stop() {
+    use nola_engine::subagents::{SubagentManager, SubagentTaskSnapshot, TaskStatus};
+    use nola_store::Store;
+    use nola_tools::{ToolContext, ToolRegistry};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = tmp.path().join("bg-tasks.db");
+    let store = Store::open(&db).expect("open store");
+    let registry = ToolRegistry::with_builtin_tools();
+    let shell = Arc::new(nola_tools::ShellExecutionPipeline::default());
+    let mut ctx = ToolContext::new(tmp.path().to_path_buf());
+    ctx.session_id = "bg-e2e-session".into();
+    ctx.shell = Arc::clone(&shell);
+
+    // 1. Background process that closes stdout/stderr immediately while staying alive:
+    //    previously deadlocked `bash_control(stop)` because watcher held `child` lock across `wait()`.
+    let start_closed = registry.execute(
+        "bash",
+        &ctx,
+        json!({
+            "command": "exec >/dev/null 2>&1; sleep 30",
+            "background": true,
+            "expected_duration_secs": 30
+        }),
+    );
+    assert!(!start_closed.is_error, "spawn closed-pipe bg job failed: {:?}", start_closed.payload);
+    let job1 = start_closed.payload.to_model_value()["job_id"]
+        .as_str()
+        .expect("job1 id")
+        .to_string();
+
+    // Give the process 150ms to close its FDs so the old watcher would have entered blocking `wait()`.
+    std::thread::sleep(Duration::from_millis(150));
+
+    let t_status = Instant::now();
+    let status1 = registry.execute(
+        "bash_control",
+        &ctx,
+        json!({ "action": "status", "job_id": &job1 }),
+    );
+    assert!(!status1.is_error, "status1 failed: {:?}", status1.payload);
+    assert!(
+        t_status.elapsed() < Duration::from_secs(2),
+        "status on closed-pipe bg job took too long: {:?}",
+        t_status.elapsed()
+    );
+    assert_eq!(status1.payload.to_model_value()["running"], json!(true));
+
+    let t_stop = Instant::now();
+    let stop1 = registry.execute(
+        "bash_control",
+        &ctx,
+        json!({ "action": "stop", "job_id": &job1 }),
+    );
+    assert!(!stop1.is_error, "stop1 failed: {:?}", stop1.payload);
+    assert!(
+        t_stop.elapsed() < Duration::from_secs(3),
+        "stop on closed-pipe bg job deadlocked/took too long: {:?}",
+        t_stop.elapsed()
+    );
+    assert_eq!(stop1.payload.to_model_value()["running"], json!(false));
+
+    // 2. Background command that spawns a grandchild inheriting stdout/stderr and then exits:
+    //    previously hung `bash_control(wait)` forever because `readers.join()` waited for grandchild EOF.
+    let start_grandchild = registry.execute(
+        "bash",
+        &ctx,
+        json!({
+            "command": "sleep 30 & echo bg_parent_done",
+            "background": true,
+            "expected_duration_secs": 10
+        }),
+    );
+    assert!(!start_grandchild.is_error, "spawn grandchild bg job failed: {:?}", start_grandchild.payload);
+    let job2 = start_grandchild.payload.to_model_value()["job_id"]
+        .as_str()
+        .expect("job2 id")
+        .to_string();
+
+    let t_wait = Instant::now();
+    let wait2 = registry.execute(
+        "bash_control",
+        &ctx,
+        json!({ "action": "wait", "job_id": &job2, "wait_ms": 10000 }),
+    );
+    assert!(!wait2.is_error, "wait2 failed: {:?}", wait2.payload);
+    assert!(
+        t_wait.elapsed() < Duration::from_secs(3),
+        "wait on exited bg job with grandchild hung: {:?}",
+        t_wait.elapsed()
+    );
+    let w2_val = wait2.payload.to_model_value();
+    assert_eq!(w2_val["running"], json!(false));
+    assert_eq!(w2_val["exit_code"], json!(0));
+    assert!(
+        w2_val["stdout"].as_str().unwrap_or("").contains("bg_parent_done"),
+        "expected stdout output, got: {w2_val}"
+    );
+    shell.close_for_conversation("bg-e2e-session");
+
+    // 3. Orphaned Running durable_task in SQLite:
+    //    previously hung SubagentManager::wait for the full timeout_ms.
+    let orphan_id = "sub_orphan_e2e_1";
+    let orphan = SubagentTaskSnapshot {
+        task_id: orphan_id.into(),
+        role: "researcher".into(),
+        session_id: "sub_sess_orphan".into(),
+        status: TaskStatus::Running,
+        cancelling: false,
+        output: String::new(),
+        error: None,
+        steps: 1,
+        started_at_ms: 1_700_000_000_000,
+        ended_at_ms: None,
+        worktree_path: None,
+        branch: None,
+        parent_session_id: Some("bg-e2e-session".into()),
+        parent_task_id: None,
+        prompt_summary: Some("orphan test".into()),
+        model: None,
+        active_tool: None,
+        last_event_summary: None,
+    };
+    store
+        .put_module_record("durable_task", orphan_id, &orphan)
+        .expect("persist orphan durable_task");
+
+    let caller: Arc<dyn nola_engine::ModelCaller> =
+        Arc::new(nola_engine::HttpModelCaller::new(5).expect("http caller"));
+    let mgr = SubagentManager::new(store.clone(), caller);
+    let t_orphan = Instant::now();
+    let waited_orphan = mgr.wait(orphan_id, 60_000).expect("wait orphan");
+    assert!(
+        t_orphan.elapsed() < Duration::from_secs(2),
+        "wait on orphaned durable_task hung: {:?}",
+        t_orphan.elapsed()
+    );
+    assert_eq!(waited_orphan.status, TaskStatus::Interrupted);
+}
+
+#[test]
+fn real_e2e_universal_model_provider_plugin_builder_skill_and_steer_slot_handoff() {
+    use nola_app::daemon::dispatch_command;
+    use nola_engine::ConversationRuntime;
+    use nola_store::Store;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db = tmp.path().join("plugin-provider.db");
+    let store = Store::open(&db).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), tmp.path().to_path_buf(), None);
+
+    // 1. Built-in `nola-plugin-builder` skill must be present out of the box.
+    let builtins = nola_modules::skills::builtin_skills();
+    assert!(
+        builtins.iter().any(|s| s.name == "nola-plugin-builder"),
+        "expected built-in nola-plugin-builder skill"
+    );
+
+    // 2. Scaffold a real universal model provider plugin in <workspace>/.nola/plugins/
+    let plugin_dir = tmp.path().join(".nola/plugins/acme-gateway");
+    std::fs::create_dir_all(&plugin_dir).expect("mkdir plugin dir");
+    std::fs::write(
+        plugin_dir.join("nola-plugin.json"),
+        serde_json::to_string_pretty(&json!({
+            "id": "acme-gateway",
+            "name": "Acme Universal Gateway",
+            "version": "1.0.0",
+            "enabled": true,
+            "providers": [
+                {
+                    "id": "acme-ai",
+                    "name": "Acme AI",
+                    "protocol": "chat_completions",
+                    "endpoint": "https://api.acme.example/v1",
+                    "api_key_env": "ACME_AI_KEY",
+                    "default_model": "acme-pro-1",
+                    "models": [
+                        {
+                            "id": "acme-pro-1",
+                            "display_name": "Acme Pro 1",
+                            "context_window": 200000,
+                            "max_output_tokens": 16384,
+                            "reasoning": true,
+                            "tool_calls": true,
+                            "vision": true
+                        }
+                    ]
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .expect("write nola-plugin.json");
+
+    // 3. `plugin_test` validates the provider plugin cleanly.
+    let test_res = dispatch_command(&store, &suite, "plugin_test", &json!({"id": "acme-gateway"}))
+        .expect("plugin_test");
+    assert_eq!(test_res["ok"], json!(true), "plugin_test failed: {test_res}");
+    assert_eq!(test_res["providers"].as_array().unwrap().len(), 1);
+
+    // 4. `plugin_model_providers_list` discovers it and `plugin_model_provider_activate` wires it into active config.
+    let listed = dispatch_command(&store, &suite, "plugin_model_providers_list", &json!({}))
+        .expect("plugin_model_providers_list");
+    let providers = listed["providers"].as_array().expect("providers array");
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0]["id"], json!("acme-ai"));
+
+    let activated = dispatch_command(
+        &store,
+        &suite,
+        "plugin_model_provider_activate",
+        &json!({"plugin_id": "acme-gateway", "provider_id": "acme-ai", "api_key": "sk-acme-test"}),
+    )
+    .expect("plugin_model_provider_activate");
+    assert_eq!(activated["ok"], json!(true));
+    assert_eq!(activated["connection_id"], json!("plugin:acme-gateway:acme-ai"));
+
+    let active_cfg = nola_app::config::load_active_config(&store);
+    let conn = active_cfg
+        .llm
+        .connections
+        .iter()
+        .find(|c| c.id == "plugin:acme-gateway:acme-ai")
+        .expect("activated plugin connection in active config");
+    assert_eq!(conn.endpoint, "https://api.acme.example/v1");
+    assert_eq!(conn.protocol.as_deref(), Some("chat_completions"));
+    assert_eq!(conn.models.len(), 1);
+    assert_eq!(conn.models[0].id, "acme-pro-1");
+
+    // 5. Steer Now turn-slot handoff: cancelling turn releases slot cleanly without spurious 409.
+    let rt = Arc::new(ConversationRuntime::new());
+    let flag1 = Arc::new(AtomicBool::new(false));
+    assert!(rt.try_reserve_turn("conv-steer", Arc::clone(&flag1)));
+    let (item, _, _) = rt
+        .enqueue_message("conv-steer", "urgent follow-up".into(), "queue")
+        .expect("enqueue");
+    let (_, _, cancelled) = rt
+        .steer_queued_message_now("conv-steer", &item.id)
+        .expect("steer now");
+    assert!(cancelled, "steer now must cancel active turn");
+
+    let rt_bg = Arc::clone(&rt);
+    let flag1_bg = Arc::clone(&flag1);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        rt_bg.release_turn_slot("conv-steer", &flag1_bg);
+    });
+
+    let flag2 = Arc::new(AtomicBool::new(false));
+    assert!(
+        rt.try_reserve_turn_wait_if_cancelling("conv-steer", Arc::clone(&flag2), Duration::from_secs(2)),
+        "follow-up steered turn must acquire slot once cancelling turn exits"
+    );
+    rt.release_turn_slot("conv-steer", &flag2);
+}

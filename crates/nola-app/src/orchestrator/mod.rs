@@ -808,7 +808,7 @@ impl ExternalAgentOrchestrator {
                 if item.status != WorkItemStatus::Queued {
                     continue;
                 }
-                // Check if any upstream dependency failed or was cancelled -> fail downstream cleanly.
+                // Check if any upstream dependency failed, was cancelled, or hit quota -> fail downstream cleanly.
                 let dep_failed = item.depends_on.iter().any(|d| {
                     matches!(
                         status_by_id.get(d),
@@ -816,6 +816,7 @@ impl ExternalAgentOrchestrator {
                             WorkItemStatus::Failed
                                 | WorkItemStatus::Cancelled
                                 | WorkItemStatus::Discarded
+                                | WorkItemStatus::WaitingQuota
                         )
                     )
                 });
@@ -1194,6 +1195,22 @@ impl ExternalAgentOrchestrator {
             });
         };
         let wt_path = Path::new(wt_str);
+        // Diff against the main repo's HEAD (merge-base) so commits created by external
+        // CLI agents on their isolated branch are included in review diffs.
+        let base_ref = self
+            .get_run(store, &item.run_id)
+            .and_then(|run| {
+                let out = Command::new("git")
+                    .current_dir(Path::new(&run.workspace_root))
+                    .args(["rev-parse", "HEAD"])
+                    .output()
+                    .ok()?;
+                out.status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| "HEAD".to_string());
         let status_out = Command::new("git")
             .current_dir(wt_path)
             .args(["status", "--short"])
@@ -1202,13 +1219,13 @@ impl ExternalAgentOrchestrator {
             .unwrap_or_default();
         let stat_out = Command::new("git")
             .current_dir(wt_path)
-            .args(["diff", "--stat", "HEAD"])
+            .args(["diff", "--stat", &base_ref])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
         let patch_out = Command::new("git")
             .current_dir(wt_path)
-            .args(["diff", "HEAD"])
+            .args(["diff", &base_ref])
             .output()
             .map(|o| truncate_utf8(&String::from_utf8_lossy(&o.stdout), MAX_DIFF_BYTES))
             .unwrap_or_default();
@@ -1226,9 +1243,23 @@ impl ExternalAgentOrchestrator {
     }
 
     pub fn merge_work_branch(&self, store: &Store, work_id: &str) -> Result<WorkItem, String> {
+        static MERGE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        let _merge_guard = MERGE_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut item = self
             .get_work_item(store, work_id)
             .ok_or_else(|| format!("work item '{work_id}' not found"))?;
+        if !matches!(
+            item.status,
+            WorkItemStatus::ReadyToMerge | WorkItemStatus::Completed
+        ) {
+            return Err(format!(
+                "work item '{work_id}' is not ready to merge (status: {:?})",
+                item.status
+            ));
+        }
         let run = self
             .get_run(store, &item.run_id)
             .ok_or_else(|| format!("run '{}' not found", item.run_id))?;
@@ -1322,6 +1353,12 @@ impl ExternalAgentOrchestrator {
         let mut item = self
             .get_work_item(store, work_id)
             .ok_or_else(|| format!("work item '{work_id}' not found"))?;
+        if matches!(item.status, WorkItemStatus::Running | WorkItemStatus::Verifying) {
+            return Err(format!(
+                "cannot discard active work item '{work_id}' while {:?}; cancel the run first",
+                item.status
+            ));
+        }
         let run = self
             .get_run(store, &item.run_id)
             .ok_or_else(|| format!("run '{}' not found", item.run_id))?;

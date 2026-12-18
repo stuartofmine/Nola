@@ -43,6 +43,19 @@ nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Senda
     let titleI18n: [String: String]; let icon, url: String?
     let defaultPinned, keepAlive: Bool; let order: Int; let permissions: [String]; let dshCliAvailable: Bool?
 
+    nonisolated private struct SidebarMeta: Decodable {
+        let defaultPinned: Bool?
+        let pinned: Bool?
+        let order: Int?
+        private enum CodingKeys: String, CodingKey {
+            case defaultPinned = "default_pinned", pinned, order
+        }
+    }
+
+    private enum SidebarDecodeKey: String, CodingKey {
+        case sidebar
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, title, icon, order, permissions, url
         case pluginId = "plugin_id", titleI18n = "title_i18n", renderMode = "render_mode"
@@ -57,14 +70,18 @@ nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Senda
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let sc = try decoder.container(keyedBy: SidebarDecodeKey.self)
         id = try c.decode(String.self, forKey: .id)
         pluginId = try c.decodeIfPresent(String.self, forKey: .pluginId) ?? id
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? id
         titleI18n = try c.decodeIfPresent([String: String].self, forKey: .titleI18n) ?? [:]
         icon = try c.decodeIfPresent(String.self, forKey: .icon)
         renderMode = try c.decodeIfPresent(String.self, forKey: .renderMode) ?? "html"
-        defaultPinned = try c.decodeIfPresent(Bool.self, forKey: .defaultPinned) ?? true
-        order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
+        let sidebar = try sc.decodeIfPresent(SidebarMeta.self, forKey: .sidebar)
+        let topDefaultPinned = try c.decodeIfPresent(Bool.self, forKey: .defaultPinned)
+        let topOrder = try c.decodeIfPresent(Int.self, forKey: .order)
+        defaultPinned = sidebar?.pinned ?? sidebar?.defaultPinned ?? topDefaultPinned ?? true
+        order = sidebar?.order ?? topOrder ?? 0
         keepAlive = try c.decodeIfPresent(Bool.self, forKey: .keepAlive) ?? true
         permissions = try c.decodeIfPresent([String].self, forKey: .permissions) ?? []
         url = try c.decodeIfPresent(String.self, forKey: .url)

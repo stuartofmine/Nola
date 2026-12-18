@@ -654,7 +654,7 @@ private struct MacPluginWebView: NSViewRepresentable {
                     do {
                         let value = try port.pluginStorageGet(pluginID: pluginID, key: key)
                         await MainActor.run {
-                            self?.resolveBridge(requestID: requestID, ok: true, payload: value as Any)
+                            self?.resolveBridge(requestID: requestID, ok: true, payload: value ?? NSNull())
                         }
                     } catch {
                         await MainActor.run {

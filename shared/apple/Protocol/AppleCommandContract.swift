@@ -185,6 +185,7 @@ nonisolated enum AppleCommandContract {
         "orchestration_list",
         "peek_agent_command",
         "pending_sync_changes",
+        "plugin_model_providers_list",
         "plugin_page_read",
         "plugin_pages_list",
         "plugin_storage_get",
