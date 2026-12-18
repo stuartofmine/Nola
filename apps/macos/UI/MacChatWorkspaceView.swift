@@ -875,7 +875,7 @@ struct MacChatWorkspaceView: View {
                 pluginLibrary = library
                 pluginLibraryError = nil
             } catch {
-                if !Task.isCancelled && daemonPages.isEmpty {
+                if !Task.isCancelled {
                     pluginLibraryError = error.localizedDescription
                 }
             }

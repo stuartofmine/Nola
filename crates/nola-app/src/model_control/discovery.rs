@@ -30,21 +30,32 @@ pub(crate) fn request(
         return Err("invalid remote endpoint URL".into());
     }
     let path = parsed.path().trim_end_matches('/');
-    let base = ["/chat/completions", "/responses", "/messages"]
-        .iter()
-        .find_map(|suffix| path.strip_suffix(*suffix))
-        .unwrap_or(path);
+    let base = if is_gemini && (path.contains(":generateContent") || path.contains(":streamGenerateContent")) {
+        path.split_once("/models/")
+            .map(|(prefix, _)| prefix)
+            .unwrap_or(path)
+    } else {
+        ["/chat/completions", "/responses", "/messages"]
+            .iter()
+            .find_map(|suffix| path.strip_suffix(*suffix))
+            .unwrap_or(path)
+    };
     if !base.ends_with("/models") {
         let version = if is_anthropic && !base.ends_with("/v1") && !base.contains("/v1/") {
             "/v1"
         } else if is_gemini && !base.ends_with("/v1beta") && !base.ends_with("/v1") {
             "/v1beta"
+        } else if !is_anthropic && !is_gemini && base.is_empty() {
+            "/v1"
         } else {
             ""
         };
         parsed.set_path(&format!("{base}{version}/models"));
     } else {
         parsed.set_path(&base.to_owned());
+    }
+    if is_gemini {
+        parsed.set_query(Some("pageSize=1000"));
     }
     let url = parsed.to_string();
     let client = catalog_client(&url)?;

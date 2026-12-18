@@ -7,6 +7,7 @@ import UserNotifications
 import AppKit
 import Darwin
 import ServiceManagement
+import UniformTypeIdentifiers
 
 enum MacHostURLDraftEdit {
     static func apply(
@@ -27,6 +28,23 @@ enum MacHostURLDraftEdit {
         hostURL = newURL
         return true
     }
+}
+
+private func macSettingsHookLocalized(
+    zhHans: String, zhHant: String, en: String,
+    ja: String, ko: String, de: String,
+    es: String, fr: String, ru: String
+) -> String {
+    let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
+    if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
+    if lang.hasPrefix("zh") { return zhHans }
+    if lang.hasPrefix("ja") { return ja }
+    if lang.hasPrefix("ko") { return ko }
+    if lang.hasPrefix("de") { return de }
+    if lang.hasPrefix("es") { return es }
+    if lang.hasPrefix("fr") { return fr }
+    if lang.hasPrefix("ru") { return ru }
+    return en
 }
 
 private func macSettingsText(_ key: String, _ fallback: String) -> String {
@@ -435,8 +453,8 @@ struct NolaMacApp: App {
         }
         .defaultSize(width: 760, height: 760)
 
-        Settings { MacSettingsView() }
-            .defaultSize(width: 820, height: 620)
+        Settings { MacSettingsView().frame(minWidth: 860, minHeight: 600) }
+            .defaultSize(width: 980, height: 700)
             .windowResizability(.contentMinSize)
     }
 }
@@ -534,16 +552,17 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
     case general
     case providers
     case agent
+    case hooks
     case permissions
     case connections
     case notifications
     case data
     case diagnostics
+    case about
 
     var id: String { rawValue }
     var navigationCategory: Self {
         switch self {
-        case .notifications: return .general
         case .data: return .permissions
         default: return self
         }
@@ -554,11 +573,21 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .general: return macSettingsText("mac.settings.category.general", "General")
         case .providers: return macSettingsText("mac.settings.category.providers", "Providers")
         case .agent: return macSettingsText("mac.settings.category.agent", "Agent")
+        case .hooks: return macSettingsHookLocalized(
+            zhHans: "生命周期 Hook", zhHant: "生命週期 Hook", en: "Lifecycle Hooks",
+            ja: "ライフサイクル Hook", ko: "라이프사이클 Hook", de: "Lebenszyklus-Hooks",
+            es: "Hooks de ciclo de vida", fr: "Hooks de cycle de vie", ru: "Хуки жизненного цикла"
+        )
         case .permissions: return macSettingsText("mac.settings.category.permissions", "Permissions & Data")
         case .connections: return macSettingsText("mac.settings.category.connections", "Connections")
         case .data: return macSettingsText("mac.settings.category.data", "Data")
         case .diagnostics: return macSettingsText("mac.settings.category.diagnostics", "Diagnostics")
         case .notifications: return macSettingsText("mac.settings.category.notifications", "Notifications")
+        case .about: return macSettingsHookLocalized(
+            zhHans: "关于", zhHant: "關於", en: "About",
+            ja: "このアプリについて", ko: "정보", de: "Über",
+            es: "Acerca de", fr: "À propos", ru: "О приложении"
+        )
         }
     }
 
@@ -567,11 +596,13 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .general: Image("nola-settings")
         case .providers: Image("nola-models")
         case .agent: Image("nola-person")
+        case .hooks: Image(systemName: "bolt.horizontal")
         case .permissions: Image(systemName: "lock.shield")
         case .data: Image("nola-folder")
         case .connections: Image("nola-host")
         case .notifications: Image("nola-bell")
         case .diagnostics: Image("nola-execution")
+        case .about: Image(systemName: "info.circle")
         }
     }
 
@@ -580,11 +611,13 @@ private enum MacSettingsCategory: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .providers: return "server.rack"
         case .agent: return "brain"
+        case .hooks: return "bolt.horizontal"
         case .permissions: return "lock.shield"
         case .connections: return "network"
         case .data: return "square.stack.3d.up"
         case .diagnostics: return "stethoscope"
         case .notifications: return "bell"
+        case .about: return "info.circle"
         }
     }
 }
@@ -599,7 +632,11 @@ private enum MacSettingsGroup: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .application: return String(localized: "General")
+        case .application: return macSettingsHookLocalized(
+            zhHans: "应用", zhHant: "應用", en: "Application",
+            ja: "アプリ", ko: "앱", de: "App",
+            es: "Aplicación", fr: "Application", ru: "Приложение"
+        )
         case .intelligence: return String(localized: "Models")
         case .workspace: return String(localized: "Workspace")
         case .system: return String(localized: "System")
@@ -608,10 +645,10 @@ private enum MacSettingsGroup: String, CaseIterable, Identifiable {
 
     var categories: [MacSettingsCategory] {
         switch self {
-        case .application: return [.general]
-        case .intelligence: return [.providers, .agent]
+        case .application: return [.general, .notifications]
+        case .intelligence: return [.providers, .agent, .hooks]
         case .workspace: return [.permissions, .connections]
-        case .system: return [.diagnostics]
+        case .system: return [.diagnostics, .about]
         }
     }
 
@@ -644,10 +681,19 @@ struct MacSettingsView: View {
     @State private var launchAtLogin = MacLaunchAtLoginService.isEnabled
     @State private var sendShortcut = MacAssistantPreferences.sendShortcut
     @State private var initialSection = MacAssistantPreferences.initialSection
+    @State private var groupConversationsByWorkspace = MacAssistantPreferences.groupConversationsByWorkspace
+    @State private var conversationAutoArchiveDays = MacAssistantPreferences.conversationAutoArchiveDays
     @State private var defaultExecutionBackend = MacAssistantPreferences.defaultExecutionBackend
     @State private var defaultReasoningEffort = MacAssistantPreferences.defaultReasoningEffort
     @State private var defaultResponseStyle = MacAssistantPreferences.defaultResponseStyle
     @State private var autoCompactTriggerPercent = MacAssistantPreferences.autoCompactTriggerPercent
+    @State private var hooksEnabled = MacAssistantPreferences.hooksEnabled
+    @State private var pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
+    @State private var userHooks: [MacCommandHook] = MacHooksStore.loadUserHooks()
+    @State private var newHookEvent = "PreToolUse"
+    @State private var newHookMatcher = "*"
+    @State private var newHookCommand = ""
+    @State private var newHookFailClosed = false
     @State private var hostURL = ""
     @State private var hostToken = ""
     @State private var savedHostURL: URL?
@@ -688,7 +734,7 @@ struct MacSettingsView: View {
     @AppStorage(MacManagedNolaServer.enabledKey) private var managedServerEnabled = false
     @AppStorage(MacManagedNolaServer.permissionProfileKey)
     private var managedServerPermissionProfile = MacPermissionMode.workspaceAuto.permissionProfile
-    @AppStorage(MacManagedNolaServer.tailcatEnabledKey) private var managedServerTailcatEnabled = false
+    @AppStorage(MacManagedNolaServer.tailcatEnabledKey) private var managedServerTailcatEnabled = MacManagedTailcatConfiguration.defaultEnabled()
     @AppStorage(MacManagedNolaServer.tailcatHelperPathKey) private var managedServerTailcatHelperPath = ""
     @AppStorage(MacManagedNolaServer.tailcatHelperSHA256Key) private var managedServerTailcatHelperSHA256 = ""
     @State private var managedServerTailcatError: String?
@@ -770,6 +816,31 @@ struct MacSettingsView: View {
                         .animation(MacDesignTokens.Motion.reveal, value: selectedCategory)
                         .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
                         .frame(maxWidth: .infinity, alignment: .top)
+                } else if selectedCategory == .about {
+                    VStack(spacing: 0) {
+                        Form {
+                            settingsSections(for: .about)
+                        }
+                        .formStyle(.grouped)
+                        .scrollContentBackground(.hidden)
+                        Spacer(minLength: 0)
+                        VStack(spacing: 4) {
+                            Text(verbatim: "多年之前的一个黄昏")
+                            Text(verbatim: "我听见巨石落下。有人在耳边轻声说")
+                            Text(verbatim: "“痛苦不会摧毁痛苦的可能性……”")
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 26)
+                    }
+                    .id(selectedCategory)
+                    .transition(.opacity)
+                    .animation(MacDesignTokens.Motion.reveal, value: selectedCategory)
+                    .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 } else {
                     Form {
                         settingsSections(for: selectedCategory)
@@ -808,7 +879,7 @@ struct MacSettingsView: View {
                 let task = startHostVerification(saved: true)
                 await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             }
-            if selectedCategory == .notifications || selectedCategory == .general {
+            if selectedCategory == .notifications {
                 await synchronizeNotificationAuthorization()
             }
         }
@@ -1343,42 +1414,49 @@ struct MacSettingsView: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
 
-                DisclosureGroup(macSettingsText("mac.settings.server.tailcat.advanced", "Advanced: Custom Tailcat Helper")) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(macSettingsText("mac.settings.server.tailcat.helper_path", "Helper executable path")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                TextField(macSettingsText("mac.settings.server.tailcat.helper_placeholder", "/path/to/nola-tailcat"), text: $managedServerTailcatHelperPath)
-                                    .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
-                                    .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.helperPath")
-                                Button(macSettingsText("mac.settings.server.tailcat.choose", "Choose…")) { chooseTailcatHelperBinary() }
-                                    .buttonStyle(.bordered).controlSize(.small)
-                                    .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.choose")
+                let hasCustomTailcatOverride =
+                    !managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || !managedServerTailcatHelperSHA256.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if MacManagedTailcatConfiguration.bundledHelperURL() == nil || hasCustomTailcatOverride {
+                    DisclosureGroup(macSettingsText("mac.settings.server.tailcat.advanced", "Advanced: Custom Tailcat Helper")) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(macSettingsText("mac.settings.server.tailcat.helper_path", "Helper executable path")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    TextField("", text: $managedServerTailcatHelperPath, prompt: Text(macSettingsText("mac.settings.server.tailcat.helper_placeholder", "/path/to/nola-tailcat")))
+                                        .labelsHidden()
+                                        .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
+                                        .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.helperPath")
+                                    Button(macSettingsText("mac.settings.server.tailcat.choose", "Choose…")) { chooseTailcatHelperBinary() }
+                                        .buttonStyle(.bordered).controlSize(.small)
+                                        .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.choose")
+                                }
                             }
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(macSettingsText("mac.settings.server.tailcat.sha256", "Helper SHA-256")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                TextField(macSettingsText("mac.settings.server.tailcat.sha256_placeholder", "64-character lowercase hex digest"), text: $managedServerTailcatHelperSHA256)
-                                    .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
-                                    .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.sha256")
-                                Button(macSettingsText("mac.settings.server.tailcat.compute", "Compute SHA-256")) { computeTailcatHelperSHA256() }
-                                    .buttonStyle(.bordered).controlSize(.small)
-                                    .disabled(!managedServerPermissionModeIsEditable || managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                if !managedServerTailcatHelperPath.isEmpty || !managedServerTailcatHelperSHA256.isEmpty {
-                                    Button(macSettingsText("mac.settings.server.tailcat.clear", "Use Built-in")) {
-                                        managedServerTailcatHelperPath = ""; managedServerTailcatHelperSHA256 = ""; managedServerTailcatError = nil
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(macSettingsText("mac.settings.server.tailcat.sha256", "Helper SHA-256")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    TextField("", text: $managedServerTailcatHelperSHA256, prompt: Text(macSettingsText("mac.settings.server.tailcat.sha256_placeholder", "64-character lowercase hex digest")))
+                                        .labelsHidden()
+                                        .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
+                                        .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.sha256")
+                                    Button(macSettingsText("mac.settings.server.tailcat.compute", "Compute SHA-256")) { computeTailcatHelperSHA256() }
+                                        .buttonStyle(.bordered).controlSize(.small)
+                                        .disabled(!managedServerPermissionModeIsEditable || managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    if hasCustomTailcatOverride {
+                                        Button(macSettingsText("mac.settings.server.tailcat.clear", "Use Built-in")) {
+                                            managedServerTailcatHelperPath = ""; managedServerTailcatHelperSHA256 = ""; managedServerTailcatError = nil
+                                        }
+                                        .buttonStyle(.bordered).controlSize(.small).disabled(!managedServerPermissionModeIsEditable)
                                     }
-                                    .buttonStyle(.bordered).controlSize(.small).disabled(!managedServerPermissionModeIsEditable)
                                 }
                             }
                         }
+                        .padding(.top, 6)
                     }
-                    .padding(.top, 6)
+                    .font(.caption).foregroundStyle(.secondary)
                 }
-                .font(.caption).foregroundStyle(.secondary)
             }
-            .disclosureGroupStyle(MacRowDisclosureStyle()).font(.callout).foregroundStyle(.secondary)
+            .disclosureGroupStyle(MacRowDisclosureStyle()).font(.callout)
 
             if case .ready(let info) = managedServer.state {
                 Divider()
@@ -2538,7 +2616,10 @@ struct MacSettingsView: View {
     private func settingsSections(for category: MacSettingsCategory) -> some View {
         switch category {
         case .general:
-            Section { AppleAppearancePicker() }
+            Section {
+                AppleAppearancePicker()
+                AppleReadingFontPicker()
+            }
             Section(macSettingsText("mac.data_sources.kind.database", "Database")) {
                 let url = MacApplicationPort.shared.databaseURL
                 HStack {
@@ -2603,6 +2684,20 @@ struct MacSettingsView: View {
                         Text(section.title).tag(section.rawValue)
                     }
                 }
+                Toggle(
+                    macSettingsText("mac.settings.conversations.group_by_workspace", "Group conversations by workspace"),
+                    isOn: persistedBinding($groupConversationsByWorkspace) { MacAssistantPreferences.setGroupConversationsByWorkspace($0) }
+                )
+                .toggleStyle(.macSwitch)
+                Picker(
+                    macSettingsText("mac.settings.conversations.auto_archive", "Auto-archive inactive conversations"),
+                    selection: persistedBinding($conversationAutoArchiveDays) { MacAssistantPreferences.setConversationAutoArchiveDays($0) }
+                ) {
+                    Text(macSettingsText("mac.settings.conversations.auto_archive_off", "Never")).tag(0)
+                    ForEach([3, 7, 14, 30, 90], id: \.self) { days in
+                        Text(String(format: macSettingsText("mac.settings.conversations.auto_archive_days", "After %d days without user input"), days)).tag(days)
+                    }
+                }
                 LabeledContent(macSettingsText("mac.settings.language", "Language")) {
                     Button(macSettingsText("mac.settings.open_language_settings", "System Language Settings…")) {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension") {
@@ -2612,7 +2707,6 @@ struct MacSettingsView: View {
                     .buttonStyle(.bordered).controlSize(.small)
                 }
             }
-            notificationSettingsSections
             Section { AppleSoftwareUpdateSection() }
         case .providers:
             Section(macSettingsText("mac.settings.section.provider", "API Providers")) {
@@ -2709,11 +2803,25 @@ struct MacSettingsView: View {
                 Button {
                     openWindow(id: "memory-center")
                 } label: {
-                    Label(
-                        macSettingsText("mac.settings.agent.open_memory_center", "Open Memory Center"),
-                        systemImage: "brain.head.profile"
-                    )
-                    .foregroundStyle(MacDesignColor.brand)
+                    HStack(spacing: 8) {
+                        Image(systemName: "brain.head.profile")
+                            .foregroundStyle(MacDesignColor.brand)
+                        Text(macSettingsText("mac.settings.agent.open_memory_center", "Open Memory Center"))
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 Label(
@@ -2933,6 +3041,284 @@ struct MacSettingsView: View {
 
         case .permissions, .data:
             EmptyView()
+
+        case .about:
+            Section {
+                LabeledContent(macSettingsHookLocalized(
+                    zhHans: "GitHub 仓库", zhHant: "GitHub 儲存庫", en: "GitHub Repository",
+                    ja: "GitHub リポジトリ", ko: "GitHub 저장소", de: "GitHub-Repository",
+                    es: "Repositorio de GitHub", fr: "Dépôt GitHub", ru: "Репозиторий GitHub"
+                )) {
+                    Link("https://github.com/stuartofmine/Nola", destination: URL(string: "https://github.com/stuartofmine/Nola")!)
+                        .textSelection(.enabled)
+                }
+                LabeledContent(macSettingsHookLocalized(
+                    zhHans: "当前平台", zhHant: "目前平台", en: "Platform",
+                    ja: "プラットフォーム", ko: "플랫폼", de: "Plattform",
+                    es: "Plataforma", fr: "Plateforme", ru: "Платформа"
+                )) {
+                    #if arch(arm64)
+                    Text(verbatim: "macOS (arm64)")
+                        .foregroundStyle(.secondary)
+                    #else
+                    Text(verbatim: "macOS (x86_64)")
+                        .foregroundStyle(.secondary)
+                    #endif
+                }
+                LabeledContent(macSettingsHookLocalized(
+                    zhHans: "版本号", zhHant: "版本號", en: "Version",
+                    ja: "バージョン", ko: "버전", de: "Version",
+                    es: "Versión", fr: "Version", ru: "Версия"
+                )) {
+                    let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
+                    let buildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
+                    let displayVer = (buildVer != nil && buildVer != shortVer) ? "\(shortVer) (\(buildVer!))" : shortVer
+                    Text(verbatim: displayVer)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section(macSettingsHookLocalized(
+                zhHans: "关于我", zhHant: "關於我", en: "About Me",
+                ja: "制作者について", ko: "제작자 소개", de: "Über mich",
+                es: "Sobre mí", fr: "À propos de moi", ru: "Обо мне"
+            )) {
+                Text(macSettingsHookLocalized(
+                    zhHans: "由 Gao 创造。", zhHant: "由 Gao 創造。", en: "Created by Gao.",
+                    ja: "Gao によって制作されました。", ko: "Gao가 만들었습니다.", de: "Erstellt von Gao.",
+                    es: "Creado por Gao.", fr: "Créé par Gao.", ru: "Создано Gao."
+                ))
+                .font(.body)
+            }
+
+        case .hooks:
+            Section {
+                Toggle(isOn: persistedBinding($hooksEnabled) { MacAssistantPreferences.setHooksEnabled($0) }) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(macSettingsHookLocalized(
+                            zhHans: "启用生命周期 Hook", zhHant: "啟用生命週期 Hook", en: "Enable lifecycle hooks",
+                            ja: "ライフサイクル Hook を有効にする", ko: "라이프사이클 Hook 활성화", de: "Lebenszyklus-Hooks aktivieren",
+                            es: "Activar hooks de ciclo de vida", fr: "Activer les hooks de cycle de vie", ru: "Включить хуки жизненного цикла"
+                        ))
+                        Text(macSettingsHookLocalized(
+                            zhHans: "允许在工具调用前后及会话起止时执行 ~/.nola/hooks.json 与受信任工作区的 .nola/hooks.json。默认关闭以保障安全。",
+                            zhHant: "允許執行 ~/.nola/hooks.json 與受信任工作區的 .nola/hooks.json。預設關閉以保障安全。",
+                            en: "Run hooks from ~/.nola/hooks.json and trusted workspace .nola/hooks.json on PreToolUse, PostToolUse, SessionStart, and Stop. Off by default.",
+                            ja: "~/.nola/hooks.json および信頼されたワークスペースの Hook を実行します（既定オフ）。",
+                            ko: "~/.nola/hooks.json 및 신뢰된 작업 공간의 Hook을 실행합니다. 기본적으로 꺼져 있습니다.",
+                            de: "Führt Hooks aus ~/.nola/hooks.json und vertrauenswürdigen Workspaces aus. Standardmäßig deaktiviert.",
+                            es: "Ejecuta hooks de ~/.nola/hooks.json y espacios de trabajo de confianza. Desactivado por defecto.",
+                            fr: "Exécute les hooks de ~/.nola/hooks.json et des espaces de travail approuvés. Désactivé par défaut.",
+                            ru: "Выполняет хуки из ~/.nola/hooks.json и доверенных рабочих пространств. По умолчанию выключено."
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.macSwitch)
+                .accessibilityIdentifier("settings.agent.hooks_enabled")
+
+                if hooksEnabled {
+                    Toggle(isOn: persistedBinding($pluginHooksEnabled) { MacAssistantPreferences.setPluginHooksEnabled($0) }) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(macSettingsHookLocalized(
+                                zhHans: "允许已安装插件的 Hook", zhHant: "允許已安裝外掛的 Hook", en: "Allow hooks from installed plugins",
+                                ja: "インストール済みプラグインの Hook を許可", ko: "설치된 플러그인의 Hook 허용", de: "Hooks installierter Plugins erlauben",
+                                es: "Permitir hooks de complementos instalados", fr: "Autoriser les hooks des plugins installés", ru: "Разрешить хуки установленных плагинов"
+                            ))
+                            Text(macSettingsHookLocalized(
+                                zhHans: "开启后，已启用的插件目录中的 hooks.json 也会随生命周期事件触发。",
+                                zhHant: "開啟後，已啟用外掛目錄中的 hooks.json 也會隨事件觸發。",
+                                en: "When enabled, hooks.json shipped inside enabled plugins will also run on lifecycle events.",
+                                ja: "有効にすると、有効なプラグイン内の hooks.json も実行されます。",
+                                ko: "활성화하면 사용 중인 플러그인의 hooks.json도 함께 실행됩니다.",
+                                de: "Wenn aktiviert, werden auch hooks.json aus aktivierten Plugins ausgeführt.",
+                                es: "Al activarse, también se ejecutarán los hooks.json de complementos habilitados.",
+                                fr: "Si activé, les hooks.json des plugins activés seront également exécutés.",
+                                ru: "При включении также будут выполняться hooks.json из включённых плагинов."
+                            ))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .toggleStyle(.macSwitch)
+                    .accessibilityIdentifier("settings.agent.plugin_hooks_enabled")
+                }
+            }
+
+            Section {
+                if userHooks.isEmpty {
+                    Text(macSettingsHookLocalized(
+                        zhHans: "暂无自定义 Hook，可在下方添加或导入 JSON。",
+                        zhHant: "尚無自訂 Hook，可在下方新增或匯入 JSON。",
+                        en: "No custom hooks yet. Add one below or import JSON.",
+                        ja: "カスタム Hook はまだありません。下から追加または JSON をインポートしてください。",
+                        ko: "사용자 지정 Hook이 없습니다. 아래에서 추가하거나 JSON을 가져오세요.",
+                        de: "Noch keine eigenen Hooks. Unten hinzufügen oder JSON importieren.",
+                        es: "Aún no hay hooks personalizados. Añade uno o importa JSON.",
+                        fr: "Aucun hook personnalisé. Ajoutez-en un ou importez un JSON.",
+                        ru: "Пользовательских хуков пока нет. Добавьте ниже или импортируйте JSON."
+                    ))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(userHooks.enumerated()), id: \.offset) { idx, hook in
+                        HStack(spacing: 10) {
+                            Text(verbatim: hook.event)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
+                            Text(verbatim: hook.matcher)
+                                .font(.callout.monospaced())
+                                .foregroundStyle(.secondary)
+                            Text(verbatim: hook.command)
+                                .font(.callout.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 8)
+                            Button(role: .destructive) {
+                                var next = userHooks
+                                next.remove(at: idx)
+                                do {
+                                    try MacHooksStore.saveUserHooks(next)
+                                    userHooks = next
+                                } catch {
+                                    settingsError = error.localizedDescription
+                                }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.callout)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text(macSettingsHookLocalized(
+                        zhHans: "已配置的 Hook", zhHant: "已設定的 Hook", en: "Configured Hooks",
+                        ja: "設定済み Hook", ko: "구성된 Hook", de: "Konfigurierte Hooks",
+                        es: "Hooks configurados", fr: "Hooks configurés", ru: "Настроенные хуки"
+                    ))
+                    Spacer()
+                    Button(macSettingsHookLocalized(
+                        zhHans: "导入 JSON…", zhHant: "匯入 JSON…", en: "Import JSON…",
+                        ja: "JSON をインポート…", ko: "JSON 가져오기…", de: "JSON importieren…",
+                        es: "Importar JSON…", fr: "Importer JSON…", ru: "Импорт JSON…"
+                    )) {
+                        let panel = NSOpenPanel()
+                        panel.allowedContentTypes = [.json]
+                        panel.allowsMultipleSelection = false
+                        if panel.runModal() == .OK, let url = panel.url {
+                            do {
+                                let data = try Data(contentsOf: url)
+                                userHooks = try MacHooksStore.importUserHooks(from: data)
+                            } catch {
+                                settingsError = error.localizedDescription
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+
+                    Button(macSettingsHookLocalized(
+                        zhHans: "导出 JSON…", zhHant: "匯出 JSON…", en: "Export JSON…",
+                        ja: "JSON をエクスポート…", ko: "JSON 내보내기…", de: "JSON exportieren…",
+                        es: "Exportar JSON…", fr: "Exporter JSON…", ru: "Экспорт JSON…"
+                    )) {
+                        let panel = NSSavePanel()
+                        panel.allowedContentTypes = [.json]
+                        panel.nameFieldStringValue = "hooks.json"
+                        if panel.runModal() == .OK, let url = panel.url {
+                            do {
+                                let encoder = JSONEncoder()
+                                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                                var data = try encoder.encode(userHooks)
+                                data.append(0x0A)
+                                try data.write(to: url, options: .atomic)
+                            } catch {
+                                settingsError = error.localizedDescription
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .disabled(userHooks.isEmpty)
+                }
+            }
+
+            Section(macSettingsHookLocalized(
+                zhHans: "添加自定义 Hook", zhHant: "新增自訂 Hook", en: "Add Custom Hook",
+                ja: "カスタム Hook を追加", ko: "사용자 지정 Hook 추가", de: "Benutzerdefinierten Hook hinzufügen",
+                es: "Añadir hook personalizado", fr: "Ajouter un hook personnalisé", ru: "Добавить пользовательский хук"
+            )) {
+                Picker(macSettingsHookLocalized(
+                    zhHans: "触发时机", zhHant: "觸發時機", en: "Event",
+                    ja: "イベント", ko: "이벤트", de: "Ereignis",
+                    es: "Evento", fr: "Événement", ru: "Событие"
+                ), selection: $newHookEvent) {
+                    ForEach(MacHooksStore.validEvents, id: \.self) { ev in
+                        Text(verbatim: ev).tag(ev)
+                    }
+                }
+                LabeledContent(macSettingsHookLocalized(
+                    zhHans: "工具匹配", zhHant: "工具比對", en: "Tool matcher",
+                    ja: "ツール一致パターン", ko: "도구 매처", de: "Tool-Muster",
+                    es: "Filtro de herramientas", fr: "Filtre d’outils", ru: "Фильтр инструментов"
+                )) {
+                    TextField("", text: $newHookMatcher, prompt: Text("*  /  bash|write_file"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body.monospaced())
+                        .frame(maxWidth: 320)
+                }
+                LabeledContent(macSettingsHookLocalized(
+                    zhHans: "执行命令", zhHant: "執行命令", en: "Command",
+                    ja: "コマンド", ko: "명령어", de: "Befehl",
+                    es: "Comando", fr: "Commande", ru: "Команда"
+                )) {
+                    TextField("", text: $newHookCommand, prompt: Text("echo ok"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body.monospaced())
+                        .frame(maxWidth: 320)
+                }
+                Toggle(macSettingsHookLocalized(
+                    zhHans: "失败时阻断", zhHant: "失敗時阻斷", en: "Block on failure",
+                    ja: "失敗時にブロック", ko: "실패 시 차단", de: "Bei Fehler blockieren",
+                    es: "Bloquear si falla", fr: "Bloquer en cas d’échec", ru: "Блокировать при ошибке"
+                ), isOn: $newHookFailClosed)
+                    .toggleStyle(.macSwitch)
+                HStack {
+                    Spacer()
+                    Button(macSettingsHookLocalized(
+                        zhHans: "添加自定义 Hook", zhHant: "新增自訂 Hook", en: "Add Custom Hook",
+                        ja: "カスタム Hook を追加", ko: "사용자 지정 Hook 추가", de: "Benutzerdefinierten Hook hinzufügen",
+                        es: "Añadir hook personalizado", fr: "Ajouter un hook personnalisé", ru: "Добавить пользовательский хук"
+                    )) {
+                        let cmd = newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cmd.isEmpty else { return }
+                        var next = userHooks
+                        next.append(MacCommandHook(event: newHookEvent, matcher: newHookMatcher, command: cmd, failClosed: newHookFailClosed))
+                        do {
+                            try MacHooksStore.saveUserHooks(next)
+                            userHooks = next
+                            newHookCommand = ""
+                            newHookMatcher = "*"
+                            newHookFailClosed = false
+                        } catch {
+                            settingsError = error.localizedDescription
+                        }
+                    }
+                    .buttonStyle(.nolaProminent)
+                    .disabled(newHookCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.top, 4)
+            }
 
         case .diagnostics:
             Section(macSettingsText("mac.settings.section.logging", "Logging")) {
@@ -3192,6 +3578,7 @@ private struct MacSettingsSidebarRow: View {
                     )
                 Text(category.title)
                     .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 12)

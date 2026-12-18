@@ -155,6 +155,19 @@ data class BackgroundTaskSummary(
     val updatedAtMs: Long = 0L,
 )
 
+data class QueuedMessageItem(
+    val id: String,
+    val content: String,
+    val mode: String = "queue",
+    val createdAtMs: Long = 0L,
+)
+
+data class ConversationQueueResponse(
+    val item: QueuedMessageItem? = null,
+    val queuedMessages: List<QueuedMessageItem> = emptyList(),
+    val cancelledActiveRun: Boolean = false,
+)
+
 data class ConversationRuntimeSnapshot(
     val schemaVersion: Int,
     val conversationId: String,
@@ -163,6 +176,7 @@ data class ConversationRuntimeSnapshot(
     val activeRunId: String?,
     val liveTurn: LiveTurnSnapshot?,
     val pendingInteractions: List<RuntimePendingInteraction>,
+    val queuedMessages: List<QueuedMessageItem> = emptyList(),
     val control: ConversationControlState,
     val backgroundTasks: List<BackgroundTaskSummary> = emptyList(),
     val lastError: String?,
@@ -304,6 +318,7 @@ internal object ConversationRuntimeSnapshotDecoder {
                     updatedAtMs = t.long("updated_at_ms") ?: 0L,
                 )
             }
+        val queuedMessages = decodeQueuedMessages(obj["queued_messages"])
         val lastErrorDetail = (obj["last_error_detail"] as? JsonObject)
             ?.let { CanonicalErrorParser.parseFromJsonObject(it) }
         return ConversationRuntimeSnapshot(
@@ -314,11 +329,43 @@ internal object ConversationRuntimeSnapshotDecoder {
             activeRunId = obj.str("active_run_id"),
             liveTurn = liveTurn,
             pendingInteractions = pending,
+            queuedMessages = queuedMessages,
             control = control,
             backgroundTasks = backgroundTasks,
             lastError = obj.str("last_error"),
             lastErrorDetail = lastErrorDetail,
             updatedAtMs = obj.long("updated_at_ms") ?: 0L,
+        )
+    }
+
+    internal fun decodeQueuedMessages(element: JsonElement?): List<QueuedMessageItem> =
+        (element as? JsonArray).orEmpty().mapNotNull { item ->
+            val q = item as? JsonObject ?: return@mapNotNull null
+            val id = q.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            QueuedMessageItem(
+                id = id,
+                content = q.str("content").orEmpty(),
+                mode = q.str("mode") ?: "queue",
+                createdAtMs = q.long("created_at_ms") ?: 0L,
+            )
+        }
+
+    internal fun decodeQueueResponse(element: JsonElement): ConversationQueueResponse {
+        val obj = element as? JsonObject ?: JsonObject(emptyMap())
+        val itemObj = obj["item"] as? JsonObject
+        val item = itemObj?.let { q ->
+            val id = q.str("id")?.takeIf { it.isNotBlank() } ?: return@let null
+            QueuedMessageItem(
+                id = id,
+                content = q.str("content").orEmpty(),
+                mode = q.str("mode") ?: "queue",
+                createdAtMs = q.long("created_at_ms") ?: 0L,
+            )
+        }
+        return ConversationQueueResponse(
+            item = item,
+            queuedMessages = decodeQueuedMessages(obj["queued_messages"]),
+            cancelledActiveRun = obj.bool("cancelled_active_run") ?: false,
         )
     }
 

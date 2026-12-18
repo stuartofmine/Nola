@@ -711,18 +711,19 @@ nonisolated struct MacJournalProcessProjection {
             }
             return false
         }), case .tool(let tool) = activeTool.metadata {
+            if case .inline(let rawTitle) = tool.title {
+                let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty,
+                   trimmed.caseInsensitiveCompare(tool.capability_id) != .orderedSame {
+                    return trimmed
+                }
+            }
             return Self.stage(for: tool).runningNarrative
         }
         if hasStreamingText {
             return MacExecutionStage.draftingReplyNarrative
         }
-        if toolCount > 0 {
-            return String(localized: "Thinking")
-        }
-        if hasReasoning {
-            return String(localized: "Thinking")
-        }
-        return MacExecutionStage.analyzing.runningNarrative
+        return String(localized: "Thinking")
     }
     var activeTargetChip: String? {
         let narrative = activeStageNarrative
@@ -743,6 +744,13 @@ nonisolated struct MacJournalProcessProjection {
             if case .inline(let resources) = tool.affected_resources,
                let firstURI = resources.first?.uri {
                 return deduplicatedChip(MacExecutionStage.conciseTarget(from: firstURI))
+            }
+            if case .inline(let summary) = tool.summary {
+                let trimmed = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    let clipped = trimmed.count > 44 ? String(trimmed.prefix(43)) + "…" : trimmed
+                    return deduplicatedChip(clipped)
+                }
             }
             return nil
         }
@@ -1258,6 +1266,7 @@ struct MacJournalMessageTextView: View {
                             hasReasoning: process.hasReasoning,
                             hasLiveReasoning: MacJournalPartFlow.hasLiveReasoning(segment.parts, delivery: processDelivery),
                             hasTasks: Self.segmentHasTasks(segment.parts),
+                            hasStartedText: hasStreamingPublicText,
                             currentActivityTitle: processDelivery == .running ? process.currentActivityTitle : nil,
                             activeStageNarrative: processDelivery == .running ? process.activeStageNarrative : nil,
                             completedSummary: processDelivery == .running ? nil : process.completedStageSummary,
@@ -1275,10 +1284,6 @@ struct MacJournalMessageTextView: View {
                     MacJournalReferenceFooter(reference: loadedReference, parts: sources.parts)
                         .id(loadedReference.ownerKey)
                 }
-            } else if effectiveDelivery == .running && owner.error == nil {
-                // Opening the first journal snapshot is asynchronous. Keep the
-                // pending row's footprint until there is a projection to draw.
-                AppleReplyWaitingDots(label: Text("Nola is processing"))
             }
             if let state = MacJournalRunStatus.attentionState(outcome) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2231,6 +2236,7 @@ struct MacJournalProcessView<Content: View>: View {
     var hasReasoning: Bool = false
     let hasLiveReasoning: Bool
     var hasTasks: Bool = false
+    var hasStartedText: Bool = false
     var currentActivityTitle: String? = nil
     var activeStageNarrative: String? = nil
     var completedSummary: String? = nil
@@ -2242,12 +2248,12 @@ struct MacJournalProcessView<Content: View>: View {
     @State private var localChoices: [String: Bool] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
-    @State private var liveContentHeight: CGFloat = 0
-    @State private var completedContentHeight: CGFloat = 0
+    @State private var contentHeight: CGFloat = 0
     @State private var isLivePinnedToBottom = true
+    @State private var liveStartedAt: Date?
     private var expanded: Bool {
         AppleMessagePartFlow.isExpanded(choices: partIDs.compactMap { (owner?.processChoices ?? localChoices)[$0] },
-            defaultExpanded: hasTasks || requiresAttention || hasLiveReasoning)
+            defaultExpanded: hasTasks || requiresAttention || (hasLiveReasoning && !hasStartedText))
     }
 
     private var heading: String {
@@ -2258,15 +2264,9 @@ struct MacJournalProcessView<Content: View>: View {
                 return narrative
             }
             let trimmed = currentActivityTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Processing") == .orderedSame {
-                if toolCount > 0 {
-                    return String(localized: "Thinking")
-                }
-                return (reasoningOnly || hasReasoning)
-                    ? String(localized: "Thinking")
-                    : MacExecutionStage.analyzing.runningNarrative
-            }
-            if trimmed.caseInsensitiveCompare("Thinking") == .orderedSame {
+            if trimmed.isEmpty
+                || trimmed.caseInsensitiveCompare("Processing") == .orderedSame
+                || trimmed.caseInsensitiveCompare("Thinking") == .orderedSame {
                 return String(localized: "Thinking")
             }
             return trimmed
@@ -2310,6 +2310,7 @@ struct MacJournalProcessView<Content: View>: View {
                         }
                         Text(verbatim: heading)
                             .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color("NolaTextPrimary"))
                             .lineLimit(1)
                         if delivery == .running, let targetChip = activeTargetChip {
                             Text(verbatim: targetChip)
@@ -2327,6 +2328,18 @@ struct MacJournalProcessView<Content: View>: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.tertiary)
                                 .lineLimit(1)
+                        } else if delivery == .running {
+                            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                let start = liveStartedAt ?? context.date
+                                let secs = max(0, Int(context.date.timeIntervalSince(start)))
+                                if secs >= 1 {
+                                    Text(verbatim: "· \(secs)s")
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                         Spacer(minLength: 8)
                         if delivery != .running && toolCount > 0 {
@@ -2366,104 +2379,107 @@ struct MacJournalProcessView<Content: View>: View {
             .accessibilityLabel(Text(verbatim: heading))
             .accessibilityIdentifier("chat.journal.process.toggle")
             ReasoningReveal(expanded: expanded) {
-                if delivery == .running && !hasTasks {
-                    // Single stable ScrollView that shrink-wraps cleanly to short
-                    // live thoughts (1 line = ~32pt, zero empty box!) and caps at
-                    // 168pt with bottom-pinned rolling auto-scroll when taller.
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: liveContentHeight > 168) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                content()
-                                Color.clear.frame(height: 1).id("mac-journal-process-live-bottom")
+                let isLiveCompact = delivery == .running && !hasTasks
+                let maxViewportHeight: CGFloat = isLiveCompact ? 168 : 320
+                let needsTopFade = isLiveCompact && contentHeight > 140
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: contentHeight > maxViewportHeight) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            content()
+                            Color.clear.frame(height: 1).id("mac-journal-process-live-bottom")
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 4)
+                        .padding(.bottom, 10)
+                        .transaction { transaction in
+                            if !transaction.disablesAnimations {
+                                transaction.animation = nil
                             }
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 4)
-                            .padding(.bottom, 10)
-                            .onGeometryChange(for: CGRect.self) { geometry in
-                                geometry.frame(in: .named("mac-journal-process-live-scroll"))
-                            } action: { frame in
-                                let height = frame.height
-                                let viewportHeight = min(height, 168)
-                                let nearBottom = (frame.maxY - viewportHeight) <= 28
-                                let heightChanged = height > 0 && abs(liveContentHeight - height) > 0.5
-                                if heightChanged {
-                                    liveContentHeight = height
-                                    if nearBottom {
-                                        isLivePinnedToBottom = true
-                                    }
-                                } else {
-                                    isLivePinnedToBottom = nearBottom
+                        }
+                        .onGeometryChange(for: CGRect.self) { geometry in
+                            geometry.frame(in: .named("mac-journal-process-scroll"))
+                        } action: { frame in
+                            let height = frame.height
+                            let viewportHeight = min(height, maxViewportHeight)
+                            let nearBottom = (frame.maxY - viewportHeight) <= 28
+                            let heightChanged = height > 0 && abs(contentHeight - height) > 1.0
+                            if heightChanged {
+                                contentHeight = height
+                                if nearBottom {
+                                    isLivePinnedToBottom = true
                                 }
-                            }
-                        }
-                        .coordinateSpace(name: "mac-journal-process-live-scroll")
-                        .frame(height: liveContentHeight > 0 ? min(liveContentHeight, 168) : nil)
-                        .frame(maxHeight: 168, alignment: .topLeading)
-                        .mask {
-                            if liveContentHeight > 140 {
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .clear, location: 0.0),
-                                        .init(color: .black, location: 0.14),
-                                        .init(color: .black, location: 1.0),
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
                             } else {
-                                Rectangle()
+                                isLivePinnedToBottom = nearBottom
                             }
                         }
-                        .onAppear {
+                    }
+                    .coordinateSpace(name: "mac-journal-process-scroll")
+                    .frame(height: contentHeight > 0 ? min(contentHeight, maxViewportHeight) : nil)
+                    .frame(maxHeight: maxViewportHeight, alignment: .topLeading)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.black.opacity(needsTopFade ? 0.0 : 1.0), location: 0.0),
+                                .init(color: .black, location: 0.14),
+                                .init(color: .black, location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: needsTopFade)
+                    )
+                    .onAppear {
+                        if delivery == .running && liveStartedAt == nil {
+                            liveStartedAt = Date()
+                        }
+                        if isLiveCompact {
                             isLivePinnedToBottom = true
                             proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
                         }
-                        .onChange(of: liveContentHeight) { _, _ in
-                            if isLivePinnedToBottom {
-                                proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
-                            }
-                        }
-                        .onChange(of: partIDs) { _, _ in
-                            if isLivePinnedToBottom {
-                                proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
-                            }
-                        }
-                        .onChange(of: currentActivityTitle) { _, _ in
-                            if isLivePinnedToBottom {
-                                proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
-                            }
+                    }
+                    .onChange(of: contentHeight) { _, _ in
+                        if isLiveCompact && isLivePinnedToBottom {
+                            proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
                         }
                     }
-                } else {
-                    ScrollView(.vertical, showsIndicators: completedContentHeight > 320) {
-                        VStack(alignment: .leading, spacing: 6) { content() }
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 4)
-                            .padding(.bottom, 10)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                if height > 0, abs(completedContentHeight - height) > 0.5 {
-                                    completedContentHeight = height
-                                }
-                            }
+                    .onChange(of: partIDs) { _, _ in
+                        if isLiveCompact && isLivePinnedToBottom {
+                            proxy.scrollTo("mac-journal-process-live-bottom", anchor: .bottom)
+                        }
                     }
-                    .frame(height: completedContentHeight > 0 ? min(completedContentHeight, 320) : nil)
-                    .frame(maxHeight: 320, alignment: .topLeading)
                 }
+            }
+        }
+        .onAppear {
+            if delivery == .running && liveStartedAt == nil {
+                liveStartedAt = Date()
+            }
+        }
+        .onChange(of: hasStartedText) { _, started in
+            if started && !requiresAttention {
+                if let owner {
+                    for id in partIDs { owner.processChoices[id] = false }
+                } else {
+                    for id in partIDs { localChoices[id] = false }
+                }
+            }
+        }
+        .onChange(of: delivery) { _, next in
+            if next == .running {
+                if liveStartedAt == nil { liveStartedAt = Date() }
             }
         }
         .background(expanded ? MacDesignColor.surfaceRaised : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
-            if expanded || requiresAttention || contrast == .increased {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        requiresAttention || contrast == .increased
-                            ? Color(nsColor: .separatorColor)
-                            : Color.primary.opacity(0.08),
-                        lineWidth: requiresAttention || contrast == .increased ? 1 : 0.75
-                    )
-            }
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    requiresAttention || contrast == .increased
+                        ? Color(nsColor: .separatorColor)
+                        : Color.primary.opacity(0.08),
+                    lineWidth: requiresAttention || contrast == .increased ? 1 : 0.75
+                )
+                .opacity(expanded || requiresAttention || contrast == .increased ? 1 : 0)
         }
         .environment(\.journalProcessPartIDs, partIDs)
         .accessibilityElement(children: .contain)

@@ -49,11 +49,30 @@ fn gemini_endpoint(base: &str, model: &str, stream: bool) -> String {
         "generateContent"
     };
     if trimmed.contains(":generateContent") || trimmed.contains(":streamGenerateContent") {
-        if stream && !trimmed.contains("alt=sse") {
-            let sep = if trimmed.contains('?') { '&' } else { '?' };
-            return format!("{trimmed}{sep}alt=sse");
+        let (path_part, query_part) = trimmed.split_once('?').unwrap_or((trimmed, ""));
+        let rewritten_path = if stream {
+            path_part.replace(":generateContent", ":streamGenerateContent")
+        } else {
+            path_part.replace(":streamGenerateContent", ":generateContent")
+        };
+        let filtered_query: Vec<&str> = query_part
+            .split('&')
+            .filter(|kv| !kv.is_empty() && !kv.eq_ignore_ascii_case("alt=sse"))
+            .collect();
+        let mut out = rewritten_path;
+        if stream {
+            if filtered_query.is_empty() {
+                out.push_str("?alt=sse");
+            } else {
+                out.push('?');
+                out.push_str(&filtered_query.join("&"));
+                out.push_str("&alt=sse");
+            }
+        } else if !filtered_query.is_empty() {
+            out.push('?');
+            out.push_str(&filtered_query.join("&"));
         }
-        return trimmed.to_string();
+        return out;
     }
     let root = if trimmed.is_empty() {
         "https://generativelanguage.googleapis.com"
@@ -61,7 +80,9 @@ fn gemini_endpoint(base: &str, model: &str, stream: bool) -> String {
         trimmed
     };
     let clean_model = model.trim().trim_start_matches("models/");
-    if root.ends_with("/v1beta") || root.ends_with("/v1") {
+    if root.ends_with("/v1beta/models") || root.ends_with("/v1/models") {
+        format!("{root}/{clean_model}:{action}")
+    } else if root.ends_with("/v1beta") || root.ends_with("/v1") {
         format!("{root}/models/{clean_model}:{action}")
     } else {
         format!("{root}/v1beta/models/{clean_model}:{action}")
@@ -306,6 +327,18 @@ impl ProviderWireAdapter for GeminiAdapter {
                 "tools".into(),
                 json!([{ "functionDeclarations": decls }]),
             );
+            if let Some(choice) = &params.tool_choice {
+                let fn_cfg = match choice {
+                    nola_types::ToolChoice::Auto => json!({ "mode": "AUTO" }),
+                    nola_types::ToolChoice::Disabled => json!({ "mode": "NONE" }),
+                    nola_types::ToolChoice::Required => json!({ "mode": "ANY" }),
+                    nola_types::ToolChoice::Named(name) => json!({
+                        "mode": "ANY",
+                        "allowedFunctionNames": [name]
+                    }),
+                };
+                body.insert("toolConfig".into(), json!({ "functionCallingConfig": fn_cfg }));
+            }
         }
 
         let mut gen_cfg = serde_json::Map::new();
@@ -328,10 +361,14 @@ impl ProviderWireAdapter for GeminiAdapter {
             gen_cfg.insert("stopSequences".into(), json!(params.stop));
         }
         if route.capabilities.reasoning {
+            let model_lower = route.model.trim().to_ascii_lowercase();
+            let is_gemini_25 = model_lower.contains("gemini-2.5") || model_lower.contains("gemini-2.0");
+            let is_gemini_25_pro = model_lower.contains("gemini-2.5-pro");
             if let Some(budget) = params.thinking_budget {
+                let effective = if is_gemini_25_pro && budget == 0 { 128 } else { budget };
                 gen_cfg.insert(
                     "thinkingConfig".into(),
-                    json!({ "thinkingBudget": budget, "includeThoughts": budget > 0 }),
+                    json!({ "thinkingBudget": effective, "includeThoughts": effective > 0 }),
                 );
             } else if let Some(effort) =
                 normalized_wire_reasoning_effort(route.reasoning_effort.as_deref())
@@ -341,15 +378,33 @@ impl ProviderWireAdapter for GeminiAdapter {
                     .strip_prefix("budget:")
                     .and_then(|n| n.trim().parse::<usize>().ok())
                 {
+                    let effective = if is_gemini_25_pro && budget == 0 { 128 } else { budget };
                     gen_cfg.insert(
                         "thinkingConfig".into(),
-                        json!({ "thinkingBudget": budget, "includeThoughts": budget > 0 }),
+                        json!({ "thinkingBudget": effective, "includeThoughts": effective > 0 }),
                     );
+                } else if is_gemini_25 {
+                    let budget = match effort_lower.as_str() {
+                        "none" => if is_gemini_25_pro { 128 } else { 0 },
+                        "minimal" => 512,
+                        "low" => 2048,
+                        "medium" => 8192,
+                        "high" | "xhigh" | "max" | "ultra" => 24576,
+                        _ => 0,
+                    };
+                    if budget > 0 || effort_lower == "none" {
+                        gen_cfg.insert(
+                            "thinkingConfig".into(),
+                            json!({ "thinkingBudget": budget, "includeThoughts": budget > 0 }),
+                        );
+                    }
                 } else {
                     match effort_lower.as_str() {
                         "none" => {
-                            gen_cfg
-                                .insert("thinkingConfig".into(), json!({ "thinkingBudget": 0 }));
+                            gen_cfg.insert(
+                                "thinkingConfig".into(),
+                                json!({ "thinkingLevel": "MINIMAL", "includeThoughts": false }),
+                            );
                         }
                         "minimal" => {
                             gen_cfg.insert(
@@ -415,6 +470,22 @@ impl ProviderWireAdapter for GeminiAdapter {
             .and_then(Value::as_array)
             .and_then(|arr| arr.first())
         else {
+            if body
+                .pointer("/promptFeedback/blockReason")
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.trim().is_empty())
+            {
+                return Ok(finalize_response(
+                    response_id,
+                    response_model,
+                    String::new(),
+                    None,
+                    Vec::new(),
+                    ModelStopReason::ContentFilter,
+                    usage,
+                    None,
+                ));
+            }
             return Err(LlmError::Wire(
                 "gemini response missing candidates[0]".into(),
             ));
@@ -499,6 +570,14 @@ impl ProviderWireAdapter for GeminiAdapter {
                 .and_then(Value::as_array)
                 .and_then(|a| a.first())
             else {
+                if chunk
+                    .pointer("/promptFeedback/blockReason")
+                    .and_then(Value::as_str)
+                    .is_some_and(|r| !r.trim().is_empty())
+                {
+                    acc.stop_reason = ModelStopReason::ContentFilter;
+                    acc.saw_terminal = true;
+                }
                 return Ok(());
             };
             if let Some(fr) = str_field(cand, "finishReason").filter(|s| !s.trim().is_empty()) {

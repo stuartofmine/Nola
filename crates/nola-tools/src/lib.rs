@@ -476,6 +476,50 @@ impl ToolHandler for ToolSearchTool {
 /// Resolve and validate a target workspace directory for `set_workspace`.
 /// Expands leading `~`, canonicalizes symlinks, ensures the target is an existing
 /// directory, and blocks sensitive system/credential/Nola-internal directories.
+pub fn is_safe_temp_worktree_path(path: &Path) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let sys_tmp = std::env::temp_dir();
+    if let Ok(c) = std::fs::canonicalize(&sys_tmp) {
+        roots.push(c);
+    }
+    roots.push(sys_tmp);
+    #[cfg(unix)]
+    {
+        let unix_tmp = PathBuf::from("/tmp");
+        if let Ok(c) = std::fs::canonicalize(&unix_tmp) {
+            roots.push(c);
+        }
+        roots.push(unix_tmp);
+    }
+    let normalized = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        // Canonicalize the deepest existing ancestor so `/tmp/foo` matches `/private/tmp/foo` on macOS.
+        let mut cur = path.to_path_buf();
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        while !cur.exists() {
+            let Some(name) = cur.file_name() else { break };
+            tail.push(name.to_os_string());
+            if !cur.pop() {
+                break;
+            }
+        }
+        let mut base = std::fs::canonicalize(&cur).unwrap_or(cur);
+        for seg in tail.into_iter().rev() {
+            base.push(seg);
+        }
+        base
+    });
+    roots
+        .iter()
+        .any(|root| normalized.starts_with(root) && normalized != *root)
+}
+
 pub fn resolve_and_validate_workspace_path(
     raw: &str,
     current_root: &Path,

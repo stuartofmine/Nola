@@ -383,6 +383,7 @@ private struct IOSKeyboardAwareBottomBar<Content: View>: View {
 private struct MainTabBottomBar: View {
     let selectedTab: NolaTab
     let selectedTabBinding: Binding<NolaTab>
+    @Environment(\.colorScheme) private var colorScheme
     @Namespace private var tabIndicator
 
     var body: some View {
@@ -390,13 +391,13 @@ private struct MainTabBottomBar: View {
             ForEach([NolaTab.chat, .activity, .information, .settings], id: \.self) { tab in
                 let isSelected = selectedTab == tab
                 Button {
-                    withAnimation(DesignTokens.disclosureAnimation) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                         selectedTabBinding.wrappedValue = tab
                     }
                 } label: {
                     VStack(spacing: 2) {
                         Image(tab.icon).renderingMode(.template).resizable().scaledToFit()
-                            .frame(width: 20, height: 20)
+                            .frame(width: 19, height: 19)
                         Text(tab.title)
                             .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
@@ -404,14 +405,14 @@ private struct MainTabBottomBar: View {
                     }
                     .foregroundStyle(isSelected ? DesignTokens.contentColor : DesignTokens.mutedContentColor)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .top) {
+                    .background {
                         if isSelected {
-                            Capsule().fill(DesignTokens.contentColor)
-                                .frame(width: 20, height: 2)
+                            Capsule(style: .continuous)
+                                .fill(colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.065))
                                 .matchedGeometryEffect(id: "tab", in: tabIndicator)
                         }
                     }
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityLabel(Text(tab.title))
@@ -420,12 +421,18 @@ private struct MainTabBottomBar: View {
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.84), value: selectedTab)
-        .padding(.horizontal, 10)
+        .padding(4)
         .frame(height: 54)
-        .background(DesignTokens.backgroundColor.ignoresSafeArea(edges: .bottom))
-        .overlay(alignment: .top) {
-            Divider().allowsHitTesting(false)
-        }
+        .glassSurface(
+            in: Capsule(style: .continuous),
+            strong: true,
+            borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+            borderWidth: 0.75,
+            interactive: false
+        )
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isTabBar)
     }

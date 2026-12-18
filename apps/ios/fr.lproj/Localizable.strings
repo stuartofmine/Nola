@@ -3024,3 +3024,15 @@
 "chat.execution.stage.skill.group" = "Compétences";
 "chat.execution.stage.desktop.active" = "Contrôle du bureau…";
 "chat.execution.stage.desktop.group" = "Actions sur le bureau";
+
+"chat.thinking.live_seconds" = "Réflexion · %d s";
+"chat.thinking.thought_for_seconds" = "A réfléchi %d s";
+"chat.conversations.default_workspace" = "Espace par défaut";
+"settings.conversations.group_by_workspace" = "Grouper les conversations par espace de travail";
+"settings.conversations.auto_archive" = "Archiver automatiquement les conversations inactives";
+"settings.conversations.auto_archive_off" = "Jamais";
+"settings.conversations.auto_archive_days" = "Après %d jours sans saisie utilisateur";
+
+"settings.about.platform" = "Plateforme";
+"settings.about.me" = "À propos de moi";
+"settings.about.created_by" = "Créé par Gao.";

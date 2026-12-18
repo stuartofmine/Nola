@@ -311,8 +311,24 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
                     "{}",
                     serde_json::to_string_pretty(&json!({"sessions": summaries})).unwrap()
                 );
+            } else if sessions.is_empty() {
+                println!("No sessions recorded yet.");
             } else {
-                println!("{}", serde_json::to_string_pretty(&sessions).unwrap());
+                println!("{:<10} {:>6}  {:<22} {:<18} {}", "ID", "MSGS", "MODEL", "WORKSPACE", "TITLE");
+                println!("{}", "-".repeat(86));
+                for s in &sessions {
+                    let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, &s.id);
+                    let short_id: String = s.id.chars().take(8).collect();
+                    let model = s.model_id.as_deref().unwrap_or("-");
+                    let model_short: String = model.chars().take(22).collect();
+                    let ws = std::path::Path::new(&s.workspace_root)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&s.workspace_root);
+                    let ws_short: String = ws.chars().take(18).collect();
+                    let title = s.title.replace('\n', " ");
+                    println!("{:<10} {:>6}  {:<22} {:<18} {}", short_id, msgs.len(), model_short, ws_short, title);
+                }
             }
             Ok(0)
         }

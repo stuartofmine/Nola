@@ -75,7 +75,7 @@ struct SettingsView: View {
                 IOSWorkspacePageHeading(title: L10n.settings).frame(minHeight: 64)
             }
             ForEach(categoryGroups.indices, id: \.self) { group in
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 6) {
                     settingsSectionTitle(NSLocalizedString(["settings.group.preferences", "settings.group.connections", "settings.group.security"][group], comment: "Settings group heading"), compactSpacing: true)
                     VStack(spacing: 0) {
                         ForEach(categoryGroups[group], id: \.rawValue) { category in
@@ -83,18 +83,43 @@ struct SettingsView: View {
                             .buttonStyle(NolaPressableButtonStyle())
                             .accessibilityIdentifier(category == .providers ? "settings.models" : "settings.category." + category.rawValue)
                             if category != categoryGroups[group].last {
-                                Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5).padding(.leading, 34).accessibilityHidden(true)
+                                Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5).padding(.leading, 48).accessibilityHidden(true)
                             }
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .glassSurface(
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+                        strong: false,
+                        borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+                        borderWidth: 0.7,
+                        interactive: false
+                    )
                 }
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 6) {
                 settingsSectionTitle(
                     NSLocalizedString("settings.group.about_diagnostics", value: "About & Diagnostics", comment: "About and diagnostics settings section"),
                     compactSpacing: true
                 )
                 VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "link").frame(width: 22)
+                        Text("GitHub")
+                        Spacer(minLength: 8)
+                        Link("stuartofmine/Nola", destination: URL(string: "https://github.com/stuartofmine/Nola")!)
+                            .font(.subheadline)
+                    }
+                    .frame(minHeight: 50)
+                    Divider().padding(.leading, 34)
+                    HStack(spacing: 12) {
+                        Image(systemName: "iphone").frame(width: 22)
+                        Text(NSLocalizedString("settings.about.platform", value: "Platform", comment: "Platform label"))
+                        Spacer(minLength: 8)
+                        Text(verbatim: "iOS \(UIDevice.current.systemVersion)").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 50)
+                    Divider().padding(.leading, 34)
                     HStack(spacing: 12) {
                         Image(systemName: "info.circle").frame(width: 22)
                         Text(NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"))
@@ -103,9 +128,18 @@ struct SettingsView: View {
                     }
                     .frame(minHeight: 50)
                     Divider().padding(.leading, 34)
+                    HStack(spacing: 12) {
+                        Image("nola-person").renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19).frame(width: 22)
+                        Text(NSLocalizedString("settings.about.me", value: "About Me", comment: "About Me label"))
+                        Spacer(minLength: 8)
+                        Text(NSLocalizedString("settings.about.created_by", value: "Created by Gao.", comment: "Creator attribution"))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 50)
+                    Divider().padding(.leading, 34)
                     NavigationLink { LogViewerView() } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "doc.text.magnifyingglass").frame(width: 22)
+                            Image("nola-execution").renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19).frame(width: 22)
                             Text(NSLocalizedString("settings.diagnostics.logs", value: "Diagnostic Logs", comment: "Diagnostic logs link"))
                             Spacer(minLength: 8)
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -116,6 +150,25 @@ struct SettingsView: View {
                     .buttonStyle(NolaPressableButtonStyle())
                     .accessibilityIdentifier("settings.diagnostics.logs")
                 }
+                .padding(.horizontal, 14)
+                .glassSurface(
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+                    strong: false,
+                    borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+                    borderWidth: 0.7,
+                    interactive: false
+                )
+                VStack(spacing: 3) {
+                    Text(verbatim: "多年之前的一个黄昏")
+                    Text(verbatim: "我听见巨石落下。有人在耳边轻声说")
+                    Text(verbatim: "“痛苦不会摧毁痛苦的可能性……”")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary.opacity(0.72))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 16)
+                .padding(.bottom, 40)
             }
         }
         .navigationTitle(ownsNavigationStack ? "" : L10n.settings)
@@ -132,9 +185,9 @@ struct SettingsView: View {
     private func categoryLabel(_ category: Category) -> some View {
         return HStack(spacing: 12) {
             Group {
-                if category == .permissionsAndData {
-                    Image(systemName: "checkmark.shield")
-                        .font(.system(size: 16, weight: .semibold))
+                if let systemSymbol = categorySystemSymbol(category) {
+                    Image(systemName: systemSymbol)
+                        .font(.system(size: 17, weight: .regular))
                 } else {
                     Image(categoryIcon(category)).renderingMode(.template).resizable().scaledToFit()
                         .frame(width: 19, height: 19)
@@ -144,10 +197,18 @@ struct SettingsView: View {
             .frame(width: 22, height: 22)
             Text(LocalizedStringKey(category.titleKey)).font(.body).foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Image("nola-chevron").renderingMode(.template).resizable().scaledToFit().frame(width: 13, height: 13).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 50)
         .contentShape(Rectangle())
+    }
+
+    private func categorySystemSymbol(_ category: Category) -> String? {
+        switch category {
+        case .agent: "puzzlepiece.extension"
+        case .permissionsAndData: "shield"
+        default: nil
+        }
     }
 
     private func categoryIcon(_ category: Category) -> String {
@@ -218,6 +279,9 @@ struct SettingsView: View {
         }
     }
 
+    @AppStorage(IOSConversationOrganizationStore.groupByWorkspaceKey) private var groupConversationsByWorkspace = true
+    @AppStorage(IOSConversationOrganizationStore.autoArchiveDaysKey) private var conversationAutoArchiveDays = 7
+
     private var appearanceControls: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("settings.appearance.theme")
@@ -225,6 +289,41 @@ struct SettingsView: View {
             AppleAppearancePicker()
                 .labelsHidden()
                 .pickerStyle(.segmented)
+            NolaDivider()
+            Text(AppleReadingFontPreference.pickerTitle)
+                .font(.body.weight(.medium))
+            AppleReadingFontPicker()
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            NolaDivider()
+            Text(AppleRemoteHostTimeoutPreference.pickerTitle)
+                .font(.body.weight(.medium))
+            AppleRemoteHostTimeoutPicker()
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            NolaDivider()
+            Toggle(
+                NSLocalizedString("settings.conversations.group_by_workspace", value: "Group conversations by workspace", comment: "Toggle workspace grouping in conversation list"),
+                isOn: $groupConversationsByWorkspace
+            )
+            .font(.body.weight(.medium))
+            NolaDivider()
+            HStack {
+                Text(NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting"))
+                    .font(.body.weight(.medium))
+                Spacer(minLength: 8)
+                Picker(
+                    NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive picker label"),
+                    selection: $conversationAutoArchiveDays
+                ) {
+                    Text(NSLocalizedString("settings.conversations.auto_archive_off", value: "Never", comment: "Disable auto-archive")).tag(0)
+                    ForEach([3, 7, 14, 30, 90], id: \.self) { days in
+                        Text(String(format: NSLocalizedString("settings.conversations.auto_archive_days", value: "After %d days without user input", comment: "Auto-archive threshold in days"), days)).tag(days)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)

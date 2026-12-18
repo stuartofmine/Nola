@@ -52,6 +52,8 @@ data class Conversation(
     val promptResponseStyle: String? = null,
     val permissionMode: String? = null,
     val executionBackend: String = "nola",
+    val workspaceRoot: String? = null,
+    val lastUserMessageAt: Long? = null,
     val externalExecutionSessions: Map<String, String> = emptyMap(),
     val persistenceEnabled: Boolean = true,
     val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(),
@@ -84,10 +86,17 @@ data class ConversationMessage(
 enum class ModelWireProtocol(val wireValue: String) {
     @SerialName("chat_completions") ChatCompletions("chat_completions"),
     @SerialName("responses") Responses("responses"),
-    @SerialName("anthropic") Anthropic("anthropic");
+    @SerialName("anthropic") Anthropic("anthropic"),
+    @SerialName("gemini") Gemini("gemini");
 
     companion object {
-        fun fromWireValue(value: String): ModelWireProtocol? = entries.firstOrNull { it.wireValue == value }
+        fun fromWireValue(value: String): ModelWireProtocol? = when (value.trim().lowercase()) {
+            "chat_completions", "openai_chat", "openai" -> ChatCompletions
+            "responses", "openai_responses" -> Responses
+            "anthropic", "anthropic_messages", "claude" -> Anthropic
+            "gemini", "google_gemini", "google" -> Gemini
+            else -> entries.firstOrNull { it.wireValue.equals(value.trim(), ignoreCase = true) }
+        }
     }
 }
 

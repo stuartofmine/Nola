@@ -8,6 +8,8 @@ export interface WebAssistantPreferences {
     defaultExecutionBackend: string;
     defaultReasoningEffort: V2ReasoningEffort;
     autoCompactTriggerPercent: number;
+    conversationAutoArchiveDays: number;
+    groupConversationsByWorkspace: boolean;
 }
 
 const STORAGE_KEY = 'nola.web.preferences.v1';
@@ -17,6 +19,8 @@ const DEFAULTS: WebAssistantPreferences = {
     defaultExecutionBackend: 'nola',
     defaultReasoningEffort: 'automatic',
     autoCompactTriggerPercent: 85,
+    conversationAutoArchiveDays: 7,
+    groupConversationsByWorkspace: true,
 };
 
 let cachedPreferences: WebAssistantPreferences | null = null;
@@ -60,6 +64,17 @@ export function readWebPreferences(): WebAssistantPreferences {
                 parsed.autoCompactTriggerPercent <= 92
                     ? Math.round(parsed.autoCompactTriggerPercent)
                     : DEFAULTS.autoCompactTriggerPercent,
+            conversationAutoArchiveDays:
+                typeof parsed.conversationAutoArchiveDays === 'number' &&
+                Number.isFinite(parsed.conversationAutoArchiveDays) &&
+                parsed.conversationAutoArchiveDays >= 0 &&
+                parsed.conversationAutoArchiveDays <= 365
+                    ? Math.round(parsed.conversationAutoArchiveDays)
+                    : DEFAULTS.conversationAutoArchiveDays,
+            groupConversationsByWorkspace:
+                typeof parsed.groupConversationsByWorkspace === 'boolean'
+                    ? parsed.groupConversationsByWorkspace
+                    : DEFAULTS.groupConversationsByWorkspace,
         };
         return cachedPreferences;
     } catch {

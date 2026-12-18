@@ -19,8 +19,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -1779,6 +1783,56 @@ internal fun ChatScreen(
                     Text(stringResource(R.string.chat_task_return_parent))
                 }
             } else key(composerDraft) {
+                val queueScope = rememberCoroutineScope()
+                var queuedMessages by remember(state.conversationId) {
+                    mutableStateOf<List<com.nola.data.local.QueuedMessageItem>>(emptyList())
+                }
+                var wasGeneratingForQueue by remember(state.conversationId) {
+                    mutableStateOf(state.processingState.isGenerating)
+                }
+                var isDrainingQueue by remember(state.conversationId) { mutableStateOf(false) }
+
+                LaunchedEffect(state.conversationId) {
+                    val convId = state.conversationId ?: return@LaunchedEffect
+                    queuedMessages = viewModel.loadQueuedMessages(convId)
+                }
+
+                fun drainNextQueued() {
+                    val convId = state.conversationId ?: return
+                    if (isDrainingQueue || queuedMessages.isEmpty()) return
+                    isDrainingQueue = true
+                    queueScope.launch {
+                        try {
+                            val response = viewModel.popNextQueuedMessage(convId)
+                            if (response != null) {
+                                queuedMessages = response.queuedMessages
+                                val nextText = response.item?.content?.trim().orEmpty()
+                                if (nextText.isNotEmpty()) {
+                                    scrollToBottomNonce += 1
+                                    viewModel.sendMessage(
+                                        nextText,
+                                        expertParticipantAgentIds = selectedExpertIds,
+                                        inlineMentions = emptyList(),
+                                    )
+                                }
+                            }
+                        } finally {
+                            isDrainingQueue = false
+                        }
+                    }
+                }
+
+                LaunchedEffect(state.processingState.isGenerating, queuedMessages.size) {
+                    val nowGenerating = state.processingState.isGenerating
+                    if (wasGeneratingForQueue && !nowGenerating && queuedMessages.isNotEmpty()) {
+                        kotlinx.coroutines.delay(70)
+                        if (!state.processingState.isGenerating) {
+                            drainNextQueued()
+                        }
+                    }
+                    wasGeneratingForQueue = nowGenerating
+                }
+
                 val hostPlaceholder = if (isWebHostModel) {
                     state.hostDisplayName?.takeIf { it.isNotBlank() }?.let { hostName ->
                         stringResource(R.string.chat_ask_host_placeholder, hostName)
@@ -1791,6 +1845,52 @@ internal fun ChatScreen(
                     .widthIn(max = ChatColumnMaxWidth)
                     .align(Alignment.CenterHorizontally),
                 placeholderText = hostPlaceholder,
+                queuedMessages = queuedMessages,
+                onQueueMessage = {
+                    val convId = state.conversationId
+                    val trimmed = inputText.trim()
+                    if (convId != null && trimmed.isNotEmpty()) {
+                        applyEdit(MentionEdit(TextFieldValue(""), emptyList()))
+                        queueScope.launch {
+                            viewModel.enqueueQueuedMessage(convId, trimmed)?.let { resp ->
+                                queuedMessages = resp.queuedMessages
+                            }
+                        }
+                    }
+                },
+                onSteerQueuedNow = { item ->
+                    val convId = state.conversationId
+                    if (convId != null) {
+                        val runningNow = state.processingState.isGenerating
+                        queueScope.launch {
+                            viewModel.steerQueuedMessageNow(convId, item.id)?.let { resp ->
+                                queuedMessages = resp.queuedMessages
+                            }
+                            if (runningNow) {
+                                viewModel.cancelGeneration(
+                                    viewModel.composerDrafts.ownerKey(state.conversationId),
+                                    state.activeResponseId,
+                                )
+                            } else {
+                                drainNextQueued()
+                            }
+                        }
+                    }
+                },
+                onRemoveQueued = { item ->
+                    val convId = state.conversationId
+                    if (convId != null) {
+                        val shouldRestore = inputText.trim().isEmpty()
+                        queueScope.launch {
+                            viewModel.removeQueuedMessage(convId, item.id)?.let { resp ->
+                                queuedMessages = resp.queuedMessages
+                            }
+                            if (shouldRestore) {
+                                applyEdit(MentionEdit(TextFieldValue(item.content, TextRange(item.content.length)), emptyList()))
+                            }
+                        }
+                    }
+                },
                 topToolbar = {
                     var showRuntimeSheet by remember { mutableStateOf(false) }
                     var selectedExternalModelId by remember(state.currentExecutionBackend) { mutableStateOf("") }
@@ -2944,6 +3044,10 @@ internal fun ChatComposerBar(
     topToolbar: (@Composable () -> Unit)? = null,
     permissionControl: (@Composable () -> Unit)? = null,
     placeholderText: String? = null,
+    queuedMessages: List<com.nola.data.local.QueuedMessageItem> = emptyList(),
+    onQueueMessage: (() -> Unit)? = null,
+    onSteerQueuedNow: ((com.nola.data.local.QueuedMessageItem) -> Unit)? = null,
+    onRemoveQueued: ((com.nola.data.local.QueuedMessageItem) -> Unit)? = null,
 ) {
     val haptics = rememberNolaHaptics()
     var inputFocused by remember { mutableStateOf(false) }
@@ -2969,7 +3073,87 @@ internal fun ChatComposerBar(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         topToolbar?.invoke()
-        val composerShape = RoundedCornerShape(18.dp)
+        AnimatedVisibility(
+            visible = queuedMessages.isNotEmpty(),
+            enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast)) + expandVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)),
+            exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) + shrinkVertically(com.nola.ui.components.nolaTween(NolaMotion.controlState)),
+        ) {
+            val trayShape = com.nola.ui.theme.NolaContinuousShape(12.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat.composer.queued-tray")
+                    .clip(trayShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow, trayShape)
+                    .border(0.75.dp, NolaColors.hairlineBorder, trayShape)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.chat_queue_header, queuedMessages.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                queuedMessages.forEachIndexed { idx, item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            text = item.content,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            onClick = { haptics.send(); onSteerQueuedNow?.invoke(item) },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            modifier = Modifier.testTag("chat.queue.steer.${item.id}"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.chat_queue_steer_now),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRemoveQueued?.invoke(item) },
+                            modifier = Modifier.size(24.dp).testTag("chat.queue.remove.${item.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = stringResource(R.string.chat_queue_remove),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val composerShape = com.nola.ui.theme.NolaContinuousShape(NolaRadius.card)
         Column(
             Modifier.fillMaxWidth().clip(composerShape).background(NolaColors.glassBrush, composerShape)
                 .border(0.75.dp, composerBorder, composerShape).padding(horizontal = 8.dp, vertical = 6.dp)
@@ -3009,7 +3193,11 @@ internal fun ChatComposerBar(
                             onEditorChange(currentEditor.copy(selection = TextRange(if (event.key == Key.DirectionLeft) ref.start else ref.end))); true
                         } else if (noMods && onMentionKey(event.key)) true
                         else if ((event.key == Key.Enter || event.key == Key.NumPadEnter) && !event.isShiftPressed && !event.isAltPressed && event.nativeKeyEvent.repeatCount == 0) {
-                            if (canKeyboardSend) { haptics.send(); onSendOrStop(); true } else false
+                            if (isGenerating && !hasValidSlashCommand && onQueueMessage != null && inputText.trim().isNotEmpty()) {
+                                haptics.send(); onQueueMessage(); true
+                            } else if (canKeyboardSend) {
+                                haptics.send(); onSendOrStop(); true
+                            } else false
                         } else event.key == Key.V && (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed && !event.isShiftPressed &&
                             event.nativeKeyEvent.repeatCount == 0 && onPasteAttachments(null)
                     },
@@ -3036,6 +3224,27 @@ internal fun ChatComposerBar(
                 }
                 permissionControl?.invoke()
                 Spacer(Modifier.weight(1f))
+                val hasQueueableDraft = isGenerating && !hasValidSlashCommand && onQueueMessage != null && inputText.trim().isNotEmpty()
+                AnimatedVisibility(
+                    visible = hasQueueableDraft,
+                    enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.fast)) + scaleIn(initialScale = 0.85f),
+                    exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) + scaleOut(targetScale = 0.85f),
+                ) {
+                    ComposerCircleButton(
+                        enabled = true,
+                        background = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        onClick = { haptics.send(); onQueueMessage?.invoke() },
+                    ) {
+                        Box(Modifier.testTag("chat.composer.queue")) {
+                            Icon(
+                                painterResource(R.drawable.nola_arrow),
+                                contentDescription = stringResource(R.string.chat_queue_send),
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                }
                 val sendEnabled = isGenerating || (draftWritable && (hasValidSlashCommand || (enabled && !isImportingAttachments && canSend)))
                 val (sendBackground, sendContent) = when {
                     isGenerating -> MaterialTheme.colorScheme.error to MaterialTheme.colorScheme.onError
@@ -3189,10 +3398,15 @@ fun ChatEmptyState(
                 }
             } else {
                 Spacer(Modifier.height(20.dp))
-                TextButton(onClick = onPrimaryAction, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Icon(painterResource(R.drawable.nola_plus), null, Modifier.size(18.dp))
+                Button(
+                    onClick = onPrimaryAction,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                    modifier = Modifier.heightIn(min = 44.dp),
+                ) {
+                    Icon(painterResource(R.drawable.nola_plus), null, Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.chat_add_model_cta))
+                    Text(stringResource(R.string.chat_add_model_cta), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -3764,6 +3978,11 @@ fun MessageBubble(
                 }
                 if (hasCanonicalSources) CanonicalSourceCards(message.canonicalParts.filter { it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation }, onReadText)
                 if (!hasCanonicalSources && answerSources.isNotEmpty()) AnswerSourcesList(answerSources)
+                if (isStreaming && !isRetryingModel && !isCompactingContext) {
+                    com.nola.ui.components.StreamingDotsIndicator(
+                        modifier = Modifier.padding(top = 2.dp).testTag("chat.assistant.streamingDots"),
+                    )
+                }
             }
             }
         }
@@ -3774,28 +3993,35 @@ fun MessageBubble(
         val canRegenerate = !isUser && !readOnlyHistory && onRegenerate != null && !isStreaming
         val canEditResend = isUser && !readOnlyHistory && onResendEditedMessage != null
         val moreActions = onMessageActions?.takeUnless { readOnlyHistory || isStreaming }
-        if (copyText.isNotBlank() || canRegenerate || canEditResend || moreActions != null) androidx.compose.foundation.layout.FlowRow(
-            modifier = Modifier.padding(top = if (isUser) 2.dp else 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp)
+        val showActionBar = (isUser || !isStreaming) && (copyText.isNotBlank() || canRegenerate || canEditResend || moreActions != null)
+        AnimatedVisibility(
+            visible = showActionBar,
+            enter = fadeIn(animationSpec = tween(durationMillis = 220)) + androidx.compose.animation.expandVertically(animationSpec = tween(durationMillis = 220)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 120)),
         ) {
-            if (copyText.isNotBlank()) {
-                MessageCopyAction(copyText, compact = true)
-                if (!isUser && !isStreaming) {
-                    MessageRawOutputAction(copyText, messageId = message.id)
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.padding(top = if (isUser) 2.dp else 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                if (copyText.isNotBlank()) {
+                    MessageCopyAction(copyText, compact = true)
+                    if (!isUser && !isStreaming) {
+                        MessageRawOutputAction(copyText, messageId = message.id)
+                    }
+                    if (!readOnlyHistory && onQuote != null && !isStreaming) {
+                        MessageActionIconButton(Icons.Filled.FormatQuote, stringResource(R.string.chat_quote), "chat.message.quote.${message.id}", onClick = { onQuote(copyText) })
+                    }
                 }
-                if (!readOnlyHistory && onQuote != null && !isStreaming) {
-                    MessageActionIconButton(Icons.Filled.FormatQuote, stringResource(R.string.chat_quote), "chat.message.quote.${message.id}", onClick = { onQuote(copyText) })
+                if (canRegenerate) {
+                    MessageActionIconButton(Icons.Filled.Refresh, stringResource(R.string.chat_regenerate), "chat.message.regenerate.${message.id}", enabled = !isConversationGenerating, tint = LocalContentColor.current, onClick = onRegenerate)
                 }
-            }
-            if (canRegenerate) {
-                MessageActionIconButton(Icons.Filled.Refresh, stringResource(R.string.chat_regenerate), "chat.message.regenerate.${message.id}", enabled = !isConversationGenerating, tint = LocalContentColor.current, onClick = onRegenerate)
-            }
-            if (canEditResend) {
-                MessageEditAction(message, generating = isConversationGenerating, onResend = onResendEditedMessage)
-            }
-            if (moreActions != null) {
-                MessageActionIconButton(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), "chat.message.more.${message.id}", onClick = moreActions)
+                if (canEditResend) {
+                    MessageEditAction(message, generating = isConversationGenerating, onResend = onResendEditedMessage)
+                }
+                if (moreActions != null) {
+                    MessageActionIconButton(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), "chat.message.more.${message.id}", onClick = moreActions)
+                }
             }
         }
     }

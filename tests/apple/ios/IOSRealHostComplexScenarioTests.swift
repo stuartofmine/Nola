@@ -1174,4 +1174,49 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             XCTAssertEqual(status, 200, "GET /api/\(endpoint) must return 200 on live Host, got \(status): \(payload)")
         }
     }
+
+    @MainActor
+    func testWebHostProfileDisconnectAndReconnectResurrectsTombstone() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nola-ios-tombstone-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("nola-v2.db"))
+        let hostModel = ModelInfo(
+            id: "web-backend:local-host",
+            name: "Mac Host",
+            source: "web",
+            isLocal: false,
+            baseURL: "http://192.168.1.10:5001",
+            apiKey: "test-token-1"
+        )
+
+        // 1. Initial connect -> revision 1; second update -> revision 2.
+        try ModelSelectionManager.commitSelectedModel(hostModel, using: store)
+        let first = try XCTUnwrap(store.modelProfile(id: hostModel.id))
+        XCTAssertEqual(first.revision, 1)
+
+        try ModelSelectionManager.commitSelectedModel(hostModel, using: store)
+        let second = try XCTUnwrap(store.modelProfile(id: hostModel.id))
+        XCTAssertEqual(second.revision, 2)
+
+        // 2. Disconnect / delete -> soft-deleted tombstone at revision 3; get returns nil.
+        XCTAssertTrue(try store.deleteModelProfile(id: hostModel.id))
+        XCTAssertNil(try store.modelProfile(id: hostModel.id))
+
+        // 3. Reconnect -> commitSelectedModel sees nil -> passes expectedRevision 0 -> must resurrect cleanly!
+        let reconnectedModel = ModelInfo(
+            id: "web-backend:local-host",
+            name: "Mac Host",
+            source: "web",
+            isLocal: false,
+            baseURL: "http://192.168.1.20:5001",
+            apiKey: "test-token-2"
+        )
+        try ModelSelectionManager.commitSelectedModel(reconnectedModel, using: store)
+        let resurrected = try XCTUnwrap(store.modelProfile(id: hostModel.id))
+        XCTAssertEqual(resurrected.revision, 4)
+        XCTAssertNil(resurrected.deletedAtMs)
+        XCTAssertTrue(resurrected.enabled)
+    }
 }

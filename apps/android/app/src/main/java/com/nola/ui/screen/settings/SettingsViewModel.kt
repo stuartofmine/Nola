@@ -53,9 +53,14 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val appearance = prefs.appearance
+    val readingFont = prefs.readingFont
 
     fun setAppearance(value: com.nola.data.local.datastore.AppearancePreference) {
         viewModelScope.launch { prefs.setAppearance(value) }
+    }
+
+    fun setReadingFont(value: com.nola.data.local.datastore.ReadingFontPreference) {
+        viewModelScope.launch { prefs.setReadingFont(value) }
     }
 
     private val _uiState = MutableStateFlow(SettingsUiState())

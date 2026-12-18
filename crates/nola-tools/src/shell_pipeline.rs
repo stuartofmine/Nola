@@ -988,6 +988,7 @@ impl ToolHandler for BashTool {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string" },
+                        "description": { "type": "string", "description": "Short natural-language summary of what this command does (shown to the user)" },
                         "cwd": { "type": "string", "description": "Optional working directory" },
                         "timeout_secs": { "type": "integer", "description": "Timeout in seconds (default 120, max 1800)" },
                         "background": { "type": "boolean", "description": "Run asynchronously and return job_id" },

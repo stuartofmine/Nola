@@ -212,24 +212,27 @@
     }
     .notif-inbox > p.muted { font-size: 13px; line-height: 1.55; margin: 0; }
     .filter-chip {
-        padding: 4px 10px;
+        padding: 4px 11px;
         border-radius: 999px;
         border: 1px solid transparent;
-        background: var(--surface-subtle);
+        background: transparent;
         color: var(--muted);
         font-size: 12px;
         cursor: pointer;
+        transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     .filter-chip.active {
-        background: var(--primary);
-        color: var(--on-primary);
+        background: var(--surface-elevated);
+        color: var(--content);
+        border-color: var(--glass-rim);
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
         font-weight: 600;
     }
     .filter-chip.active:hover:not(:disabled),
     .filter-chip.active:active:not(:disabled) {
-        background: var(--primary-hover-bg);
-        border-color: var(--primary-hover-border);
-        color: var(--on-primary);
+        background: var(--surface-elevated);
+        border-color: var(--glass-rim);
+        color: var(--content);
     }
     .inbox-list {
         list-style: none;

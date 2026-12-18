@@ -706,6 +706,12 @@ final class MacCanonicalConversationRepository {
                 conversation.title = summary.title
                 conversation.updatedAt = Self.date(milliseconds: summary.updatedAtMs)
                 conversation.isPersisted = true
+                if let ws = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
+                    conversation.workspaceRoot = ws
+                }
+                if let lastUserMs = summary.lastUserMessageAtMs {
+                    conversation.lastUserMessageAt = Self.date(milliseconds: lastUserMs)
+                }
                 let shouldLoadTranscript = loadsAllTranscripts
                     || eagerConversationID == summary.id
                 let messages: [MacChatMessage]
@@ -766,6 +772,12 @@ final class MacCanonicalConversationRepository {
         conversation.title = projection.title
         conversation.updatedAt = Self.date(milliseconds: summary.updatedAtMs)
         conversation.isPersisted = true
+        if let ws = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
+            conversation.workspaceRoot = ws
+        }
+        if let lastUserMs = summary.lastUserMessageAtMs {
+            conversation.lastUserMessageAt = Self.date(milliseconds: lastUserMs)
+        }
         if let latestUserText = messages.last(where: { $0.role == .user })?.text {
             conversation.preview = String(latestUserText.prefix(120))
         }

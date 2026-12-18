@@ -9,7 +9,7 @@
     </select>
 </label>
 <style>
-    .language-preference { display: grid; gap: 8px; font-size: .875rem; }
-    select { width: 100%; min-width: 0; min-height: 38px; }
+    .language-preference { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; font-size: .875rem; min-height: 52px; padding-block: 6px; }
+    select { width: min(260px, 100%); min-width: min(160px, 100%); min-height: 38px; }
     @media (pointer: coarse) { select { min-height: 44px; } }
 </style>

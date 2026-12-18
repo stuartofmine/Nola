@@ -4523,3 +4523,405 @@ fn real_plugin_workspace_html_and_dsh_cordis_e2e() {
     assert!(!ws_dir.join(".nola/plugins/research-board").exists());
     assert!(!ws_dir.join(".nola/plugins").join(dsh_plugin_id).exists());
 }
+
+#[test]
+fn real_server_handshake_and_model_profile_tombstone_resurrection_e2e() {
+    use nola_app::daemon::dispatch_command;
+    use nola_modules::ModulesSuite;
+    use nola_store::Store;
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let db_path = dir.path().join("nola-v2.db");
+    let home_dir = dir.path().join("home");
+    fs::create_dir_all(&home_dir).unwrap();
+
+    // 1. Spawn real `nola server --host 0.0.0.0 --port 0 --json` and verify LAN/wildcard handshake + live HTTP response.
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_nola"));
+    let mut child = Command::new(&bin)
+        .args([
+            "--db",
+            db_path.to_str().unwrap(),
+            "--project",
+            ws.to_str().unwrap(),
+            "server",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "0",
+            "--json",
+        ])
+        .env("HOME", &home_dir)
+        .env("XDG_CONFIG_HOME", home_dir.join(".config"))
+        .env("XDG_DATA_HOME", home_dir.join(".local/share"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn nola server");
+
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+    let mut handshake_line = String::new();
+    let read_n = reader.read_line(&mut handshake_line).expect("read server handshake line");
+    assert!(read_n > 0, "nola server exited without printing handshake JSON");
+    let hs: Value = serde_json::from_str(handshake_line.trim())
+        .unwrap_or_else(|e| panic!("invalid server handshake JSON `{handshake_line}`: {e}"));
+    assert_eq!(hs["type"], "server.started");
+    assert_eq!(hs["protocol_version"], 1);
+    assert_eq!(hs["bind_host"], "0.0.0.0");
+    let origin = hs["origin"].as_str().expect("handshake origin");
+    assert!(origin.starts_with("http://"), "unexpected origin: {origin}");
+    let client_api = hs["client_api"].as_str().expect("handshake client_api");
+    assert!(client_api.ends_with("/api/mobile"), "unexpected client_api: {client_api}");
+    assert!(!hs["host_id"].as_str().unwrap_or("").is_empty());
+    let token = hs["access_token"].as_str().expect("handshake access_token");
+    assert!(!token.is_empty());
+
+    // Live authenticated health/settings probe against the spawned server.
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let probe = client
+        .get(format!("{client_api}/agent/settings"))
+        .bearer_auth(token)
+        .send()
+        .expect("GET /api/mobile/agent/settings on live nola server");
+    assert_eq!(probe.status().as_u16(), 200);
+
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // 2. Real Core model_profile soft-delete tombstone resurrection (`upsert_profile` + `replace_profiles` + stale CAS guard).
+    let store = Store::open(&db_path).expect("open v2 store");
+    let suite = Arc::new(ModulesSuite::new(store.clone(), ws.clone(), Some(home_dir)));
+    let profile_id = "web-backend:local-host";
+    let make_profile = |rev: u64, url: &str| {
+        json!({
+            "id": profile_id,
+            "provider": "web",
+            "runtime": "web_backend",
+            "display_name": "Mac Host",
+            "model_name": "local-host",
+            "source_json": json!({"baseURL": url}).to_string(),
+            "parameters_json": "{}",
+            "selected": true,
+            "enabled": true,
+            "revision": rev
+        })
+    };
+
+    let run_model_domain = |payload: Value| dispatch_command(&store, &suite, "model", &payload);
+
+    let extract_rev = |v: &Value| {
+        v["committed_revision"]
+            .as_u64()
+            .or_else(|| v["revision"].as_u64())
+            .or_else(|| v["profile"]["revision"].as_u64())
+            .unwrap_or_else(|| panic!("expected revision in response: {v}"))
+    };
+
+    // Initial create (expected_revision = 0 -> revision 1).
+    let created = run_model_domain(json!({
+        "type": "upsert_profile",
+        "expected_revision": 0,
+        "input": make_profile(0, "http://192.168.1.10:5001")
+    }))
+    .expect("initial upsert_profile");
+    let rev1 = extract_rev(&created);
+    assert_eq!(rev1, 1);
+
+    // Update (expected_revision = 1 -> revision 2).
+    let updated = run_model_domain(json!({
+        "type": "upsert_profile",
+        "expected_revision": rev1,
+        "input": make_profile(rev1, "http://192.168.1.11:5001")
+    }))
+    .expect("second upsert_profile");
+    let rev2 = extract_rev(&updated);
+    assert_eq!(rev2, 2);
+
+    // Soft-delete (revision -> 3, deleted_at_ms != null).
+    let deleted = run_model_domain(json!({ "type": "delete_profile", "id": profile_id }))
+        .expect("delete_profile");
+    assert_eq!(deleted, json!(true));
+
+    // `get_profile` hides soft-deleted tombstones (returns null).
+    let gone = run_model_domain(json!({ "type": "get_profile", "id": profile_id }))
+        .expect("get_profile after delete");
+    assert!(gone.is_null(), "soft-deleted profile must return null from get_profile: {gone}");
+
+    // Stale non-zero expected_revision against tombstone MUST still fail with revision_conflict.
+    let stale_err = run_model_domain(json!({
+        "type": "upsert_profile",
+        "expected_revision": 2,
+        "input": make_profile(2, "http://192.168.1.12:5001")
+    }))
+    .expect_err("stale non-zero revision must fail CAS");
+    assert_eq!(stale_err.0, "revision_conflict");
+
+    // Reconnecting client sees `get_profile == null` and passes `expected_revision = 0` -> MUST resurrect cleanly!
+    let resurrected = run_model_domain(json!({
+        "type": "upsert_profile",
+        "expected_revision": 0,
+        "input": make_profile(0, "http://192.168.1.20:5001")
+    }))
+    .expect("resurrect soft-deleted profile with expected_revision = 0");
+    let rev4 = extract_rev(&resurrected);
+    assert_eq!(rev4, 4, "resurrection must monotonically advance revision beyond tombstone: {resurrected}");
+    let reloaded = run_model_domain(json!({ "type": "get_profile", "id": profile_id }))
+        .expect("get_profile after resurrection");
+    assert_eq!(reloaded["revision"].as_u64(), Some(4));
+    assert!(reloaded["deleted_at_ms"].is_null());
+
+    // Delete again and verify `replace_profiles` also resurrects tombstones cleanly.
+    let _ = run_model_domain(json!({ "type": "delete_profile", "id": profile_id }))
+        .expect("second delete_profile");
+    let replaced = run_model_domain(json!({
+        "type": "replace_profiles",
+        "provider": "web",
+        "runtime": "web_backend",
+        "expected_revisions": {},
+        "profiles": [make_profile(0, "http://192.168.1.30:5001")]
+    }))
+    .expect("replace_profiles must resurrect soft-deleted tombstone");
+    assert_eq!(replaced["ok"], true);
+    assert_eq!(replaced["count"], 1);
+    let rev6 = replaced["profiles"][0]["revision"].as_u64().unwrap();
+    assert!(rev6 > rev4, "replace_profiles resurrection must advance revision: {replaced}");
+}
+
+#[test]
+fn real_core_glob_hidden_worktree_temp_and_workspace_auto_policy_e2e() {
+    use nola_engine::EffectivePolicy;
+    use nola_tools::{ToolContext, ToolRegistry};
+    use nola_types::{CapabilityDomain, PermissionAction, PermissionProfile, ToolSchema, ToolSpec, ToolTier};
+    use std::fs;
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    let sub = repo.join("scripts");
+    fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(repo.join(".gitignore"), "/.github/\n").unwrap();
+    fs::write(repo.join(".github/workflows/ci.yml"), "name: CI\n").unwrap();
+
+    // Initialize a real git repo with one commit so `git worktree_create` and `set_workspace` run on real git.
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .env("GIT_AUTHOR_NAME", "Nola")
+            .env("GIT_AUTHOR_EMAIL", "nola@example.com")
+            .env("GIT_COMMITTER_NAME", "Nola")
+            .env("GIT_COMMITTER_EMAIL", "nola@example.com")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["add", ".gitignore"]);
+    run_git(&["commit", "-m", "init"]);
+
+    let reg = ToolRegistry::with_builtin_tools();
+    let ctx = ToolContext::new(&repo);
+
+    // 1. `glob` with explicit gitignored prefix `.github/workflows/*` finds ci.yml instead of 0 files.
+    let glob_res = reg
+        .get("glob")
+        .unwrap()
+        .execute(&ctx, json!({ "pattern": ".github/workflows/*" }));
+    assert!(!glob_res.is_error, "glob failed: {:?}", glob_res.payload);
+    let files = glob_res.payload.to_model_value()["files"].as_array().cloned().unwrap_or_default();
+    assert!(
+        files.iter().any(|v| v.as_str() == Some(".github/workflows/ci.yml")),
+        "expected .github/workflows/ci.yml in glob output, got {files:?}"
+    );
+
+    // 2. `git worktree_create` into `/tmp/...` with both `worktree_path` and `target` start-point succeeds!
+    let wt_dir = std::env::temp_dir().join(format!("nola-wt-e2e-{}", nola_types::new_id()));
+    let wt_res = reg.get("git").unwrap().execute(
+        &ctx,
+        json!({
+            "action": "worktree_create",
+            "worktree_path": wt_dir.to_string_lossy(),
+            "branch": "wt-e2e-branch",
+            "target": "main"
+        }),
+    );
+    assert!(!wt_res.is_error, "git worktree_create into temp dir failed: {:?}", wt_res.payload);
+    assert!(wt_dir.join(".gitignore").is_file());
+    let rm_res = reg.get("git").unwrap().execute(
+        &ctx,
+        json!({ "action": "worktree_remove", "worktree_path": wt_dir.to_string_lossy(), "force": true }),
+    );
+    assert!(!rm_res.is_error, "git worktree_remove failed: {:?}", rm_res.payload);
+
+    // 3. Core `workspace_auto` policy checks: enclosing git root `set_workspace`, readonly `git fetch`, `multi_edit_file`, `browser click`, while keeping `delete_file` & `git push` gated!
+    let policy = EffectivePolicy::load(&sub, None, true, Some(PermissionProfile::WorkspaceAuto), true);
+    let spec = |name: &str, domain: CapabilityDomain| ToolSpec {
+        schema: ToolSchema { name: name.into(), description: String::new(), parameters: json!({}) },
+        tier: ToolTier::Core,
+        domain,
+        read_only: false,
+    };
+
+    assert_eq!(
+        policy.evaluate(&spec("set_workspace", CapabilityDomain::System), &json!({"path": repo.to_string_lossy()}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow set_workspace up to enclosing git root"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git fetch origin main", "require_escalated": true}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow read-only remote git fetch"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("bash", CapabilityDomain::Process), &json!({"command": "git push origin main", "require_escalated": true}), &sub).action,
+        PermissionAction::Ask,
+        "workspace_auto must still require approval for git push"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("multi_edit_file", CapabilityDomain::FilesWrite), &json!({"path": "a.txt", "edits": []}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow in-workspace multi_edit_file"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("browser", CapabilityDomain::Browser), &json!({"action": "click", "selector": "#ok"}), &sub).action,
+        PermissionAction::Allow,
+        "workspace_auto must allow interactive browser click"
+    );
+    assert_eq!(
+        policy.evaluate(&spec("delete_file", CapabilityDomain::FilesWrite), &json!({"path": "a.txt"}), &sub).action,
+        PermissionAction::Ask,
+        "workspace_auto must still gate delete_file"
+    );
+}
+
+#[test]
+fn real_core_message_queue_steer_now_and_cli_sessions_table_e2e() {
+    use nola_app::daemon::dispatch_command;
+    use nola_store::Store;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("nola-queue-e2e.db");
+    let store = Store::open(&db_path).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), tmp.path().to_path_buf(), None);
+    let conv_id = "conv-queue-e2e";
+
+    // 1. Enqueue two messages in FIFO order
+    let r1 = dispatch_command(
+        &store,
+        &suite,
+        "conversation_queue_enqueue",
+        &json!({ "conversation_id": conv_id, "content": "First queued task", "mode": "queue" }),
+    )
+    .expect("enqueue first");
+    let id1 = r1["item"]["id"].as_str().expect("item 1 id").to_string();
+    assert_eq!(r1["queued_messages"].as_array().unwrap().len(), 1);
+
+    let r2 = dispatch_command(
+        &store,
+        &suite,
+        "conversation_queue_enqueue",
+        &json!({ "conversation_id": conv_id, "content": "Urgent steer task", "mode": "queue" }),
+    )
+    .expect("enqueue second");
+    let id2 = r2["item"]["id"].as_str().expect("item 2 id").to_string();
+    assert_eq!(r2["queued_messages"].as_array().unwrap().len(), 2);
+
+    // 2. Runtime snapshot exposes queued_messages
+    let snap = dispatch_command(
+        &store,
+        &suite,
+        "conversation_runtime_snapshot",
+        &json!({ "conversation_id": conv_id }),
+    )
+    .expect("runtime snapshot");
+    let snap_q = snap["queued_messages"].as_array().expect("queued_messages array");
+    assert_eq!(snap_q.len(), 2);
+    assert_eq!(snap_q[0]["id"], id1);
+    assert_eq!(snap_q[1]["id"], id2);
+
+    // 3. Steer second item to front (mode becomes "steer")
+    let steer = dispatch_command(
+        &store,
+        &suite,
+        "conversation_queue_steer_now",
+        &json!({ "conversation_id": conv_id, "item_id": id2 }),
+    )
+    .expect("steer second item");
+    let steer_q = steer["queued_messages"].as_array().expect("steer queue");
+    assert_eq!(steer_q[0]["id"], id2);
+    assert_eq!(steer_q[0]["mode"], "steer");
+    assert_eq!(steer_q[1]["id"], id1);
+
+    // 4. Pop next returns steered item first
+    let popped = dispatch_command(
+        &store,
+        &suite,
+        "conversation_queue_pop",
+        &json!({ "conversation_id": conv_id }),
+    )
+    .expect("pop steered item");
+    assert_eq!(popped["item"]["id"], id2);
+    assert_eq!(popped["queued_messages"].as_array().unwrap().len(), 1);
+
+    // 5. Remove remaining item
+    let removed = dispatch_command(
+        &store,
+        &suite,
+        "conversation_queue_remove",
+        &json!({ "conversation_id": conv_id, "item_id": id1 }),
+    )
+    .expect("remove remaining item");
+    assert_eq!(removed["queued_messages"].as_array().unwrap().len(), 0);
+
+    // 6. Real `nola sessions` table formatting with multiple SQLite sessions
+    let home = tmp.path().join("home");
+    let data_dir = home.join(".nola");
+    std::fs::create_dir_all(&data_dir).expect("create .nola");
+    let cli_db = data_dir.join("nola.db");
+    let cli_store = Store::open(&cli_db).expect("open cli store");
+    let now = 1_700_000_000_000i64;
+    cli_store
+        .upsert_session(&nola_types::Session {
+            id: "sess-alpha".into(),
+            title: "Alpha Architecture Review".into(),
+            workspace_root: tmp.path().to_string_lossy().to_string(),
+            model_connection: Some("openai".into()),
+            model_id: Some("gpt-5.4".into()),
+            created_at_ms: now,
+            updated_at_ms: now + 1000,
+        })
+        .expect("insert sess-alpha");
+    cli_store
+        .upsert_session(&nola_types::Session {
+            id: "sess-beta".into(),
+            title: "Beta Queue Spec".into(),
+            workspace_root: tmp.path().to_string_lossy().to_string(),
+            model_connection: Some("anthropic".into()),
+            model_id: Some("claude-sonnet-4-6".into()),
+            created_at_ms: now,
+            updated_at_ms: now + 2000,
+        })
+        .expect("insert sess-beta");
+    drop(cli_store);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args(["--db", cli_db.to_str().unwrap(), "sessions", "list", "--limit", "10"])
+        .env("HOME", &home)
+        .output()
+        .expect("run nola sessions");
+    assert!(out.status.success(), "nola sessions failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("ID") && stdout.contains("MSGS") && stdout.contains("MODEL") && stdout.contains("TITLE"), "expected table header, got:\n{stdout}");
+    assert!(stdout.contains("sess-alp") && stdout.contains("Alpha Architecture Review"), "missing sess-alpha in:\n{stdout}");
+    assert!(stdout.contains("sess-bet") && stdout.contains("Beta Queue Spec"), "missing sess-beta in:\n{stdout}");
+}

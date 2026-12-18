@@ -2781,3 +2781,15 @@
 "chat.execution.stage.skill.group" = "스킬";
 "chat.execution.stage.desktop.active" = "데스크톱 앱 제어 중…";
 "chat.execution.stage.desktop.group" = "데스크톱 작업";
+
+"chat.thinking.live_seconds" = "생각 중 · %d초";
+"chat.thinking.thought_for_seconds" = "%d초 동안 생각함";
+"chat.conversations.default_workspace" = "기본 작업 공간";
+"settings.conversations.group_by_workspace" = "작업 공간별로 대화 분류";
+"settings.conversations.auto_archive" = "비활성 대화 자동 보관";
+"settings.conversations.auto_archive_off" = "안 함";
+"settings.conversations.auto_archive_days" = "사용자 입력 없이 %d일 후";
+
+"settings.about.platform" = "플랫폼";
+"settings.about.me" = "제작자 소개";
+"settings.about.created_by" = "Gao가 만들었습니다.";

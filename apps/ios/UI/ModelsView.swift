@@ -721,7 +721,7 @@ struct ModelsView: View {
                             }
                             .accessibilityIdentifier("model.capabilities.\(model.id)")
 
-                            if model.wireProtocol == .chatCompletions || model.wireProtocol == .responses || model.wireProtocol == .anthropic {
+                            if model.wireProtocol == .chatCompletions || model.wireProtocol == .responses || model.wireProtocol == .anthropic || model.wireProtocol == .gemini {
                                 Button {
                                     refreshCatalogOnOpen = true
                                     protocolTarget = model
@@ -1573,6 +1573,7 @@ struct WebHostConfigurationView: View {
                         }
                         .labelStyle(.titleAndIcon)
                         .controlSize(.large)
+                        .tint(colorScheme == .dark ? Color(red: 0.22, green: 0.48, blue: 0.98) : DesignTokens.primaryColor)
                         .frame(minHeight: 44)
                         .disabled(isConnecting)
                         .accessibilityLabel(Text("model.web_host.paste_setup"))

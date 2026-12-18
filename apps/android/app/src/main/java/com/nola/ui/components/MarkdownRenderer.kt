@@ -213,17 +213,27 @@ private fun MarkdownTextSegments(
                 when (structured) {
                     is MarkdownBlock.CodeBlock -> MarkdownCodeBlock(structured)
                     is MarkdownBlock.Table -> MarkdownTable(structured)
-                    else -> RichMarkdownRenderer(
-                        text = segment.markdown,
-                        textStyle = if (replyProse) MaterialTheme.typography.bodyLarge.copy(
-                            fontFamily = FontFamily.Serif, fontSize = 17.sp, lineHeight = 27.sp,
-                        ) else MaterialTheme.typography.bodyLarge,
-                        revealAppendedText = revealAppendedText,
-                        streamInProgress = streamInProgress,
-                        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
-                            this.text = AnnotatedString(segment.markdown)
-                        },
-                    )
+                    else -> {
+                        val readingFont = com.nola.ui.theme.LocalNolaReadingFont.current
+                        val proseFamily = when (readingFont) {
+                            com.nola.data.local.datastore.ReadingFontPreference.System -> FontFamily.Default
+                            com.nola.data.local.datastore.ReadingFontPreference.Serif -> FontFamily.Serif
+                            com.nola.data.local.datastore.ReadingFontPreference.Mono -> FontFamily.Monospace
+                        }
+                        RichMarkdownRenderer(
+                            text = segment.markdown,
+                            textStyle = if (replyProse) MaterialTheme.typography.bodyLarge.copy(
+                                fontFamily = proseFamily,
+                                fontSize = if (readingFont == com.nola.data.local.datastore.ReadingFontPreference.Mono) 15.sp else 16.sp,
+                                lineHeight = 25.sp,
+                            ) else MaterialTheme.typography.bodyLarge,
+                            revealAppendedText = revealAppendedText,
+                            streamInProgress = streamInProgress,
+                            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
+                                this.text = AnnotatedString(segment.markdown)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1138,7 +1148,11 @@ private fun RichMarkdownRenderer(
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                     android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                 )
-                if (textStyle.fontFamily == FontFamily.Serif) typeface = android.graphics.Typeface.SERIF
+                when (textStyle.fontFamily) {
+                    FontFamily.Serif -> typeface = android.graphics.Typeface.SERIF
+                    FontFamily.Monospace -> typeface = android.graphics.Typeface.MONOSPACE
+                    else -> typeface = android.graphics.Typeface.DEFAULT
+                }
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, bodyTextSizePx)
                 setTextColor(textColor)
                 setLinkTextColor(linkColor)
@@ -1156,11 +1170,17 @@ private fun RichMarkdownRenderer(
                 textView.setTextIsSelectable(!streamInProgress)
             }
             textView.onFormulaClick = { enlarged = it }
+            val resolvedTypeface = when (textStyle.fontFamily) {
+                FontFamily.Serif -> android.graphics.Typeface.SERIF
+                FontFamily.Monospace -> android.graphics.Typeface.MONOSPACE
+                else -> android.graphics.Typeface.DEFAULT
+            }
             textView.applyTypographyIfNeeded(
                 textSizePx = bodyTextSizePx,
                 lineHeightPx = bodyLineHeightPx,
                 textColor = textColor,
                 linkColor = linkColor,
+                typeface = resolvedTypeface,
             )
             textView.renderMarkdown(
                 markwon = markwon,
@@ -1181,14 +1201,22 @@ private class MeasuredMarkdownTextView(
     private var appliedLineHeightPx = Float.NaN
     private var appliedTextColor = Int.MIN_VALUE
     private var appliedLinkColor = Int.MIN_VALUE
+    private var appliedTypeface: android.graphics.Typeface? = null
 
     fun applyTypographyIfNeeded(
         textSizePx: Float,
         lineHeightPx: Float,
         textColor: Int,
         linkColor: Int,
+        typeface: android.graphics.Typeface,
     ) {
-        if (appliedTextSizePx != textSizePx || appliedLineHeightPx != lineHeightPx) {
+        var metricsChanged = false
+        if (appliedTypeface != typeface) {
+            appliedTypeface = typeface
+            this.typeface = typeface
+            metricsChanged = true
+        }
+        if (appliedTextSizePx != textSizePx || appliedLineHeightPx != lineHeightPx || metricsChanged) {
             appliedTextSizePx = textSizePx
             appliedLineHeightPx = lineHeightPx
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, textSizePx)

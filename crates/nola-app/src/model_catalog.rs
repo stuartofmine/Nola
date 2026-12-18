@@ -359,6 +359,15 @@ pub fn parse_provider_models_catalog(
         else {
             continue;
         };
+        if let Some(methods) = entry.get("supportedGenerationMethods").and_then(|v| v.as_array()) {
+            if !methods.is_empty()
+                && !methods
+                    .iter()
+                    .any(|m| m.as_str().is_some_and(|s| s.eq_ignore_ascii_case("generateContent")))
+            {
+                continue;
+            }
+        }
         let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
         let display_name = entry.str_non_empty(&["display_name", "displayName", "title", "name"])
             .map(|s| s.strip_prefix("models/").unwrap_or(s))
@@ -1446,13 +1455,20 @@ pub(crate) fn perform_text_generation_probe(
     model_id: &str,
     api_key: &str,
 ) -> Result<(), nola_llm::LlmError> {
-    const PROBE_OUTPUT_TOKENS: usize = 16;
+    const PROBE_OUTPUT_TOKENS: usize = 256;
     use nola_types::{ModelProtocol, ModelRouteConfig};
     let protocol = match ModelProtocol::parse(proto_str) {
         Some(ModelProtocol::AntigravityAcp) => return Err(nola_llm::LlmError::Wire("invalid HTTP protocol".into())),
         Some(p) => p,
         None if proto_str == "gemini_generate_content" => ModelProtocol::Gemini,
         None => return Err(nola_llm::LlmError::Wire("invalid HTTP protocol".into())),
+    };
+    let mut capabilities = nola_types::ModelCapabilities::default();
+    let reasoning_effort = if protocol == ModelProtocol::Gemini {
+        capabilities.reasoning = true;
+        Some("minimal".to_string())
+    } else {
+        None
     };
     let route = ModelRouteConfig {
         connection_id: conn_id.to_string(),
@@ -1466,9 +1482,9 @@ pub(crate) fn perform_text_generation_probe(
         temperature: None,
         top_p: None,
         top_k: None,
-        reasoning_effort: None,
+        reasoning_effort,
         prompt_cache_key: None,
-        capabilities: nola_types::ModelCapabilities::default(),
+        capabilities,
     };
     let client = client.with_max_retries(0).with_max_timeout_retries(0);
     let req = nola_types::StructuredModelRequest {

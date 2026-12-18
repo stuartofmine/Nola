@@ -5,7 +5,7 @@
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     type PrimarySectionMeta = {
-        icon: 'models' | 'artifacts' | 'clock' | 'folder' | 'settings';
+        icon: 'models' | 'puzzle' | 'automation' | 'brain' | 'settings';
         labelKey: string;
     };
 
@@ -20,13 +20,13 @@
             return { icon: 'models', labelKey: 'shell.nav.models' };
         }
         if (pathname === '/capabilities' || pathname === '/experts') {
-            return { icon: 'artifacts', labelKey: 'shell.quickNav.expertsSkills' };
+            return { icon: 'puzzle', labelKey: 'shell.quickNav.expertsSkills' };
         }
         if (pathname === '/automations' || pathname === '/scheduled-actions') {
-            return { icon: 'clock', labelKey: 'shell.nav.automation' };
+            return { icon: 'automation', labelKey: 'shell.nav.automation' };
         }
         if (pathname === '/data-sources') {
-            return { icon: 'folder', labelKey: 'shell.quickNav.memoryData' };
+            return { icon: 'brain', labelKey: 'shell.quickNav.memoryData' };
         }
         if (pathname === '/settings') {
             return { icon: 'settings', labelKey: 'shell.settings' };

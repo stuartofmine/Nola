@@ -759,8 +759,13 @@ pub fn start_local_model(
                 .list_running_models()
                 .iter()
                 .any(|entry| entry["port"] == 8081 && entry["id"] != id);
-            let busy_external =
-                !busy_internal && std::net::TcpListener::bind(("127.0.0.1", 8081)).is_err();
+            let busy_external = !busy_internal && (
+                std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], 8081)),
+                    std::time::Duration::from_millis(60),
+                ).is_ok()
+                || std::net::TcpListener::bind(("127.0.0.1", 8081)).is_err()
+            );
             if busy_internal || busy_external {
                 match std::net::TcpListener::bind(("127.0.0.1", 0))
                     .and_then(|socket| socket.local_addr())

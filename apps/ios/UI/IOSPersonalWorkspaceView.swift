@@ -208,6 +208,7 @@ struct IOSInformationView: View {
                                             .foregroundStyle(.tertiary)
                                     }
                                     .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                                    .padding(.horizontal, 14)
                                     .padding(.vertical, 6)
                                     .contentShape(Rectangle())
                                 }
@@ -218,11 +219,18 @@ struct IOSInformationView: View {
                                     Rectangle()
                                         .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
                                         .frame(height: 0.5)
-                                        .padding(.leading, 35)
+                                        .padding(.leading, 49)
                                         .accessibilityHidden(true)
                                 }
                             }
                         }
+                        .glassSurface(
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+                            strong: false,
+                            borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+                            borderWidth: 0.7,
+                            interactive: false
+                        )
                         if let updated = summary.lastUpdatedAt {
                             Text(updated, format: .dateTime.month().day().hour().minute())
                                 .font(.footnote)

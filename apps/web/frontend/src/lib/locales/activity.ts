@@ -50,6 +50,10 @@ const entries: Record<string, Translations> = {
     "shell.appearanceSystem": ["跟随系统", "System", "System", "Sistema", "Système", "システム", "Системное", "跟隨系統", "시스템"],
     "shell.appearanceLight": ["浅色", "Light", "Hell", "Claro", "Clair", "ライト", "Светлое", "淺色", "라이트"],
     "shell.appearanceDark": ["深色", "Dark", "Dunkel", "Oscuro", "Sombre", "ダーク", "Тёмное", "深色", "다크"],
+    "shell.readingFont": ["正文字体", "Reading font", "Leseschrift", "Fuente de lectura", "Police de lecture", "本文フォント", "Шрифт текста", "正文字體", "본문 글꼴"],
+    "shell.readingFontSystem": ["跟随系统（默认）", "System (Default)", "System (Standard)", "Sistema (predeterminado)", "Système (par défaut)", "システム（デフォルト）", "Системный (по умолчанию)", "跟隨系統（預設）", "시스템(기본값)"],
+    "shell.readingFontSerif": ["衬线体", "Serif", "Serifen", "Serif", "Serif", "明朝・セリフ", "С засечками", "襯線體", "세리프"],
+    "shell.readingFontMono": ["等宽字体", "Monospace", "Monospace", "Monoespaciada", "Chasse fixe", "等幅", "Моноширинный", "等寬字體", "고정폭"],
 
     'activity.sourceScope': ['任务记录：{source}', 'Task history: {source}', 'Aufgabenverlauf: {source}', 'Historial de la tarea: {source}', 'Historique de la tâche : {source}', 'タスク履歴：{source}', 'История задачи: {source}', '任務紀錄：{source}', '작업 기록: {source}'],
     'activity.allSources': ['全部任务记录', 'All task history', 'Gesamter Aufgabenverlauf', 'Historial de todas las tareas', 'Historique de toutes les tâches', 'すべてのタスク履歴', 'История всех задач', '全部任務紀錄', '모든 작업 기록'],

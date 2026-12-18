@@ -24,6 +24,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 enum class AppearancePreference(val wireValue: String) { System("system"), Light("light"), Dark("dark") }
+enum class ReadingFontPreference(val wireValue: String) { System("system"), Serif("serif"), Mono("mono") }
 
 internal val Context.preferenceDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "nola_preferences"
@@ -37,6 +38,7 @@ class PreferenceDataStore @Inject constructor(
     companion object {
         private val hostConfigurationMutex = Mutex()
         private val KEY_APPEARANCE = stringPreferencesKey("appearance")
+        private val KEY_READING_FONT = stringPreferencesKey("nola_reading_font")
         private val KEY_HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
         private val KEY_ONBOARDING_RUNTIME_CHOICE = stringPreferencesKey("onboarding_runtime_choice")
         private val KEY_ONBOARDING_PLANNED_SOURCES = stringPreferencesKey("onboarding_planned_sources")
@@ -62,6 +64,14 @@ class PreferenceDataStore @Inject constructor(
 
     suspend fun setAppearance(value: AppearancePreference) {
         context.preferenceDataStore.edit { it[KEY_APPEARANCE] = value.wireValue }
+    }
+
+    val readingFont: Flow<ReadingFontPreference> = context.preferenceDataStore.data.map { preferences ->
+        ReadingFontPreference.entries.firstOrNull { it.wireValue == preferences[KEY_READING_FONT] } ?: ReadingFontPreference.System
+    }
+
+    suspend fun setReadingFont(value: ReadingFontPreference) {
+        context.preferenceDataStore.edit { it[KEY_READING_FONT] = value.wireValue }
     }
 
     suspend fun saveDefaultModelSelection(model: com.nola.domain.model.ModelInfo) {

@@ -24,7 +24,18 @@
     import moon from '../../../../../assets/icons/moon.svg?raw';
     import back from '../../../../../assets/icons/back.svg?raw';
     import chevron from '../../../../../assets/icons/chevron.svg?raw';
-    const icons = {sidebar, sun, chat, folder, settings, models, clock, plus, search, overview, review, artifacts, progress, goal, close, more, file, person, arrow, stop, copy, edit, moon, chevron, back};
+    import host from '../../../../../assets/icons/host.svg?raw';
+    import bell from '../../../../../assets/icons/bell.svg?raw';
+    import calendar from '../../../../../assets/icons/calendar.svg?raw';
+    import execution from '../../../../../assets/icons/execution.svg?raw';
+    import heart from '../../../../../assets/icons/heart.svg?raw';
+    import link from '../../../../../assets/icons/link.svg?raw';
+    import puzzle from '../../../../../assets/icons/puzzle.svg?raw';
+    import automation from '../../../../../assets/icons/automation.svg?raw';
+    import brain from '../../../../../assets/icons/brain.svg?raw';
+    import shield from '../../../../../assets/icons/shield.svg?raw';
+    import info from '../../../../../assets/icons/info.svg?raw';
+    const icons = {sidebar, sun, chat, folder, settings, models, clock, plus, search, overview, review, artifacts, progress, goal, close, more, file, person, arrow, stop, copy, edit, moon, chevron, back, host, bell, calendar, execution, heart, link, puzzle, automation, brain, shield, info};
     let {name, size = 20}: {name: keyof typeof icons; size?: number} = $props();
 </script>
 <!-- Only repository-owned SVG source assets; labels belong to the containing control. -->

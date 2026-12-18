@@ -7,11 +7,11 @@ import SwiftUI
 import SwiftMath
 
 enum MacMarkdownTypography {
-    static let bodySize: CGFloat = 16
-    private static let bodyFonts = Dictionary(uniqueKeysWithValues: Script.allCases.map {
-        ($0, proseFont(size: 17, script: $0))
+    static let bodySize: CGFloat = 15.5
+    private static let serifBodyFonts = Dictionary(uniqueKeysWithValues: Script.allCases.map {
+        ($0, serifProseFont(size: 16.5, script: $0))
     })
-    static let secondaryFont = proseFont(size: secondaryBodySize)
+    static var secondaryFont: Font { proseFont(size: secondaryBodySize) }
 
     private enum Script: CaseIterable {
         case simplified, traditional, japanese, korean
@@ -34,15 +34,34 @@ enum MacMarkdownTypography {
         }
     }
 
-    static func bodyFont(_ text: String) -> Font {
-        bodyFonts[.resolve(text)] ?? .system(size: 17, design: .serif)
+    static func bodyFont(_ text: String, preference: AppleReadingFontPreference = .current) -> Font {
+        switch preference {
+        case .system:
+            return .system(size: bodySize, weight: .regular, design: .default)
+        case .serif:
+            return serifBodyFonts[.resolve(text)] ?? .system(size: 16.5, design: .serif)
+        case .mono:
+            return .system(size: bodySize - 1, weight: .regular, design: .monospaced)
+        }
     }
 
-    static func proseFont(size: CGFloat, bold: Bool = false, text: String = "") -> Font {
-        proseFont(size: size, bold: bold, script: .resolve(text))
+    static func proseFont(
+        size: CGFloat,
+        bold: Bool = false,
+        text: String = "",
+        preference: AppleReadingFontPreference = .current
+    ) -> Font {
+        switch preference {
+        case .system:
+            return .system(size: size, weight: bold ? .semibold : .regular, design: .default)
+        case .serif:
+            return serifProseFont(size: size, bold: bold, script: .resolve(text))
+        case .mono:
+            return .system(size: max(12, size - 1), weight: bold ? .semibold : .regular, design: .monospaced)
+        }
     }
 
-    private static func proseFont(size: CGFloat, bold: Bool = false, script: Script) -> Font {
+    private static func serifProseFont(size: CGFloat, bold: Bool = false, script: Script) -> Font {
         let name = bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT"
         let face: String
         switch script {
@@ -437,6 +456,7 @@ private struct MacStreamingInlineText: View {
 }
 
 struct MacMarkdownView: View {
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     let markdown: String
     let isStreaming: Bool
     let animatesAppends: Bool
@@ -456,14 +476,20 @@ struct MacMarkdownView: View {
             .init(content: markdown, isStreaming: isStreaming)))
     }
 
+    private var readingFont: AppleReadingFontPreference {
+        AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system
+    }
+
     var body: some View {
         let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: isStreaming)
+        let activeFont = readingFont
         // Stream partitions become a single selectable run when the reply settles.
         VStack(alignment: .leading, spacing: MacMarkdownTypography.lineSpacing) {
             if !presentation.snapshot.isStreaming {
                 MacMarkdownDocumentView(source: presentation.snapshot.content, cacheable: true,
                     repairsIncompleteInlineSyntax: false, animatesAppends: false,
-                    animatesInitialContent: false, suppressReveal: true)
+                    animatesInitialContent: false, suppressReveal: true,
+                    readingFont: activeFont)
             } else {
                 ForEach(presentation.buffer.renderBlocks(settleTail: false)) { block in
                     MacMarkdownDocumentView(
@@ -472,7 +498,8 @@ struct MacMarkdownView: View {
                         repairsIncompleteInlineSyntax: block.isMutableTail,
                         animatesAppends: animatesAppends,
                         animatesInitialContent: hasMounted || animatesInitialContent,
-                        suppressReveal: suppressReveal)
+                        suppressReveal: suppressReveal,
+                        readingFont: activeFont)
                     .equatable()
                 }
             }
@@ -492,6 +519,7 @@ struct MacMarkdownView: View {
 }
 
 struct MacAssistantPresentationView: View {
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     let nodes: [MacAssistantTextNode]
     let animateNewNodes: Bool
     let contentIsFinal: Bool
@@ -530,7 +558,7 @@ struct MacAssistantPresentationView: View {
         switch node.kind {
         case .phrase:
             inlineText(node.text)
-                .font(MacMarkdownTypography.bodyFont(node.text))
+                .font(MacMarkdownTypography.bodyFont(node.text, preference: AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system))
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
         case .markdownBlock:
             // A live structured node is still mutable. Rendering it with the
@@ -648,6 +676,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
     var animatesInitialContent = true
     var suppressReveal = false
     var parsedBlocks: [MacMarkdownTextBlock]? = nil
+    var readingFont: AppleReadingFontPreference = .system
 
     // One native text run lets a drag selection span consecutive paragraphs.
     private var joinedParagraphs: [MacMarkdownTextBlock] {
@@ -698,7 +727,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
         switch block {
         case .heading(let level, let text):
             inlineText(text)
-                .font(MacMarkdownTypography.proseFont(size: MacMarkdownTypography.headingSize(level), bold: true, text: text))
+                .font(MacMarkdownTypography.proseFont(size: MacMarkdownTypography.headingSize(level), bold: true, text: text, preference: readingFont))
                 .frame(maxWidth: MacDesignTokens.Layout.chatProseMaxWidth, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, level <= 2 ? 3 : 1)
@@ -706,14 +735,14 @@ private struct MacMarkdownDocumentView: View, Equatable {
 
         case .paragraph(let text):
             inlineText(text)
-                .font(MacMarkdownTypography.bodyFont(text))
+                .font(MacMarkdownTypography.bodyFont(text, preference: readingFont))
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
                 .frame(maxWidth: MacDesignTokens.Layout.chatProseMaxWidth, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .listItem(let marker, let children):
             HStack(alignment: .top, spacing: 7) {
-                Text(marker).font(MacMarkdownTypography.bodyFont(marker))
+                Text(marker).font(MacMarkdownTypography.bodyFont(marker, preference: readingFont))
                     .foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
                 nested(children)
             }
@@ -725,7 +754,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
 
         case .quote(let children):
             nested(children)
-                .font(MacMarkdownTypography.secondaryFont)
+                .font(MacMarkdownTypography.proseFont(size: MacMarkdownTypography.secondaryBodySize, preference: readingFont))
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -784,7 +813,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
         AnyView(MacMarkdownDocumentView(source: "", cacheable: cacheable,
             repairsIncompleteInlineSyntax: repairsIncompleteInlineSyntax,
             animatesAppends: animatesAppends, animatesInitialContent: animatesInitialContent,
-            suppressReveal: suppressReveal, parsedBlocks: children))
+            suppressReveal: suppressReveal, parsedBlocks: children, readingFont: readingFont))
     }
 
     private func listRow(marker: String, text: String, depth: Int) -> some View {
@@ -795,7 +824,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
                 .frame(width: 22, alignment: .trailing)
 
             inlineText(text)
-                .font(MacMarkdownTypography.bodyFont(text))
+                .font(MacMarkdownTypography.bodyFont(text, preference: readingFont))
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -847,9 +876,11 @@ private struct MacMarkdownDocumentView: View, Equatable {
         isLastRow: Bool = false
     ) -> some View {
         inlineText(MacMarkdownInlinePreprocessor.normalizeTableCell(source))
-            .font(.system(
+            .font(MacMarkdownTypography.proseFont(
                 size: isHeader ? 12.5 : 13.5,
-                weight: isHeader ? .semibold : .regular
+                bold: isHeader,
+                text: source,
+                preference: readingFont
             ).monospacedDigit())
             .foregroundStyle(isHeader ? .secondary : .primary)
             .lineSpacing(isHeader ? 1.5 : 3)

@@ -32,10 +32,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -423,6 +426,64 @@ class RealHostComplexScenarioE2ETest {
             }
         } finally {
             client.close()
+        }
+    }
+
+    @Test
+    fun testWebHostReconnectAndMobileAgentSettingsRoundtripOnLiveHost() = runBlocking {
+        val hostUrl = System.getenv("NOLA_REAL_E2E_HOST_URL")?.trim().orEmpty()
+        val mobileToken = System.getenv("NOLA_REAL_E2E_TOKEN")?.trim().orEmpty()
+        assumeTrue(
+            "Skipping live-Host E2E when NOLA_REAL_E2E_HOST_URL is unset (run scripts/run_mobile_real_scenario_e2e.py)",
+            hostUrl.isNotEmpty() && mobileToken.isNotEmpty()
+        )
+
+        // Session 1: connect to live Host, verify health + mobile agent settings + create conversation.
+        val client1 = liveHttpClient()
+        val createdConvId: String
+        val hostId1: String
+        try {
+            val health1 = NolaJson.Default.parseToJsonElement(
+                java.net.URL("$hostUrl/api/health").readText()
+            ).jsonObject
+            hostId1 = health1.getValue("host").jsonObject.getValue("id").jsonPrimitive.content
+            assertTrue("Host id must be non-empty", hostId1.isNotEmpty())
+
+            val (settingsStatus1, settings1) = mobileJsonRequest(client1, hostUrl, mobileToken, "agent/settings")
+            assertEquals("GET /api/mobile/agent/settings must return 200: $settings1", 200, settingsStatus1)
+
+            val api1 = WebHostApiService(client1, SseClient(client1), WebHostHttpClientFactory(client1))
+            createdConvId = api1.v2CreateConversation(hostUrl, token = mobileToken, title = "Android Reconnect E2E")
+            assertTrue("Session 1 must create conversation", createdConvId.isNotEmpty())
+        } finally {
+            client1.close()
+        }
+
+        // Session 2: simulate Android disconnect & reconnect with a brand-new HTTP client + WebHostApiService.
+        val client2 = liveHttpClient()
+        try {
+            val health2 = NolaJson.Default.parseToJsonElement(
+                java.net.URL("$hostUrl/api/health").readText()
+            ).jsonObject
+            val hostId2 = health2.getValue("host").jsonObject.getValue("id").jsonPrimitive.content
+            assertEquals("Reconnected Host id must match", hostId1, hostId2)
+
+            val (settingsStatus2, settings2) = mobileJsonRequest(client2, hostUrl, mobileToken, "agent/settings")
+            assertEquals("Reconnected GET /api/mobile/agent/settings must return 200: $settings2", 200, settingsStatus2)
+
+            val (snapshotStatus, snapshotBody) = mobileJsonRequest(
+                client2,
+                hostUrl,
+                mobileToken,
+                "chat/conversations/$createdConvId/runtime-snapshot",
+            )
+            assertEquals("Reconnected runtime-snapshot must return 200: $snapshotBody", 200, snapshotStatus)
+            assertEquals(
+                createdConvId,
+                snapshotBody["conversation_id"]?.jsonPrimitive?.contentOrNull
+            )
+        } finally {
+            client2.close()
         }
     }
 }

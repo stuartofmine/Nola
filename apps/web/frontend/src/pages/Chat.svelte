@@ -57,6 +57,8 @@
         mergeV2ToolCall, extractPendingInteractionsFromSnapshot, fetchV2AgentRoomsDirectory, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
+        enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage, popV2QueuedMessage,
+        type V2QueuedMessageItem,
         listV2Conversations, listV2ModelChoices, listV2WorkspaceDirectories, loadV2MessagesWithUsage, messageRenderKey,
         normalizeV2PermissionProfile, normalizeV2ReasoningEffort, observeV2ConversationProgress, parseV2ExpertReplies,
         patchV2ConversationConfiguration, patchV2ConversationRuntimeState, reconcileCanonicalMessages, respondV2Permission,
@@ -76,8 +78,11 @@
     import { INSPECTOR_REGIONS, type InspectorRegion } from '../lib/inspectorTabs';
     import DesktopPluginNavigation from '../components/DesktopPluginNavigation.svelte';
     import {
+        desktopPluginPath,
         extractPluginPageId,
+        localizedPluginPageTitle,
         openChatWithPromptEvent,
+        type DesktopPluginPage,
         type OpenChatWithPromptDetail,
     } from '../lib/desktopPluginPages';
     import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
@@ -235,10 +240,102 @@
     let reasoningOpenByMessage = $state<Record<string, boolean>>({});
     let inspectorPreview = $state<InspectorPreviewItem | null>(null);
     let filePreviewModal = $state<InspectorPreviewItem | null>(null);
+    let desktopPluginPages = $state<DesktopPluginPage[]>([]);
+    const pluginPageTitles = $derived.by(() => {
+        const out: Record<string, string> = {};
+        for (const p of desktopPluginPages) {
+            out[desktopPluginPath(p.id)] = localizedPluginPageTitle(p, $locale);
+        }
+        return out;
+    });
     let loading = $state(false);
     let sending = $state(false);
     let surfaceCommitConversation = $state<string | null>(null);
     let streaming = $state(false);
+    let queuedMessages = $state<V2QueuedMessageItem[]>([]);
+    let queueBusy = $state(false);
+    $effect(() => {
+        const snapQueue = runtimeSnapshot?.queued_messages;
+        if (Array.isArray(snapQueue) && runtimeSnapshot?.conversation_id === active?.conversationId) {
+            queuedMessages = snapQueue;
+        } else if (!active) {
+            queuedMessages = [];
+        }
+    });
+
+    async function enqueueActiveDraft(mode: 'queue' | 'steer' = 'queue') {
+        if (!active || queueBusy) return;
+        const text = draft.trim();
+        if (!text) return;
+        const convId = active.conversationId;
+        queueBusy = true;
+        try {
+            const res = await enqueueV2ConversationMessage(convId, text, mode);
+            if (active?.conversationId === convId) {
+                queuedMessages = res.queued_messages ?? [];
+                draft = '';
+                clearDraftForKey(currentDraftKey());
+            }
+        } catch (cause) {
+            error = errorMessage(cause);
+        } finally {
+            queueBusy = false;
+        }
+    }
+
+    async function steerQueuedNow(itemId: string) {
+        if (!active || queueBusy) return;
+        const convId = active.conversationId;
+        queueBusy = true;
+        try {
+            const res = await steerV2QueuedMessageNow(convId, itemId);
+            if (active?.conversationId === convId) {
+                queuedMessages = res.queued_messages ?? [];
+                if (res.cancelled_active) {
+                    active.cancelling = true;
+                }
+            }
+        } catch (cause) {
+            error = errorMessage(cause);
+        } finally {
+            queueBusy = false;
+        }
+    }
+
+    async function removeQueuedItem(itemId: string, restoreText?: string) {
+        if (!active || queueBusy) return;
+        const convId = active.conversationId;
+        queueBusy = true;
+        try {
+            const res = await removeV2QueuedMessage(convId, itemId);
+            if (active?.conversationId === convId) {
+                queuedMessages = res.queued_messages ?? [];
+                if (restoreText && !draft.trim()) {
+                    draft = restoreText;
+                    saveDraftForKey(currentDraftKey());
+                    composerEl?.focus();
+                }
+            }
+        } catch (cause) {
+            error = errorMessage(cause);
+        } finally {
+            queueBusy = false;
+        }
+    }
+
+    async function drainNextQueuedMessage(convId: string, expectedGen: number) {
+        if (expectedGen !== generation || active?.conversationId !== convId || streaming || sending) return;
+        try {
+            const res = await popV2QueuedMessage(convId);
+            if (expectedGen !== generation || active?.conversationId !== convId) return;
+            queuedMessages = res.queued_messages ?? [];
+            if (res.item?.content?.trim()) {
+                await sendPrompt(res.item.content, []);
+            }
+        } catch {
+            // Non-fatal; queued items stay in Core runtime until next refresh.
+        }
+    }
     let lastCompositionEndMs = 0;
 
     function openAttachmentPreview(att: V2Attachment) {
@@ -969,8 +1066,13 @@
             resizeRafId = requestAnimationFrame(() => {
                 resizeRafId = 0;
                 if (viewport !== transcriptEl || !list.isConnected) return;
-                if (isPinnedToBottom) void scrollToBottom();
-                else if (historyAnchor && Math.abs(viewport.scrollTop - historyAnchor.scrollTop) <= 1) {
+                if (isPinnedToBottom) {
+                    const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+                    if (Math.abs(viewport.scrollTop - maxTop) > 1) {
+                        viewport.scrollTop = maxTop;
+                        lastScrollTop = viewport.scrollTop;
+                    }
+                } else if (historyAnchor && Math.abs(viewport.scrollTop - historyAnchor.scrollTop) <= 1) {
                     restoreHistoryAnchor(viewport);
                 }
             });
@@ -989,6 +1091,7 @@
     let pendingForceScroll = false;
     let lastScrollTop = 0;
     let lastTouchY: number | null = null;
+    let cachedSendShortcut = $state(readWebPreferences().sendShortcut);
 
     function cancelPendingScroll() {
         if (scrollRafId) {
@@ -2706,10 +2809,16 @@
         }
         if (reconnectAfterSendConvId && serial === generation && active?.conversationId === reconnectAfterSendConvId) {
             void reconnectActiveTurn(reconnectAfterSendConvId, serial);
+        } else if (serial === generation && active?.conversationId && queuedMessages.length > 0 && !streaming && !sending) {
+            void drainNextQueuedMessage(active.conversationId, serial);
         }
     }
 
     async function send() {
+        if ((streaming || cancelling) && active) {
+            await enqueueActiveDraft('queue');
+            return;
+        }
         let promptText = draft;
         if (quotedMessage && quotedMessage.content.trim()) {
             const excerpt = quotedMessage.content
@@ -2992,8 +3101,7 @@
         }
         if (event.key !== 'Enter') return;
         if (!isImeComposingKeyEvent(event, lastCompositionEndMs)) {
-            const shortcut = readWebPreferences().sendShortcut;
-            if (shortcut === 'mod_enter') {
+            if (cachedSendShortcut === 'mod_enter') {
                 if (event.metaKey || event.ctrlKey) {
                     event.preventDefault();
                     void send();
@@ -3045,6 +3153,7 @@
         };
         const handlePreferencesChanged = () => {
             const prefs = readWebPreferences();
+            cachedSendShortcut = prefs.sendShortcut;
             if (!active) {
                 selectedExecutionBackend = prefs.defaultExecutionBackend;
                 reasoningEffort = prefs.defaultReasoningEffort;
@@ -3260,7 +3369,8 @@
             selectedPath={selectedContentTab?.kind === 'page' ? selectedContentTab.path : ''}
             compact={!sidebarOpen}
             onopen={openManagementTab}
-            onpages={(_pages, removed) => {
+            onpages={(pages, removed) => {
+                desktopPluginPages = pages;
                 if (!removed.size) return;
                 const removedIds = new Set([...removed].map(p => extractPluginPageId(p)).filter(Boolean));
                 for (const tab of contentTabs.items) {
@@ -3280,9 +3390,8 @@
             onopen={openManagementTab}
         />
 
-        {#if sidebarOpen}
-            <div class="sidebar-body">
-                <ChatConversationManager
+        <div class="sidebar-body" hidden={!sidebarOpen}>
+            <ChatConversationManager
                     bind:this={conversationManager}
                     layout="sidebar"
                     activePreview={messages[0]?.role === 'user' ? messages[0].content.slice(0, 160) : ''}
@@ -3313,8 +3422,7 @@
                         }
                     }}
                 />
-            </div>
-        {/if}
+        </div>
 
         <footer class="sidebar-footer">
             <button type="button" class="sidebar-action sidebar-footer-item"
@@ -3347,6 +3455,7 @@
                 modelPicker={viewportWidth <= 760 && isConversationTabActive ? modelPicker : undefined}
                 state={contentTabs}
                 title={activeTabTitle}
+                pageTitles={pluginPageTitles}
                 {ownerKey}
                 conversationId={active?.conversationId ?? null}
                 canRename={!!active && !streaming}
@@ -3613,7 +3722,7 @@
                                         sending={sending || streaming}
                                         copied={Boolean(copiedMessageIds[msg.id])}
                                         confirmingEdit={confirmEditIndex === msgIndex}
-                                        reasoningOpen={isReasoningOpen(msg.id, isStreamingMsg)}
+                                        reasoningOpen={isReasoningOpen(msg.id, false)}
                                         searchHighlighted={activeSearchMatchId === msg.id}
                                         resolveAccent={resolveExpertAccent}
                                         oncopy={copyMessage}
@@ -3790,6 +3899,39 @@
                                         {/each}
                                     </div>
                                 {/if}
+                                {#if queuedMessages.length > 0}
+                                    <div class="queued-messages-tray" data-testid="queued-messages-tray" role="region" aria-label={t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}>
+                                        <div class="queued-tray-head">
+                                            <span class="queued-tray-dot" aria-hidden="true"></span>
+                                            <span>{t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}</span>
+                                        </div>
+                                        <div class="queued-tray-list">
+                                            {#each queuedMessages as item (item.id)}
+                                                <div class="queued-item" class:steering={item.mode === 'steer'}>
+                                                    <span class="queued-item-text" title={item.content}>{item.content}</span>
+                                                    <div class="queued-item-actions">
+                                                        <button
+                                                            type="button"
+                                                            class="queued-steer-btn"
+                                                            disabled={queueBusy}
+                                                            onclick={() => void steerQueuedNow(item.id)}
+                                                        >
+                                                            {t($locale, 'chatPage.steerNow')}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            class="chip-remove"
+                                                            title={t($locale, 'chatPage.queueRemove')}
+                                                            aria-label={t($locale, 'chatPage.queueRemove')}
+                                                            disabled={queueBusy}
+                                                            onclick={() => void removeQueuedItem(item.id, item.content)}
+                                                        >×</button>
+                                                    </div>
+                                                </div>
+                                            {/each}
+                                        </div>
+                                    </div>
+                                {/if}
                                 {#if quotedMessage}
                                     <div class="composer-quote-bar" data-testid="composer-quote-bar">
                                         <span class="composer-quote-accent" aria-hidden="true"></span>
@@ -3865,6 +4007,20 @@
                                     {/if}
                                     <div class="composer-actions">
                                         {#if streaming || cancelling}
+                                            {#if draft.trim() && active}
+                                                <button
+                                                    type="button"
+                                                    class="primary composer-send-btn composer-queue-btn"
+                                                    title={t($locale, 'chatPage.queueSend')}
+                                                    aria-label={t($locale, 'chatPage.queueSend')}
+                                                    disabled={queueBusy}
+                                                    onclick={() => void enqueueActiveDraft('queue')}
+                                                >
+                                                    <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24">
+                                                        <path d="M12 19V5M5 12l7-7 7 7" />
+                                                    </svg>
+                                                </button>
+                                            {/if}
                                             {@const stopLabel = t($locale, cancellationNotice ?? 'chatPage.stop')}
                                             <button type="button" class="composer-stop-btn" disabled={cancelling}
                                                 title={stopLabel} aria-label={stopLabel} aria-busy={cancelling}
@@ -3943,24 +4099,24 @@
             }}
         />
 
-        {#if selectedContentTab?.kind === 'page'}
-            {#key selectedContentTab.key}
-                <div
-                    class="management-panel"
-                    role="region"
-                    id={contentTabDomId('panel', ownerKey, selectedContentTab.key)}
-                    aria-labelledby={contentTabDomId('tab', ownerKey, selectedContentTab.key)}
-                >
-                    <WorkspacePageTab
-                        path={selectedContentTab.path}
-                        ownerKey={selectedContentTab.key}
-                        viewport={viewportFor(selectedContentTab.key)}
-                        active={true}
-                        onlocation={nextPath => (contentTabs = updatePageContentLocation(contentTabs, selectedContentTab.key, nextPath))}
-                    />
-                </div>
-            {/key}
-        {/if}
+        {#each contentTabs.items.filter(tab => tab.kind === 'page') as pageTab (pageTab.key)}
+            {@const isPageActive = selectedContentTab?.key === pageTab.key}
+            <div
+                class="management-panel"
+                role="region"
+                id={contentTabDomId('panel', ownerKey, pageTab.key)}
+                aria-labelledby={contentTabDomId('tab', ownerKey, pageTab.key)}
+                hidden={!isPageActive}
+            >
+                <WorkspacePageTab
+                    path={pageTab.path}
+                    ownerKey={pageTab.key}
+                    viewport={viewportFor(pageTab.key)}
+                    active={isPageActive}
+                    onlocation={nextPath => (contentTabs = updatePageContentLocation(contentTabs, pageTab.key, nextPath))}
+                />
+            </div>
+        {/each}
     </main>
 </div>
 
@@ -4033,25 +4189,27 @@
 </dialog>
 
 <style>
-    .chat-shell { display: grid; grid-template-columns: var(--sidebar-width, 260px) minmax(0, 1fr); height: 100dvh; min-height: 0; background: var(--canvas); color: var(--content); }
+    .chat-shell { display: grid; grid-template-columns: var(--sidebar-width, 260px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100dvh; min-height: 0; overflow: hidden; background: var(--canvas); color: var(--content); transition: grid-template-columns 180ms cubic-bezier(0.22, 1, 0.36, 1); }
     .chat-shell.sidebar-collapsed { grid-template-columns: 56px minmax(0, 1fr); }
     .chat-sidebar { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: visible; border-right: 1px solid var(--hairline); background: var(--canvas); padding: 0 10px 12px; gap: 10px; }
     .chat-shell.sidebar-collapsed .chat-sidebar { align-items: center; padding: 12px 6px; }
-    .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 48px; min-height: 48px; margin: 0 -10px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--hairline); flex: none; }
+    .sidebar-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: var(--topbar-height, 52px); min-height: var(--topbar-height, 52px); margin: 0 -10px; padding: 0 10px 0 18px; border-bottom: 1px solid var(--hairline); flex: none; }
     .sidebar-brand { border: 0; background: transparent; padding: 2px 4px; min-height: 32px; font-size: 20px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; color: var(--content); cursor: pointer; text-align: left; }
     .sidebar-brand:hover { opacity: 0.84; }
     .chat-shell.sidebar-collapsed .sidebar-top { flex-direction: column; align-items: center; justify-content: flex-start; padding-left: 0; gap: 8px; }
     .sidebar-tools { display: flex; align-items: center; gap: 4px; }
     .chat-shell.sidebar-collapsed .sidebar-tools { flex-direction: column; align-items: center; }
-    .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; }
+    .sidebar-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; contain: layout style; }
+    .sidebar-body[hidden] { display: none; }
+    .management-panel[hidden] { display: none; }
     .sidebar-footer { display: flex; flex-direction: column; gap: 4px; padding-top: 10px; border-top: 1px solid var(--hairline); }
     .chat-shell.sidebar-collapsed .sidebar-footer { margin-top: auto; width: 100%; align-items: center; }
     .chat-shell.sidebar-collapsed .sidebar-footer-item { width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; justify-content: center; }
     .sidebar-footer-item {
         display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 0 11px;
-        border: 1px solid transparent; border-radius: 10px; background: transparent; box-shadow: none; color: var(--content);
+        border: 1px solid transparent; border-radius: 999px; background: transparent; box-shadow: none; color: var(--content);
         text-decoration: none; text-align: start; font: inherit; font-size: 13.5px; font-weight: 400; line-height: 1.4;
-        cursor: pointer; transition: background-color 140ms ease, color 140ms ease;
+        cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     .sidebar-footer-item :global(svg) { color: var(--muted); transition: color 140ms ease; }
     .sidebar-footer-item:hover:not(:disabled) :global(svg),
@@ -4059,7 +4217,7 @@
     .sidebar-footer-item:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
     .sidebar-footer-item:active:not(:disabled) { background: var(--control-active-bg); }
     .sidebar-footer-item.active,
-    .sidebar-footer-item.active:hover { background: var(--accent-subtle); border-color: transparent; color: var(--content); font-weight: 600; }
+    .sidebar-footer-item.active:hover { background: var(--accent-subtle); border-color: var(--glass-rim); color: var(--content); font-weight: 600; }
 
     /* Shared circular icon-button & pill primitives */
     .icon-btn,
@@ -4068,8 +4226,8 @@
     .icon-btn { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid transparent; background: transparent; color: var(--muted); }
     .icon-btn:hover { color: var(--content); background: var(--composer-pill-hover-bg); }
 
-    .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; --chat-paper: color-mix(in srgb, var(--surface) 72%, var(--canvas)); background: var(--chat-paper); }
-    .workspace-topbar { position: relative; z-index: 15; display: flex; align-items: center; min-height: 48px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--hairline); background: var(--chat-paper); gap: 8px; flex: none; overflow: visible; }
+    .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; --chat-paper: var(--canvas); background: var(--chat-paper); contain: layout style; }
+    .workspace-topbar { position: relative; z-index: 15; display: flex; align-items: center; min-height: var(--topbar-height, 52px); height: var(--topbar-height, 52px); padding: 0 16px; border-bottom: 1px solid var(--hairline); background: var(--chat-paper); gap: 8px; flex: none; overflow: visible; }
     .workspace-topbar .icon-btn {
         background: var(--glass-bg); border: 1px solid var(--glass-rim); box-shadow: var(--surface-shadow); color: var(--content);
         transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
@@ -4178,7 +4336,7 @@
     .chat-conversation-column { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .chat-stage[hidden] { display: none; }
     .chat-stage-columns { flex: 1; min-height: 0; display: flex; flex-direction: row; }
-    .chat-conversation-column { --transcript-width: 920px; --transcript-inset: 28px; min-width: 0; position: relative; }
+    .chat-conversation-column { --transcript-width: 960px; --transcript-inset: 28px; min-width: 0; position: relative; }
     .transcript-stage { position: relative; }
     .transcript { overflow-y: auto; padding: 24px var(--transcript-inset) 32px; contain: layout style; }
     .scroll-anchor-bar { position: absolute; left: 0; right: 0; bottom: 14px; z-index: 10; display: flex; justify-content: center; padding: 0 20px; pointer-events: none; }
@@ -4220,12 +4378,37 @@
     }
     .composer-toolbar::-webkit-scrollbar { display: none; }
     .composer-staged-chips { padding-bottom: 8px; border-bottom: 1px solid var(--hairline); }
+    .queued-messages-tray {
+        display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+        border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--hairline);
+        animation: queueTrayIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes queueTrayIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+    .queued-tray-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+    .queued-tray-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: 0.7; }
+    .queued-tray-list { display: flex; flex-direction: column; gap: 4px; max-height: 112px; overflow-y: auto; }
+    .queued-item {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 4px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--hairline);
+        transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .queued-item.steering { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+    .queued-item-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--content); }
+    .queued-item-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+    .queued-steer-btn {
+        min-height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--hairline);
+        background: var(--composer-pill-bg); color: var(--content); font-size: 11.5px; font-weight: 550; cursor: pointer;
+        transition: background-color 140ms ease, border-color 140ms ease, transform 120ms ease;
+    }
+    .queued-steer-btn:hover:not(:disabled) { background: var(--accent); color: var(--on-accent, var(--canvas)); border-color: transparent; }
+    .queued-steer-btn:active:not(:disabled) { transform: scale(0.96); }
+    .composer-queue-btn { animation: queueTrayIn 160ms cubic-bezier(0.22, 1, 0.36, 1); }
     .composer-anchor { position: relative; }
     .inspector-split-wrap { position: relative; display: flex; min-height: 0; flex-shrink: 0; }
     .composer-box {
         position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px 10px;
-        border: 1px solid var(--composer-border); border-radius: 20px; background: var(--composer-bg);
-        backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); box-shadow: var(--composer-shadow);
+        border: 1px solid var(--composer-border); border-radius: 20px; background: var(--surface);
+        box-shadow: none;
         transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring), background-color var(--motion-fast) ease;
     }
     .composer-box.drag-over { border-color: var(--info); background: color-mix(in srgb, var(--info) 8%, var(--composer-bg)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 24%, transparent); }
@@ -4243,6 +4426,7 @@
         border: 0; border-radius: 999px; background: var(--accent); color: var(--on-accent, var(--canvas)); white-space: nowrap; cursor: pointer;
         transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, opacity var(--motion-fast) ease;
     }
+    .composer-stop-btn { background: var(--danger); color: #fff; }
     @media (prefers-reduced-motion: no-preference) { .composer-stop-btn svg { animation: stop-in 200ms var(--motion-spring); } }
     @keyframes stop-in { from { transform: scale(.72); opacity: .6; } }
     .composer-send-btn:not(:disabled):hover { background: var(--primary-hover-bg); color: var(--on-accent, var(--on-primary)); }

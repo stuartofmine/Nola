@@ -62,15 +62,15 @@ fn resolve_worktree_target(
     action: &str,
 ) -> Result<String, ToolExecutionResult> {
     let Some(path) = args
-        .get("target")
-        .or_else(|| args.get("worktree_path"))
+        .get("worktree_path")
+        .or_else(|| args.get("target"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
         return Err(ToolExecutionResult::err_structured(
             "missing_param",
-            format!("{action} requires 'target' (or 'worktree_path') path"),
+            format!("{action} requires 'worktree_path' (or 'target') path"),
             None,
         ));
     };
@@ -78,6 +78,7 @@ fn resolve_worktree_target(
     let resolved = resolve_path(&ctx.workspace_root, path);
     if ctx.permission_profile != nola_types::PermissionProfile::AllowAll
         && !path_within_workspace(&ctx.workspace_root, &resolved)
+        && !crate::is_safe_temp_worktree_path(&resolved)
     {
         return Err(ToolExecutionResult::err_structured(
             "workspace_escape",
@@ -286,6 +287,19 @@ impl ToolHandler for GitTool {
                     Ok(p) => p,
                     Err(e) => return e,
                 };
+                // When both `worktree_path` and `target` are supplied, treat `target` as start-point ref.
+                let start_point = args
+                    .get("worktree_path")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(|_| args.get("target").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(sp) = start_point {
+                    if let Err(e) = reject_flag_injection(sp, "target") {
+                        return e;
+                    }
+                }
                 if let Some(branch) = args
                     .get("branch")
                     .and_then(Value::as_str)
@@ -295,9 +309,17 @@ impl ToolHandler for GitTool {
                     if let Err(e) = reject_flag_injection(branch, "branch") {
                         return e;
                     }
-                    run_git(ctx, &["worktree", "add", "-b", branch, "--", &path_s], "git worktree add")
+                    let mut cmd = vec!["worktree", "add", "-b", branch, "--", &path_s];
+                    if let Some(sp) = start_point {
+                        cmd.push(sp);
+                    }
+                    run_git(ctx, &cmd, "git worktree add")
                 } else {
-                    run_git(ctx, &["worktree", "add", "--detach", "--", &path_s], "git worktree add")
+                    let mut cmd = vec!["worktree", "add", "--detach", "--", &path_s];
+                    if let Some(sp) = start_point {
+                        cmd.push(sp);
+                    }
+                    run_git(ctx, &cmd, "git worktree add")
                 }
             }
             "worktree_remove" => {

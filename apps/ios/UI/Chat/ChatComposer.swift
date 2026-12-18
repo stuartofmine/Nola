@@ -526,6 +526,7 @@ struct ChatComposer<AccessControl: View>: View {
     let onRemoveAttachment: (UUID) -> Void
     let onSend: () -> Void
     let onStop: () -> Void
+    var onQueueMessage: (() -> Void)? = nil
     var mentionsVisible = false
     var mentionCommand: (String) -> Bool = { _ in false }
     var mentionEditor = AppleMentionEditor()
@@ -591,7 +592,7 @@ struct ChatComposer<AccessControl: View>: View {
                 .padding(.bottom, 5)
             }
         }
-        .glassSurface(in: RoundedRectangle(cornerRadius: 24, style: .continuous),
+        .glassSurface(in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous),
                       strong: true, borderColor: focus.wrappedValue ? DesignTokens.focusBorderColor(for: colorScheme) : nil,
                       borderWidth: 0.75, interactive: false)
         .padding(.horizontal, 12)
@@ -691,7 +692,10 @@ struct ChatComposer<AccessControl: View>: View {
                     }
                 },
                 onCommandSend: {
-                    if canSend && !isGenerating {
+                    if isGenerating && !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       let onQueueMessage {
+                        onQueueMessage()
+                    } else if canSend && !isGenerating {
                         onSend()
                     }
                 }
@@ -707,42 +711,74 @@ struct ChatComposer<AccessControl: View>: View {
         let stopFill = colorScheme == .dark
             ? Color(red: 0.84, green: 0.27, blue: 0.29)
             : DesignTokens.dangerColor
-        return Button {
-            if isGenerating {
-                NolaHaptics.selection()
-                onStop()
-            } else {
-                onSend()
-            }
-        } label: {
-            Image(systemName: isGenerating ? "stop.fill" : "arrow.up")
-                .font(.system(size: isGenerating ? 12 : 15, weight: .bold))
-                .contentTransition(.opacity)
-                .foregroundColor(isGenerating ? Color.white : (canSend ? DesignTokens.onActionColor : disabledSendForeground))
-                .frame(width: 34, height: 34)
-                .background(
-                    Circle()
-                        .fill(isGenerating ? stopFill : (canSend ? DesignTokens.actionColor : disabledSendFill))
-                )
-                .scaleEffect(canSend || isGenerating ? 1.0 : 0.94)
+        let hasQueueableDraft = isGenerating
+            && onQueueMessage != nil
+            && !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return HStack(spacing: 2) {
+            if hasQueueableDraft {
+                Button {
+                    NolaHaptics.selection()
+                    onQueueMessage?()
+                } label: {
+                    Image("nola-arrow")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 16, height: 16)
+                        .foregroundColor(DesignTokens.onActionColor)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(DesignTokens.actionColor))
+                        .frame(width: composerButtonSize, height: composerButtonSize)
+                }
                 .frame(width: composerButtonSize, height: composerButtonSize)
+                .contentShape(Rectangle())
+                .buttonStyle(.nolaTactileControl)
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
+                .accessibilityIdentifier("chat.composer.queue")
+                .accessibilityLabel(AppleQueueCopy.queueSend)
+            }
+
+            Button {
+                if isGenerating {
+                    NolaHaptics.selection()
+                    onStop()
+                } else {
+                    onSend()
+                }
+            } label: {
+                Image(isGenerating ? "nola-stop" : "nola-arrow")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: isGenerating ? 14 : 16, height: isGenerating ? 14 : 16)
+                    .contentTransition(.opacity)
+                    .foregroundColor(isGenerating ? Color.white : (canSend ? DesignTokens.onActionColor : disabledSendForeground))
+                    .frame(width: 34, height: 34)
+                    .background(
+                        Circle()
+                            .fill(isGenerating ? stopFill : (canSend ? DesignTokens.actionColor : disabledSendFill))
+                    )
+                    .scaleEffect(canSend || isGenerating ? 1.0 : 0.94)
+                    .frame(width: composerButtonSize, height: composerButtonSize)
+            }
+            .frame(width: composerButtonSize, height: composerButtonSize)
+            .contentShape(Rectangle())
+            .buttonStyle(.nolaTactileControl)
+            .disabled(!canSend)
+            .animation(DesignTokens.streamRevealAnimation, value: canSend)
+            .animation(DesignTokens.streamRevealAnimation, value: isGenerating)
+            .accessibilityIdentifier("chat.composer.send")
+            .accessibilityLabel(
+                isGenerating
+                    ? tr(
+                        "chat.composer.stop_generation",
+                        "Stop generation",
+                        comment: "Accessibility label for stopping streaming generation"
+                    )
+                    : L10n.chatSend
+            )
         }
-        .frame(width: composerButtonSize, height: composerButtonSize)
-        .contentShape(Rectangle())
-        .buttonStyle(.nolaTactileControl)
-        .disabled(!canSend)
-        .animation(DesignTokens.streamRevealAnimation, value: canSend)
-        .animation(DesignTokens.streamRevealAnimation, value: isGenerating)
-        .accessibilityIdentifier("chat.composer.send")
-        .accessibilityLabel(
-            isGenerating
-                ? tr(
-                    "chat.composer.stop_generation",
-                    "Stop generation",
-                    comment: "Accessibility label for stopping streaming generation"
-                )
-                : L10n.chatSend
-        )
+        .animation(.spring(response: 0.24, dampingFraction: 0.84), value: hasQueueableDraft)
     }
 
     private func cancelAttachmentPicker() {
@@ -810,8 +846,11 @@ struct ChatComposer<AccessControl: View>: View {
                     ProgressView()
                         .controlSize(.small)
                 } else {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .medium))
+                    Image("nola-plus")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 17, height: 17)
                         .foregroundColor(.secondary)
                 }
             }

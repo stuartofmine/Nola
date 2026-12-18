@@ -1632,4 +1632,21 @@
     <string name="execution_stage_desktop_live">Desktop-App wird gesteuert…</string>
     <string name="execution_stage_desktop_header">Desktop-Aktionen</string>
     <string name="execution_stage_desktop_done">Desktop-Aktionen · %1$d</string>
+    <string name="reading_font_title">Leseschrift</string>
+    <string name="reading_font_system">System</string>
+    <string name="reading_font_serif">Serifen</string>
+    <string name="reading_font_mono">Mono</string>
+    <string name="chat_thinking_live_seconds">Denke nach · %d s</string>
+    <string name="chat_thought_for_seconds">Nachgedacht (%d s)</string>
+    <string name="conversations_default_workspace">Standard-Arbeitsbereich</string>
+    <string name="settings_conversations_group_by_workspace">Unterhaltungen nach Arbeitsbereich gruppieren</string>
+    <string name="settings_conversations_auto_archive">Inaktive Unterhaltungen automatisch archivieren</string>
+    <string name="settings_conversations_auto_archive_off">Nie</string>
+    <string name="settings_conversations_auto_archive_days_short">%d T.</string>
+    <string name="settings_about_me">Über mich</string>
+    <string name="settings_about_created_by">Erstellt von Gao.</string>
+    <string name="chat_queue_header">Warteschlange · %1$d</string>
+    <string name="chat_queue_send">In Warteschlange</string>
+    <string name="chat_queue_steer_now">Sofort senden</string>
+    <string name="chat_queue_remove">Aus Warteschlange entfernen</string>
 </resources>

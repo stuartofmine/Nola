@@ -52,7 +52,7 @@ internal val LightColors = lightColorScheme(
     surfaceContainer = Color(0xFFEFEFF2),
     surfaceContainerLow = Color(0xFFFFFFFF),
     surfaceContainerHigh = Color(0xFFFFFFFF),
-    surfaceContainerHighest = Color(0xFFE5E3DD),
+    surfaceContainerHighest = Color(0xFFE5E5EA),
     onSurfaceVariant = Color(0xFF45454E),
     inverseSurface = Color(0xFF18181B),
     inverseOnSurface = Color(0xFFF6F6F8),
@@ -165,10 +165,15 @@ private val NolaTypography = Typography(
     )
 )
 
+val LocalNolaReadingFont = androidx.compose.runtime.staticCompositionLocalOf {
+    com.nola.data.local.datastore.ReadingFontPreference.System
+}
+
 @Composable
 fun NolaTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    readingFont: com.nola.data.local.datastore.ReadingFontPreference = com.nola.data.local.datastore.ReadingFontPreference.System,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
@@ -213,7 +218,10 @@ fun NolaTheme(
         shapes = Shapes(extraSmall = NolaContinuousShape(6.dp), small = NolaContinuousShape(10.dp),
             medium = NolaContinuousShape(16.dp), large = NolaContinuousShape(20.dp), extraLarge = NolaContinuousShape(26.dp))
     ) {
-        CompositionLocalProvider(LocalContentColor provides colorScheme.onBackground) {
+        CompositionLocalProvider(
+            LocalContentColor provides colorScheme.onBackground,
+            LocalNolaReadingFont provides readingFont,
+        ) {
             content()
         }
     }

@@ -1,10 +1,27 @@
 package com.nola.ui.screen.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -133,13 +150,61 @@ internal fun CanonicalActivityCards(
     val singleTool = steps.singleOrNull() as? ConversationProjectionV1.Part.Tool
     val completedStageCounts = summarizeCompletedStageCounts(visible)
     val reasoningOnly = visible.all { it is ConversationProjectionV1.Part.Reasoning }
-    val collapsedNarrative = if (reasoningOnly) {
-        stringResource(if (isLive && !hasStreamingText) R.string.chat_thinking else R.string.thinking_process)
-    } else if (isLive) {
-        val betweenTools = !hasStreamingText && completedStageCounts.isNotEmpty() && visible.none {
-            it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
+    val activeThinkingSummary = remember(visible, isLive, hasStreamingText) {
+        if (!isLive || hasStreamingText) null
+        else if (visible.any { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES }) null
+        else visible.asReversed()
+            .filterIsInstance<ConversationProjectionV1.Part.Reasoning>()
+            .firstOrNull { !it.summary.isNullOrBlank() }
+            ?.summary?.trim()
+    }
+    val isActivelyThinking = activeThinkingSummary != null
+    var thinkingStartMs by remember { mutableStateOf<Long?>(null) }
+    var thinkingElapsedSec by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(hasStreamingText) {
+        if (hasStreamingText && expanded) {
+            onChoicesChanged(choices.expanded(activity, false))
         }
-        stringResource(if (betweenTools) R.string.chat_thinking
+    }
+    LaunchedEffect(isActivelyThinking) {
+        if (isActivelyThinking) {
+            val start = thinkingStartMs ?: System.currentTimeMillis().also { thinkingStartMs = it }
+            while (true) {
+                thinkingElapsedSec = ((System.currentTimeMillis() - start) / 1000L).toInt().coerceAtLeast(0)
+                delay(1000L)
+            }
+        } else if (thinkingStartMs != null) {
+            val start = thinkingStartMs!!
+            thinkingElapsedSec = ((System.currentTimeMillis() - start + 500L) / 1000L).toInt().coerceAtLeast(1)
+            thinkingStartMs = null
+        }
+    }
+    val activeThinkingHeading = remember(activeThinkingSummary) {
+        extractActiveThinkingHeading(activeThinkingSummary)
+    }
+    val collapsedNarrative = if (isActivelyThinking) {
+        val secs = thinkingElapsedSec ?: 0
+        val base = if (secs >= 1) stringResource(R.string.chat_thinking_live_seconds, secs)
+        else stringResource(R.string.chat_thinking)
+        if (!activeThinkingHeading.isNullOrBlank()) "$base · $activeThinkingHeading" else base
+    } else if (reasoningOnly) {
+        val secs = thinkingElapsedSec
+        if (secs != null && secs >= 1) stringResource(R.string.chat_thought_for_seconds, secs)
+        else stringResource(if (isLive && !hasStreamingText) R.string.chat_thinking else R.string.thinking_process)
+    } else if (isLive) {
+        val activeTool = visible.lastOrNull {
+            it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
+        } as? ConversationProjectionV1.Part.Tool
+        val activeToolIntent = activeTool?.let { tool ->
+            val desc = ((tool.input as? kotlinx.serialization.json.JsonObject)?.get("description")
+                as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            desc ?: tool.title.trim().takeIf {
+                it.isNotEmpty() && !it.equals(tool.capabilityId, ignoreCase = true)
+            }
+        }
+        val betweenTools = !hasStreamingText && completedStageCounts.isNotEmpty() && activeTool == null
+        activeToolIntent ?: stringResource(if (betweenTools) R.string.chat_thinking
             else resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
     } else if (singleTool != null) {
         hostToolDisplayName(singleTool.capabilityId)
@@ -154,14 +219,27 @@ internal fun CanonicalActivityCards(
     }
     val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
     val cardShape = RoundedCornerShape(12.dp)
-    // Keep the card surface steady as short-lived tools start and finish.
-    val containerColor = MaterialTheme.colorScheme.surfaceContainer
-    val borderColor = NolaColors.hairlineBorder
-    Column(Modifier.fillMaxWidth()
-        .clip(cardShape)
-        .background(containerColor, cardShape)
-        .border(0.75.dp, borderColor, cardShape)
-        .padding(horizontal = 12.dp)) {
+    // Keep pure thinking blocks borderless (Claude/Cursor style); keep card surface for tool pipelines.
+    val containerModifier = if (reasoningOnly) {
+        Modifier.fillMaxWidth().padding(vertical = 2.dp)
+    } else {
+        Modifier.fillMaxWidth()
+            .clip(cardShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer, cardShape)
+            .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
+            .padding(horizontal = 12.dp)
+    }
+    val shimmerTransition = rememberInfiniteTransition(label = "thinkingShimmer")
+    val shimmerAlpha by shimmerTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "thinkingShimmerAlpha",
+    )
+    Column(containerModifier) {
         // Lock the collapsed header row to a constant single-line height so state transitions never shift reply text vertically.
         Row(
             modifier = Modifier
@@ -191,8 +269,14 @@ internal fun CanonicalActivityCards(
             Text(
                 text = collapsedNarrative,
                 modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge,
-                color = if (isLive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = if (isActivelyThinking) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha)
+                } else if (isLive) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -212,6 +296,68 @@ internal fun CanonicalActivityCards(
             }
             Spacer(Modifier.width(4.dp))
             NolaDisclosureChevron(expanded, reasoning = hasReasoning)
+        }
+        AnimatedVisibility(
+            visible = isActivelyThinking && !expanded,
+            enter = nolaDisclosureEnter(reasoning = true),
+            exit = nolaDisclosureExit(reasoning = true),
+        ) {
+            val previewText = remember(activeThinkingSummary) {
+                cleanLiveThinkingPreview(activeThinkingSummary.orEmpty())
+            }
+            val needsTopMask = previewText.length > 110 || previewText.count { it == '\n' } >= 3
+            val topMaskAlpha by animateFloatAsState(
+                targetValue = if (needsTopMask) 0f else 1f,
+                animationSpec = tween(durationMillis = 200),
+                label = "thinkingTopMaskAlpha",
+            )
+            val previewScroll = rememberScrollState()
+            LaunchedEffect(previewText) {
+                if (!previewScroll.isScrollInProgress) {
+                    previewScroll.scrollTo(previewScroll.maxValue)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(start = 6.dp, top = 2.dp, bottom = 6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(NolaColors.hairlineBorder),
+                )
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(max = 78.dp)
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            if (topMaskAlpha < 0.99f) {
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0.0f to Color.Black.copy(alpha = topMaskAlpha),
+                                        0.30f to Color.Black,
+                                        1.0f to Color.Black,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        }
+                        .verticalScroll(previewScroll),
+                ) {
+                    Text(
+                        text = previewText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                    )
+                }
+            }
         }
         AnimatedVisibility(
             visible = expanded,
@@ -886,4 +1032,35 @@ private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (Can
         Text(if (value.length > 2000) value.take(2000) + "…" else value,
             style = MaterialTheme.typography.bodySmall, fontFamily = if (code) FontFamily.Monospace else null)
     }
+}
+
+private fun cleanLiveThinkingPreview(raw: String): String {
+    return raw
+        .replace(Regex("(?m)^\\s*#{1,6}\\s+"), "")
+        .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
+        .replace(Regex("`([^`]+)`"), "$1")
+        .replace(Regex("\\n{3,}"), "\n\n")
+        .trim()
+}
+
+private fun extractActiveThinkingHeading(reasoning: String?): String? {
+    if (reasoning.isNullOrBlank()) return null
+    val lines = reasoning.lineSequence().toList()
+    for (i in lines.lastIndex downTo 0) {
+        val line = lines[i].trim()
+        if (line.isEmpty()) continue
+        if (line.startsWith("**")) {
+            var stripped = line.removePrefix("**")
+            if (stripped.endsWith(":") || stripped.endsWith("：")) stripped = stripped.dropLast(1)
+            if (stripped.endsWith("**")) {
+                val heading = stripped.removeSuffix("**").trim()
+                if (heading.length in 3..60) return heading
+            }
+        }
+        if (line.startsWith("#")) {
+            val heading = line.trimStart('#', ' ').replace("*", "").trim()
+            if (heading.length in 3..60) return heading
+        }
+    }
+    return null
 }

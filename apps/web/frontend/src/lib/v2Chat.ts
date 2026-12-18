@@ -2230,6 +2230,13 @@ export interface V2LiveTurnSnapshot {
     updated_at_ms: number;
 }
 
+export interface V2QueuedMessageItem {
+    id: string;
+    content: string;
+    mode: 'queue' | 'steer' | string;
+    created_at_ms: number;
+}
+
 export interface V2ConversationRuntimeSnapshot {
     schema_version: number;
     conversation_id: string;
@@ -2239,10 +2246,50 @@ export interface V2ConversationRuntimeSnapshot {
     live_turn?: V2LiveTurnSnapshot | null;
     pending_interactions: V2RuntimePendingInteraction[];
     control: V2ConversationControlState;
+    queued_messages?: V2QueuedMessageItem[];
     background_tasks: V2SubagentTask[];
     last_error?: string | null;
     last_error_detail?: CanonicalError | null;
     updated_at_ms: number;
+}
+
+export async function enqueueV2ConversationMessage(
+    conversationId: string,
+    content: string,
+    mode: 'queue' | 'steer' = 'queue',
+): Promise<{ ok: boolean; item: V2QueuedMessageItem; queued_messages: V2QueuedMessageItem[]; cancelled_active: boolean }> {
+    return api(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue`, {
+        method: 'POST',
+        body: JSON.stringify({ content, mode }),
+    });
+}
+
+export async function steerV2QueuedMessageNow(
+    conversationId: string,
+    itemId: string,
+): Promise<{ ok: boolean; item: V2QueuedMessageItem; queued_messages: V2QueuedMessageItem[]; cancelled_active: boolean }> {
+    return api(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(itemId)}/steer`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+    });
+}
+
+export async function removeV2QueuedMessage(
+    conversationId: string,
+    itemId: string,
+): Promise<{ ok: boolean; removed: boolean; queued_messages: V2QueuedMessageItem[] }> {
+    return api(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue/${encodeURIComponent(itemId)}`, {
+        method: 'DELETE',
+    });
+}
+
+export async function popV2QueuedMessage(
+    conversationId: string,
+): Promise<{ ok: boolean; item: V2QueuedMessageItem | null; queued_messages: V2QueuedMessageItem[] }> {
+    return api(`/api/chat/conversations/${encodeURIComponent(conversationId)}/queue/pop`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+    });
 }
 
 export function extractPendingInteractionsFromSnapshot(

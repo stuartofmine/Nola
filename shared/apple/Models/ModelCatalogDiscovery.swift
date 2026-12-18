@@ -448,11 +448,13 @@ nonisolated enum AppleModelCatalogDiscovery {
         let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let basePath = path.isEmpty ? "" : "/" + path
         if path.isEmpty {
-            components.path = "/v1/models"
+            components.path = wireProtocol == "gemini" ? "/v1beta/models" : "/v1/models"
         } else if path.hasSuffix("/models") {
             components.path = basePath
         } else if wireProtocol == "anthropic" && path != "v1" && !path.hasSuffix("/v1") {
             components.path = basePath + "/v1/models"
+        } else if wireProtocol == "gemini" && path != "v1beta" && !path.hasSuffix("/v1beta") && path != "v1" && !path.hasSuffix("/v1") {
+            components.path = basePath + "/v1beta/models"
         } else {
             components.path = basePath + "/models"
         }
@@ -474,7 +476,7 @@ nonisolated enum AppleModelCatalogDiscovery {
         return request
     }
 
-    static func parse(data: Data, response: URLResponse) throws -> [Model] {
+    static func parse(data: Data, response: URLResponse, wireProtocol: String = "chat_completions") throws -> [Model] {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
@@ -492,7 +494,7 @@ nonisolated enum AppleModelCatalogDiscovery {
         }
         #if canImport(NolaCore)
         if let rawString = String(data: data, encoding: .utf8),
-           let reqData = try? JSONSerialization.data(withJSONObject: ["wire_protocol": "chat_completions", "raw_json": rawString]) {
+           let reqData = try? JSONSerialization.data(withJSONObject: ["wire_protocol": wireProtocol, "raw_json": rawString]) {
             let ptr = reqData.withUnsafeBytes { buf in
                 nola_core_model_catalog_parse_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
             }
@@ -522,7 +524,13 @@ nonisolated enum AppleModelCatalogDiscovery {
         }
         #endif
         return models.compactMap {
-            guard let id = $0["id"] as? String, !id.isEmpty else { return nil }
+            if let methods = $0["supportedGenerationMethods"] as? [String],
+               !methods.isEmpty,
+               !methods.contains(where: { $0.caseInsensitiveCompare("generateContent") == .orderedSame }) {
+                return nil
+            }
+            guard let rawId = ($0["id"] as? String) ?? ($0["name"] as? String), !rawId.isEmpty else { return nil }
+            let id = rawId.hasPrefix("models/") ? String(rawId.dropFirst("models/".count)) : rawId
             let entry = $0
             // An explicitly empty primary list stays empty. Missing metadata is
             // unknown, distinct from an advertised `none` effort.
@@ -727,12 +735,61 @@ nonisolated enum AppleModelCatalogDiscovery {
     }
 
     static func discover(endpoint: String, wireProtocol: String, secret: String) async throws -> [Model] {
+        #if canImport(NolaCore)
+        let coreOutcome: Result<[Model], Error> = await Task.detached(priority: .userInitiated) {
+            let payload: [String: Any] = [
+                "endpoint": endpoint,
+                "wire_protocol": wireProtocol,
+                "api_key": secret
+            ]
+            guard let reqData = try? JSONSerialization.data(withJSONObject: payload) else {
+                return .failure(URLError(.badURL))
+            }
+            let ptr = reqData.withUnsafeBytes { buf in
+                nola_core_model_catalog_discover_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
+            }
+            guard let ptr else {
+                return .failure(URLError(.badServerResponse))
+            }
+            defer { nola_core_free_c_string(ptr) }
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr))) as? [String: Any] else {
+                return .failure(DiscoveryError.invalidPayload)
+            }
+            if obj["ok"] as? Bool != true {
+                let errMsg = (obj["error"] as? String) ?? "Model discovery failed"
+                if errMsg.localizedCaseInsensitiveContains("local network prohibited") {
+                    let host = URL(string: endpoint)?.host ?? endpoint
+                    return .failure(DiscoveryError.localNetworkProhibited(host))
+                }
+                return .failure(NSError(domain: "Nola.ModelCatalogDiscovery", code: 1, userInfo: [NSLocalizedDescriptionKey: errMsg]))
+            }
+            let coreModels = (obj["models"] as? [[String: Any]]) ?? []
+            let decoded: [Model] = coreModels.compactMap { entry in
+                guard let id = entry["model_id"] as? String, !id.isEmpty else { return nil }
+                let caps = entry["execution_capabilities"] as? [String: Any]
+                return Model(
+                    id: id,
+                    displayName: (entry["display_name"] as? String) ?? id,
+                    reasoningLevels: (entry["reasoning_levels"] as? [String]) ?? [],
+                    contextWindow: (entry["context_window"] as? NSNumber)?.int64Value,
+                    outputLimit: (entry["output_limit"] as? NSNumber)?.int64Value,
+                    modalities: (entry["modalities"] as? [String]) ?? [],
+                    reasoningSupported: caps?["reasoning"] as? Bool,
+                    summarySupported: entry["summary_supported"] as? Bool,
+                    toolCalls: caps?["toolCalls"] as? Bool,
+                    samplingParameters: caps?["samplingParameters"] as? Bool
+                )
+            }
+            return .success(decoded)
+        }.value
+        return try coreOutcome.get()
+        #else
         let primaryRequest = try request(endpoint: endpoint, wireProtocol: wireProtocol, secret: secret)
         do {
             let (data, response) = try await AppleModelCatalogTransport.fetch(primaryRequest)
             var models: [Model]
             do {
-                models = try parse(data: data, response: response)
+                models = try parse(data: data, response: response, wireProtocol: wireProtocol)
             } catch DiscoveryError.httpStatus(404, _) {
                 // Retry with `/v1/models` if a custom base path returned 404 on `/models`.
                 if let url = primaryRequest.url,
@@ -744,7 +801,7 @@ nonisolated enum AppleModelCatalogDiscovery {
                         var fallbackRequest = primaryRequest
                         fallbackRequest.url = fallbackURL
                         let (fbData, fbResponse) = try await AppleModelCatalogTransport.fetch(fallbackRequest)
-                        models = try parse(data: fbData, response: fbResponse)
+                        models = try parse(data: fbData, response: fbResponse, wireProtocol: wireProtocol)
                     } else {
                         throw DiscoveryError.httpStatus(404, nil)
                     }
@@ -752,7 +809,7 @@ nonisolated enum AppleModelCatalogDiscovery {
                     throw DiscoveryError.httpStatus(404, nil)
                 }
             }
-            if wireProtocol != "anthropic",
+            if wireProtocol != "anthropic" && wireProtocol != "gemini",
                !models.isEmpty,
                models.contains(where: { $0.reasoningLevels.isEmpty || $0.outputLimit == nil || $0.toolCalls == nil }),
                let propsReq = propsRequest(endpoint: endpoint, secret: secret) {
@@ -768,5 +825,6 @@ nonisolated enum AppleModelCatalogDiscovery {
             }
             throw error
         }
+        #endif
     }
 }

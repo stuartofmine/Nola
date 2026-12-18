@@ -27,7 +27,8 @@ impl ToolHandler for WebSearchTool {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string" },
-                        "max_results": { "type": "integer", "description": "Default 8, max 20" }
+                        "max_results": { "type": "integer", "description": "Default 8, max 20" },
+                        "description": { "type": "string", "description": "Short natural-language summary of what you are searching for (shown to the user)" }
                     },
                     "required": ["query"],
                     "additionalProperties": false
@@ -40,7 +41,7 @@ impl ToolHandler for WebSearchTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        const ALLOWED_KEYS: &[&str] = &["query", "max_results"];
+        const ALLOWED_KEYS: &[&str] = &["query", "max_results", "description"];
         let Some(obj) = args.as_object() else {
             return ToolExecutionResult::err_structured(
                 "invalid_params",

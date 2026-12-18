@@ -89,6 +89,7 @@ internal object AndroidCoreAgentTurnRunner {
                 ModelWireProtocol.Responses -> "openai_responses"
                 ModelWireProtocol.ChatCompletions -> "openai_chat"
                 ModelWireProtocol.Anthropic -> "anthropic"
+                ModelWireProtocol.Gemini -> "gemini"
             }
             val reasoningEffort = if (enableThinking && cfg.executionCapabilities.reasoning) {
                 cfg.reasoningSelection?.str("value") ?: "medium"

@@ -1,6 +1,10 @@
+<script module lang="ts">
+    import { MediaQuery } from 'svelte/reactivity';
+    const narrow = new MediaQuery('(max-width: 600px)');
+</script>
+
 <script lang="ts">
     import { genericLinkLabels } from '../lib/corePresentationPolicy';
-    import { MediaQuery } from 'svelte/reactivity';
     import { untrack, setContext, tick, onDestroy } from 'svelte';
     import { STREAMING_TEXT_SELECTION, captureTextSelection } from '../lib/streamingText';
     import StreamingText from './StreamingText.svelte';
@@ -25,7 +29,6 @@
         }
     }
 
-    const narrow = new MediaQuery('(max-width: 600px)');
     let wrapOverrides = $state<Record<string, boolean>>({});
     let container: HTMLDivElement;
     let selectionQueued = false;
@@ -237,21 +240,30 @@
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }
     .markdown.prose {
+        --paper-font: var(--font-sans, inherit);
+    }
+    :global(:root[data-reading-font='serif']) .markdown.prose {
         --paper-font: "Times New Roman", "Liberation Serif", Times, "Songti SC", SimSun, "Noto Serif CJK SC", serif;
     }
-    .markdown.prose:lang(zh-Hant), .markdown.prose:lang(zh-TW) {
+    :global(:root[data-reading-font='serif']) .markdown.prose:lang(zh-Hant),
+    :global(:root[data-reading-font='serif']) .markdown.prose:lang(zh-TW) {
         --paper-font: "Times New Roman", "Liberation Serif", Times, "Songti TC", PMingLiU, "Noto Serif CJK TC", serif;
     }
-    .markdown.prose:lang(ja), .markdown.prose :global([data-script="ja"]) {
+    :global(:root[data-reading-font='serif']) .markdown.prose:lang(ja),
+    :global(:root[data-reading-font='serif']) .markdown.prose :global([data-script="ja"]) {
         --paper-font: "Times New Roman", "Liberation Serif", Times, "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
     }
-    .markdown.prose:lang(ko), .markdown.prose :global([data-script="ko"]) {
+    :global(:root[data-reading-font='serif']) .markdown.prose:lang(ko),
+    :global(:root[data-reading-font='serif']) .markdown.prose :global([data-script="ko"]) {
         --paper-font: "Times New Roman", "Liberation Serif", Times, "Nanum Myeongjo", "AppleMyungjo", Batang, "Noto Serif CJK KR", "Noto Serif KR", serif;
+    }
+    :global(:root[data-reading-font='mono']) .markdown.prose {
+        --paper-font: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
     }
     .markdown.prose :global(:is(p, h1, h2, h3, h4, h5, h6)), .markdown.prose :global(li::marker) {
         font-family: var(--paper-font);
     }
-    .markdown.prose :global(p:not(.copy-notice)) { font-size: 1.0625rem; line-height: 1.65; }
+    .markdown.prose :global(p:not(.copy-notice)) { font-size: 0.96875rem; line-height: 1.65; }
     .markdown > :global(:first-child) { margin-top: 0; }
     .markdown > :global(:last-child) { margin-bottom: 0; }
     .markdown :global(p) { margin: 12px 0; }

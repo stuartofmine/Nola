@@ -3137,3 +3137,15 @@
 "chat.execution.stage.skill.group" = "技能";
 "chat.execution.stage.desktop.active" = "正在操作桌面应用…";
 "chat.execution.stage.desktop.group" = "桌面操作";
+
+"chat.thinking.live_seconds" = "思考中 · %d 秒";
+"chat.thinking.thought_for_seconds" = "已思考 %d 秒";
+"chat.conversations.default_workspace" = "默认工作区";
+"settings.conversations.group_by_workspace" = "按工作区划分会话列表";
+"settings.conversations.auto_archive" = "自动折叠归档不活跃会话";
+"settings.conversations.auto_archive_off" = "不自动归档";
+"settings.conversations.auto_archive_days" = "%d 天无新用户输入";
+
+"settings.about.platform" = "平台";
+"settings.about.me" = "关于我";
+"settings.about.created_by" = "由 Gao 创造。";

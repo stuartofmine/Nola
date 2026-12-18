@@ -45,7 +45,7 @@
 
     function label(profile: Profile) {
         const baseLabel = runtimeLabel(profile.runtime);
-        if (profile.runtime === 'pi') return baseLabel;
+        if (profile.runtime === 'pi' || profile.runtime === 'dsh') return baseLabel;
         const suffix = profile.profile === 'web'
             ? 'Web'
             : profile.profile === 'terminal'
@@ -105,15 +105,7 @@
             source: plugin.source,
         });
         try {
-            try {
-                await api('/api/harness/plugins', { method: 'POST', body });
-            } catch (cause) {
-                if (cause instanceof ApiError && cause.status === 404) {
-                    await api('/api/harness-plugins', { method: 'POST', body });
-                } else {
-                    throw cause;
-                }
-            }
+            await api('/api/harness-plugins', { method: 'POST', body });
             if (disposed) return;
         } catch (cause) { if (!disposed) error = errorMessage(cause); }
         if (disposed) return;
@@ -197,11 +189,12 @@
     </header>
     {#if adding}
         <form onsubmit={e => {e.preventDefault(); if(selected) void change('install',selected,draft.trim());}}>
-            <label>{t($locale,'plugin.source')}<input bind:this={field} bind:value={draft} placeholder="@scope/package@1.0.0" required maxlength="214" disabled={busy} autocapitalize="off" spellcheck="false"/></label>
+            <p class="muted" style="margin:0;font-size:13px;line-height:1.5">{t($locale,'plugin.addHint')}</p>
+            <label>{t($locale,'plugin.source')}<input bind:this={field} bind:value={draft} placeholder="dsh-ppt · @scope/package · https://github.com/org/plugin · /path/to/plugin" required maxlength="512" disabled={busy} autocapitalize="off" spellcheck="false"/></label>
             <label>{t($locale,'plugin.destination')}<select bind:value={chosen} disabled={busy}>
                 {#each profiles ?? [] as profile (profileKey(profile))}<option value={profileKey(profile)} disabled={!profile.available}>{label(profile)}{profile.available ? '' : ' · '+t($locale,'plugin.runtimeMissing')}</option>{/each}
             </select></label>
-            <div class="form-actions"><button type="button" disabled={busy} onclick={end}>{t($locale,'shell.cancel')}</button><button class="primary" disabled={busy || !!readError || !selected?.available || !!selected.error || !draft.trim()}>{t($locale,'plugin.install')}</button></div>
+            <div class="form-actions"><button type="button" disabled={busy} onclick={end}>{t($locale,'shell.cancel')}</button><button class="primary" disabled={busy || !!readError || !selected?.available || !!selected.error || !draft.trim()}>{t($locale, busy ? 'plugin.installing' : 'plugin.install')}</button></div>
         </form>
     {:else}
         {#if entries.length}
@@ -221,7 +214,7 @@
                                 {/if}
                             {/each}
                             {#if !plugin.pages.length && !plugin.links.length}<strong>{info.name}</strong>{/if}
-                            <small class="metadata">{label(profile)}{#if (plugin.pages.length || plugin.links.length) && ![...plugin.pages,...plugin.links].some(page => page.title === info.name)} · {info.name}{/if}{#if info.version} · {info.version}{/if}{#if !profile.available} · {t($locale,'plugin.runtimeMissing')}{/if}</small>
+                            <small class="metadata">{label(profile)}{#if (plugin.pages.length || plugin.links.length) && ![...plugin.pages,...plugin.links].some(page => page.title === info.name)}{' · '}{info.name}{/if}{#if info.version}{' · '}{info.version}{/if}{#if !profile.available}{' · '}{t($locale,'plugin.runtimeMissing')}{/if}</small>
                         </div>
                         <div class="plugin-controls">
                             <label class="plugin-toggle">
@@ -244,7 +237,7 @@
             </ul>
         {:else if profiles && !error && !readError && !profileErrors.length}
             <p class="empty">
-                <PrototypeIcon name="artifacts" size={24} />
+                <PrototypeIcon name="puzzle" size={24} />
                 {t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')}
             </p>
         {/if}

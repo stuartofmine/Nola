@@ -508,6 +508,7 @@ struct NolaPageHeader: View {
 }
 
 struct NolaCard<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     let content: Content
 
     init(@ViewBuilder content: () -> Content) {
@@ -521,6 +522,10 @@ struct NolaCard<Content: View>: View {
         .padding(DesignTokens.spacing_lg)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
+        )
     }
 }
 

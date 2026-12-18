@@ -186,7 +186,7 @@ fn filesystem_skills(store: &Store, workspace_root: &Path, user_home: Option<&Pa
                             }
                         }
                     }
-                    if !out.iter().any(|s: &SkillDescriptor| s.name == desc.name) {
+                    if !out.iter().any(|s: &SkillDescriptor| s.name.eq_ignore_ascii_case(&desc.name)) {
                         out.push(desc);
                     }
                 }
@@ -215,12 +215,17 @@ pub fn discover_skills_detailed(
     for record in records {
         let id = catalog_id(&record);
         let builtin = record["source"] == "built_in";
+        let instructions_ref = record["instructions_ref"].as_str().unwrap_or("");
+        let derived_base_dir = instructions_ref
+            .strip_prefix("file://")
+            .and_then(|p| Path::new(p).parent())
+            .map(|p| p.to_string_lossy().into_owned());
         let item = json!({
             "id":id, "name":record["display_name"], "description":record["summary"],
             "body":record["instructions_text"],"enabled":record["enabled"],
             "source": if builtin {"builtin"} else {"custom"},
             "path":builtin_key(&record).map(|key| format!("builtin://{key}")),
-            "base_directory":null, "manifest":null
+            "base_directory":derived_base_dir, "manifest":null
         });
         catalog.insert(id.to_owned(), item);
     }
@@ -242,7 +247,9 @@ pub fn discover_skills_detailed(
         let name = edit["name"].as_str().unwrap_or(&skill.name);
         let path = Path::new(&skill.path);
         let enabled =
-            matches!(store.get_kv(&skill_disabled_kv_key(name)), Ok(None | Some(Value::Bool(false))));
+            matches!(store.get_kv(&skill_disabled_kv_key(&skill.name)), Ok(None | Some(Value::Bool(false))))
+            && (name == skill.name
+                || matches!(store.get_kv(&skill_disabled_kv_key(name)), Ok(None | Some(Value::Bool(false)))));
         let item = json!({
             "id":skill.name, "name":name, "description":edit["description"].as_str().unwrap_or(&skill.description),
             "body":edit["content"].as_str().unwrap_or(&skill.body), "path":skill.path,
@@ -850,15 +857,35 @@ fn parse_skill_md(path: &Path, raw: &str) -> Option<SkillDescriptor> {
     let mut body = normalized.trim().to_string();
 
     if let Some(rest) = normalized.strip_prefix("---\n") {
-        if let Some((fm, tail)) = rest.split_once("\n---\n") {
-            for line in fm.lines() {
+        let fm_and_tail = rest
+            .split_once("\n---\n")
+            .or_else(|| rest.strip_suffix("\n---").map(|fm| (fm, "")));
+        if let Some((fm, tail)) = fm_and_tail {
+            let mut lines = fm.lines().peekable();
+            while let Some(line) = lines.next() {
                 if let Some(v) = line.strip_prefix("name:") {
                     let v = v.trim().trim_matches('"').trim_matches('\'');
                     if !v.is_empty() {
                         name = v.to_string();
                     }
                 } else if let Some(v) = line.strip_prefix("description:") {
-                    description = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                    let trimmed = v.trim();
+                    if matches!(trimmed, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+                        let mut parts = Vec::new();
+                        while let Some(&next) = lines.peek() {
+                            if next.starts_with(' ') || next.starts_with('\t') {
+                                parts.push(next.trim());
+                                lines.next();
+                            } else if next.trim().is_empty() {
+                                lines.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        description = parts.join(" ");
+                    } else {
+                        description = trimmed.trim_matches('"').trim_matches('\'').to_string();
+                    }
                 }
             }
             body = tail.trim().to_string();

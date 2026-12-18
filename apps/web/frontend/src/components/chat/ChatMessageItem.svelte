@@ -98,6 +98,81 @@
                 : 'Nola',
     );
     const isStreamingMessage = $derived(streaming && isLast && msg.role === 'assistant');
+    let prevHasBodyContent = $state(false);
+    $effect(() => {
+        const hasBody = Boolean(msg.content?.trim());
+        if (isStreamingMessage && hasBody && !prevHasBodyContent && reasoningOpen) {
+            ontoggleReasoning(msg.id, false);
+        }
+        prevHasBodyContent = hasBody;
+    });
+    const isActivelyThinking = $derived(
+        isStreamingMessage &&
+            Boolean(msg.reasoning?.trim()) &&
+            !msg.content?.trim() &&
+            !(msg.toolCalls?.some(tc => tc.status === 'running')),
+    );
+    let thinkingStartMs = $state<number | null>(null);
+    let thinkingElapsedSec = $state<number | null>(null);
+    $effect(() => {
+        if (isActivelyThinking) {
+            const start = thinkingStartMs ?? liveTurn?.started_at_ms ?? msg.startedAtMs ?? Date.now();
+            if (thinkingStartMs === null) thinkingStartMs = start;
+            const update = () => {
+                thinkingElapsedSec = Math.max(0, Math.floor((Date.now() - start) / 1000));
+            };
+            update();
+            const timer = setInterval(update, 1000);
+            return () => clearInterval(timer);
+        } else if (thinkingStartMs !== null && thinkingElapsedSec !== null) {
+            thinkingElapsedSec = Math.max(1, Math.round((Date.now() - thinkingStartMs) / 1000));
+            thinkingStartMs = null;
+        }
+    });
+    const showLiveThinkingPreview = $derived(isActivelyThinking && !reasoningOpen);
+    const activeThinkingHeading = $derived.by(() => {
+        if (!isActivelyThinking) return '';
+        const raw = msg.reasoning ?? '';
+        if (!raw.trim()) return '';
+        const tail = raw.length > 2000 ? raw.slice(-2000) : raw;
+        const lines = tail.split('\n');
+        for (let i = lines.length - 1; i >= 0; i--) {
+            const line = lines[i].trim();
+            if (!line) continue;
+            const boldMatch = line.match(/^\*\*(.{3,60}?)\*\*[:：]?$/);
+            if (boldMatch) return boldMatch[1].trim();
+            const headingMatch = line.match(/^#{1,4}\s+(.{3,60})$/);
+            if (headingMatch) return headingMatch[1].replace(/\*+/g, '').trim();
+        }
+        return '';
+    });
+    const cleanLiveThinkingPreview = $derived.by(() => {
+        if (!showLiveThinkingPreview) return '';
+        const raw = msg.reasoning ?? '';
+        if (!raw.trim()) return '';
+        const tail = raw.length > 1500 ? raw.slice(-1500) : raw;
+        return tail
+            .replace(/(^|\n)\s*#{1,6}\s+/g, '$1')
+            .replace(/\*\*(.+?)\*\*/g, '$1')
+            .replace(/`([^`]+)`/g, '$1')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+    });
+    const livePreviewNeedsMask = $derived(
+        showLiveThinkingPreview && (cleanLiveThinkingPreview.length > 140 || cleanLiveThinkingPreview.split('\n').length > 3),
+    );
+    const thinkingTriggerLabel = $derived.by(() => {
+        if (isActivelyThinking) {
+            if (thinkingElapsedSec !== null && thinkingElapsedSec >= 1) {
+                return t($locale, 'chatPage.thinkingLiveSeconds', { seconds: thinkingElapsedSec });
+            }
+            return t($locale, 'chatPage.thinkingLive');
+        }
+        if (thinkingElapsedSec !== null && thinkingElapsedSec >= 1) {
+            return t($locale, 'chatPage.thoughtForSeconds', { seconds: thinkingElapsedSec });
+        }
+        return t($locale, 'chatPage.thinking');
+    });
     const messageSources = $derived(
         !isStreamingMessage && msg.role === 'assistant' && msg.content
             ? extractMessageSources(msg.content)
@@ -293,17 +368,47 @@
     {/if}
 
     {#if msg.reasoning}
-        <div class="reasoning-box" class:open={reasoningOpen}>
-            <button type="button" class="reasoning-trigger" aria-expanded={reasoningOpen}
-                onclick={() => ontoggleReasoning(msg.id, !reasoningOpen)}>
-                <span class="disclosure-label">{t($locale, 'chatPage.thinking')}</span>
+        <div
+            class="reasoning-box"
+            class:open={reasoningOpen}
+            class:live-thinking={isActivelyThinking}
+            class:live-preview={showLiveThinkingPreview}
+        >
+            <button
+                type="button"
+                class="reasoning-trigger"
+                aria-expanded={reasoningOpen}
+                onclick={() => ontoggleReasoning(msg.id, !reasoningOpen)}
+            >
+                <span class="thinking-status-dot" class:pulsing={isActivelyThinking} aria-hidden="true"></span>
+                <span class="disclosure-label" class:shimmer={isActivelyThinking}>
+                    {thinkingTriggerLabel}
+                </span>
+                {#if isActivelyThinking && activeThinkingHeading}
+                    <span class="thinking-active-step" title={activeThinkingHeading}>· {activeThinkingHeading}</span>
+                {/if}
                 <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M4 6l4 4 4-4" />
                 </svg>
             </button>
+            <div class="reasoning-live-collapse" class:visible={showLiveThinkingPreview} inert={!showLiveThinkingPreview}>
+                <div class="reasoning-clip">
+                    <div
+                        class="reasoning-live-window"
+                        class:masked={livePreviewNeedsMask}
+                        use:stickReasoningToBottom={showLiveThinkingPreview ? cleanLiveThinkingPreview : ''}
+                    >
+                        <div class="reasoning-live-text">{cleanLiveThinkingPreview}</div>
+                    </div>
+                </div>
+            </div>
             <div class="reasoning-reveal" inert={!reasoningOpen}>
                 <div class="reasoning-clip">
-                    <pre class="reasoning-scroll" use:stickReasoningToBottom={isStreamingMessage ? msg.reasoning : ''}>{msg.reasoning}</pre>
+                    {#if reasoningOpen}
+                        <div class="reasoning-prose" use:stickReasoningToBottom={isStreamingMessage ? msg.reasoning : ''}>
+                            <Markdown prose source={msg.reasoning} />
+                        </div>
+                    {/if}
                 </div>
             </div>
         </div>
@@ -344,16 +449,6 @@
                     {:else}
                         <Markdown prose source={msg.content} streaming={streaming && isLast} />
                     {/if}
-                {:else if isStreamingMessage && !msg.reasoning && !msg.toolCalls?.length && !msg.uiSurfaces?.length && !msg.expertReplies?.length}
-                    {@const phase = normalizeBackendStage(liveTurn?.stage)}
-                    <div class="reply-waiting" role="status">
-                        {#if phase && phase !== 'analyzing' && phase !== 'working'}
-                            {t($locale, `chatPage.execStageLive_${phase}`)}
-                        {:else}
-                            <span class="sr-only">{t($locale, 'chatPage.working')}</span>
-                            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
-                        {/if}
-                    </div>
                 {/if}
             {:else}
                 <p class="user-text">{msg.content}</p>
@@ -399,38 +494,55 @@
             {#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}
         </p>
     {/if}
-    <div class="message-actions" class:user-actions={msg.role === 'user'} class:assistant-actions={msg.role !== 'user'}>
-        {@render messageTime()}
-        <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
-            {@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}
-        </button>
-        {#if onquote && msg.content && (msg.role === 'user' || !streaming)}
-            <button type="button" class="msg-action" onclick={() => onquote(msg)}>
-                {@render actionLabel('quote', t($locale, 'chatPage.quote'))}
-            </button>
+    <div class="message-footer-slot" class:user-footer={msg.role === 'user'}>
+        {#if msg.role === 'assistant' && isStreamingMessage}
+            <div class="reply-waiting" role="status">
+                <span class="sr-only">{t($locale, 'chatPage.working')}</span>
+                <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            </div>
         {/if}
-        {#if msg.role === 'user'}
-            {#if !streaming}
-                <button type="button" class="msg-action" disabled={sending} onclick={() => onrequestEdit(msgIndex)}>
-                    {@render actionLabel('edit', t($locale, 'chatInspector.edit'))}
+        <div
+            class="message-actions"
+            class:user-actions={msg.role === 'user'}
+            class:assistant-actions={msg.role !== 'user'}
+            class:is-hidden={msg.role !== 'user' && isStreamingMessage}
+            aria-hidden={msg.role !== 'user' && isStreamingMessage ? 'true' : undefined}
+        >
+            {@render messageTime()}
+            <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
+                {@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}
+            </button>
+            {#if onquote && msg.content && (msg.role === 'user' || !streaming)}
+                <button type="button" class="msg-action" onclick={() => onquote(msg)}>
+                    {@render actionLabel('quote', t($locale, 'chatPage.quote'))}
                 </button>
             {/if}
-        {:else if !streaming}
-            {#if msg.content}
-                <button type="button" class="msg-action" class:active={showRaw} aria-pressed={showRaw} onclick={() => (showRaw = !showRaw)}>
-                    {@render actionLabel(showRaw ? 'rendered' : 'raw', showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput'))}
+            {#if msg.role === 'user'}
+                {#if !streaming}
+                    <button type="button" class="msg-action" disabled={sending} onclick={() => onrequestEdit(msgIndex)}>
+                        {@render actionLabel('edit', t($locale, 'chatInspector.edit'))}
+                    </button>
+                {/if}
+            {:else if !streaming}
+                {#if msg.content}
+                    <button type="button" class="msg-action" class:active={showRaw} aria-pressed={showRaw} onclick={() => (showRaw = !showRaw)}>
+                        {@render actionLabel(showRaw ? 'rendered' : 'raw', showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput'))}
+                    </button>
+                {/if}
+                <button type="button" class="msg-action" disabled={sending} onclick={() => onregenerate(msgIndex)}>
+                    {@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}
                 </button>
             {/if}
-            <button type="button" class="msg-action" disabled={sending} onclick={() => onregenerate(msgIndex)}>
-                {@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}
-            </button>
-        {/if}
+        </div>
     </div>
 </article>
 
 <style>
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    .reply-waiting { display: flex; align-items: center; min-height: 24px; font-size: 13px; color: var(--muted); }
+    .message-footer-slot { display: grid; align-items: center; min-height: 32px; }
+    .message-footer-slot > * { grid-area: 1 / 1; }
+    .message-footer-slot.user-footer { justify-items: end; }
+    .reply-waiting { display: flex; align-items: center; min-height: 24px; font-size: 13px; color: var(--muted); transition: opacity 200ms ease; }
     .dots { display: flex; gap: 4px; contain: layout style paint; will-change: transform, opacity; transform: translateZ(0); }
     .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; contain: layout style paint; will-change: transform, opacity; transform: translateZ(0); }
     @media (prefers-reduced-motion: no-preference) {
@@ -443,6 +555,8 @@
     .message.settled { content-visibility: auto; contain-intrinsic-size: auto 180px; }
     .message.user { align-self: flex-end; max-width: min(82%, 760px); width: fit-content; align-items: flex-end; gap: 4px; }
     .message.user .message-body { max-width: 100%; min-width: 0; padding: 11px 16px; border-radius: 20px 20px 6px 20px; border: 1px solid var(--user-bubble-border); background: var(--user-bubble); color: var(--user-bubble-ink, var(--content)); }
+    :global(:root[data-reading-font='serif']) .message.user .message-body { font-family: "Times New Roman", "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif; }
+    :global(:root[data-reading-font='mono']) .message.user .message-body { font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 0.94em; }
     .message.user.editing { align-items: stretch; width: min(84%, 640px); }
     .message.user .attachment-chip { color: var(--content); }
     .message.assistant { width: 100%; padding: 6px 2px; border: none; border-radius: 0; background: transparent; }
@@ -464,7 +578,8 @@
     .message-role { font-size: 12px; font-weight: 600; color: var(--muted); }
     .nola-role-mark { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
     .nola-role-glyph { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--panel); border: 1px solid var(--border); color: var(--content); font-family: var(--font-display); font-size: 13px; font-weight: 700; line-height: 1; }
-    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0; max-width: 100%; }
+    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0; max-width: 100%; min-height: 32px; transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .message-actions.is-hidden { opacity: 0; transform: translateY(4px); pointer-events: none; visibility: hidden; }
     .message-actions time { color: var(--ink-muted); font-size: 11px; font-variant-numeric: tabular-nums; margin-right: 7px; }
     .user-actions { justify-content: flex-end; }
     .message.search-highlighted { outline: 2px solid var(--accent, var(--info)); outline-offset: 4px; border-radius: 14px; }
@@ -493,22 +608,105 @@
     .attachment-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); flex-shrink: 0; }
     .attachment-thumb.message-thumb { width: 48px; height: 48px; }
     .expert-chip { border-color: var(--info); color: var(--content); }
-    .reasoning-box { border: 1px solid var(--hairline); border-radius: 13px; padding: 6px 12px; background: var(--surface-subtle); font-size: 13px; }
-    .reasoning-trigger { width: 100%; border: 0; background: transparent; padding: 2px 0; font: inherit; font-size: 12px; text-align: start; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 8px; min-height: 28px; }
+    .reasoning-box { padding: 2px 0; font-size: 13px; }
+    .reasoning-trigger {
+        width: auto; max-width: 100%; border: 0; border-radius: 8px; background: transparent;
+        padding: 3px 8px 3px 2px; font: inherit; font-size: 12.5px; text-align: start;
+        cursor: pointer; color: var(--muted); display: inline-flex; align-items: center; gap: 7px; min-height: 28px;
+        contain: layout style;
+        transition: color 140ms ease, background-color 140ms ease;
+    }
+    .reasoning-trigger:hover { color: var(--content); background: var(--composer-pill-hover-bg); }
+    .thinking-status-dot {
+        width: 6px; height: 6px; border-radius: 999px; flex: none;
+        background: color-mix(in srgb, var(--muted) 65%, transparent);
+    }
+    .thinking-status-dot.pulsing {
+        background: var(--info);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--info) 20%, transparent);
+        animation: thinkingDotPulse 1.8s ease-in-out infinite;
+    }
+    @keyframes thinkingDotPulse {
+        0%, 100% { opacity: 0.45; transform: scale(0.88); }
+        50% { opacity: 1; transform: scale(1.12); }
+    }
+    .disclosure-label { flex: none; font-weight: 500; font-variant-numeric: tabular-nums; }
+    .disclosure-label.shimmer {
+        background: linear-gradient(
+            90deg,
+            var(--muted) 0%,
+            var(--muted) 36%,
+            var(--content) 50%,
+            var(--muted) 64%,
+            var(--muted) 100%
+        );
+        background-size: 220% 100%;
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        animation: thinkingShimmer 2.2s linear infinite;
+    }
+    @keyframes thinkingShimmer {
+        0% { background-position: 100% 0; }
+        100% { background-position: -100% 0; }
+    }
+    .thinking-active-step {
+        min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        font-size: 12px; font-weight: 400; color: var(--muted); opacity: 0.85;
+    }
+    .disclosure-chevron { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; opacity: 0.6; transform-origin: 50% 50%; transition: transform 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease; }
+    .reasoning-box.open .disclosure-chevron { transform: rotate(180deg); opacity: 0.9; }
+    .reasoning-live-collapse {
+        display: grid; grid-template-rows: 0fr; opacity: 0;
+        transition: grid-template-rows 220ms cubic-bezier(.22, 1, .36, 1), opacity 180ms ease;
+    }
+    .reasoning-live-collapse.visible { grid-template-rows: 1fr; opacity: 1; }
+    .reasoning-box.open .reasoning-live-collapse { transition: none; }
+    .reasoning-live-window {
+        margin: 4px 0 6px 4px;
+        padding: 2px 0 2px 12px;
+        border-left: 2px solid var(--hairline);
+        max-height: 84px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: none;
+    }
+    .reasoning-live-window.masked {
+        -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 100%);
+        mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 100%);
+    }
+    .reasoning-live-window::-webkit-scrollbar { display: none; }
+    .reasoning-live-text {
+        white-space: pre-wrap; overflow-wrap: anywhere;
+        font-size: 12.5px; line-height: 1.58; color: var(--muted); opacity: 0.9;
+    }
     .reasoning-reveal { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease; }
     .reasoning-box.open .reasoning-reveal { grid-template-rows: 1fr; opacity: 1; }
     .reasoning-clip { min-height: 0; min-width: 0; overflow: hidden; }
-    .disclosure-label { flex: 1; min-width: 0; font-weight: 500; }
-    .disclosure-chevron { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; opacity: 0.65; transform-origin: 50% 50%; transition: transform 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease; }
-    @media (prefers-reduced-motion: reduce) { .reasoning-reveal, .disclosure-chevron { transition: none; } }
-    .reasoning-box.open .disclosure-chevron { transform: rotate(180deg); opacity: 0.9; }
-    .reasoning-box pre { margin: 8px 0 2px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
-    .reasoning-box pre.reasoning-scroll { max-height: 180px; overflow-y: auto; overscroll-behavior: contain; line-height: 1.5; padding-right: 4px; }
+    .reasoning-prose {
+        margin: 6px 0 8px 4px;
+        padding: 2px 6px 2px 12px;
+        border-left: 2px solid var(--hairline);
+        max-height: 320px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        font-size: 12.5px;
+        line-height: 1.62;
+        color: var(--muted);
+    }
+    .reasoning-prose :global(p) { margin: 0 0 0.55em; }
+    .reasoning-prose :global(p:last-child) { margin-bottom: 0; }
+    .reasoning-prose :global(strong) { color: color-mix(in srgb, var(--content) 82%, var(--muted)); font-weight: 600; }
+    @media (prefers-reduced-motion: reduce) {
+        .reasoning-reveal, .disclosure-chevron { transition: none; }
+        .thinking-status-dot.pulsing, .disclosure-label.shimmer { animation: none; }
+        .disclosure-label.shimmer { background: none; color: var(--muted); -webkit-background-clip: border-box; background-clip: border-box; }
+    }
     .ui-surfaces { display: flex; flex-direction: column; gap: 8px; }
     .user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
     @media (max-width: 760px) {
         .user-text { line-height: 1.72; }
-        .reasoning-box pre.reasoning-scroll { line-height: 1.65; }
+        .reasoning-live-text, .reasoning-prose { line-height: 1.68; }
     }
     .turn-outcome { margin: 0.5rem 0 0; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
     .turn-outcome span { display: block; }

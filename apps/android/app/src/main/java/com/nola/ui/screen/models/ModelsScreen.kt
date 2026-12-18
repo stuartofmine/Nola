@@ -1660,29 +1660,7 @@ private fun discoverRemoteModels(
 ): List<String> {
     val base = endpoint.trim().trimEnd('/')
     require(RemoteModelEndpointURL.isValid(base)) { invalidEndpointMessage }
-    val isAnthropic = protocol == ModelWireProtocol.Anthropic
-    val modelsUrl = when {
-        base.endsWith("/models") -> base
-        isAnthropic && !base.endsWith("/v1") -> "$base/v1/models"
-        else -> "$base/models"
-    }
-    val headers = buildMap {
-        if (apiKey.isNotEmpty()) {
-            if (isAnthropic) { put("x-api-key", apiKey); put("anthropic-version", "2023-06-01") }
-            else put("Authorization", "Bearer $apiKey")
-        }
-    }
-    val body = try {
-        httpJsonRequest(modelsUrl, headers = headers, followRedirects = false)
-    } catch (e: java.io.IOException) {
-        throw IllegalStateException(e.message ?: "HTTP error", e)
-    }
-    val root = Json.parseToJsonElement(body) as? JsonObject ?: return emptyList()
-    val arr = root["data"] as? JsonArray ?: root["models"] as? JsonArray ?: return emptyList()
-    return arr.mapNotNull { item ->
-        val obj = item as? JsonObject ?: return@mapNotNull null
-        obj["id"]?.jsonPrimitive?.content ?: obj["name"]?.jsonPrimitive?.content
-    }.distinct().sorted()
+    return com.nola.llm.provider.discoverRemoteModelIdsViaCore(base, apiKey, protocol)
 }
 
 private data class ApiProviderPreset(
@@ -1696,6 +1674,7 @@ private data class ApiProviderPreset(
 private val API_PROVIDER_PRESETS = listOf(
     ApiProviderPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-6.2-sol", ModelWireProtocol.Responses),
     ApiProviderPreset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-5-5", ModelWireProtocol.Anthropic),
+    ApiProviderPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro", ModelWireProtocol.Gemini),
     ApiProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash", ModelWireProtocol.ChatCompletions),
     ApiProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-6.2-sol", ModelWireProtocol.ChatCompletions),
     ApiProviderPreset("ollama", "Ollama", "http://127.0.0.1:11434/v1", "llama3.2", ModelWireProtocol.ChatCompletions),
@@ -2265,5 +2244,6 @@ private fun SecretVisibilityToggle(visible: Boolean, enabled: Boolean, onToggle:
 private fun wireProtocolLabel(protocol: ModelWireProtocol): String = when (protocol) {
     ModelWireProtocol.Responses -> stringResource(R.string.models_protocol_responses)
     ModelWireProtocol.Anthropic -> "Anthropic Messages"
+    ModelWireProtocol.Gemini -> "Google Gemini"
     ModelWireProtocol.ChatCompletions -> stringResource(R.string.models_protocol_chat_completions)
 }

@@ -164,18 +164,20 @@ impl Changes {
             let id = row.str_non_empty(&["id"]).ok_or_else(|| invalid("missing profile id"))?;
             if !seen.insert(id) || !matches(row) || !live(row) { return Err(invalid("invalid profile or scope")); }
             let old = existing.remove(id).unwrap_or(Value::Null);
-            if !old.is_null() && (!live(&old) || !matches(&old)) {
-                return Err(("conflict", format!("profile '{id}' already belongs to another scope or was deleted")));
+            let resurrecting = !old.is_null() && !live(&old);
+            if !old.is_null() && live(&old) && !matches(&old) {
+                return Err(("conflict", format!("profile '{id}' already belongs to another scope")));
             }
             parameters(row, row)?;
-            if !old.is_null() && ["display_name", "model_name", "source_json", "parameters_json", "selected", "enabled"]
+            if !old.is_null() && live(&old) && ["display_name", "model_name", "source_json", "parameters_json", "selected", "enabled"]
                 .iter().all(|field| old[*field] == row[*field])
             {
                 saved.push(old);
                 continue;
             }
             let mut next = row.clone();
-            next["created_at_ms"] = json!(pick_i64(&[&old, row], &["created_at_ms"]).unwrap_or(ts));
+            next["deleted_at_ms"] = Value::Null;
+            next["created_at_ms"] = json!(if resurrecting { ts } else { pick_i64(&[&old, row], &["created_at_ms"]).unwrap_or(ts) });
             stamp(&mut next, id, revision(&old), ts)?;
             self.writes.push(next.clone());
             saved.push(next);
@@ -209,13 +211,20 @@ impl Changes {
         let params = (!delete).then(|| parameters(record, payload)).transpose()?;
         for id in &ids {
             let old = tx.get_module_record::<Value>("model", id).storage_err()?.unwrap_or(Value::Null);
+            let resurrecting = upsert && !old.is_null() && !live(&old);
             if !multiple {
-                if let Some(rev) = expected { check_revision(id, &old, rev)?; }
+                if let Some(rev) = expected {
+                    // `get()`/`list()` omit soft-deleted tombstones, so a client re-creating a
+                    // previously deleted profile legitimately passes `expected_revision = 0`.
+                    if !(resurrecting && rev.as_u64() == Some(0)) {
+                        check_revision(id, &old, rev)?;
+                    }
+                }
             }
             if delete && (old.is_null() || !live(&old)) { return Ok(json!(false)); }
-            if !live(&old) { return Err(("conflict", format!("model profile '{id}' was deleted"))); }
+            if !live(&old) && !resurrecting { return Err(("conflict", format!("model profile '{id}' was deleted"))); }
             if reset && old.is_null() { return Err(("not_found", format!("model profile '{id}' not found"))); }
-            if upsert && old["provider"].as_str().is_some_and(|p| record["provider"] != p) {
+            if upsert && live(&old) && old["provider"].as_str().is_some_and(|p| record["provider"] != p) {
                 return Err(("conflict", format!("cannot change provider of '{id}'")));
             }
             let mut row = if upsert || old.is_null() { record.clone() } else { old.clone() };
@@ -225,7 +234,10 @@ impl Changes {
                 obj.insert("selected".into(), json!(false));
                 obj.insert("enabled".into(), json!(false));
             } else {
-                obj.insert("created_at_ms".into(), json!(pick_i64(&[&old, record], &["created_at_ms"]).unwrap_or(ts)));
+                if resurrecting {
+                    obj.insert("deleted_at_ms".into(), Value::Null);
+                }
+                obj.insert("created_at_ms".into(), json!(if resurrecting { ts } else { pick_i64(&[&old, record], &["created_at_ms"]).unwrap_or(ts) }));
                 obj.entry("display_name").or_insert(json!(id));
                 obj.entry("model_name").or_insert(json!(id));
                 obj.entry("provider").or_insert(json!("local"));

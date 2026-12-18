@@ -55,6 +55,7 @@ pub use policy::{
 pub use runtime::{
     ApprovalResolution, BackgroundTaskSummary, CompletedTurnArtifact, ConversationControlState,
     ConversationPhase, ConversationRuntime, ConversationSnapshot, InteractionHub, LiveTurnSnapshot,
+    QueuedMessageItem,
     StageSummary, TurnActivityStage,
     PendingInteractionView, ToolCallRecord, ToolCallStatus, RUNTIME_SNAPSHOT_SCHEMA_VERSION,
 };

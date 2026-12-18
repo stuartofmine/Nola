@@ -533,6 +533,8 @@ private fun CanonicalConversation.toDomain(
         promptResponseStyle = settings.promptResponseStyle,
         permissionMode = settings.permissionModeRawValue,
         executionBackend = settings.executionBackend,
+        workspaceRoot = workspaceRoot,
+        lastUserMessageAt = lastUserMessageAtMs,
         externalExecutionSessions = settings.externalExecutionSessions,
         persistenceEnabled = settings.persistenceEnabled,
         compactedMemoryEntries = settings.compactedMemoryEntries,

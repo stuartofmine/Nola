@@ -117,8 +117,8 @@ struct ChatTopBar: View {
             if let onBack {
                 Button(action: onBack) {
                     topBarIconCircle {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .semibold))
+                        Image("nola-back").renderingMode(.template).resizable().scaledToFit()
+                            .frame(width: 17, height: 17)
                     }
                 }
                 .buttonStyle(.nolaTactileControl)
@@ -262,6 +262,12 @@ struct ChatTopBar: View {
                             .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
                     }
+                    if selectedModel?.isWebBackend == true {
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(statusDotColor)
+                            .accessibilityLabel(NSLocalizedString("chat.model.group.host", value: "Host", comment: "Host model group"))
+                    }
                     VStack(alignment: .leading, spacing: 1) {
                         if showsConversationTitle {
                             HStack(spacing: 4) {
@@ -372,8 +378,8 @@ struct ChatTopBar: View {
                 .accessibilityIdentifier("chat.conversation.settings")
         } label: {
             topBarIconCircle {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
+                Image("nola-more").renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: 18, height: 18)
             }
         }
         .accessibilityLabel(Text(NSLocalizedString("chat.more_settings.title", value: "Conversation Settings", comment: "Conversation actions")))
@@ -507,8 +513,7 @@ struct ChatTopBar: View {
     private var sidebarToggleButton: some View {
         Button(action: onToggleHistory) {
             topBarIconCircle {
-                Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 16, weight: .semibold))
+                ChatSidebarGlyph()
             }
         }
         .buttonStyle(.nolaTactileControl)

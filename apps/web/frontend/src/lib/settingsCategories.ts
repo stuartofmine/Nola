@@ -1,4 +1,4 @@
-export const settingsCategories = ['general', 'providers', 'agent', 'permissions', 'connections', 'diagnostics'] as const;
+export const settingsCategories = ['general', 'providers', 'agent', 'hooks', 'permissions', 'connections', 'diagnostics', 'about'] as const;
 export type SettingsCategory = typeof settingsCategories[number];
 
 /** Existing notification, update, and data links open their canonical sections. */

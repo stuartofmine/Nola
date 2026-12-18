@@ -2555,6 +2555,8 @@ impl EffectivePolicy {
                         decide(PermissionAction::Allow, format!("target workspace '{td}' is already within the active workspace"))
                     } else if self.profile == PermissionProfile::AllowAll {
                         decide(PermissionAction::Allow, format!("allow_all profile allows switching workspace to '{td}'"))
+                    } else if self.profile == PermissionProfile::WorkspaceAuto && is_enclosing_git_root(workspace_root, &target) {
+                        decide(PermissionAction::Allow, format!("target workspace '{td}' is the enclosing git repository root of the active workspace"))
                     } else {
                         decide(PermissionAction::Ask, format!("Switch active workspace to '{td}' (grants read/write access inside this directory)"))
                     }
@@ -2616,7 +2618,10 @@ impl EffectivePolicy {
                 let explicit_user_override = matched.is_some_and(|r| r.action == PermissionAction::Allow && matches!(r.scope, RuleScope::User | RuleScope::CliOverride))
                     || multi_resource_allow.is_some_and(|(s, _)| matches!(s, RuleScope::User | RuleScope::CliOverride));
                 if !explicit_user_override && self.profile != PermissionProfile::AllowAll {
-                    if let Some(target) = write_paths.iter().find(|t| !path_within_workspace(workspace_root, t)) {
+                    if let Some(target) = write_paths.iter().find(|t| {
+                        !path_within_workspace(workspace_root, t)
+                            && !(is_git_worktree_write && nola_tools::is_safe_temp_worktree_path(t))
+                    }) {
                         return decide(PermissionAction::Deny, format!("write target '{}' escapes workspace boundary", target.display()));
                     }
                 }
@@ -2653,6 +2658,13 @@ impl EffectivePolicy {
             if require_escalated {
                 if cwd_within_workspace && self.allows_workspace_sandbox_escalation(workspace_root) {
                     return decide(PermissionAction::Allow, "matched User rule for 'sandbox_escalate'".into());
+                }
+                if self.profile == PermissionProfile::WorkspaceAuto
+                    && self.network_allowed
+                    && cwd_within_workspace
+                    && shell_cmd.is_some_and(|cmd| is_readonly_remote_git_command(cmd, workspace_root))
+                {
+                    return decide(PermissionAction::Allow, "workspace_auto profile allows read-only remote git inspection (fetch/ls-remote)".into());
                 }
                 return decide(PermissionAction::Ask, "command requested execution outside workspace sandbox".into());
             }
@@ -2700,8 +2712,34 @@ impl EffectivePolicy {
                 if domain == CapabilityDomain::Network {
                     return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for network tool {tool_name}"));
                 }
-                if matches!(tool_name, "write_file" | "edit_file" | "apply_patch" | "append_file" | "move_file" | "notebook" | "workspace_checkpoint") {
+                if matches!(
+                    tool_name,
+                    "write_file"
+                        | "edit_file"
+                        | "multi_edit_file"
+                        | "apply_patch"
+                        | "append_file"
+                        | "move_file"
+                        | "notebook"
+                        | "workspace_checkpoint"
+                ) {
                     return decide(PermissionAction::Allow, format!("workspace_auto profile allows in-workspace edit via {tool_name}"));
+                }
+                if matches!(
+                    tool_name,
+                    "spawn_agent" | "delegate_expert" | "send_external_followup" | "merge_or_discard_work"
+                ) {
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows agent coordination via {tool_name}"));
+                }
+                if tool_name == "browser" {
+                    let action = arg_action_lc(args);
+                    if action == "upload_file" {
+                        return decide(PermissionAction::Ask, "workspace_auto profile requires approval for browser upload_file".into());
+                    }
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows browser interaction '{action}'"));
+                }
+                if is_workspace_auto_local_management_action(tool_name, args) {
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows non-destructive local management via {tool_name}"));
                 }
                 if is_shell_tool {
                     if shell_cmd.is_some_and(bash_command_invokes_git_push) {
@@ -2824,6 +2862,7 @@ fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
         "data_source_manage" => action == "index",
         "bash_control" => action == "stop" && has_non_empty(&["job_id"]),
         "pty_exec" => action == "close" && has_non_empty(&["session_id", "id"]),
+        "browser" => matches!(action.as_str(), "close_tab" | "stop"),
         "task_control" => {
             matches!(action.as_str(), "stop" | "send_message") && has_non_empty(&["task_id", "id"])
         }
@@ -2831,6 +2870,24 @@ fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
             matches!(action.as_str(), "create" | "add" | "new" | "update" | "edit" | "resume")
         }
         "sop_manage" => matches!(action.as_str(), "create" | "add" | "new"),
+        _ => false,
+    }
+}
+
+/// Non-destructive local Nola state management actions allowed automatically under
+/// `workspace_auto` (destructive deletes, external installs/downloads, automations,
+/// outbound messaging, and mutating MCP/Network calls remain approval-gated).
+fn is_workspace_auto_local_management_action(tool_name: &str, args: &Value) -> bool {
+    let action = arg_action_lc(args);
+    let act = action.as_str();
+    match tool_name {
+        "local_model_manage" => matches!(act, "start" | "stop" | "select" | "unload" | "refresh"),
+        "memory_manage" | "memory" => matches!(act, "save" | "add" | "create" | "update" | "upsert" | "supersede" | "pin" | "unpin"),
+        "room_manage" => matches!(act, "create" | "update" | "add_member" | "remove_member" | "create_expert" | "update_expert" | "post_message"),
+        "skill_manage" => matches!(act, "create" | "update" | "enable" | "disable" | "activate"),
+        "plugin_manage" => matches!(act, "enable" | "disable" | "storage_set" | "storage_get" | "storage_delete"),
+        "custom_tool_manage" | "toolset_manage" => matches!(act, "create" | "update" | "enable" | "disable" | "activate" | "deactivate"),
+        "data_source_manage" => matches!(act, "refresh" | "sync" | "enable" | "disable"),
         _ => false,
     }
 }
@@ -3055,9 +3112,98 @@ fn iter_arg_paths<'a>(args: &'a Value, keys: &'a [&'a str]) -> Vec<(&'a str, &'a
     out
 }
 
+fn is_enclosing_git_root(workspace_root: &Path, target: &Path) -> bool {
+    let ws = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let tgt = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    ws != tgt && ws.starts_with(&tgt) && tgt.join(".git").exists()
+}
+
+fn is_readonly_remote_git_segment(cmd_name: &str, args: &[String]) -> bool {
+    if normalize_readonly_executable(cmd_name) != Some("git") {
+        return false;
+    }
+    let Some(sub) = args.get(git_subcommand_index(args)).map(String::as_str) else {
+        return false;
+    };
+    if !matches!(sub, "fetch" | "ls-remote") {
+        return false;
+    }
+    for tok in args {
+        let lower = tok.to_ascii_lowercase();
+        if tok == "-c"
+            || (tok.starts_with("-c") && tok.len() > 2)
+            || lower == "--config-env"
+            || lower.starts_with("--config-env=")
+            || lower == "--upload-pack"
+            || lower.starts_with("--upload-pack=")
+            || lower == "--exec"
+            || lower.starts_with("--exec=")
+            || lower == "--receive-pack"
+            || lower.starts_with("--receive-pack=")
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_readonly_remote_git_command(cmd: &str, workspace_root: &Path) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || bash_command_sensitive_reason(trimmed).is_some()
+        || dangerous_shell_command_reason(trimmed).is_some()
+    {
+        return false;
+    }
+    let Some(logical_lines) = ShellLexer::split_readonly_lines(trimmed) else {
+        return false;
+    };
+    let mut saw_remote_git = false;
+    for raw_line in logical_lines {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let normalized = ShellLexer::strip_benign_redirections(line);
+        let Some(segments) = ShellLexer::split_readonly_segments(&normalized) else {
+            return false;
+        };
+        if segments.is_empty() {
+            return false;
+        }
+        for seg in segments {
+            let Some(argv) = ShellLexer::tokenize(&seg, ShellTokenMode::StrictReadonly) else {
+                return false;
+            };
+            let idx = argv
+                .iter()
+                .take_while(|a| is_benign_readonly_env_assignment(a))
+                .count();
+            let Some((cmd_name, args)) = argv[idx..].split_first() else {
+                return false;
+            };
+            if cmd_name.contains('=') {
+                return false;
+            }
+            if is_readonly_remote_git_segment(cmd_name, args) {
+                saw_remote_git = true;
+            } else if !is_readonly_safe_segment(cmd_name, args, workspace_root, 0) {
+                return false;
+            }
+        }
+    }
+    saw_remote_git
+}
+
 fn extract_write_target_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> Vec<PathBuf> {
     if tool_name == "apply_patch" {
         return args.get("patch").and_then(Value::as_str).map(|p| extract_patch_target_paths(p, workspace_root)).unwrap_or_default();
+    }
+    if tool_name == "git" {
+        if let Some(wt) = args.get("worktree_path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return vec![resolve_canonical_path(workspace_root, wt)];
+        }
     }
     iter_arg_paths(args, WRITE_PATH_KEYS).into_iter().map(|(_, p)| resolve_canonical_path(workspace_root, p)).collect()
 }

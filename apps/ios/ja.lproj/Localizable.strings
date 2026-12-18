@@ -2993,3 +2993,15 @@
 "chat.execution.stage.skill.group" = "スキル";
 "chat.execution.stage.desktop.active" = "デスクトップアプリを操作中…";
 "chat.execution.stage.desktop.group" = "デスクトップ操作";
+
+"chat.thinking.live_seconds" = "思考中 · %d秒";
+"chat.thinking.thought_for_seconds" = "%d秒間思考しました";
+"chat.conversations.default_workspace" = "デフォルトワークスペース";
+"settings.conversations.group_by_workspace" = "ワークスペース別に会話を分類";
+"settings.conversations.auto_archive" = "非アクティブな会話を自動アーカイブ";
+"settings.conversations.auto_archive_off" = "しない";
+"settings.conversations.auto_archive_days" = "ユーザー入力なしで %d 日後";
+
+"settings.about.platform" = "プラットフォーム";
+"settings.about.me" = "制作者について";
+"settings.about.created_by" = "Gao によって制作されました。";

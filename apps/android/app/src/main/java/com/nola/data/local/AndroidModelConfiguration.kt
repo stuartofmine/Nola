@@ -33,7 +33,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         val current = catalog.firstOrNull { it.id == profileId }
             ?: error("The configured model is no longer available")
         require(current.revision == expectedRevision) { "The model changed; reload before editing capabilities" }
-        require(source(current).wireProtocol in setOf("chat_completions", "responses")) {
+        require(source(current).wireProtocol in setOf("chat_completions", "responses", "anthropic", "gemini")) {
             "This device cannot edit execution capabilities for another protocol"
         }
         val fields = json.parseToJsonElement(current.sourceJson).jsonObject.toMutableMap()
@@ -61,7 +61,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
             "Endpoint and model names must be configured together"
         }
         validateInput(normalizedEndpoint, names)
-        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses")) {
+        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses", "anthropic", "gemini")) {
             "Unsupported model wire protocol"
         }
         val catalog = runtime.listModelProfiles().filter {
@@ -84,7 +84,7 @@ class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) 
         val normalizedEndpoint = endpoint.trim()
         val names = parseModelNames(models)
         validateInput(normalizedEndpoint, names)
-        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses")) {
+        require(wireProtocol == null || wireProtocol in setOf("chat_completions", "responses", "anthropic", "gemini")) {
             "Unsupported model wire protocol"
         }
         val catalog = runtime.listModelProfiles().filter {

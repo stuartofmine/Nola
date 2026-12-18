@@ -1421,6 +1421,34 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try execute(AppleDynamicRPCCommand(type: "conversation_control_patch", ["conversation_id": conversationID, "patch": patch]))
     }
 
+    func enqueueConversationMessage(conversationID: String, content: String, mode: String = "queue") throws -> AppleConversationQueueResponse {
+        try execute(AppleDynamicRPCCommand(type: "conversation_queue_enqueue", [
+            "conversation_id": conversationID,
+            "content": content,
+            "mode": mode,
+        ]))
+    }
+
+    func steerQueuedMessageNow(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse {
+        try execute(AppleDynamicRPCCommand(type: "conversation_queue_steer_now", [
+            "conversation_id": conversationID,
+            "item_id": itemID,
+        ]))
+    }
+
+    func removeQueuedMessage(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse {
+        try execute(AppleDynamicRPCCommand(type: "conversation_queue_remove", [
+            "conversation_id": conversationID,
+            "item_id": itemID,
+        ]))
+    }
+
+    func popNextQueuedMessage(conversationID: String) throws -> AppleConversationQueueResponse {
+        try execute(AppleDynamicRPCCommand(type: "conversation_queue_pop", [
+            "conversation_id": conversationID,
+        ]))
+    }
+
     func chatgptPlanStatus() throws -> IOSChatGPTPlanStatus {
         try execute(AppleTypedCommand(type: "chatgpt_plan_status"))
     }

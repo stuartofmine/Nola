@@ -1872,3 +1872,67 @@ test('Native Browser Bridge extension: real DOM findTargetPoint, background clic
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
     }
 });
+
+test('Real nola server 0.0.0.0 handshake & mobile pairing API roundtrip E2E', { timeout: 60000 }, async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nola-server-handshake-e2e-'));
+    const wsDir = path.join(tmpDir, 'ws');
+    const homeDir = path.join(tmpDir, 'home');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    const dbPath = path.join(tmpDir, 'nola-v2.db');
+
+    const proc = spawn(findNolaBin(), [
+        '--db', dbPath,
+        '--project', wsDir,
+        'server',
+        '--host', '0.0.0.0',
+        '--port', '0',
+        '--json',
+    ], {
+        env: { ...process.env, HOME: homeDir, XDG_CONFIG_HOME: path.join(homeDir, '.config'), XDG_DATA_HOME: path.join(homeDir, '.local/share') },
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    try {
+        const handshakeLine = await new Promise((resolve, reject) => {
+            let buf = '';
+            let errBuf = '';
+            const timer = setTimeout(() => reject(new Error(`Timed out waiting for server.started handshake; stderr=${errBuf}`)), 15000);
+            proc.stderr.on('data', (d) => { errBuf += d.toString(); });
+            proc.stdout.on('data', (d) => {
+                buf += d.toString();
+                const idx = buf.indexOf('\n');
+                if (idx >= 0) {
+                    clearTimeout(timer);
+                    resolve(buf.slice(0, idx).trim());
+                }
+            });
+            proc.on('exit', (code) => {
+                clearTimeout(timer);
+                reject(new Error(`nola server exited early (${code}); stderr=${errBuf}`));
+            });
+        });
+
+        const hs = JSON.parse(handshakeLine);
+        assert.equal(hs.type, 'server.started');
+        assert.equal(hs.protocol_version, 1);
+        assert.equal(hs.bind_host, '0.0.0.0');
+        assert.ok(typeof hs.origin === 'string' && hs.origin.startsWith('http://'), `unexpected origin: ${hs.origin}`);
+        assert.ok(typeof hs.client_api === 'string' && hs.client_api.endsWith('/api/mobile'), `unexpected client_api: ${hs.client_api}`);
+        assert.ok(hs.host_id && hs.access_token, 'handshake must include host_id and access_token');
+
+        // Authenticated mobile pairing probe must return 200 with model_profiles & host_identity.
+        const resp = await fetch(`${hs.client_api}/agent/settings`, {
+            headers: { Authorization: `Bearer ${hs.access_token}` },
+        });
+        assert.equal(resp.status, 200, `GET ${hs.client_api}/agent/settings failed with ${resp.status}`);
+        const settings = await resp.json();
+        assert.ok(settings && typeof settings === 'object');
+        assert.ok(Array.isArray(settings.model_profiles), 'agent/settings must include model_profiles array');
+    } finally {
+        proc.kill('SIGTERM');
+        await new Promise((r) => setTimeout(r, 200));
+        try { proc.kill('SIGKILL'); } catch {}
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
+});

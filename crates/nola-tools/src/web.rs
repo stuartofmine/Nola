@@ -281,12 +281,13 @@ impl ToolHandler for WebFetchTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "web_fetch".into(),
-                description: "Extract public text from an HTTP/HTTPS URL without rendering. For browser requests, DOM, actions or signed-in pages use browser.".into(),
+                description: "Fetch public HTTP/HTTPS pages or APIs without launching a browser, preserving Markdown links `[text](url)` from HTML. Always prefer web_fetch/web_search for public articles, paper lists, docs, and link extraction; only use browser when JavaScript rendering, interactive UI actions, or signed-in pages are required.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "url": { "type": "string" },
-                        "max_chars": { "type": "integer", "description": "Maximum response chars (default 20000)" }
+                        "max_chars": { "type": "integer", "description": "Maximum response chars (default 20000)" },
+                        "description": { "type": "string", "description": "Short natural-language summary of why you are fetching this page (shown to the user)" }
                     },
                     "required": ["url"],
                     "additionalProperties": false
@@ -299,7 +300,7 @@ impl ToolHandler for WebFetchTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        const ALLOWED_KEYS: &[&str] = &["url", "max_chars"];
+        const ALLOWED_KEYS: &[&str] = &["url", "max_chars", "description"];
         let Some(obj) = args.as_object() else {
             return ToolExecutionResult::err_structured(
                 "invalid_params",
@@ -417,13 +418,25 @@ impl ToolHandler for WebFetchTool {
             );
         }
 
-        let extracted = if content_type.to_ascii_lowercase().contains("text/html") {
-            extract_html_text(&body)
+        let base_url = Url::parse(&current_url_str).ok();
+        let ct_lower = content_type.to_ascii_lowercase();
+        let is_html = ct_lower.contains("text/html")
+            || ct_lower.contains("application/xhtml+xml")
+            || (ct_lower.is_empty() && body.trim_start().starts_with('<'));
+        let extracted = if is_html {
+            extract_html_text_with_base(&body, base_url.as_ref())
         } else {
             body
         };
         let truncated = extracted.chars().count() > max_chars;
-        let text: String = extracted.chars().take(max_chars).collect();
+        let mut text: String = extracted.chars().take(max_chars).collect();
+        if truncated && is_html {
+            if let Some(pos) = text.rfind('\n') {
+                if pos >= text.len() / 2 {
+                    text.truncate(pos);
+                }
+            }
+        }
 
         ToolExecutionResult::ok_structured(
             json!({
@@ -439,16 +452,89 @@ impl ToolHandler for WebFetchTool {
 }
 
 pub(crate) fn extract_html_text(html: &str) -> String {
+    extract_html_text_with_base(html, None)
+}
+
+pub(crate) fn extract_html_text_with_base(html: &str, base_url: Option<&Url>) -> String {
     const MAX_DOM_DEPTH: usize = 64;
+    const MAX_LINK_URL_CHARS: usize = 240;
     let doc = Html::parse_document(html);
     let mut chunks = Vec::new();
-    fn visit(node: scraper::ElementRef<'_>, out: &mut Vec<String>, depth: usize) {
+    fn resolve_href(raw: &str, base_url: Option<&Url>) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return None;
+        }
+        let resolved = if let Some(base) = base_url {
+            let u = base.join(trimmed).ok()?;
+            if !matches!(u.scheme(), "http" | "https") {
+                return None;
+            }
+            u.to_string()
+        } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") || trimmed.starts_with('/') {
+            trimmed.to_string()
+        } else {
+            return None;
+        };
+        if resolved.chars().count() > MAX_LINK_URL_CHARS {
+            return None;
+        }
+        Some(resolved)
+    }
+    fn collect_inline_text(node: scraper::ElementRef<'_>, out: &mut Vec<String>, depth: usize) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
+        if matches!(node.value().name(), "script" | "style" | "noscript" | "svg") {
+            return;
+        }
+        for child in node.children() {
+            match child.value() {
+                Node::Text(t) => {
+                    let s = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !s.is_empty() {
+                        out.push(s);
+                    }
+                }
+                Node::Element(_) => {
+                    if let Some(el) = scraper::ElementRef::wrap(child) {
+                        collect_inline_text(el, out, depth + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn visit(node: scraper::ElementRef<'_>, base_url: Option<&Url>, out: &mut Vec<String>, depth: usize) {
         if depth >= MAX_DOM_DEPTH {
             return;
         }
         let tag = node.value().name();
         if matches!(tag, "script" | "style" | "noscript" | "svg") {
             return;
+        }
+        if tag == "a" {
+            if let Some(href) = node.value().attr("href").and_then(|h| resolve_href(h, base_url)) {
+                let mut label_parts = Vec::new();
+                collect_inline_text(node, &mut label_parts, depth + 1);
+                let mut label = label_parts.join(" ");
+                if label.trim().is_empty() {
+                    if let Some(aria) = node.value().attr("aria-label").map(str::trim).filter(|s| !s.is_empty()) {
+                        label = aria.to_string();
+                    }
+                }
+                let label = label.trim();
+                if !label.is_empty() {
+                    if label == href {
+                        out.push(href);
+                    } else {
+                        let safe_label = label.replace('[', "\\[").replace(']', "\\]");
+                        let safe_href = href.replace('(', "%28").replace(')', "%29");
+                        out.push(format!("[{safe_label}]({safe_href})"));
+                    }
+                    return;
+                }
+            }
         }
         for child in node.children() {
             match child.value() {
@@ -460,13 +546,13 @@ pub(crate) fn extract_html_text(html: &str) -> String {
                 }
                 Node::Element(_) => {
                     if let Some(el) = scraper::ElementRef::wrap(child) {
-                        visit(el, out, depth + 1);
+                        visit(el, base_url, out, depth + 1);
                     }
                 }
                 _ => {}
             }
         }
     }
-    visit(doc.root_element(), &mut chunks, 0);
+    visit(doc.root_element(), base_url, &mut chunks, 0);
     chunks.join("\n")
 }

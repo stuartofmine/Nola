@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use nola_engine::{
-    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
+    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
 };
 use nola_llm::{LlmClient, LlmError};
 use nola_store::{Store, Vault, DEFAULT_MAX_EVENTS_PER_SCOPE};
@@ -417,7 +417,12 @@ pub fn handle_inbound_webhook_turn_with_caller(
     ctx.network_allowed = policy.network_allowed;
     ctx.sandbox_mode = SandboxMode::from_env();
 
-    let hooks = HookRunner::load(workspace_root, user_home.as_deref(), policy.workspace_trusted);
+    let hooks = crate::local_models_plugins::load_configured_hooks(
+        store,
+        workspace_root,
+        user_home.as_deref(),
+        policy.workspace_trusted,
+    );
     let run_cfg = AgentRunConfig {
         session_id: Some(session_id.clone()),
         resume: true,

@@ -1034,11 +1034,16 @@ impl EditFileTool {
                 Err(mut err_res) => {
                     if is_batch {
                         if let nola_types::ToolModelPayload::Structured { ref mut model_data, ref mut ui_summary } = err_res.payload {
+                            let hint = model_data
+                                .pointer("/details/closest_match")
+                                .and_then(|cm| Some((cm.get("start_line")?.as_u64()?, cm.get("end_line")?.as_u64()?)))
+                                .map(|(s, e)| format!(" (closest match: L{s}-L{e})"))
+                                .unwrap_or_default();
                             if let Some(obj) = model_data.as_object_mut() {
                                 obj.insert("failed_edit_index".into(), json!(idx));
                                 obj.insert("edits_applied_before_abort".into(), json!(0));
                             }
-                            *ui_summary = format!("edits[{idx}] failed (atomic abort): {ui_summary}");
+                            *ui_summary = format!("edits[{idx}] failed (atomic abort): {ui_summary}{hint}");
                         }
                     }
                     return Err(err_res);
@@ -1300,8 +1305,18 @@ fn find_closest_match_snippet(original: &str, old_text: &str) -> Option<Value> {
         let mut out = Vec::new();
         for tok in s.split(|c: char| !c.is_alphanumeric() && c != '_') {
             let lower = tok.to_ascii_lowercase();
-            if lower.len() >= 2 && !out.contains(&lower) {
-                out.push(lower);
+            let chars: Vec<char> = lower.chars().collect();
+            if chars.len() >= 2 && !out.contains(&lower) {
+                out.push(lower.clone());
+            }
+            // Emit overlapping 2-char bigrams for CJK / non-ASCII runs so partial-line edits still locate the nearest window.
+            if chars.len() >= 3 && chars.iter().any(|c| !c.is_ascii()) {
+                for pair in chars.windows(2).take(24) {
+                    let bg: String = pair.iter().collect();
+                    if !out.contains(&bg) {
+                        out.push(bg);
+                    }
+                }
             }
         }
         out

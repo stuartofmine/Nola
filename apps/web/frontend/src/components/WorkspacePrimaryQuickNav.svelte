@@ -1,5 +1,6 @@
 <script lang="ts">
     import { locale, t } from '../lib/i18n';
+    import { pageLoader } from '../lib/pageRoutes';
     import PrototypeIcon from './PrototypeIcon.svelte';
 
     let {
@@ -31,6 +32,11 @@
         event.preventDefault();
         onopen(path);
     }
+
+    function warmRoute(path: string) {
+        const loader = pageLoader(path);
+        if (loader) void loader().catch(() => {});
+    }
 </script>
 
 <nav class="primary-quick-nav" class:compact aria-label={t($locale, 'shell.quickNav.label')}>
@@ -39,6 +45,7 @@
         title={t($locale, 'shell.nav.models')}
         aria-label={t($locale, 'shell.nav.models')}
         aria-current={isModelsActive ? 'page' : undefined}
+        onpointerenter={() => warmRoute('/models')}
         onclick={event => handleLinkClick(event, '/models')}
     >
         <PrototypeIcon name="models" size={16} />
@@ -49,9 +56,10 @@
         title={t($locale, 'shell.quickNav.expertsSkills')}
         aria-label={t($locale, 'shell.quickNav.expertsSkills')}
         aria-current={isCapabilitiesActive ? 'page' : undefined}
+        onpointerenter={() => warmRoute('/capabilities')}
         onclick={event => handleLinkClick(event, '/capabilities')}
     >
-        <PrototypeIcon name="artifacts" size={16} />
+        <PrototypeIcon name="puzzle" size={16} />
         {#if !compact}<span>{t($locale, 'shell.quickNav.expertsSkills')}</span>{/if}
     </a>
     <a
@@ -59,9 +67,10 @@
         title={t($locale, 'shell.nav.automation')}
         aria-label={t($locale, 'shell.nav.automation')}
         aria-current={isAutomationsActive ? 'page' : undefined}
+        onpointerenter={() => warmRoute('/automations')}
         onclick={event => handleLinkClick(event, '/automations')}
     >
-        <PrototypeIcon name="clock" size={16} />
+        <PrototypeIcon name="automation" size={16} />
         {#if !compact}<span>{t($locale, 'shell.nav.automation')}</span>{/if}
     </a>
     <a
@@ -69,9 +78,10 @@
         title={t($locale, 'shell.quickNav.memoryData')}
         aria-label={t($locale, 'shell.quickNav.memoryData')}
         aria-current={isDataSourcesActive ? 'page' : undefined}
+        onpointerenter={() => warmRoute('/data-sources')}
         onclick={event => handleLinkClick(event, '/data-sources')}
     >
-        <PrototypeIcon name="folder" size={16} />
+        <PrototypeIcon name="brain" size={16} />
         {#if !compact}<span>{t($locale, 'shell.quickNav.memoryData')}</span>{/if}
     </a>
 </nav>
@@ -94,13 +104,13 @@
         gap: 9px;
         min-height: 34px;
         padding: 0 11px;
-        border-radius: 10px;
+        border-radius: 999px;
         border: 1px solid transparent;
         color: var(--content);
         text-decoration: none;
         font-size: 13.5px;
         font-weight: 400;
-        transition: background-color 140ms ease, color 140ms ease;
+        transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     a :global(svg) {
         color: var(--muted);
@@ -130,7 +140,7 @@
     a[aria-current='page'],
     a[aria-current='page']:hover {
         background: var(--accent-subtle);
-        border-color: transparent;
+        border-color: var(--glass-rim);
         color: var(--content);
         font-weight: 600;
     }

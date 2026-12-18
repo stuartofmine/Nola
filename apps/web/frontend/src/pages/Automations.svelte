@@ -552,7 +552,7 @@
         {@const script = automationScript(action)}
         {@const statusKind = automationNeedsAuthorization(action) ? 'pending' : action.enabled ? 'enabled' : 'disabled'}
         <article class="automation-row">
-            <div class="heading"><div class="action-identity"><span class="task-icon"><PrototypeIcon name="clock" size={18} /></span><h2>{action.name}</h2><span class="badge" data-status={statusKind}>{t($locale, `automation.${statusKind}`)}</span></div><button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={() => openEditor(action)}>{t($locale, 'automation.edit')}</button></div>
+            <div class="heading"><div class="action-identity"><span class="task-icon"><PrototypeIcon name="automation" size={18} /></span><h2>{action.name}</h2><span class="badge" data-status={statusKind}>{t($locale, `automation.${statusKind}`)}</span></div><button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={() => openEditor(action)}>{t($locale, 'automation.edit')}</button></div>
             {#if action.url && action.url !== executionSpec?.root}<p class="source">{action.url}</p>{/if}
             {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `automation.permission.${executionSpec.permission}`)}</dd></div></dl>{/if}
             {#if action.approvedCapabilities?.length}

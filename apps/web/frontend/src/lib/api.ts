@@ -182,13 +182,23 @@ export function csrfToken(cookie: string): string | undefined {
     return item?.slice('nola_web_csrf='.length);
 }
 
-const SHORT_TTL_CACHE_MS = 3000;
+const SHORT_TTL_CACHE_MS = 12000;
 const HOT_GET_CACHE_PATHS: ReadonlySet<string> = new Set([
     '/api/local-models',
+    '/api/local-models/hardware',
+    '/api/local-models/recommend',
     '/api/model-profiles',
     '/api/execution-backends/usage',
     '/api/agent/settings',
     '/api/chat/conversations?header_only=true',
+    '/api/skills',
+    '/api/mcp/servers',
+    '/api/agent-rooms',
+    '/api/automations',
+    '/api/data-sources',
+    '/api/plugins/pages',
+    '/api/notifications',
+    '/api/security/policy',
 ]);
 
 interface CachedGetEntry {

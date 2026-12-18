@@ -7,6 +7,7 @@ nonisolated public enum ModelWireProtocol: String, Codable, Hashable, Sendable {
     case chatCompletions = "chat_completions"
     case responses
     case anthropic
+    case gemini
 }
 
 nonisolated public enum ChatOutputTokenField: String, Codable, CaseIterable, Sendable {
@@ -208,6 +209,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         case .chatCompletions: "openai_chat"
         case .responses: "openai_responses"
         case .anthropic: "anthropic"
+        case .gemini: "gemini"
         }
         let enableThinking = input.userPrefs["enable_thinking"] != "false"
         var messages: [[String: Any]] = []
@@ -271,7 +273,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             } else {
                 payload["reasoning_effort"] = fields?["value"]?.stringScalar ?? config.reasoningSelection?.stringScalar ?? "medium"
             }
-        } else if config.wireProtocol == .anthropic && config.executionCapabilities.reasoning {
+        } else if (config.wireProtocol == .anthropic || config.wireProtocol == .gemini) && config.executionCapabilities.reasoning {
             payload["reasoning_effort"] = "none"
         }
         payload["generation"] = generation

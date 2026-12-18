@@ -35,7 +35,7 @@ use nola_engine::{
     compact_session_now, is_plan_mode, load_session_plan, load_session_todos,
     load_session_usage, register_planning_tools, register_subagent_tools,
     AgentEngine, AgentEvent, AgentRunConfig, AgentRunResult, ApprovalCallback, EffectivePolicy,
-    ForceToolSet, HookRunner, HttpModelCaller, ModelCaller, PlanningState, SubagentManager,
+    ForceToolSet, HttpModelCaller, ModelCaller, PlanningState, SubagentManager,
     SubagentTaskSnapshot, TaskStatus, TodoItem,
 };
 use nola_llm::{CallParams, LlmClient, LlmError, PrivacyRedactor};
@@ -2239,6 +2239,12 @@ impl TuiApp {
         if self.auto_follow {
             self.scroll_offset = 0;
         }
+        if self.interactive && !self.should_exit {
+            let (next_queued, _) = crate::shared_conversation_runtime().pop_next_queued_message(&self.session_id);
+            if let Some(item) = next_queued {
+                self.submit_turn(item.content, None);
+            }
+        }
     }
 
     fn clear_transcript(&mut self) {
@@ -2973,7 +2979,14 @@ impl TuiApp {
                         }).collect();
                         let has_non_empty = with_counts.iter().any(|(_, c)| *c > 0);
                         let msgs_unit = self.locale.pick(["msgs", "条消息", "則訊息", "件", "개", "Nachr.", "msjs", "msgs", "сообщ."]);
-                        let items: Vec<PickerItem> = with_counts.into_iter()
+                        let mut items: Vec<PickerItem> = Vec::with_capacity(with_counts.len() + 1);
+                        items.push(PickerItem {
+                            is_current: false,
+                            value: "__new__".to_string(),
+                            label: self.locale.t("+ New Session", "+ 新建会话").to_string(),
+                            detail: self.locale.t("Start a fresh conversation", "开启一段全新对话").to_string(),
+                        });
+                        items.extend(with_counts.into_iter()
                             .filter(|(s, c)| !has_non_empty || *c > 0 || s.id == self.session_id)
                             .map(|(s, count)| {
                                 let short_id: String = s.id.chars().take(8).collect();
@@ -2985,8 +2998,8 @@ impl TuiApp {
                                     label: format!("{short_id}  {title}"),
                                     detail: format!("{count} {msgs_unit} · {} · {ws_name}", s.model_id.as_deref().unwrap_or("-")),
                                 }
-                            }).collect();
-                        self.open_picker(PickerKind::Session, self.locale.t("Resume Session", "恢复历史会话"), items);
+                            }));
+                        self.open_picker(PickerKind::Session, self.locale.t("Sessions (Ctrl+O)", "会话列表 (Ctrl+O)"), items);
                     } else if let Some(latest) = pick_best_resume_session(&self.store, &self.workspace, self.git_root.as_deref()) {
                         self.resume_session(&latest, false, false);
                     }
@@ -3169,7 +3182,7 @@ impl TuiApp {
 
         let inbox = Arc::clone(&self.session_inbox);
         self.subagents.set_parent_inbox_for(&self.session_id, Arc::clone(&inbox));
-        let hooks = HookRunner::load(&self.workspace, self.suite.user_home.as_deref(), self.workspace_trusted);
+        let hooks = crate::web_api::load_configured_hooks(&self.store, &self.workspace, self.suite.user_home.as_deref(), self.workspace_trusted);
         self.subagents.configure_runtime(hooks.clone(), Some(Arc::clone(&self.cancel)));
 
         let mut frozen_blocks = crate::config::frozen_system_blocks_with_options(&self.workspace, &self.cfg, true, false);
@@ -3330,6 +3343,12 @@ impl TuiApp {
         if self.auto_follow {
             self.scroll_offset = 0;
         }
+        if self.interactive && !self.should_exit {
+            let (next_queued, _) = crate::shared_conversation_runtime().pop_next_queued_message(&self.session_id);
+            if let Some(item) = next_queued {
+                self.submit_turn(item.content, None);
+            }
+        }
     }
 
     fn drain_worker_messages(&mut self) -> bool {
@@ -3432,7 +3451,7 @@ impl TuiApp {
         // Commands allowed live while a turn is actively running
         if self.running && !matches!(
             cmd,
-            "/help" | "/model" | "/thinking" | "/lang" | "/guide" | "/stop" | "/tasks" | "/sidebar"
+            "/help" | "/model" | "/thinking" | "/lang" | "/guide" | "/now" | "/stop" | "/tasks" | "/sidebar"
                 | "/focus" | "/delegate" | "/experts" | "/jobs" | "/status" | "/questions" | "/verbose"
                 | "/mouse" | "/copy" | "/clear" | "/plan" | "/exit" | "/quit"
         ) {
@@ -3502,13 +3521,45 @@ impl TuiApp {
                 self.push_system(format!("{} {}", self.locale.t("Started new session (cleared session grants):", "已开启新会话（已清空会话授权）："), self.session_id));
             }
             "/resume" => self.cmd_resume(rest),
-            "/sessions" => match self.store.list_root_sessions(rest.parse::<usize>().unwrap_or(15).clamp(1, 50)) {
-                Ok(list) if !list.is_empty() => self.push_system(list.into_iter().map(|s| {
-                    format!("{} {}  [{}]  {}", if s.id == self.session_id { "*" } else { " " }, s.id, s.model_id.as_deref().unwrap_or("-"), s.title)
-                }).collect::<Vec<_>>().join("\n")),
-                Ok(_) => self.push_system(self.locale.t("No sessions recorded yet.", "暂无历史会话记录。")),
-                Err(e) => self.push_err_t("sessions error", "会话列表错误", e),
-            },
+            "/sessions" => {
+                if self.interactive && rest.trim().is_empty() {
+                    self.cmd_resume("");
+                } else {
+                    match self.store.list_root_sessions(rest.parse::<usize>().unwrap_or(15).clamp(1, 50)) {
+                        Ok(list) if !list.is_empty() => self.push_system(list.into_iter().map(|s| {
+                            format!("{} {}  [{}]  {}", if s.id == self.session_id { "●" } else { " " }, s.id.chars().take(8).collect::<String>(), s.model_id.as_deref().unwrap_or("-"), s.title)
+                        }).collect::<Vec<_>>().join("\n")),
+                        Ok(_) => self.push_system(self.locale.t("No sessions recorded yet.", "暂无历史会话记录。")),
+                        Err(e) => self.push_err_t("sessions error", "会话列表错误", e),
+                    }
+                }
+            }
+            "/now" => {
+                let msg = rest.trim();
+                let rt = crate::shared_conversation_runtime();
+                if !msg.is_empty() {
+                    if self.running {
+                        if let Ok((_, list, _)) = rt.enqueue_message(&self.session_id, msg.to_string(), "steer") {
+                            self.cancel.store(true, Ordering::SeqCst);
+                            self.push_system(format!(
+                                "{} ({})",
+                                self.locale.t("Interrupting current turn to process immediately:", "正在中断当前轮次并立即处理："),
+                                list.len()
+                            ));
+                        }
+                    } else {
+                        self.submit_turn(msg.to_string(), None);
+                    }
+                } else if self.running {
+                    let queued = rt.queued_messages(&self.session_id);
+                    if let Some(first) = queued.first() {
+                        if rt.steer_queued_message_now(&self.session_id, &first.id).is_some() {
+                            self.cancel.store(true, Ordering::SeqCst);
+                            self.push_system(self.locale.t("Interrupting current turn to run queued message immediately...", "正在中断当前轮次并立即处理队首消息..."));
+                        }
+                    }
+                }
+            }
             "/compact" => self.cmd_compact(),
             "/model" => self.cmd_model(rest),
             "/thinking" => self.cmd_thinking(rest),
@@ -6313,7 +6364,13 @@ impl TuiApp {
                                 PickerKind::Thinking => self.cmd_thinking(&chosen.value),
                                 PickerKind::Permission => self.cmd_allow(&chosen.value),
                                 PickerKind::Expert => self.cmd_agent(&chosen.value),
-                                PickerKind::Session => self.cmd_resume(&chosen.value),
+                                PickerKind::Session => {
+                                    if chosen.value == "__new__" {
+                                        self.execute_slash_command("/new", "");
+                                    } else {
+                                        self.cmd_resume(&chosen.value);
+                                    }
+                                }
                                 PickerKind::Language => self.cmd_lang(&chosen.value),
                             }
                             self.advance_modal_queue();
@@ -6389,6 +6446,12 @@ impl TuiApp {
                 KeyCode::Char('p' | 'P') => { self.ensure_sidebar_open(); self.cycle_focus_target(false); return; }
                 KeyCode::Char('x' | 'X') => { self.stop_focused_subagent(); return; }
                 KeyCode::Char('l' | 'L') => { self.clear_transcript(); return; }
+                KeyCode::Char('o' | 'O') => {
+                    if !self.running {
+                        self.cmd_resume("");
+                    }
+                    return;
+                }
                 KeyCode::End => { self.scroll_offset = 0; self.auto_follow = true; return; }
                 _ => {}
             }
@@ -6479,6 +6542,26 @@ impl TuiApp {
                     self.reset_slash_menu();
                 } else {
                     if matches!(parse_user_input(&self.composer.buffer), ParsedInput::LiteralPrompt(_)) {
+                        if self.running {
+                            let line = self.composer.submit();
+                            self.reset_slash_menu();
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() {
+                                match crate::shared_conversation_runtime().enqueue_message(&self.session_id, trimmed.to_string(), "queue") {
+                                    Ok((_, list, _)) => {
+                                        self.push_system(format!(
+                                            "{} #{} — {} ({})",
+                                            self.locale.t("Queued message", "已加入发送队列"),
+                                            list.len(),
+                                            truncate_to_width(trimmed, 48),
+                                            self.locale.t("use /now to process immediately", "输入 /now 立即处理")
+                                        ));
+                                    }
+                                    Err(err) => self.push_error(err),
+                                }
+                            }
+                            return;
+                        }
                         if let Some(message) = self.turn_blocker() {
                             self.push_error(message);
                             return;

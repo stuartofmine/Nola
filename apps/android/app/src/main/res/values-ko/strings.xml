@@ -1623,4 +1623,21 @@
     <string name="execution_stage_desktop_live">데스크톱 앱 제어 중…</string>
     <string name="execution_stage_desktop_header">데스크톱 작업</string>
     <string name="execution_stage_desktop_done">데스크톱 작업 · %1$d</string>
+    <string name="reading_font_title">본문 글꼴</string>
+    <string name="reading_font_system">시스템</string>
+    <string name="reading_font_serif">세리프</string>
+    <string name="reading_font_mono">고정폭</string>
+    <string name="chat_thinking_live_seconds">생각 중 · %d초</string>
+    <string name="chat_thought_for_seconds">%d초 동안 생각함</string>
+    <string name="conversations_default_workspace">기본 작업 공간</string>
+    <string name="settings_conversations_group_by_workspace">작업 공간별로 대화 분류</string>
+    <string name="settings_conversations_auto_archive">비활성 대화 자동 보관</string>
+    <string name="settings_conversations_auto_archive_off">안 함</string>
+    <string name="settings_conversations_auto_archive_days_short">%d일</string>
+    <string name="settings_about_me">제작자 소개</string>
+    <string name="settings_about_created_by">Gao가 만들었습니다.</string>
+    <string name="chat_queue_header">대기열 · %1$d</string>
+    <string name="chat_queue_send">대기열에 추가</string>
+    <string name="chat_queue_steer_now">즉시 처리</string>
+    <string name="chat_queue_remove">대기열에서 제거</string>
 </resources>

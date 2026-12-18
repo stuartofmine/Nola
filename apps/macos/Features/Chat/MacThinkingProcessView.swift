@@ -21,17 +21,23 @@ struct MacThinkingProcessRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let traces: [MacAssistantTrace]
     let isStreaming: Bool
+    var hasStartedText: Bool = false
     @State private var isExpanded: Bool
     @State private var hasExplicitDisclosureChoice: Bool
     @State private var historyEndID: UUID?
+    @State private var thinkingStartedAt: Date?
+    @State private var thinkingDurationSeconds: Int?
+    @State private var shimmerPhase: CGFloat = -1.0
 
     init(
         traces: [MacAssistantTrace],
         isStreaming: Bool,
+        hasStartedText: Bool = false,
         initiallyExpanded: Bool = false
     ) {
         self.traces = traces
         self.isStreaming = isStreaming
+        self.hasStartedText = hasStartedText
         _isExpanded = State(initialValue: initiallyExpanded)
         _hasExplicitDisclosureChoice = State(initialValue: initiallyExpanded)
     }
@@ -59,7 +65,14 @@ struct MacThinkingProcessRow: View {
               let runningTool = visibleTraces.last(where: { $0.kind == .tool && ($0.state == .running || $0.state == .waiting) }) else {
             return nil
         }
-        return MacExecutionStage.conciseTarget(from: runningTool.affectedFiles?.first)
+        if let fileTarget = MacExecutionStage.conciseTarget(from: runningTool.affectedFiles?.first) {
+            return fileTarget
+        }
+        let detail = runningTool.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !detail.isEmpty && detail != runningTool.title {
+            return detail.count > 44 ? String(detail.prefix(43)) + "…" : detail
+        }
+        return nil
     }
 
     private var displayedTraceGroups: [MacAssistantTraceGroup] {
@@ -138,6 +151,93 @@ struct MacThinkingProcessRow: View {
             : String(localized: "Thinking Process")
     }
 
+    private var activeThinkingTrace: MacAssistantTrace? {
+        guard isStreaming, !hasStartedText else { return nil }
+        let hasRunningTool = visibleTraces.contains { $0.kind == .tool && ($0.state == .running || $0.state == .waiting) }
+        guard !hasRunningTool else { return nil }
+        return visibleTraces.last {
+            $0.kind == .thinking && !$0.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private var isActivelyThinking: Bool {
+        activeThinkingTrace != nil
+    }
+
+    private static func cleanLivePreview(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: #"(?m)^\s*#{1,6}\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\*\*(.+?)\*\*"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var activeThinkingHeading: String? {
+        guard let detail = activeThinkingTrace?.detail else { return nil }
+        let lines = detail.components(separatedBy: .newlines)
+        for rawLine in lines.reversed() {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix("**") {
+                var stripped = String(line.dropFirst(2))
+                if stripped.hasSuffix(":") || stripped.hasSuffix("：") {
+                    stripped = String(stripped.dropLast())
+                }
+                if stripped.hasSuffix("**") {
+                    let heading = String(stripped.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if heading.count >= 3 && heading.count <= 60 { return heading }
+                }
+            }
+            if line.hasPrefix("#") {
+                let heading = line.drop(while: { $0 == "#" || $0 == " " }).replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if heading.count >= 3 && heading.count <= 60 { return heading }
+            }
+        }
+        return nil
+    }
+
+    private var hasRunningTool: Bool {
+        visibleTraces.contains { $0.kind == .tool && ($0.state == .running || $0.state == .waiting) }
+    }
+
+    private var isLiveProcessActive: Bool {
+        isStreaming && (isActivelyThinking || hasRunningTool || !hasStartedText)
+    }
+
+    private func headerDisplayTitle(at now: Date) -> String {
+        if isActivelyThinking {
+            let start = thinkingStartedAt ?? now
+            let elapsed = max(0, Int(now.timeIntervalSince(start)))
+            if elapsed >= 1 {
+                return String(format: String(localized: "mac.thinking.live_seconds"), elapsed)
+            }
+            return collapsedTitle
+        }
+        if isLiveProcessActive {
+            let runningTool = visibleTraces.last(where: { $0.kind == .tool && ($0.state == .running || $0.state == .waiting) })
+            let base: String
+            if let runningTool {
+                let realTitle = runningTool.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !realTitle.isEmpty,
+                   realTitle.caseInsensitiveCompare(runningTool.capabilityID ?? "") != .orderedSame {
+                    base = realTitle
+                } else {
+                    base = collapsedTitle
+                }
+            } else {
+                base = String(localized: "Thinking")
+            }
+            let start = thinkingStartedAt ?? now
+            let elapsed = max(0, Int(now.timeIntervalSince(start)))
+            return elapsed >= 1 ? "\(base) · \(elapsed)s" : base
+        }
+        if let secs = thinkingDurationSeconds, secs >= 1, toolTraceCount == 0 {
+            return String(format: String(localized: "mac.thinking.thought_for_seconds"), secs)
+        }
+        return showsTimeline ? title : collapsedTitle
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -147,7 +247,7 @@ struct MacThinkingProcessRow: View {
             } label: {
             HStack(alignment: .center, spacing: 8) {
                 Group {
-                    if isStreaming {
+                    if isLiveProcessActive {
                         MacBreathingStatusLight(diameter: 16)
                     } else {
                         Image(systemName: "list.bullet")
@@ -157,10 +257,48 @@ struct MacThinkingProcessRow: View {
                 }
                 .frame(width: 16, height: 16)
 
-                Text(showsTimeline ? title : collapsedTitle)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if isLiveProcessActive {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        let labelText = headerDisplayTitle(at: context.date)
+                        HStack(spacing: 6) {
+                            Text(labelText)
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .overlay {
+                                    if isActivelyThinking && !reduceMotion {
+                                        GeometryReader { geo in
+                                            LinearGradient(
+                                                stops: [
+                                                    .init(color: .clear, location: 0.0),
+                                                    .init(color: Color.primary.opacity(0.65), location: 0.5),
+                                                    .init(color: .clear, location: 1.0),
+                                                ],
+                                                startPoint: .leading,
+                                                endPoint: .trailing
+                                            )
+                                            .frame(width: geo.size.width * 0.7)
+                                            .offset(x: shimmerPhase * geo.size.width)
+                                        }
+                                        .mask(Text(labelText).font(.system(size: 11.5, weight: .semibold).monospacedDigit()))
+                                    }
+                                }
+                                .lineLimit(1)
+
+                            if isActivelyThinking, let heading = activeThinkingHeading {
+                                Text(verbatim: "· \(heading)")
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                    }
+                } else {
+                    Text(headerDisplayTitle(at: .now))
+                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
 
                 if let targetChip = activeTargetChip {
                     Text(verbatim: targetChip)
@@ -205,6 +343,58 @@ struct MacThinkingProcessRow: View {
                     ? String(localized: "Expanded")
                     : String(localized: "Collapsed")
             )
+
+            ReasoningReveal(expanded: activeThinkingTrace != nil && !showsTimeline) {
+                if let activeThinking = activeThinkingTrace {
+                    let previewText = Self.cleanLivePreview(activeThinking.detail)
+                    let needsTopMask = previewText.count > 120 || previewText.components(separatedBy: .newlines).count > 3
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(verbatim: previewText)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary.opacity(0.88))
+                                    .lineSpacing(3)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .transaction { $0.animation = nil }
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("mac-thinking-live-bottom")
+                            }
+                            .padding(.top, 4)
+                            .padding(.bottom, 2)
+                        }
+                        .frame(maxHeight: 78)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.black.opacity(needsTopMask ? 0.0 : 1.0), location: 0.0),
+                                    .init(color: .black, location: 0.30),
+                                    .init(color: .black, location: 1.0),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: needsTopMask)
+                        )
+                        .padding(.leading, 12)
+                        .overlay(alignment: .leading) {
+                            Rectangle()
+                                .fill(MacDesignColor.hairline)
+                                .frame(width: 2)
+                                .padding(.leading, 7)
+                        }
+                        .padding(.top, 4)
+                        .padding(.bottom, 6)
+                        .onChange(of: activeThinking.detail) { _, _ in
+                            proxy.scrollTo("mac-thinking-live-bottom", anchor: .bottom)
+                        }
+                        .onAppear {
+                            proxy.scrollTo("mac-thinking-live-bottom", anchor: .bottom)
+                        }
+                    }
+                }
+            }
 
             ReasoningReveal(expanded: showsTimeline) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -259,6 +449,44 @@ struct MacThinkingProcessRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(nil, value: visibleTraces)
+        .onAppear {
+            if isStreaming && thinkingStartedAt == nil {
+                thinkingStartedAt = Date()
+            }
+            if isActivelyThinking && !reduceMotion {
+                shimmerPhase = -0.8
+                withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+                    shimmerPhase = 1.6
+                }
+            }
+        }
+        .onChange(of: hasStartedText) { _, started in
+            if started && isExpanded {
+                isExpanded = false
+            }
+        }
+        .onChange(of: isStreaming) { wasStreaming, nowStreaming in
+            if nowStreaming {
+                if thinkingStartedAt == nil { thinkingStartedAt = Date() }
+            } else if wasStreaming, let started = thinkingStartedAt {
+                thinkingDurationSeconds = max(1, Int(round(Date().timeIntervalSince(started))))
+                thinkingStartedAt = nil
+                shimmerPhase = -0.8
+            }
+        }
+        .onChange(of: isActivelyThinking) { _, isActive in
+            if isActive {
+                if thinkingStartedAt == nil { thinkingStartedAt = Date() }
+                if !reduceMotion {
+                    shimmerPhase = -0.8
+                    withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+                        shimmerPhase = 1.6
+                    }
+                }
+            } else {
+                shimmerPhase = -0.8
+            }
+        }
     }
 
     @ViewBuilder

@@ -3007,3 +3007,15 @@
 "chat.execution.stage.skill.group" = "Навыки";
 "chat.execution.stage.desktop.active" = "Управление рабочим столом…";
 "chat.execution.stage.desktop.group" = "Действия на рабочем столе";
+
+"chat.thinking.live_seconds" = "Обдумываю · %d с";
+"chat.thinking.thought_for_seconds" = "Обдумывание заняло %d с";
+"chat.conversations.default_workspace" = "Рабочая область по умолчанию";
+"settings.conversations.group_by_workspace" = "Группировать диалоги по рабочим областям";
+"settings.conversations.auto_archive" = "Автоархивация неактивных диалогов";
+"settings.conversations.auto_archive_off" = "Никогда";
+"settings.conversations.auto_archive_days" = "Через %d дн. без ввода пользователя";
+
+"settings.about.platform" = "Платформа";
+"settings.about.me" = "Обо мне";
+"settings.about.created_by" = "Создано Gao.";

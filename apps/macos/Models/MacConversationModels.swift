@@ -325,6 +325,8 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
     var externalExecutionModelIDs: [String: String]?
     var externalExecutionModelProviderIDs: [String: String]?
     var browserSnapshot: MacConversationBrowserSnapshot?
+    var workspaceRoot: String? = nil
+    var lastUserMessageAt: Date? = nil
 
     init(
         id: String = UUID().uuidString,

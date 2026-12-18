@@ -1632,4 +1632,21 @@
     <string name="execution_stage_desktop_live">Contrôle du bureau…</string>
     <string name="execution_stage_desktop_header">Actions sur le bureau</string>
     <string name="execution_stage_desktop_done">Actions sur le bureau · %1$d</string>
+    <string name="reading_font_title">Police de lecture</string>
+    <string name="reading_font_system">Système</string>
+    <string name="reading_font_serif">Serif</string>
+    <string name="reading_font_mono">Mono</string>
+    <string name="chat_thinking_live_seconds">Réflexion · %d s</string>
+    <string name="chat_thought_for_seconds">A réfléchi %d s</string>
+    <string name="conversations_default_workspace">Espace par défaut</string>
+    <string name="settings_conversations_group_by_workspace">Grouper les conversations par espace de travail</string>
+    <string name="settings_conversations_auto_archive">Archiver automatiquement les conversations inactives</string>
+    <string name="settings_conversations_auto_archive_off">Jamais</string>
+    <string name="settings_conversations_auto_archive_days_short">%d j</string>
+    <string name="settings_about_me">À propos de moi</string>
+    <string name="settings_about_created_by">Créé par Gao.</string>
+    <string name="chat_queue_header">File d\u2019attente · %1$d</string>
+    <string name="chat_queue_send">Mettre en file</string>
+    <string name="chat_queue_steer_now">Traiter maintenant</string>
+    <string name="chat_queue_remove">Retirer de la file</string>
 </resources>

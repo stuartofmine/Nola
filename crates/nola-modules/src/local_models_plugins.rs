@@ -46,9 +46,10 @@ fn read_bounded_body(resp: reqwest::blocking::Response, limit: u64) -> Option<Ve
 }
 
 const MAX_PROBE_BODY_BYTES: u64 = 256 * 1024;
-const MAX_PLUGIN_HTML_BYTES: usize = 512 * 1024;
-const MAX_PLUGIN_STAGED_FILES: usize = 64;
-const MAX_PLUGIN_STAGED_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PLUGIN_HTML_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PLUGIN_STAGED_FILES: usize = 2048;
+const MAX_PLUGIN_STAGED_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PLUGIN_STAGED_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 const KV_MODEL_DOWNLOAD_STATUS: &str = "local_model_download_status";
 const KV_MODEL_DOWNLOADS_V2: &str = "local_model_downloads_v2";
 const KV_PLUGIN_SIDEBAR_PREFS: &str = "plugin_sidebar_prefs";
@@ -2875,6 +2876,7 @@ fn sanitize_plugin_dir_name(raw: &str) -> String {
 fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, String), String> {
     fs::create_dir_all(dest_dir).map_err(|e| format!("failed to create plugin dir: {e}"))?;
     let source_root = src_dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut total_bytes: u64 = 0;
     let mut stack = vec![source_root.clone()];
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     while let Some(cur) = stack.pop() {
@@ -2906,8 +2908,16 @@ fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, Str
                 }
                 if meta.len() > MAX_PLUGIN_STAGED_FILE_BYTES {
                     return Err(format!(
-                        "plugin file '{}' exceeds 4 MiB limit",
-                        path.display()
+                        "plugin file '{}' exceeds {} MiB limit",
+                        path.display(),
+                        MAX_PLUGIN_STAGED_FILE_BYTES / (1024 * 1024)
+                    ));
+                }
+                total_bytes = total_bytes.saturating_add(meta.len());
+                if total_bytes > MAX_PLUGIN_STAGED_TOTAL_BYTES {
+                    return Err(format!(
+                        "plugin exceeds maximum total size of {} MiB",
+                        MAX_PLUGIN_STAGED_TOTAL_BYTES / (1024 * 1024)
                     ));
                 }
                 let rel = path
@@ -2945,7 +2955,9 @@ fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, Str
 }
 
 fn validate_plugin_entry_rel(src_dir: &Path, entry_rel: &str) -> Result<PathBuf, String> {
-    let rel = validate_normal_rel_path(entry_rel, || {
+    let trimmed = entry_rel.trim();
+    let normalized = trimmed.strip_prefix("./").unwrap_or(trimmed);
+    let rel = validate_normal_rel_path(normalized, || {
         format!("unsafe plugin entry_path '{entry_rel}': must be a relative path with normal segments only")
     })?;
     let cur = reject_symlink_components(src_dir, rel, |_| {
@@ -3050,6 +3062,153 @@ fn clone_git_plugin_source(
     Ok((clone_dir, repo_hint))
 }
 
+fn fetch_npm_plugin_source(
+    store: &Store,
+    workspace_root: &Path,
+    raw_spec: &str,
+) -> Result<(PathBuf, String), String> {
+    let spec = raw_spec.trim().strip_prefix("npm:").unwrap_or(raw_spec.trim()).trim();
+    if spec.is_empty()
+        || spec.starts_with('-')
+        || spec.contains("..")
+        || spec.chars().any(|c| c.is_whitespace() || !(c.is_ascii_alphanumeric() || matches!(c, '@' | '/' | '.' | '_' | '-' | '+' | '~' | '^')))
+    {
+        return Err(format!("invalid npm plugin package spec '{raw_spec}'"));
+    }
+    let pkg_base = spec
+        .rfind('@')
+        .filter(|i| *i > 0)
+        .map_or(spec, |i| &spec[..i]);
+    let pkg_hint = sanitize_plugin_dir_name(pkg_base);
+    if pkg_hint.is_empty() {
+        return Err(format!("could not derive plugin name from '{raw_spec}'"));
+    }
+
+    let staging_base = store
+        .database_path()
+        .ok()
+        .flatten()
+        .map(|p| p.with_extension("plugins").join("staged"))
+        .unwrap_or_else(|| workspace_root.join(".nola/plugins/.staged"));
+    fs::create_dir_all(&staging_base)
+        .map_err(|e| format!("failed to create plugin staging root: {e}"))?;
+    let work_dir = staging_base.join(format!("_npm_{}_{}", pkg_hint, new_id()));
+    let pack_dir = work_dir.join("pack");
+    let extract_dir = work_dir.join("extract");
+    fs::create_dir_all(&pack_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
+
+    let cleanup = |err: String| -> Result<(PathBuf, String), String> {
+        let _ = fs::remove_dir_all(&work_dir);
+        Err(err)
+    };
+
+    let augmented_node_path = |bin: &Path| -> std::ffi::OsString {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(p) = bin.parent() { dirs.push(p.to_path_buf()); }
+        if let Some(node_dir) = find_binary_on_path("node").and_then(|p| p.parent().map(Path::to_path_buf)) {
+            if !dirs.contains(&node_dir) { dirs.push(node_dir); }
+        }
+        if let Some(existing) = std::env::var_os("PATH") {
+            dirs.extend(std::env::split_paths(&existing));
+        }
+        std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+    };
+
+    let tgz_path: PathBuf = if let Some(npm_bin) = find_binary_on_path("npm") {
+        let out = Command::new(&npm_bin)
+            .env("PATH", augmented_node_path(&npm_bin))
+            .current_dir(&pack_dir)
+            .args(["pack", "--silent", "--", spec])
+            .output()
+            .map_err(|e| format!("failed to run npm pack: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return cleanup(format!("npm pack '{spec}' failed ({}): {stderr}", out.status));
+        }
+        let found = fs::read_dir(&pack_dir)
+            .ok()
+            .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().and_then(|e| e.to_str()) == Some("tgz")));
+        match found {
+            Some(p) => p,
+            None => return cleanup(format!("npm pack '{spec}' produced no tarball")),
+        }
+    } else if let Some(curl_bin) = find_binary_on_path("curl") {
+        let (pkg_name, version_part) = match spec.rfind('@').filter(|i| *i > 0) {
+            Some(idx) => (&spec[..idx], &spec[idx + 1..]),
+            None => (spec, "latest"),
+        };
+        let is_scoped = pkg_name.starts_with('@');
+        let meta_url = if is_scoped {
+            format!("https://registry.npmjs.org/{}", pkg_name.replace('/', "%2f"))
+        } else {
+            format!("https://registry.npmjs.org/{pkg_name}/{version_part}")
+        };
+        nola_tools::web::resolve_and_validate_public_url(&meta_url)
+            .map_err(|e| format!("npm registry URL blocked: {e}"))?;
+        let meta_out = Command::new(&curl_bin)
+            .args(["-fsSL", "--max-time", "30", "--", &meta_url])
+            .output()
+            .map_err(|e| format!("failed to query npm registry: {e}"))?;
+        if !meta_out.status.success() {
+            return cleanup(format!("npm registry lookup failed for '{spec}'"));
+        }
+        let meta_json: Value = match serde_json::from_slice(&meta_out.stdout) {
+            Ok(v) => v,
+            Err(e) => return cleanup(format!("invalid npm registry metadata: {e}")),
+        };
+        let tarball_url_opt = if is_scoped {
+            let resolved_ver = meta_json
+                .get("dist-tags")
+                .and_then(|t| t.get(version_part))
+                .and_then(Value::as_str)
+                .unwrap_or(version_part);
+            meta_json
+                .get("versions")
+                .and_then(|v| v.get(resolved_ver))
+                .and_then(|v| v.pointer("/dist/tarball"))
+                .and_then(Value::as_str)
+        } else {
+            meta_json.pointer("/dist/tarball").and_then(Value::as_str)
+        };
+        let Some(tarball_url) = tarball_url_opt else {
+            return cleanup(format!("npm package '{spec}' has no dist.tarball URL"));
+        };
+        nola_tools::web::resolve_and_validate_public_url(tarball_url)
+            .map_err(|e| format!("npm tarball URL blocked: {e}"))?;
+        let tgz = pack_dir.join("package.tgz");
+        let dl = Command::new(&curl_bin)
+            .args(["-fsSL", "--max-time", "60", "-o"])
+            .arg(&tgz)
+            .args(["--", tarball_url])
+            .output()
+            .map_err(|e| format!("failed to download npm tarball: {e}"))?;
+        if !dl.status.success() {
+            return cleanup(format!("failed to download npm tarball for '{spec}'"));
+        }
+        tgz
+    } else {
+        return cleanup("neither 'npm' nor 'curl' is available on PATH to download npm plugin packages".into());
+    };
+
+    let tar_bin = find_binary_on_path("tar")
+        .ok_or_else(|| "tar is not available on PATH to unpack plugin tarball".to_string())?;
+    let unpack = Command::new(tar_bin)
+        .args(["-xzf"])
+        .arg(&tgz_path)
+        .args(["-C"])
+        .arg(&extract_dir)
+        .output()
+        .map_err(|e| format!("failed to unpack plugin tarball: {e}"))?;
+    if !unpack.status.success() {
+        let stderr = String::from_utf8_lossy(&unpack.stderr).trim().to_string();
+        return cleanup(format!("failed to unpack plugin tarball: {stderr}"));
+    }
+    let pkg_dir = extract_dir.join("package");
+    let final_dir = if pkg_dir.is_dir() { pkg_dir } else { extract_dir };
+    Ok((final_dir, pkg_hint))
+}
+
 fn read_optional_manifest(path: &Path, label: &str) -> Result<Option<Value>, String> {
     if !path.is_file() { return Ok(None); }
     let raw = fs::read_to_string(path)
@@ -3101,7 +3260,7 @@ fn install_staged_plugin_dir(
     if !path_within_workspace(&workspace, &dest_dir) { return Err("invalid plugin staging directory".into()); }
 
     let mut tools = PluginRuntimeSummary::default();
-    if let Some(ref manifest) = nola_manifest {
+    if let Some(manifest) = nola_manifest.as_ref().or(pkg_manifest.as_ref()) {
         collect_plugin_tools(manifest, &safe_name, src_dir, &mut tools);
         if !tools.errors.is_empty() { return Err(tools.errors.join(", ")); }
     }
@@ -3109,6 +3268,35 @@ fn install_staged_plugin_dir(
         .map(|dir| dir.strip_prefix(src_dir).map(|rel| dest_dir.join(rel)).map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let (_file_count, bundle_sha) = stage_plugin_directory(src_dir, &dest_dir)?;
+
+    // Install production npm dependencies for package.json plugins (e.g. dsh-ppt)
+    // using `--ignore-scripts` so skill scripts work out-of-the-box without running postinstall hooks.
+    if let Some(pkg) = pkg_manifest.as_ref() {
+        let has_deps = pkg
+            .get("dependencies")
+            .and_then(Value::as_object)
+            .is_some_and(|m| !m.is_empty());
+        if has_deps && !dest_dir.join("node_modules").exists() {
+            if let Some(npm) = find_binary_on_path("npm") {
+                let mut dirs: Vec<PathBuf> = Vec::new();
+                if let Some(p) = npm.parent() { dirs.push(p.to_path_buf()); }
+                if let Some(node_dir) = find_binary_on_path("node").and_then(|p| p.parent().map(Path::to_path_buf)) {
+                    if !dirs.contains(&node_dir) { dirs.push(node_dir); }
+                }
+                if let Some(existing) = std::env::var_os("PATH") {
+                    dirs.extend(std::env::split_paths(&existing));
+                }
+                let child_path = std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default());
+                let _ = Command::new(&npm)
+                    .env("PATH", child_path)
+                    .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts"])
+                    .current_dir(&dest_dir)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
 
     let name = nola_manifest.as_ref().and_then(|m| m["name"].as_str())
         .or_else(|| pkg_manifest.as_ref().and_then(|m| m.pointer("/dsh/displayName").or_else(|| m.get("displayName")).or_else(|| m.get("name")).and_then(Value::as_str)))
@@ -3128,14 +3316,13 @@ fn install_staged_plugin_dir(
     if nola_manifest.is_none() && pkg_manifest.is_some() && rt == "dsh" {
         let pkg_name = pkg_manifest.as_ref().and_then(|m| m["name"].as_str()).filter(|n| !n.is_empty() && !n.starts_with('-')).unwrap_or(&safe_name);
         capabilities.push(format!("harness_remove:{pkg_name}"));
+        capabilities.push("native_compat:true".to_string());
         if find_binary_on_path("dsh").is_some() {
             let install_arg = origin_source.filter(|s| is_git_http_url(s)).map(ToString::to_string)
                 .unwrap_or_else(|| dest_dir.to_string_lossy().into_owned());
             if run_harness_package_manager(store, rt, prof, true, &install_arg).is_ok() {
                 capabilities.push("harness_registered:true".to_string());
             }
-        } else {
-            capabilities.push("dsh_cli_available:false".to_string());
         }
     }
 
@@ -3195,14 +3382,40 @@ pub fn install_plugin_package(
         return Err(format!("invalid plugin source '{src_trimmed}': package source must not start with '-'"));
     }
 
-    let capabilities = vec![format!("runtime:{rt}"), format!("profile:{prof}"), "harness_registered:true".into()];
-    run_harness_package_manager(store, rt, prof, true, src_trimmed)?;
-    let rec = PluginRecord {
-        id: format!("harness:{rt}:{prof}:{src_trimmed}"),
-        name: src_trimmed.to_owned(), version: "0.1.0".into(), entry_path: String::new(), enabled: true, capabilities,
-    };
-    store.put_module_record(KIND_PLUGIN, &rec.id, &rec).map_err(|e| e.to_string())?;
-    Ok(rec)
+    // Native direct npm package staging — works without requiring external `pi` or `dsh` CLI.
+    match fetch_npm_plugin_source(store, workspace_root, src_trimmed) {
+        Ok((unpacked_dir, pkg_hint)) => {
+            let res = install_staged_plugin_dir(
+                store,
+                workspace_root,
+                rt,
+                prof,
+                &unpacked_dir,
+                None,
+                Some(src_trimmed),
+                Some(&pkg_hint),
+            );
+            if let Some(work_root) = unpacked_dir.parent().and_then(|p| p.parent()) {
+                if work_root.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("_npm_")) {
+                    let _ = fs::remove_dir_all(work_root);
+                }
+            }
+            return res;
+        }
+        Err(npm_err) => {
+            if find_binary_on_path(rt).is_some() {
+                let capabilities = vec![format!("runtime:{rt}"), format!("profile:{prof}"), "harness_registered:true".into()];
+                run_harness_package_manager(store, rt, prof, true, src_trimmed)?;
+                let rec = PluginRecord {
+                    id: format!("harness:{rt}:{prof}:{src_trimmed}"),
+                    name: src_trimmed.to_owned(), version: "0.1.0".into(), entry_path: String::new(), enabled: true, capabilities,
+                };
+                store.put_module_record(KIND_PLUGIN, &rec.id, &rec).map_err(|e| e.to_string())?;
+                return Ok(rec);
+            }
+            return Err(npm_err);
+        }
+    }
 }
 
 /// Remove only the package staged by this workspace's installer. Registered
@@ -3214,15 +3427,14 @@ pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nol
             || record.capabilities.iter().any(|c| c == "harness_registered:true");
         if harness_registered {
             if let (Some(runtime), Some(profile)) = (scope("runtime:"), scope("profile:")) {
-                if find_binary_on_path(runtime).is_some() || record.entry_path.is_empty() {
-                    run_harness_package_manager(
+                if find_binary_on_path(runtime).is_some() {
+                    let _ = run_harness_package_manager(
                         &suite.store,
                         runtime,
                         profile,
                         false,
                         scope("harness_remove:").unwrap_or(&record.name),
-                    )
-                    .map_err(nola_store::StoreError::Other)?;
+                    );
                 }
             }
         }
@@ -3333,6 +3545,19 @@ fn collect_plugin_tools(manifest: &Value, id: &str, dir: &Path, summary: &mut Pl
     } else {
         Args(manifest).str_list("skills")
     };
+    for ptr in ["/pi/skills", "/dsh/skills"] {
+        if let Some(arr) = manifest.pointer(ptr).and_then(Value::as_array) {
+            for v in arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                if !declared_skill_paths.iter().any(|x| x == v) {
+                    declared_skill_paths.push(v.to_string());
+                }
+            }
+        } else if let Some(s) = manifest.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            if !declared_skill_paths.iter().any(|x| x == s) {
+                declared_skill_paths.push(s.to_string());
+            }
+        }
+    }
     if declared_skill_paths.is_empty() && dir.join("skills").is_dir() {
         declared_skill_paths.push("skills".into());
     }
@@ -3357,10 +3582,11 @@ struct InstalledPluginTools {
     skill_dirs: Vec<PathBuf>,
 }
 
-// Runtime authority comes from an explicit installation in this workspace.
-// Reading a repository containing a plugin manifest must never launch its MCP command.
+// Runtime authority comes from an explicit installation recorded in Nola's store
+// with a verified bundle digest. Reading an arbitrary repository containing a
+// plugin manifest must never launch its MCP command.
 fn active_plugin_tools(store: &Store, workspace: &Path) -> Result<Vec<InstalledPluginTools>, nola_store::StoreError> {
-    let Ok(root) = workspace.canonicalize() else { return Ok(Vec::new()) };
+    let current_root = workspace.canonicalize().ok();
     let mut active = Vec::new();
     for record in store.list_module_records::<PluginRecord>(KIND_PLUGIN)? {
         if !record.enabled {
@@ -3369,9 +3595,24 @@ fn active_plugin_tools(store: &Store, workspace: &Path) -> Result<Vec<InstalledP
         let Some(mut tools) = store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &record.id)? else {
             continue;
         };
-        let package = root.join(".nola/plugins").join(&record.id);
-        if tools.workspace != root || !record.capabilities.contains(&tools.bundle)
-            || !package.is_dir() || !path_within_workspace(&root, &package) {
+        if !record.capabilities.contains(&tools.bundle) {
+            continue;
+        }
+        let install_root = if let Some(ref cur) = current_root {
+            if tools.workspace == *cur {
+                cur.clone()
+            } else if let Ok(canon) = tools.workspace.canonicalize() {
+                canon
+            } else {
+                continue;
+            }
+        } else if let Ok(canon) = tools.workspace.canonicalize() {
+            canon
+        } else {
+            continue;
+        };
+        let package = install_root.join(".nola/plugins").join(&record.id);
+        if !package.is_dir() || !path_within_workspace(&install_root, &package) {
             continue;
         }
         tools.skill_dirs.retain(|dir| dir.is_dir() && path_within_workspace(&package, dir));
@@ -3405,6 +3646,96 @@ pub(crate) fn installed_skill_dirs(store: &Store, workspace: &Path) -> Vec<PathB
     active_plugin_tools(store, workspace).unwrap_or_default().into_iter()
         .flat_map(|plugin| plugin.skill_dirs)
         .collect()
+}
+
+/// Read opt-in `(hooks_enabled, plugin_hooks_enabled)` from `agent_settings` or
+/// `product_setting:assistant.hooks.*` (both default `false`).
+pub fn read_hooks_settings(store: &Store) -> (bool, bool) {
+    let settings = store
+        .get_kv("agent_settings")
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+    let read_kv_bool = |key: &str| {
+        store.get_kv(key).ok().flatten().and_then(|v| {
+            v.as_bool()
+                .or_else(|| v.get("value").and_then(Value::as_bool))
+        })
+    };
+    let hooks_enabled = settings
+        .get("hooks_enabled")
+        .and_then(Value::as_bool)
+        .or_else(|| read_kv_bool("product_setting:assistant.hooks.enabled"))
+        .or_else(|| read_kv_bool("assistant.hooks.enabled"))
+        .unwrap_or(false);
+    let plugin_hooks_enabled = settings
+        .get("plugin_hooks_enabled")
+        .and_then(Value::as_bool)
+        .or_else(|| read_kv_bool("product_setting:assistant.hooks.plugin_enabled"))
+        .or_else(|| read_kv_bool("assistant.hooks.plugin_enabled"))
+        .unwrap_or(false);
+    (hooks_enabled, plugin_hooks_enabled)
+}
+
+/// Load lifecycle hooks respecting the opt-in `hooks_enabled` and `plugin_hooks_enabled`
+/// settings stored in `agent_settings` or `product_setting:assistant.hooks.*` (both default `false`).
+pub fn load_configured_hooks(
+    store: &Store,
+    workspace_root: &Path,
+    user_home: Option<&Path>,
+    workspace_trusted: bool,
+) -> nola_engine::HookRunner {
+    let (hooks_enabled, plugin_hooks_enabled) = read_hooks_settings(store);
+    if !hooks_enabled {
+        return nola_engine::HookRunner::default();
+    }
+    let extra = if plugin_hooks_enabled {
+        enabled_plugin_hook_files(store, workspace_root)
+    } else {
+        Vec::new()
+    };
+    nola_engine::HookRunner::load_with_options(
+        workspace_root,
+        user_home,
+        workspace_trusted,
+        true,
+        &extra,
+    )
+}
+
+/// Return `hooks.json` paths from enabled installed plugins.
+pub fn enabled_plugin_hook_files(store: &Store, workspace: &Path) -> Vec<PathBuf> {
+    let records = store
+        .list_module_records::<PluginRecord>(KIND_PLUGIN)
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    let current_root = workspace.canonicalize().ok();
+    for rec in records {
+        if !rec.enabled {
+            continue;
+        }
+        let mut roots = Vec::new();
+        if let Some(ref cur) = current_root {
+            roots.push(cur.clone());
+        }
+        if let Ok(Some(tools)) = store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &rec.id) {
+            if let Ok(canon) = tools.workspace.canonicalize() {
+                if !roots.contains(&canon) {
+                    roots.push(canon);
+                }
+            }
+        }
+        for root in roots {
+            let candidate = root.join(".nola/plugins").join(&rec.id).join("hooks.json");
+            if candidate.is_file() && path_within_workspace(&root, &candidate) {
+                if !out.contains(&candidate) {
+                    out.push(candidate);
+                }
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn plugin_manifest_id(manifest: &Value, folder_name: &str) -> String {
@@ -3573,6 +3904,26 @@ fn build_page_descriptor(
     }))
 }
 
+fn has_valid_standalone_ui_page(dir: &Path, desc: &Value) -> bool {
+    let mode = desc["render_mode"].as_str().unwrap_or("html");
+    let entry = desc["entry"].as_str().unwrap_or("").trim();
+    let url = desc["url"].as_str().unwrap_or("").trim();
+    match mode {
+        "local_service" => !url.is_empty() && validate_loopback_http_url(url).is_ok(),
+        "html" | "a2ui" | "dsh_cordis" => {
+            if entry.is_empty() {
+                return false;
+            }
+            validate_plugin_entry_rel(dir, entry)
+                .ok()
+                .map(|rel| dir.join(rel))
+                .and_then(|p| fs::symlink_metadata(&p).ok())
+                .is_some_and(|m| !m.file_type().is_symlink() && m.is_file())
+        }
+        _ => false,
+    }
+}
+
 fn discover_plugin_pages_in_dir(
     dir: &Path, pkg_name: &str, plugin_id: &str, nola_manifest: Option<&Value>,
     pkg_manifest: Option<&Value>, dsh_cli_available: bool,
@@ -3581,25 +3932,40 @@ fn discover_plugin_pages_in_dir(
     let p1 = nola_manifest.and_then(|m| m["pages"].as_array())
         .or_else(|| pkg_manifest.and_then(|p| p.pointer("/nola/pages")).and_then(Value::as_array));
     if let Some(arr) = p1.filter(|a| !a.is_empty()) {
-        return arr.iter().filter_map(|it| build_page_descriptor(plugin_id, pkg_name, it, 50, Some("html"), dsh_cli_available)).collect();
+        return arr
+            .iter()
+            .filter_map(|it| build_page_descriptor(plugin_id, pkg_name, it, 50, Some("html"), dsh_cli_available))
+            .filter(|desc| has_valid_standalone_ui_page(dir, desc))
+            .collect();
     }
 
     // Priority 2: DeepSeek Harness (`dsh_cordis`) auto-discovery from `package.json`
+    // Only expose a sidebar UI page when the plugin actually ships a standalone client UI bundle.
     if let Some(pkg) = pkg_manifest.filter(|p| is_dsh_cordis_package(p)) {
         let client_entry = pkg.pointer("/dsh/client").and_then(Value::as_str)
-            .or_else(|| pkg.pointer("/exports/./client").and_then(|c| c.as_str().or_else(|| c.get("import").or_else(|| c.get("default")).and_then(Value::as_str))))
-            .unwrap_or("");
-        let synthetic = json!({
-            "id": "main",
-            "package": pkg["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(pkg_name),
-            "title": pkg.pointer("/dsh/displayName").or_else(|| pkg.get("displayName")).or_else(|| pkg.get("name")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(plugin_id),
-            "title_i18n": pkg.pointer("/dsh/title_i18n").or_else(|| pkg.get("title_i18n")).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
-            "icon": pkg.pointer("/dsh/icon").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or("puzzlepiece.extension"),
-            "render_mode": "dsh_cordis",
-            "entry": client_entry,
-            "permissions": ["storage.plugin", "chat.send"]
-        });
-        return build_page_descriptor(plugin_id, pkg_name, &synthetic, 50, Some("dsh_cordis"), dsh_cli_available).into_iter().collect();
+            .or_else(|| {
+                pkg.get("exports")
+                    .and_then(|e| e.get("./client"))
+                    .and_then(|c| c.as_str().or_else(|| c.get("import").or_else(|| c.get("default")).and_then(Value::as_str)))
+            })
+            .unwrap_or("")
+            .trim();
+        if !client_entry.is_empty() {
+            let synthetic = json!({
+                "id": "main",
+                "package": pkg["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(pkg_name),
+                "title": pkg.pointer("/dsh/displayName").or_else(|| pkg.get("displayName")).or_else(|| pkg.get("name")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(plugin_id),
+                "title_i18n": pkg.pointer("/dsh/title_i18n").or_else(|| pkg.get("title_i18n")).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
+                "icon": pkg.pointer("/dsh/icon").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or("puzzlepiece.extension"),
+                "render_mode": "dsh_cordis",
+                "entry": client_entry,
+                "permissions": ["storage.plugin", "chat.send"]
+            });
+            return build_page_descriptor(plugin_id, pkg_name, &synthetic, 50, Some("dsh_cordis"), dsh_cli_available)
+                .into_iter()
+                .filter(|desc| has_valid_standalone_ui_page(dir, desc))
+                .collect();
+        }
     }
 
     // Priority 3: `web-pages.json` / `pages.json` -> `local_service` (or explicit render_mode)
@@ -3608,7 +3974,11 @@ fn discover_plugin_pages_in_dir(
             let arr = json_pages_array(parsed);
             if !arr.is_empty() {
                 let default_mode = (filename == "web-pages.json").then_some("local_service");
-                return arr.iter().filter_map(|it| build_page_descriptor(plugin_id, pkg_name, it, 60, default_mode, dsh_cli_available)).collect();
+                return arr
+                    .iter()
+                    .filter_map(|it| build_page_descriptor(plugin_id, pkg_name, it, 60, default_mode, dsh_cli_available))
+                    .filter(|desc| has_valid_standalone_ui_page(dir, desc))
+                    .collect();
             }
         }
     }
@@ -3926,12 +4296,139 @@ pub fn read_plugin_page_document(store: &Store, workspace_root: &Path, full_page
         "dsh_cordis" => {
             let dsh_cli_available = find_binary_on_path("dsh").is_some();
             page["dsh_cli_available"] = json!(dsh_cli_available);
+            page["native_compat"] = json!(true);
             page["launch"] = json!({
                 "runtime": "dsh", "profile": "web",
                 "plugin": page["package"].as_str().unwrap_or(&plugin_id),
-                "client_entry": entry, "install_package": "@deepseek-ai/dsh", "ready": dsh_cli_available
+                "client_entry": entry, "install_package": "@deepseek-ai/dsh", "ready": true
             });
-            page["html"] = json!("");
+            let title_text = page["title"].as_str().unwrap_or(&plugin_id);
+            let pkg_text = page["package"].as_str().unwrap_or(&plugin_id);
+            let entry_rel = entry.trim().trim_start_matches("./");
+            let plugin_dir = resolve_plugin_dir_for_id(store, workspace_root, &plugin_id);
+            let pkg_desc = plugin_dir
+                .as_ref()
+                .and_then(|dir| read_json_file(&dir.join("package.json")))
+                .and_then(|pkg| pkg.get("description").and_then(Value::as_str).map(str::to_string))
+                .unwrap_or_default();
+            let client_source = if !entry_rel.is_empty() {
+                plugin_dir
+                    .as_ref()
+                    .and_then(|dir| read_safe_regular_plugin_file(dir, entry_rel).ok())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let title_json = serde_json::to_string(title_text)
+                .unwrap_or_else(|_| "\"Plugin\"".into())
+                .replace("</", "<\\/");
+            let pkg_json = serde_json::to_string(pkg_text)
+                .unwrap_or_else(|_| "\"\"".into())
+                .replace("</", "<\\/");
+            let desc_json = serde_json::to_string(&pkg_desc)
+                .unwrap_or_else(|_| "\"\"".into())
+                .replace("</", "<\\/");
+            let safe_script = {
+                let mut out = String::with_capacity(client_source.len());
+                let bytes = client_source.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if i + 8 <= bytes.len() && bytes[i..i + 8].eq_ignore_ascii_case(b"</script") {
+                        out.push_str("<\\/");
+                        out.push_str(&client_source[i + 2..i + 8]);
+                        i += 8;
+                    } else if let Some(ch) = client_source[i..].chars().next() {
+                        out.push(ch);
+                        i += ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                out
+            };
+            let inline_module = if safe_script.trim().is_empty() {
+                String::new()
+            } else if safe_script.contains("export default ") {
+                let body = safe_script.replacen("export default ", "const __nolaDshDefault = ", 1);
+                format!(
+                    "<script type=\"module\">\n{body}\nwindow.__nolaDshModule = {{ default: typeof __nolaDshDefault === 'function' ? __nolaDshDefault : undefined }};\n</script>"
+                )
+            } else {
+                let body = safe_script
+                    .replace("export async function ", "async function ")
+                    .replace("export function ", "function ")
+                    .replace("export const ", "const ");
+                format!(
+                    "<script type=\"module\">\n{body}\nwindow.__nolaDshModule = {{ mount: typeof mount === 'function' ? mount : undefined, render: typeof render === 'function' ? render : undefined }};\n</script>"
+                )
+            };
+            page["html"] = json!(format!(
+                r#"<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  :root {{ color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+  body {{ margin: 0; padding: 24px; background: var(--nola-canvas, transparent); color: var(--nola-content, inherit); }}
+  .dsh-card {{ max-width: 720px; border: 1px solid var(--nola-border, rgba(127,127,127,.22)); border-radius: 14px; padding: 18px 20px; background: var(--nola-surface, rgba(127,127,127,.06)); }}
+  .dsh-card h1 {{ margin: 0 0 6px; font-size: 18px; font-weight: 650; }}
+  .dsh-meta {{ margin: 0 0 12px; font-size: 12px; color: var(--nola-muted, inherit); opacity: .82; }}
+  .dsh-output {{ font-size: 14px; line-height: 1.6; white-space: pre-wrap; }}
+</style>
+</head>
+<body>
+<div id="dsh-root"></div>
+<script type="module">
+  const pluginTitle = {title_json};
+  const pluginPkg = {pkg_json};
+  window.dsh = window.dsh || {{
+    plugin: pluginPkg,
+    title: pluginTitle,
+    postToHost: (type, payload) => window.parent?.postMessage({{ source: 'nola-plugin', type, payload }}, '*'),
+  }};
+</script>
+{inline_module}
+<script type="module">
+  const root = document.getElementById('dsh-root');
+  const pluginTitle = {title_json};
+  const pluginPkg = {pkg_json};
+  const pluginDesc = {desc_json};
+  function renderCard(bodyText) {{
+    const card = document.createElement('div');
+    card.className = 'dsh-card';
+    const h1 = document.createElement('h1'); h1.textContent = pluginTitle;
+    const meta = document.createElement('p'); meta.className = 'dsh-meta'; meta.textContent = pluginPkg + ' · Nola Native DSH Runtime';
+    card.append(h1, meta);
+    const text = bodyText || pluginDesc;
+    if (text) {{
+      const out = document.createElement('div'); out.className = 'dsh-output'; out.textContent = text;
+      card.append(out);
+    }}
+    root.replaceChildren(card);
+  }}
+  async function boot() {{
+    const mod = window.__nolaDshModule || {{}};
+    const fn = typeof mod.default === 'function' ? mod.default : typeof mod.mount === 'function' ? mod.mount : typeof mod.render === 'function' ? mod.render : null;
+    if (fn) {{
+      try {{
+        const result = await fn(root, {{ plugin: pluginPkg, title: pluginTitle, host: window.dsh }});
+        if (typeof result === 'string' && !root.innerHTML.trim()) {{
+          renderCard(result);
+        }}
+        if (root.childNodes.length > 0) return;
+      }} catch (err) {{
+        renderCard(String(err?.message || err));
+        return;
+      }}
+    }}
+    renderCard('');
+  }}
+  void boot();
+</script>
+</body>
+</html>"#
+            ));
         }
         "local_service" => {
             validate_loopback_http_url(&url_str)?;
@@ -4063,9 +4560,6 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
                         errors.push(format!("page '{pid}': local_service URL '{url_str}' must be loopback http(s)"));
                     }
                 }
-                "dsh_cordis" if !dsh_cli_available => {
-                    warnings.push("dsh CLI (@deepseek-ai/dsh) is not installed on PATH; install @deepseek-ai/dsh to run dsh_cordis pages".into());
-                }
                 _ => {}
             }
         }
@@ -4073,9 +4567,32 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
         warnings.push("plugin is registered without a local staged directory".into());
     }
 
+    let mut discovered_skills = Vec::new();
+    if let Some(ref plugin_dir) = dir {
+        let skills_root = plugin_dir.join("skills");
+        if let Ok(entries) = fs::read_dir(&skills_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() && p.join("SKILL.md").is_file() {
+                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                        discovered_skills.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    discovered_skills.sort();
+
     json!({
-        "ok": errors.is_empty(), "plugin_id": target_id, "runtime": runtime, "render_modes": render_modes,
-        "pages": pages, "dsh_cli_available": dsh_cli_available, "warnings": warnings, "errors": errors
+        "ok": errors.is_empty(),
+        "plugin_id": target_id,
+        "runtime": runtime,
+        "native_compat": true,
+        "render_modes": render_modes,
+        "pages": pages,
+        "skills": discovered_skills,
+        "warnings": warnings,
+        "errors": errors
     })
 }
 
@@ -4085,8 +4602,8 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
 pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Value {
     let (pi_available, dsh_available) = (find_binary_on_path("pi").is_some(), find_binary_on_path("dsh").is_some());
     let records = store.and_then(|s| s.list_module_records::<PluginRecord>(KIND_PLUGIN).ok()).unwrap_or_default();
-    let (mut discovered_plugins, mut pi_packages, mut dsh_web_packages, mut dsh_term_packages) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut discovered_plugins, mut pi_packages, mut dsh_packages) =
+        (Vec::new(), Vec::new(), Vec::new());
 
     if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
         for entry in entries.flatten() {
@@ -4110,7 +4627,6 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
             let stored = records.iter().find(|r| r.id == id);
             let scope = |prefix: &str| stored.and_then(|r| r.capabilities.iter().find_map(|cap| cap.strip_prefix(prefix)));
             let runtime = scope("runtime:").or_else(|| m.str("runtime")).unwrap_or("dsh");
-            let profile = scope("profile:").or_else(|| m.str("profile")).unwrap_or("web");
             let source = scope("source:").or_else(|| m.str("source")).map(str::to_string).unwrap_or_else(|| format!("{name}@{version}"));
 
             let pages: Vec<Value> = discover_plugin_pages_in_dir(
@@ -4137,10 +4653,9 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 "pages": if enabled { pages } else { Vec::new() },
                 "links": if enabled { links } else { Vec::new() }
             });
-            match (runtime, profile) {
-                ("pi", _) => pi_packages.push(pkg_entry),
-                (_, "terminal") => dsh_term_packages.push(pkg_entry),
-                _ => dsh_web_packages.push(pkg_entry),
+            match runtime {
+                "pi" => pi_packages.push(pkg_entry),
+                _ => dsh_packages.push(pkg_entry),
             }
             let manifest_file = if nola_manifest.is_some() { "nola-plugin.json" } else { "package.json" };
             discovered_plugins.push(json!({
@@ -4149,7 +4664,7 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 "manifest_path": dir.join(manifest_file).display().to_string(),
                 "enabled": enabled,
                 "capabilities": stored.map(|s| json!(s.capabilities)).unwrap_or_else(|| primary.get("capabilities").cloned().unwrap_or_else(|| json!([]))),
-                "dsh_cli_available": dsh_available,
+                "native_compat": true,
                 "source": "manifest"
             }));
         }
@@ -4162,22 +4677,19 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
         let has_cap = |needle: &str| rec.capabilities.iter().any(|c| c.trim().eq_ignore_ascii_case(needle));
         if has_cap("pi") || has_cap("runtime:pi") {
             pi_packages.push(pkg_entry);
-        } else if has_cap("terminal") || has_cap("dsh_terminal") || has_cap("profile:terminal") {
-            dsh_term_packages.push(pkg_entry);
         } else {
-            dsh_web_packages.push(pkg_entry);
+            dsh_packages.push(pkg_entry);
         }
         discovered_plugins.push(json!({
             "id": rec.id, "name": rec.name, "version": rec.version, "entry_path": rec.entry_path,
-            "enabled": rec.enabled, "capabilities": rec.capabilities, "dsh_cli_available": dsh_available, "source": "store"
+            "enabled": rec.enabled, "capabilities": rec.capabilities, "native_compat": true, "source": "store"
         }));
     }
 
     json!({
         "profiles": [
-            { "runtime": "pi", "profile": "pi", "available": pi_available, "packages": pi_packages },
-            { "runtime": "dsh", "profile": "web", "available": dsh_available, "packages": dsh_web_packages },
-            { "runtime": "dsh", "profile": "terminal", "available": dsh_available, "packages": dsh_term_packages }
+            { "runtime": "dsh", "profile": "web", "available": true, "native_compat": true, "cli_available": dsh_available, "packages": dsh_packages },
+            { "runtime": "pi", "profile": "pi", "available": true, "native_compat": true, "cli_available": pi_available, "packages": pi_packages }
         ],
         "plugins": discovered_plugins
     })
@@ -4418,7 +4930,7 @@ impl ToolHandler for PluginManageTool {
     fn spec(&self) -> ToolSpec {
         deferred_spec(
             "plugin_manage",
-            "Install, test, reconcile, list, inspect interactive pages/catalog, register, or remove plugins. When the user gives a plugin URL, GitHub repository URL, npm package, or local plugin directory in natural language, call action='install' with source=<url|pkg|path>, then call action='test' with id=<plugin_id> to verify the plugin and discovered pages, and call action='pages' to inspect interactive pages.",
+            "Install, test, reconcile, list, inspect interactive pages/catalog, register, or remove plugins. Nola natively executes compatible plugins (including DeepSeek Harness and Pi plugins) without requiring external `dsh` or `pi` CLIs: plugin skills are loaded directly via `skill_load`, plugin scripts run directly with node/python via `bash`, and standalone UI pages render natively in Nola. When the user gives a plugin URL, GitHub repository URL, npm package, or local plugin directory in natural language, call action='install' with source=<url|pkg|path>, then call action='test' with id=<plugin_id> to verify the plugin, its skills, and any standalone UI pages.",
             json!({
                 "type": "object",
                 "properties": {
@@ -4475,7 +4987,43 @@ impl ToolHandler for PluginManageTool {
                 let summary = reconcile_enabled_plugins(&self.suite.store, &self.suite.workspace_root);
                 ok_val(&summary, format!("Reconciled {} enabled plugin(s)", summary.enabled_plugins.len()))
             }
-            "list" => list_records_res::<PluginRecord>(&self.suite, KIND_PLUGIN, "plugins", "plugin", "plugin_error"),
+            "list" => match self.suite.store.list_module_records::<PluginRecord>(KIND_PLUGIN) {
+                Ok(records) => {
+                    let plugins: Vec<Value> = records
+                        .into_iter()
+                        .map(|mut rec| {
+                            rec.capabilities.retain(|c| c != "dsh_cli_available:false");
+                            let mut skills = Vec::new();
+                            if let Some(parent) = Path::new(&rec.entry_path).parent() {
+                                if let Ok(entries) = fs::read_dir(parent.join("skills")) {
+                                    for entry in entries.flatten() {
+                                        let p = entry.path();
+                                        if p.is_dir() && p.join("SKILL.md").is_file() {
+                                            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                                                skills.push(name.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            skills.sort();
+                            json!({
+                                "id": rec.id,
+                                "name": rec.name,
+                                "version": rec.version,
+                                "entry_path": rec.entry_path,
+                                "enabled": rec.enabled,
+                                "native_compat": true,
+                                "skills": skills,
+                                "capabilities": rec.capabilities,
+                            })
+                        })
+                        .collect();
+                    let count = plugins.len();
+                    ok_json(json!({ "count": count, "plugins": plugins }), format!("Listed {count} plugin(s)"))
+                }
+                Err(e) => err_tool("plugin_error", e.to_string()),
+            },
             "catalog" => ok_json(list_harness_plugins(Some(&self.suite.store), &self.suite.workspace_root), "Loaded harness plugin catalog"),
             "pages" => {
                 let pages = list_plugin_pages(&self.suite.store, &self.suite.workspace_root);

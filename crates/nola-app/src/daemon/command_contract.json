@@ -169,6 +169,10 @@
         "commit_received_assistant_run_terminal",
         "compact_conversation",
         "conversation_control_patch",
+        "conversation_queue_enqueue",
+        "conversation_queue_pop",
+        "conversation_queue_remove",
+        "conversation_queue_steer_now",
         "create_conversation",
         "custom_tool_create",
         "custom_tool_delete",
@@ -429,7 +433,11 @@
             "truncate_conversation"
         ],
         "conversation_id|session_id|id": [
-            "conversation_control_patch"
+            "conversation_control_patch",
+            "conversation_queue_enqueue",
+            "conversation_queue_pop",
+            "conversation_queue_remove",
+            "conversation_queue_steer_now"
         ],
         "id": [
             "session_create",

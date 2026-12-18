@@ -33,7 +33,7 @@ struct MacRuntimePluginManagerView: View {
                     failure = nil
                     adding = true
                 } label: { Label(String(localized: "Add plugin"), systemImage: "plus") }
-                .buttonStyle(MacActionButtonStyle())
+                .buttonStyle(.nolaProminent)
                 .disabled(updating || library == nil)
                 .accessibilityIdentifier("workspace.plugins.add")
                 Menu {
@@ -86,6 +86,9 @@ struct MacRuntimePluginManagerView: View {
                 cancel: { adding = false; failure = nil },
                 install: { mutate($0, action: "install", source: $1) })
         }
+        .onChange(of: adding) { _, isAdding in
+            if !isAdding { failure = nil }
+        }
         .alert(item: $removal) { item in
             Alert(title: Text(String(localized: "Remove")), message: Text(verbatim: item.package.source + "\n" + item.profile.title),
                   primaryButton: .destructive(Text(String(localized: "Remove"))) { mutate(item.profile, action: "remove", source: item.package.source) },
@@ -136,7 +139,7 @@ struct MacRuntimePluginManagerView: View {
                     }
                 }
                 Button(String(localized: "Remove"), role: .destructive) { removal = Removal(profile: profile, package: package) }
-                    .disabled(updating || !profile.available)
+                    .disabled(updating)
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .accessibilityLabel(String(localized: "More") + " · " + package.source)
@@ -182,30 +185,65 @@ struct MacAddPluginSheet: View {
     }
     private var installableSource: String { source.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private static func runtimeDisplayName(_ runtime: String) -> String {
-        switch runtime.lowercased() {
-        case "pi":
-            return "Pi"
-        case "dsh":
-            return "DeepSeek Harness"
-        default:
-            return runtime
-        }
+    private static func localized(
+        zhHans: String, zhHant: String, en: String, ja: String, ko: String,
+        de: String, es: String, fr: String, ru: String
+    ) -> String {
+        let lang = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
+        if lang.hasPrefix("zh") { return zhHans }
+        if lang.hasPrefix("ja") { return ja }
+        if lang.hasPrefix("ko") { return ko }
+        if lang.hasPrefix("de") { return de }
+        if lang.hasPrefix("es") { return es }
+        if lang.hasPrefix("fr") { return fr }
+        if lang.hasPrefix("ru") { return ru }
+        return en
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Add plugin").font(.title2.weight(.semibold))
-            LabeledContent(String(localized: "This Mac")) {
-                Picker(String(localized: "Runtime"), selection: Binding(get: { selected?.id ?? "" }, set: { destination = $0 })) {
-                    ForEach(profiles) { Text(verbatim: $0.title).tag($0.id) }
-                }.labelsHidden().fixedSize().accessibilityIdentifier("workspace.plugins.destination")
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Self.localized(
+                    zhHans: "检索并安装插件", zhHant: "檢索並安裝外掛", en: "Search & install plugin",
+                    ja: "プラグインを検索してインストール", ko: "플러그인 검색 및 설치",
+                    de: "Plugin suchen & installieren", es: "Buscar e instalar plugin",
+                    fr: "Rechercher et installer une extension", ru: "Поиск и установка плагина"
+                ))
+                .font(.title2.weight(.semibold))
+                Text(Self.localized(
+                    zhHans: "输入插件包名、GitHub 仓库链接或选择本地目录，Nola 会自动检索、下载并安装兼容插件，无需额外安装外部 CLI。",
+                    zhHant: "輸入外掛套件名稱、GitHub 儲存庫連結或選擇本機目錄，Nola 會自動檢索、下載並安裝相容外掛，無需額外安裝外部 CLI。",
+                    en: "Enter a package name, GitHub repository URL, or local folder. Nola automatically searches, downloads, and installs compatible plugins without any external CLI.",
+                    ja: "パッケージ名、GitHub リポジトリ URL、またはローカルフォルダを入力すると、Nola が自動で検索・ダウンロードしてインストールします（外部 CLI 不要）。",
+                    ko: "패키지 이름, GitHub 저장소 URL 또는 로컬 폴더를 입력하면 Nola가 자동으로 검색·다운로드하여 설치합니다(외부 CLI 불필요).",
+                    de: "Paketnamen, GitHub-URL oder lokalen Ordner eingeben. Nola sucht, lädt und installiert kompatible Plugins automatisch ohne externe CLI.",
+                    es: "Introduce un nombre de paquete, URL de GitHub o carpeta local. Nola busca, descarga e instala plugins compatibles automáticamente sin CLI externa.",
+                    fr: "Saisissez un nom de paquet, une URL GitHub ou un dossier local. Nola recherche, télécharge et installe automatiquement les extensions compatibles sans CLI externe.",
+                    ru: "Введите имя пакета, URL репозитория GitHub или локальную папку. Nola автоматически найдёт, скачает и установит совместимый плагин без внешнего CLI."
+                ))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
+
             VStack(alignment: .leading, spacing: 6) {
-                Text("Source").font(.headline)
+                Text(Self.localized(
+                    zhHans: "插件名称、仓库地址或本地路径", zhHant: "外掛名稱、儲存庫位址或本機路徑",
+                    en: "Plugin name, repository URL, or local path",
+                    ja: "プラグイン名、リポジトリ URL、またはローカルパス", ko: "플러그인 이름, 저장소 URL 또는 로컬 경로",
+                    de: "Plugin-Name, Repository-URL oder lokaler Pfad", es: "Nombre del plugin, URL o ruta local",
+                    fr: "Nom du plugin, URL du dépôt ou chemin local", ru: "Имя плагина, URL или локальный путь"
+                ))
+                .font(.headline)
                 HStack(spacing: 8) {
-                    TextField(String(localized: "Package name or folder"), text: $source)
-                        .accessibilityIdentifier("workspace.plugins.source")
+                    TextField(
+                        "",
+                        text: $source,
+                        prompt: Text(verbatim: "dsh-ppt · @scope/package · https://github.com/org/repo")
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("workspace.plugins.source")
                     Button(String(localized: "Choose Folder")) {
                         let panel = NSOpenPanel()
                         panel.canChooseDirectories = true
@@ -215,35 +253,70 @@ struct MacAddPluginSheet: View {
                     }
                 }
             }
-            if let selected, !selected.available {
-                Text(String(format: String(localized: "Install %@ on this Mac to manage its packages."),
-                            Self.runtimeDisplayName(selected.runtime)))
-                    .font(.callout).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("workspace.plugins.missingRuntime")
-                HStack(spacing: 14) {
-                    if let guide = selected.installationGuide {
-                        Link(String(localized: "Installation guide", table: "ModelCenter"), destination: guide)
-                            .accessibilityIdentifier("workspace.plugins.runtimeGuide")
-                    }
-                    Button(String(localized: "Refresh"), action: refresh)
-                        .accessibilityIdentifier("workspace.plugins.refreshRuntime")
+
+            LabeledContent(Self.localized(
+                zhHans: "兼容格式", zhHant: "相容格式", en: "Plugin format",
+                ja: "プラグイン形式", ko: "플러그인 형식",
+                de: "Plugin-Format", es: "Formato de plugin",
+                fr: "Format d’extension", ru: "Формат плагина"
+            )) {
+                Picker(String(localized: "Runtime"), selection: Binding(get: { selected?.id ?? "" }, set: { destination = $0 })) {
+                    ForEach(profiles) { Text(verbatim: $0.title).tag($0.id) }
                 }
-            } else if let error = selected?.error {
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityIdentifier("workspace.plugins.destination")
+            }
+
+            if let error = selected?.error {
                 Text(verbatim: error).font(.callout).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
             }
             if let failure {
                 Text(verbatim: failure).font(.callout).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
             }
-            MacInlineNotice(
-                message: String(localized: "This package can run code on your Mac."),
-                kind: .warning
-            )
+
+            if updating {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(Self.localized(
+                        zhHans: "正在检索、下载并安装插件及依赖，请稍候…",
+                        zhHant: "正在檢索、下載並安裝外掛與相依套件，請稍候…",
+                        en: "Searching, downloading, and installing plugin & dependencies…",
+                        ja: "プラグインと依存関係を検索・ダウンロード・インストール中…",
+                        ko: "플러그인 및 종속성을 검색·다운로드·설치하는 중…",
+                        de: "Plugin und Abhängigkeiten werden gesucht, geladen und installiert…",
+                        es: "Buscando, descargando e instalando el plugin y sus dependencias…",
+                        fr: "Recherche, téléchargement et installation de l’extension et de ses dépendances…",
+                        ru: "Поиск, загрузка и установка плагина и зависимостей…"
+                    ))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                }
+            } else {
+                MacInlineNotice(
+                    message: String(localized: "This package can run code on your Mac."),
+                    kind: .warning
+                )
+            }
+
             HStack {
-                if updating { ProgressView().controlSize(.small) }
                 Spacer()
                 Button(String(localized: "Cancel"), action: cancel).keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("workspace.plugins.cancelAdd")
-                Button(String(localized: "Install plugin")) {
+                Button(updating
+                    ? Self.localized(
+                        zhHans: "正在检索并安装…", zhHant: "正在檢索並安裝…", en: "Installing…",
+                        ja: "インストール中…", ko: "설치 중…",
+                        de: "Wird installiert…", es: "Instalando…",
+                        fr: "Installation…", ru: "Установка…"
+                    )
+                    : Self.localized(
+                        zhHans: "检索并安装", zhHant: "檢索並安裝", en: "Search & install",
+                        ja: "検索してインストール", ko: "검색 및 설치",
+                        de: "Suchen & installieren", es: "Buscar e instalar",
+                        fr: "Rechercher et installer", ru: "Найти и установить"
+                    )
+                ) {
                     if let selected { install(selected, installableSource) }
                 }
                 .buttonStyle(.nolaProminent)
@@ -255,7 +328,7 @@ struct MacAddPluginSheet: View {
         .disabled(updating)
         .interactiveDismissDisabled(updating)
         .padding(24)
-        .frame(width: 410)
+        .frame(width: 480)
         .background(MacDesignColor.canvas)
     }
 

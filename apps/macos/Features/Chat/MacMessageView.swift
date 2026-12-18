@@ -69,6 +69,7 @@ struct MacMessageView: View {
     var showsRoleAvatar = true
     var assistantBubbleFill: Color? = nil
     var journalPresentationOwner: MacJournalPresentationOwner?
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     @State private var copied = false
     @State private var copyTask: Task<Void, Never>?
     @State private var copyFeedbackTask: Task<Void, Never>?
@@ -93,6 +94,9 @@ struct MacMessageView: View {
     }
     @State private var attachmentOpenError: String?
     @Environment(\.macMessageEditAction) private var editMessage
+    private var userMessageFont: Font {
+        MacMarkdownTypography.bodyFont(message.text, preference: AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system)
+    }
     @Environment(\.macMessageRegenerateAction) private var regenerateMessage
     @Environment(\.macMessageQuoteAction) private var quoteMessage
     @Environment(\.macOpenFileReference) private var openFileReference
@@ -108,8 +112,13 @@ struct MacMessageView: View {
             && regenerateMessage.latestAssistantMessageID == message.id
     }
 
+    private var isActivelyResponding: Bool {
+        message.role == .assistant && (isStreaming || message.deliveryState == .running)
+    }
+
     private var showsMessageMetadata: Bool {
         guard message.role == .assistant else { return true }
+        guard !isActivelyResponding else { return false }
         return hasCopyableText
             || (assistantOutputIsComplete && hasAssistantResponse)
             || (canRegenerateAssistantMessage && (message.deliveryState == .failed || message.deliveryState == .cancelled))
@@ -329,9 +338,6 @@ struct MacMessageView: View {
                         // committed reader, not all traces of a broad kind.
                         let traces = uncoveredTraceItems
                         let tasks = uncoveredTaskHandles
-                        if isStreaming, !hasAssistantResponse, traces.isEmpty, tasks.isEmpty {
-                            AppleReplyWaitingDots(label: Text("Nola is processing"))
-                        }
                         if message.journalReference == nil && message.canonicalPresentation == nil && !tasks.isEmpty {
                             MacAssistantTaskList(
                                 tasks: tasks,
@@ -345,7 +351,8 @@ struct MacMessageView: View {
                         if message.journalReference == nil && message.canonicalPresentation == nil && !traces.isEmpty {
                             MacAssistantTraceView(
                                 traces: traces,
-                                isStreaming: isStreaming
+                                isStreaming: isStreaming,
+                                hasStartedText: hasAssistantResponse
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
                         } else if message.journalReference == nil, message.canonicalPresentation == nil,
@@ -358,6 +365,11 @@ struct MacMessageView: View {
                         }
                         if hasAssistantResponse {
                             assistantResponseBody
+                        }
+                        if isActivelyResponding {
+                            AppleReplyWaitingDots(label: Text("Thinking"))
+                                .padding(.top, 2)
+                                .transition(.opacity)
                         }
                         if MacAssistantFailurePresentationPolicy.hasPartialToolResults(
                             deliveryState: message.deliveryState,
@@ -399,6 +411,7 @@ struct MacMessageView: View {
                                 .accessibilityIdentifier("mac-assistant-failure")
                         }
                     }
+                    .animation(.easeOut(duration: 0.24), value: isActivelyResponding)
                     // The journal/text reader uses an infinite maximum; give expert
                     // prose a measured proposal so a short reply remains a short bubble.
                     .frame(width: assistantBubbleFill == nil ? nil : MacExpertBubbleLayout.contentWidth(
@@ -434,7 +447,7 @@ struct MacMessageView: View {
                                 ? Color(red: 0.58, green: 0.77, blue: 1.0)
                                 : MacDesignColor.info
                         )
-                            .font(.system(size: MacMarkdownTypography.bodySize))
+                            .font(userMessageFont)
                             .foregroundStyle(message.role == .user ? MacDesignColor.userBubbleInk : Color("NolaTextPrimary"))
                             .textSelection(.enabled)
                             .lineSpacing(MacMarkdownTypography.lineSpacing)
@@ -610,6 +623,8 @@ struct MacMessageView: View {
                     .frame(maxWidth: .infinity, alignment: message.role == .assistant ? .leading : .trailing)
                     .accessibilityElement(children: .contain)
                     .opacity(showsMessageMetadata ? 1 : 0)
+                    .offset(y: showsMessageMetadata ? 0 : 4)
+                    .animation(.easeOut(duration: 0.24), value: showsMessageMetadata)
                     .allowsHitTesting(showsMessageMetadata)
                     .accessibilityHidden(!showsMessageMetadata)
                 }
@@ -1324,6 +1339,7 @@ private struct MacAssistantTaskCard: View {
 }
 
 private struct MacAssistantCompactionReferencesView: View {
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     let conversationID: String
     let messageID: UUID
     let references: [MacAssistantCompactionReference]
@@ -1511,10 +1527,10 @@ private struct MacAssistantSourcesView: View {
 private struct MacAssistantTraceView: View {
     let traces: [MacAssistantTrace]
     let isStreaming: Bool
+    var hasStartedText: Bool = false
 
     private var hasVisibleContent: Bool {
-        if isStreaming { return true }
-        return !visibleTraces.isEmpty
+        !visibleTraces.isEmpty
     }
 
     private var visibleTraces: [MacAssistantTrace] {
@@ -1524,23 +1540,18 @@ private struct MacAssistantTraceView: View {
     var body: some View {
         Group {
             if hasVisibleContent {
-                Group {
-                    if isStreaming, visibleTraces.isEmpty {
-                        AppleReplyWaitingDots(label: Text("Nola is processing"))
-                    } else {
-                        MacThinkingProcessRow(
-                            traces: visibleTraces,
-                            isStreaming: isStreaming,
-                            initiallyExpanded: false
-                        )
-                        .transaction { transaction in
-                            // Trace replacements must never inherit transcript
-                            // animation. Disclosure and the breathing light own
-                            // their animations independently.
-                            if !transaction.disablesAnimations {
-                                transaction.animation = nil
-                            }
-                        }
+                MacThinkingProcessRow(
+                    traces: visibleTraces,
+                    isStreaming: isStreaming,
+                    hasStartedText: hasStartedText,
+                    initiallyExpanded: false
+                )
+                .transaction { transaction in
+                    // Trace replacements must never inherit transcript
+                    // animation. Disclosure and the breathing light own
+                    // their animations independently.
+                    if !transaction.disablesAnimations {
+                        transaction.animation = nil
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

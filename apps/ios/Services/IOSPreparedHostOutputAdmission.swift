@@ -32,6 +32,9 @@ enum IOSPreparedHostOutputAdmission {
         case .anthropic:
             wireProtocol = "anthropic"
             field = "max_tokens"
+        case .gemini:
+            wireProtocol = "gemini"
+            field = "maxOutputTokens"
         }
         // Core verifies canonical URL spelling. Do not decode/re-encode path
         // escapes to imitate WHATWG normalization or conceal a different route.
