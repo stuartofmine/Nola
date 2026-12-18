@@ -414,7 +414,34 @@ struct BackgroundJob {
 
 impl BackgroundJob {
     fn observed_exit_code(&self) -> Option<i32> {
-        *self.exit_code.lock().unwrap()
+        *self.exit_code.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Non-blocking check/reap of the child process. Never holds `self.child` across
+    /// a blocking wait so `stop` / `close_for_conversation` / `Drop` can never deadlock.
+    fn try_reap(&self) -> Option<i32> {
+        if let Some(code) = self.observed_exit_code() {
+            return Some(code);
+        }
+        let reaped = {
+            let mut ch = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            ch.try_wait().ok().flatten().map(|s| s.code().unwrap_or(-1))
+        };
+        if let Some(code) = reaped {
+            let mut ex = self.exit_code.lock().unwrap_or_else(|e| e.into_inner());
+            let final_code = if let Some(existing) = *ex {
+                existing
+            } else {
+                *ex = Some(code);
+                code
+            };
+            drop(ex);
+            let (lock, cvar) = &*self.done_signal;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            cvar.notify_all();
+            return Some(final_code);
+        }
+        None
     }
 
     fn is_awaiting_input(&self) -> bool {
@@ -647,37 +674,52 @@ impl ShellExecutionPipeline {
         Self::prune_exited_locked(&mut guard);
         drop(guard);
 
-        // Event-driven completion watcher: blocks on OS pipe EOF (0% CPU polling),
-        // records exit status, wakes any waiting listener via Condvar, and enqueues
-        // a push notification for the agent loop.
+        // Non-blocking completion watcher: polls `try_wait` briefly without ever holding
+        // `child_arc` across a blocking `wait()` (preventing deadlocks with `stop`/Drop),
+        // and bounds pipe-drain grace after child exit (preventing hangs when a grandchild
+        // inherits stdout/stderr FDs).
         let notices_w = Arc::clone(&self.completed_notices);
         let any_w = Arc::clone(&self.any_event);
         let id_w = id.clone();
         let owner_w = owner.to_owned();
         let cmd_w = raw_command.to_string();
         thread::spawn(move || {
-            for r in readers {
-                let _ = r.join();
-            }
-            let code = if let Some(existing) = *exit_code.lock().unwrap() {
-                existing
-            } else {
-                let waited = child_arc
-                    .lock()
-                    .ok()
-                    .and_then(|mut ch| ch.wait().ok())
-                    .map(|s| s.code().unwrap_or(-1))
-                    .unwrap_or(-1);
-                let mut ex = exit_code.lock().unwrap();
-                if let Some(existing) = *ex {
-                    existing
-                } else {
-                    *ex = Some(waited);
-                    waited
+            let code = loop {
+                if let Some(existing) = *exit_code.lock().unwrap_or_else(|e| e.into_inner()) {
+                    break existing;
                 }
+                let exited = {
+                    let mut ch = child_arc.lock().unwrap_or_else(|e| e.into_inner());
+                    match ch.try_wait() {
+                        Ok(Some(status)) => Some(status.code().unwrap_or(-1)),
+                        Ok(None) => None,
+                        Err(_) => Some(-1),
+                    }
+                };
+                if let Some(waited) = exited {
+                    let mut ex = exit_code.lock().unwrap_or_else(|e| e.into_inner());
+                    break if let Some(existing) = *ex {
+                        existing
+                    } else {
+                        *ex = Some(waited);
+                        waited
+                    };
+                }
+                thread::sleep(Duration::from_millis(25));
             };
+            // Give pipe readers a short grace window to flush final output bytes after exit,
+            // without hanging forever if a detached grandchild kept stdout/stderr open.
+            let drain_deadline = Instant::now() + Duration::from_millis(250);
+            while !readers.iter().all(|r| r.is_finished()) && Instant::now() < drain_deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            for r in readers {
+                if r.is_finished() {
+                    let _ = r.join();
+                }
+            }
             let tail = |buf: &Mutex<Vec<u8>>| -> String {
-                let guard = buf.lock().unwrap();
+                let guard = buf.lock().unwrap_or_else(|e| e.into_inner());
                 let start = guard.len().saturating_sub(1200);
                 String::from_utf8_lossy(&guard[start..]).into_owned()
             };
@@ -697,7 +739,7 @@ impl ShellExecutionPipeline {
                 }
             }
             let (lock, cvar) = &*done_signal;
-            *lock.lock().unwrap() = true;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
             cvar.notify_all();
             bump_signal(&any_w);
         });
@@ -725,42 +767,49 @@ impl ShellExecutionPipeline {
         let effective_wait_ms = if stop {
             0
         } else {
-            wait_ms
-                .map(|w| w.clamp(50, 300_000))
-                .unwrap_or_else(|| job.idempotent_wait_ms())
+            match wait_ms {
+                Some(0) => 0,
+                Some(w) => w.clamp(50, 300_000),
+                None => job.idempotent_wait_ms(),
+            }
         };
 
         let mut cancelled = false;
         if stop {
             {
-                let mut ch = job.child.lock().unwrap();
+                let mut ch = job.child.lock().unwrap_or_else(|e| e.into_inner());
                 kill_shell_group(&mut ch);
             }
-            *job.exit_code.lock().unwrap() = Some(-1);
+            *job.exit_code.lock().unwrap_or_else(|e| e.into_inner()) = Some(-1);
             let (lock, cvar) = &*job.done_signal;
-            *lock.lock().unwrap() = true;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
             cvar.notify_all();
             bump_signal(&self.any_event);
-        } else if effective_wait_ms > 0 {
-            let deadline = Instant::now() + Duration::from_millis(effective_wait_ms);
-            let (lock, cvar) = &*job.done_signal;
-            let mut done = lock.lock().unwrap();
-            while !*done && !job.is_awaiting_input() {
-                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-                    cancelled = true;
-                    break;
+        } else {
+            let _ = job.try_reap();
+            if effective_wait_ms > 0 {
+                let deadline = Instant::now() + Duration::from_millis(effective_wait_ms);
+                let (lock, cvar) = &*job.done_signal;
+                let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+                while !*done && !job.is_awaiting_input() {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        cancelled = true;
+                        break;
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let step = remaining.min(Duration::from_millis(200));
+                    let (guard, _) = cvar
+                        .wait_timeout(done, step)
+                        .unwrap_or_else(|e| e.into_inner());
+                    done = guard;
                 }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                let step = remaining.min(Duration::from_millis(200));
-                let (guard, _) = cvar.wait_timeout(done, step).unwrap();
-                done = guard;
             }
         }
 
-        let exit_code = job.observed_exit_code();
+        let exit_code = job.try_reap();
         let running = exit_code.is_none();
         if !running {
             if let Ok(mut notices) = self.completed_notices.lock() {

@@ -116,6 +116,26 @@ struct MacMessageView: View {
         message.role == .assistant && (isStreaming || message.deliveryState == .running)
     }
 
+    private var liveRespondingStatusLabel: String {
+        if let activeActivity = liveActivities.last(where: { !$0.state.isTerminal }),
+           !activeActivity.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return activeActivity.title
+        }
+        if let activeTrace = (message.presentation?.traceItems ?? []).last(where: { !$0.state.isTerminal }) {
+            let trimmed = activeTrace.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+            if activeTrace.kind == .thinking {
+                return String(localized: "Thinking…", table: "Chat")
+            }
+        }
+        if hasAssistantResponse {
+            return String(localized: "Processing…", table: "Chat")
+        }
+        return String(localized: "Thinking…", table: "Chat")
+    }
+
     private var showsMessageMetadata: Bool {
         guard message.role == .assistant else { return true }
         guard !isActivelyResponding else { return false }
@@ -367,9 +387,20 @@ struct MacMessageView: View {
                             assistantResponseBody
                         }
                         if isActivelyResponding {
-                            AppleReplyWaitingDots(label: Text("Thinking"))
-                                .padding(.top, 2)
-                                .transition(.opacity)
+                            let statusLabel = liveRespondingStatusLabel
+                            HStack(spacing: 6) {
+                                Text(statusLabel)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                AppleReplyWaitingDots(label: Text(statusLabel))
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.top, 2)
+                            .transition(.opacity)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("chat.assistant.processing")
                         }
                         if MacAssistantFailurePresentationPolicy.hasPartialToolResults(
                             deliveryState: message.deliveryState,

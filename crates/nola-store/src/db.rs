@@ -685,7 +685,7 @@ impl StoreTx<'_> {
     pub fn update_session_model(&self, id: &str, model: Option<&str>) -> Result<(), StoreError> {
         let ts = now_ms();
         if self.tx.execute(
-            "UPDATE sessions SET model_id = ?2, updated_at_ms = ?3 WHERE id = ?1 AND model_id IS NOT ?2",
+            "UPDATE sessions SET model_id = ?2, model_connection = NULL, updated_at_ms = ?3 WHERE id = ?1 AND (model_id IS NOT ?2 OR model_connection IS NOT NULL)",
             params![id, model, ts],
         )? > 0 {
             Store::bump_conversations_projection_tx(self.tx, "session_upserted", id, ts)?;

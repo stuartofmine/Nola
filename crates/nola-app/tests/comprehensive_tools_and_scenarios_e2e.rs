@@ -396,7 +396,9 @@ fn verify_registry_in_fresh_workspace(run: usize) {
         "workspace_checkpoint",
         json!({"action": "create", "label": "matrix-cp"}),
     );
-    assert_eq!(invoke_ok("set_workspace", json!({"path": ws})).payload.to_model_value()["switched"], true);
+    let same_ws = invoke_ok("set_workspace", json!({"path": ws})).payload.to_model_value();
+    assert_eq!(same_ws["switched"], false);
+    assert_eq!(same_ws["already_active"], true);
     invoke_ok("git", json!({"action": "status"}));
     invoke_ok("bash", json!({"command": "echo MATRIX_BASH_OK"}));
     let bg_job = invoke_ok(

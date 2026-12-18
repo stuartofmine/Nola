@@ -1715,15 +1715,22 @@ fn is_safe_sed_expr(expr: &str) -> bool {
 }
 
 fn is_readonly_safe_sed_args(args: &[String]) -> bool {
-    let mut saw_n = false;
     let mut saw_expr = false;
     let mut i = 0;
     while let Some(a) = args.get(i).map(String::as_str) {
         if a == "--" {
+            if !saw_expr {
+                let Some(expr) = args.get(i + 1) else {
+                    return false;
+                };
+                if !is_safe_sed_expr(expr) {
+                    return false;
+                }
+                saw_expr = true;
+            }
             break;
         }
         if matches!(a, "-n" | "--quiet" | "--silent" | "-En" | "-nE" | "-rn" | "-nr") {
-            saw_n = true;
             i += 1;
         } else if matches!(a, "-E" | "-r" | "--regexp-extended") {
             i += 1;
@@ -1752,7 +1759,7 @@ fn is_readonly_safe_sed_args(args: &[String]) -> bool {
             i += 1;
         }
     }
-    saw_expr || saw_n
+    saw_expr
 }
 
 fn is_readonly_safe_awk_args(args: &[String]) -> bool {
@@ -2476,6 +2483,18 @@ impl EffectivePolicy {
     /// Security invariant: `PermissionProfile::Cautious` NEVER allows permanent sandbox
     /// escalation; only `WorkspaceAuto` (with an explicit User/CliOverride `sandbox_escalate:`
     /// rule for this workspace) and `AllowAll` may permanently escalate.
+    /// Returns true when `workspace_auto` allows a read-only remote git command
+    /// (e.g. `git fetch` / `git ls-remote`) to run outside the network-blocked OS sandbox.
+    pub fn allows_readonly_remote_git_escalation(&self, args: &Value, workspace_root: &Path) -> bool {
+        if self.profile != PermissionProfile::WorkspaceAuto || !self.network_allowed {
+            return false;
+        }
+        let Some(cmd) = args.get("command").and_then(Value::as_str) else {
+            return false;
+        };
+        is_readonly_remote_git_command(cmd, workspace_root)
+    }
+
     pub fn allows_workspace_sandbox_escalation(&self, workspace_root: &Path) -> bool {
         match self.profile {
             PermissionProfile::AllowAll => true,
@@ -2821,10 +2840,10 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
     ];
     const COMPUTER_RO: &[&str] = &[
         "status", "observe", "screenshot", "screenshot_window", "screenshot_element", "zoom",
-        "list_displays", "list_windows", "list_apps", "accessibility_snapshot", "read_text",
-        "find_text", "element_at", "get_position", "assert_text", "assert_element", "assert_app",
-        "assert_window", "wait", "wait_for_element", "wait_for_text", "wait_for_window",
-        "wait_for_app",
+        "list_displays", "list_windows", "list_apps", "list_menus", "accessibility_snapshot",
+        "read_text", "find_text", "element_at", "get_position", "assert_text", "assert_element",
+        "assert_app", "assert_window", "wait", "wait_for_element", "wait_for_text",
+        "wait_for_window", "wait_for_app",
     ];
     if tool_name == "lsp" {
         return true;

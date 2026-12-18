@@ -129,11 +129,14 @@ pub(super) fn handle_sse_chat_turn(
     paired_mobile: bool,
     local_trust: bool,
 ) {
-    // P1: Reject concurrent chat turns on the same conversation with HTTP 409 `conversation_busy`!
+    // P1: Reject concurrent chat turns on the same conversation with HTTP 409 `conversation_busy`,
+    // waiting briefly if the previous turn is already cancelling (e.g. queue Steer Now).
     let cancel = Arc::new(AtomicBool::new(false));
-    if !runtime
-        .try_reserve_turn(&conversation_id, Arc::clone(&cancel))
-    {
+    if !runtime.try_reserve_turn_wait_if_cancelling(
+        &conversation_id,
+        Arc::clone(&cancel),
+        Duration::from_secs(3),
+    ) {
         let _ = respond_api_json(
             req,
             409,
@@ -376,9 +379,16 @@ pub(super) fn handle_sse_chat_turn(
     };
     let sse_route_model = route.model.clone();
     let effort_override = body.str_any(&["reasoningEffort", "reasoning_effort"])
-        .or_else(|| conv_meta.str_any(&["reasoningEffort"]));
-    if let Some(eff) = effort_override.filter(|s| !s.is_empty() && *s != "automatic") {
-        route.reasoning_effort = Some(eff.to_string());
+        .or_else(|| conv_meta.str_any(&["reasoningEffort", "reasoning_effort"]));
+    if let Some(eff) = effort_override.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = eff.to_ascii_lowercase();
+        if matches!(lower.as_str(), "automatic" | "auto" | "default") {
+            route.reasoning_effort = None;
+        } else if lower == "off" {
+            route.reasoning_effort = Some("none".to_string());
+        } else {
+            route.reasoning_effort = Some(eff.to_string());
+        }
     }
     let turn_reasoning_effort = route.reasoning_effort.clone();
 
@@ -480,7 +490,7 @@ pub(super) fn handle_sse_chat_turn(
 
     // Resolve manual `@ExpertName` mentions in prompt when `selectedExperts` was not explicitly passed.
     let mut selected_expert_ids = selected_expert_ids;
-    if !main_agent_dispatch && selected_expert_ids.is_empty() && raw_prompt.contains('@') {
+    if selected_expert_ids.is_empty() && raw_prompt.contains('@') {
         let mentions = nola_modules::parse_expert_mentions(&raw_prompt);
         if !mentions.is_empty() {
             let saved_experts = suite.list_records::<Value>("expert_peer").unwrap_or_default();

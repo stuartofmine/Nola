@@ -103,7 +103,12 @@ impl McpManager {
     }
 
     pub fn evict(&self, server_id: &str) {
-        self.connections.lock().unwrap().remove(server_id);
+        let removed = self
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(server_id);
+        drop(removed);
     }
 
     fn evict_if_transport_err(&self, server_id: &str, err: &McpError) {
@@ -115,13 +120,16 @@ impl McpManager {
     /// Explicitly disconnect an MCP server and mark it disconnected so tool calls
     /// do NOT silently auto-reconnect until `connect()` is called explicitly.
     pub fn disconnect(&self, server_id: &str) {
-        let srv_lock = self.connect_locks.lock_for(server_id);
-        let _guard = srv_lock.lock().unwrap();
         self.disconnected
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(server_id.to_string());
-        self.connections.lock().unwrap().remove(server_id);
+        let removed = self
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(server_id);
+        drop(removed);
     }
 
     /// Returns true if `server_id` currently has a healthy active connection and
@@ -187,13 +195,24 @@ impl McpManager {
             }
         }
 
+        self.disconnected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&cfg.id);
         let conn = Arc::new(McpConnection::open(cfg, self.oauth.clone())?);
         conn.initialize()?;
-        self.connections
+        if self.is_explicitly_disconnected(&cfg.id) {
+            return Err(McpError::Transport(format!(
+                "MCP server '{}' was disconnected during connect",
+                cfg.id
+            )));
+        }
+        let old = self
+            .connections
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(cfg.id.clone(), (digest, Arc::clone(&conn)));
-        self.disconnected.lock().unwrap().remove(&cfg.id);
+        drop(old);
         Ok(conn)
     }
 

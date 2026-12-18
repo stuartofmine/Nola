@@ -639,7 +639,7 @@ nonisolated enum AppleRoomRoutingSupport {
               let configuration = try MacAppleChatConfigurationStore(applicationPort: application).loadThrowing() else {
             throw MacApplicationPortError.rejected("Room routing model is unavailable")
         }
-        guard configuration.wireProtocol != .anthropic else {
+        guard configuration.wireProtocol != .anthropic && configuration.wireProtocol != .gemini else {
             throw MacApplicationPortError.rejected("This configured provider has no Apple Room routing adapter")
         }
         let data = try AppleRoomRoutingSupport.encodeInput(message: receipt.input.text, candidates: candidates)

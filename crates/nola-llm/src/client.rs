@@ -278,7 +278,7 @@ impl LlmClient {
                 .connect_timeout(connect_timeout)
                 .redirect(reqwest::redirect::Policy::none());
             match pin {
-                Some((host, addrs)) => client.no_proxy().resolve_to_addrs(host, addrs),
+                Some((host, addrs)) => client.resolve_to_addrs(host, addrs),
                 None => client,
             }
         };
@@ -536,8 +536,29 @@ impl LlmClient {
                     on_delta,
                 );
             }
-            let built =
+            let mut built =
                 adapter.build_request_with_params(route, &sanitized, &call_params.generation, stream)?;
+            if !route.headers.is_empty() {
+                for (k, v) in &route.headers {
+                    let key_lc = k.trim().to_ascii_lowercase();
+                    if key_lc.is_empty()
+                        || key_lc == "content-type"
+                        || key_lc == "authorization"
+                        || key_lc == "x-api-key"
+                        || key_lc == "x-goog-api-key"
+                        || k.contains('\r')
+                        || k.contains('\n')
+                        || v.contains('\r')
+                        || v.contains('\n')
+                    {
+                        continue;
+                    }
+                    built
+                        .headers
+                        .entry(k.trim().to_string())
+                        .or_insert_with(|| v.trim().to_string());
+                }
+            }
             self.write_audit_snapshot(&built.url, &built.body);
 
             let http = if is_loopback_url(&built.url) {

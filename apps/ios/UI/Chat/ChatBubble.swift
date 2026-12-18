@@ -966,19 +966,30 @@ struct ChatBubble: View {
                 }
                 if runtime.showsWaiting || (isLatestAssistant && runtime.showsPhase) {
                     let phase = ChatTracePhasePresentation(phase: message.tracePhase)
+                    let activeToolTitle: String? = message.canonicalParts.reversed().compactMap { part -> String? in
+                        if case .tool(let tool) = part,
+                           tool.state == .running || tool.state == .waitingForPermission || tool.state == .waitingForInput || tool.state == .pending {
+                            let label = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return label.isEmpty ? tool.capabilityID : label
+                        }
+                        return nil
+                    }.first
+                    let liveLabel = activeToolTitle ?? phase.label
                     if phase.showsDots {
                         HStack(spacing: 6) {
-                            Text(L10n.chatThinkingActive)
+                            Text(liveLabel)
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(.secondary)
-                            AppleReplyWaitingDots(label: Text(phase.label))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            AppleReplyWaitingDots(label: Text(liveLabel))
                                 .accessibilityHidden(true)
                         }
                         .accessibilityIdentifier("chat.assistant.processing")
                     } else {
                         HStack(spacing: 9) {
                             ChatThinkingStatusIcon(isFinished: false)
-                            Text(phase.label)
+                            Text(liveLabel)
                                 .font(.callout.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .contentTransition(.identity)

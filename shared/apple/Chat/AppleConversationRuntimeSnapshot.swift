@@ -80,6 +80,7 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
 nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable {
     var activeToolsetIDs: [String]?
     var draftText: String?
+    var draftExperts: [AppleCanonicalJSONValue]?
     var permissionProfile: String?
     var planMode: Bool?
     var projectionCursor: UInt64?
@@ -90,6 +91,7 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
 
     enum CodingKeys: String, CodingKey {
         case draftText = "draft_text"
+        case draftExperts = "draft_experts"
         case permissionProfile = "permission_profile"
         case planMode = "plan_mode"
         case projectionCursor = "projection_cursor"
@@ -100,6 +102,7 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
 
     init(
         draftText: String? = nil,
+        draftExperts: [AppleCanonicalJSONValue]? = nil,
         permissionProfile: String? = nil,
         planMode: Bool? = nil,
         projectionCursor: UInt64? = nil,
@@ -110,6 +113,7 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
         activeToolsetIDs: [String]? = nil
     ) {
         self.draftText = draftText
+        self.draftExperts = draftExperts
         self.permissionProfile = permissionProfile
         self.planMode = planMode
         self.projectionCursor = projectionCursor
@@ -124,6 +128,7 @@ nonisolated struct AppleConversationControlPatch: Encodable, Equatable, Sendable
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(activeToolsetIDs, forKey: .activeToolsetIDs)
         try container.encodeIfPresent(draftText, forKey: .draftText)
+        try container.encodeIfPresent(draftExperts, forKey: .draftExperts)
         try container.encodeIfPresent(permissionProfile, forKey: .permissionProfile)
         try container.encodeIfPresent(planMode, forKey: .planMode)
         try container.encodeIfPresent(projectionCursor, forKey: .projectionCursor)

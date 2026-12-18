@@ -141,10 +141,14 @@ impl PtyManager {
     pub fn close_all(&self) {
         #[cfg(unix)]
         {
-            if let Ok(mut guard) = self.sessions.lock() {
-                for (_, s) in std::mem::take(&mut *guard) {
-                    s.close();
-                }
+            let drained = {
+                let Ok(mut guard) = self.sessions.lock() else {
+                    return;
+                };
+                std::mem::take(&mut *guard)
+            };
+            for (_, s) in drained {
+                s.close();
             }
         }
     }

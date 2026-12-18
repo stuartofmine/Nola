@@ -39,7 +39,7 @@ struct MacActivityCenterView: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
             NavigationStack {
-                AppleActivityView(source: automationOnly ? "background" : "all", load: { query in
+                AppleActivityView(source: automationOnly ? "automation" : "all", load: { query in
                     try await Task.detached { try client.listActivity(query) }.value
                 }, detail: { entry in
                     try await Task.detached { try client.activityDetail(entry) }.value

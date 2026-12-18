@@ -224,6 +224,7 @@ pub(crate) fn external_backend_route(
         capabilities: ModelCapabilities::default(),
         reasoning_effort,
         prompt_cache_key: None,
+        headers: Default::default(),
     }
 }
 

@@ -193,7 +193,9 @@ internal class ActivityViewModel internal constructor(
                 withContext(ioDispatcher) { executeQuery(command) }
                 refresh(query.source, query.needs_response, query.query)
             } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { }
+            catch (_: Exception) {
+                mutableState.value = mutableState.value.copy(failedRequest = query)
+            }
         }
     }
 }

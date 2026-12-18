@@ -907,7 +907,9 @@ nonisolated extension AppleModelConnectionService {
             let sourceJSON = String(decoding: sourceData, as: UTF8.self)
             let defaultParams = (try? JSONEncoder().encode(ModelParameters.defaults(isLocal: false)))
                 .map { String(decoding: $0, as: UTF8.self) } ?? "{}"
-            let providerName = wireProtocol == "anthropic" ? "anthropic" : "openai"
+            let providerName = wireProtocol == "anthropic"
+                ? "anthropic"
+                : (wireProtocol == "gemini" ? "gemini" : "openai")
             let profileDisplayName = (discoveredModel?.id == modelID ? discoveredModel?.displayName : nil) ?? modelID
             let profileID = "conn:\(snapshot.id):\(wireProtocol):\(modelID)"
             try application.upsertModelProfile(IOSCanonicalModelProfile(
@@ -949,13 +951,13 @@ nonisolated extension AppleModelConnectionService {
 
     func configureProtocol(for model: ModelInfo, wireProtocol: ModelWireProtocol, choice: AppleModelCatalogDiscovery.Model? = nil) throws -> ModelInfo {
         guard !model.isLocal, !model.isWebBackend,
-              wireProtocol == .responses || wireProtocol == .chatCompletions || wireProtocol == .anthropic,
+              wireProtocol == .responses || wireProtocol == .chatCompletions || wireProtocol == .anthropic || wireProtocol == .gemini,
               let stored = try application.modelProfile(id: model.id), stored.enabled, stored.deletedAtMs == nil,
               let current = ModelSelectionManager.modelInfo(from: stored),
               current.baseURL == model.baseURL, current.wireProtocol == model.wireProtocol,
               current.effectiveUpstreamModelId == model.effectiveUpstreamModelId,
               let endpoint = current.baseURL, let originalWire = current.wireProtocol,
-              originalWire == .responses || originalWire == .chatCompletions || originalWire == .anthropic,
+              originalWire == .responses || originalWire == .chatCompletions || originalWire == .anthropic || originalWire == .gemini,
               let source = try JSONSerialization.jsonObject(with: Data(stored.sourceJSON.utf8)) as? [String: Any],
               source["sourceKind"] as? String != "nola_chatgpt" else {
             throw IOSCloudCredentialError.invalidReference

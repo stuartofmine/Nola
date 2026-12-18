@@ -3105,6 +3105,15 @@ struct ChatView: View {
                 }
                 if wasRunning {
                     stopGeneration()
+                    Task { @MainActor in
+                        for _ in 0..<40 {
+                            if !processingState.blocksInput { break }
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        if !processingState.blocksInput && !queuedMessages.isEmpty {
+                            drainNextQueuedMessage()
+                        }
+                    }
                 } else {
                     drainNextQueuedMessage()
                 }

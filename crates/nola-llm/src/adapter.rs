@@ -512,7 +512,8 @@ pub fn is_sampling_parameter_unsupported_error(err: &LlmError) -> bool {
         || lower.contains("top_p")
         || lower.contains("topp")
         || lower.contains("top_k")
-        || lower.contains("topk");
+        || lower.contains("topk")
+        || lower.contains("repetition_penalty");
     if !mentions_param {
         return false;
     }

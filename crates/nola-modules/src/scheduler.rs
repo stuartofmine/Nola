@@ -1113,13 +1113,17 @@ fn execute_automation_turn(
         crate::automations_messaging::active_automation_approved_capabilities(&suite.store, &rec.id, def)
     }).unwrap_or_default();
     let mut effective_policy = policy.clone();
-    let shell_allowed = crate::tool_policy::apply_scheduled(&suite.store, &mut effective_policy, &active_caps)?;
+    let policy_apply_res =
+        crate::tool_policy::apply_scheduled(&suite.store, &mut effective_policy, &active_caps);
+    let shell_allowed = policy_apply_res.as_ref().copied().unwrap_or(false);
     let network_allowed = effective_policy.network_allowed;
     let occurrence_id = format!("{}:{}", rec.id, at.timestamp_millis().div_euclid(60_000));
     let approval_needed = Arc::new(AtomicBool::new(false));
     let mut terminal_ok_status = "answered";
 
-    let outcome: Result<String, String> = if live_revision != Some(expected_revision) {
+    let outcome: Result<String, String> = if let Err(policy_err) = policy_apply_res {
+        Err(format!("scheduled policy error: {policy_err}"))
+    } else if live_revision != Some(expected_revision) {
         Err(format!(
             "stale occurrence aborted: automation '{}' revision changed after admission (expected {}, live {:?})",
             rec.id, expected_revision, live_revision

@@ -228,6 +228,8 @@ pub(super) fn handle_gateway_route(
             proxy_req = proxy_req
                 .header("x-api-key", route.api_key.trim())
                 .header("anthropic-version", "2023-06-01");
+        } else if route.protocol == nola_types::ModelProtocol::Gemini {
+            proxy_req = proxy_req.header("x-goog-api-key", route.api_key.trim());
         } else {
             proxy_req = proxy_req.bearer_auth(route.api_key.trim());
         }

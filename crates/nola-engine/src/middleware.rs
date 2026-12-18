@@ -240,7 +240,8 @@ impl ToolExecutionMiddleware {
             && ((approved_decision.is_some() && (require_escalated || external_cwd))
                 || (require_escalated
                     && !external_cwd
-                    && latest.allows_workspace_sandbox_escalation(&ctx.workspace_root)))
+                    && (latest.allows_workspace_sandbox_escalation(&ctx.workspace_root)
+                        || latest.allows_readonly_remote_git_escalation(&args, &ctx.workspace_root))))
         {
             effective_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
             if approved_decision.is_some() && external_cwd {

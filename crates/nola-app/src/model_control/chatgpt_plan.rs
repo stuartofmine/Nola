@@ -539,6 +539,16 @@ fn sign_out(store: &Store) -> Result<Value> {
     account.subject.clear();
     account.client_id.clear();
     save(&vault,&account)?;
+    // Also mark the bridged CLI SIWC session signed-out and clear its vault tokens so
+    // `status()` does not immediately re-hydrate `"connected"` via `read_siwc_fallback(store)`.
+    let _ = store.set_kv("siwc_account", &json!({"authenticated": false}));
+    let main_vault_path = crate::config::resolve_vault_path_for_store(store);
+    if main_vault_path.is_file() {
+        if let Ok(main_vault) = nola_store::Vault::open(main_vault_path) {
+            let _ = main_vault.delete_secret("siwc_access_token");
+            let _ = main_vault.delete_secret("siwc_refresh_token");
+        }
+    }
     Ok(json!({"state":"signed_out","remoteRevoked":confirmed,"models":[]}))
 }
 pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) {
@@ -626,7 +636,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 connection_id:source.to_owned(), endpoint:endpoint_url.into(), protocol,
                 model, api_key:account.access, context_window, compact_threshold_tokens:None,
                 max_output_tokens:None, temperature:None, top_p:None, top_k:None,
-                capabilities, reasoning_effort:None, prompt_cache_key:Some(cache_key),
+                capabilities, reasoning_effort:None, prompt_cache_key:Some(cache_key), headers: Default::default(),
             });
         }
     }
@@ -658,6 +668,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 capabilities,
                 reasoning_effort: None,
                 prompt_cache_key: Some(cache_key),
+                headers: Default::default(),
             });
         }
     }

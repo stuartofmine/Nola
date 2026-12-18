@@ -277,15 +277,18 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                 "waiting" | "waiting_input" | "waiting_for_input" | "needs_response" | "needs_user" => {
                     ("waiting", "attention", "reply", true)
                 }
+                "stopped" | "cancelled" | "canceled" => {
+                    ("cancelled", "outcome", "open", false)
+                }
                 _ => ("completed", "outcome", "open", false),
             };
             let title = t.str_any(&["title", "role", "agent_name", "prompt"])
                 .map(|s| clean_summary(s, 80))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| task_id.clone());
-            let summary_raw = t.str_or(&["summary", "result", "output", "error", "progress", "prompt"], "");
+            let summary_raw = t.str_or(&["summary", "result", "output", "error", "last_event_summary", "progress", "prompt"], "");
             let summary = clean_summary(summary_raw, 160);
-            let progress_text = t.str_any(&["progress", "progress_text"])
+            let progress_text = t.str_any(&["progress", "progress_text", "last_event_summary", "active_tool"])
                 .map(|s| clean_summary(s, 80))
                 .filter(|s| !s.is_empty());
             if !matches_query(&title, &summary, &conv_id) {
@@ -293,7 +296,7 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
             }
             let created_ms = t.i64_any(&["created_at_ms", "started_at_ms"])
                 .unwrap_or_default();
-            let updated_ms = t.i64_any(&["updated_at_ms", "completed_at_ms"])
+            let updated_ms = t.i64_any(&["updated_at_ms", "ended_at_ms", "completed_at_ms"])
                 .unwrap_or(created_ms);
             let mut item = make_entry(
                 &task_id, &task_id, &conv_id, "", "agent", "background_task",

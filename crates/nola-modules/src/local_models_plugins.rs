@@ -1907,8 +1907,12 @@ impl ModelDownloadManager {
             let mut dest_guard = self.active_dests.lock().map_err(|_| "download manager lock poisoned".to_string())?;
             if let Some(existing_id) = dest_guard.get(&dest_key).cloned() {
                 if let Ok(tasks_guard) = self.tasks.lock() {
-                    if let Some(existing) = tasks_guard.get(&existing_id).filter(|e| is_download_active_status(&e.status)) {
-                        return Ok(existing.clone());
+                    if let Some(existing) = tasks_guard.get(&existing_id) {
+                        if is_download_active_status(&existing.status) {
+                            return Ok(existing.clone());
+                        }
+                        // An exclusive lease is still held by a cancelling worker thread until it exits.
+                        return Err("previous download for this destination is still cancelling; please retry shortly".into());
                     }
                 }
             }
@@ -2119,6 +2123,28 @@ impl ModelDownloadManager {
 
     /// Cooperatively cancel an active download by ID (or the most recent active download
     /// when `download_id` is `None`), preserving `.part` for resume.
+    pub fn cancel_download_for_path(&self, store: &Store, path: &str) {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let matching_ids: Vec<String> = self
+            .active_dests
+            .lock()
+            .ok()
+            .map(|guard| {
+                guard
+                    .iter()
+                    .filter(|(dest, _)| dest.as_str() == trimmed)
+                    .map(|(_, id)| id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in matching_ids {
+            let _ = self.cancel_download(store, Some(&id));
+        }
+    }
+
     pub fn cancel_download(&self, store: &Store, download_id: Option<&str>) -> Result<Value, String> {
         let target_id = download_id
             .map(str::trim)
@@ -2853,6 +2879,244 @@ pub fn run_engine_setup_with_opt_in_and_variant(
     setup_response(&canonical, false, false, probed, &steps, msg, None)
 }
 
+/// Model entry declared by a universal model provider plugin in `nola-plugin.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginModelEntrySpec {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<usize>,
+    #[serde(default)]
+    pub reasoning: bool,
+    #[serde(default = "default_true")]
+    pub tool_calls: bool,
+    #[serde(default)]
+    pub vision: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Universal model provider declared in a Nola native plugin (`nola-plugin.json` -> `providers`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginModelProviderSpec {
+    pub plugin_id: String,
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub models: Vec<PluginModelEntrySpec>,
+    #[serde(default = "default_true")]
+    pub supports_discovery: bool,
+}
+
+fn parse_plugin_model_providers(
+    manifest: &Value,
+    plugin_id: &str,
+    errors: &mut Vec<String>,
+) -> Vec<PluginModelProviderSpec> {
+    let Some(arr) = manifest.get("providers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for (idx, raw) in arr.iter().enumerate() {
+        let Some(obj) = raw.as_object() else {
+            errors.push(format!("providers[{idx}]: expected object"));
+            continue;
+        };
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        if id.is_empty() {
+            errors.push(format!("providers[{idx}]: missing non-empty 'id'"));
+            continue;
+        }
+        if !seen_ids.insert(id.to_string()) {
+            errors.push(format!("providers[{idx}]: duplicate provider id '{id}'"));
+            continue;
+        }
+        let endpoint = obj
+            .get("endpoint")
+            .or_else(|| obj.get("base_url"))
+            .or_else(|| obj.get("baseUrl"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let valid_url = reqwest::Url::parse(endpoint)
+            .ok()
+            .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+        if !valid_url {
+            errors.push(format!(
+                "provider '{id}': invalid endpoint '{endpoint}' (expected http:// or https:// URL)"
+            ));
+            continue;
+        }
+        let raw_proto = obj
+            .get("protocol")
+            .or_else(|| obj.get("wire_protocol"))
+            .or_else(|| obj.get("wireProtocol"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("chat_completions");
+        let Some(parsed_proto) = nola_types::ModelProtocol::parse(raw_proto) else {
+            errors.push(format!(
+                "provider '{id}': unsupported protocol '{raw_proto}' (expected chat_completions, responses, anthropic, or gemini)"
+            ));
+            continue;
+        };
+        if parsed_proto == nola_types::ModelProtocol::AntigravityAcp {
+            errors.push(format!(
+                "provider '{id}': protocol 'antigravity_acp' is not supported for HTTP provider plugins"
+            ));
+            continue;
+        }
+        let name = obj
+            .get("name")
+            .or_else(|| obj.get("display_name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        let api_key_env = obj
+            .get("api_key_env")
+            .or_else(|| obj.get("apiKeyEnv"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let mut headers = BTreeMap::new();
+        if let Some(hmap) = obj.get("headers").and_then(Value::as_object) {
+            for (k, v) in hmap {
+                let key = k.trim();
+                if let Some(val) = v.as_str().map(str::trim) {
+                    if !key.is_empty() && !key.contains('\r') && !key.contains('\n') && !val.contains('\r') && !val.contains('\n') {
+                        headers.insert(key.to_string(), val.to_string());
+                    }
+                }
+            }
+        }
+        let default_model = obj
+            .get("default_model")
+            .or_else(|| obj.get("defaultModel"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let supports_discovery = obj
+            .get("supports_discovery")
+            .or_else(|| obj.get("supportsDiscovery"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut models = Vec::new();
+        if let Some(m_arr) = obj.get("models").and_then(Value::as_array) {
+            for m in m_arr {
+                if let Some(mid) = m.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    models.push(PluginModelEntrySpec {
+                        id: mid.to_string(),
+                        display_name: None,
+                        context_window: None,
+                        max_output_tokens: None,
+                        reasoning: false,
+                        tool_calls: true,
+                        vision: false,
+                    });
+                } else if let Some(mo) = m.as_object() {
+                    let Some(mid) = mo
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    models.push(PluginModelEntrySpec {
+                        id: mid.to_string(),
+                        display_name: mo
+                            .get("display_name")
+                            .or_else(|| mo.get("name"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string),
+                        context_window: mo
+                            .get("context_window")
+                            .or_else(|| mo.get("contextWindow"))
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize),
+                        max_output_tokens: mo
+                            .get("max_output_tokens")
+                            .or_else(|| mo.get("maxOutputTokens"))
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize),
+                        reasoning: mo.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
+                        tool_calls: mo
+                            .get("tool_calls")
+                            .or_else(|| mo.get("toolCalls"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true),
+                        vision: mo.get("vision").and_then(Value::as_bool).unwrap_or(false),
+                    });
+                }
+            }
+        }
+        out.push(PluginModelProviderSpec {
+            plugin_id: plugin_id.to_string(),
+            id: id.to_string(),
+            name,
+            protocol: parsed_proto.as_str().to_string(),
+            endpoint: endpoint.to_string(),
+            api_key_env,
+            headers,
+            default_model,
+            models,
+            supports_discovery,
+        });
+    }
+    out
+}
+
+/// List all universal model providers declared by enabled Nola plugins (both workspace
+/// `.nola/plugins/*` and store-managed staged plugin directories).
+pub fn list_plugin_model_providers(store: &Store, workspace_root: &Path) -> Vec<PluginModelProviderSpec> {
+    let mut providers = reconcile_enabled_plugins(store, workspace_root).providers;
+    let mut seen: std::collections::HashSet<(String, String)> = providers
+        .iter()
+        .map(|p| (p.plugin_id.clone(), p.id.clone()))
+        .collect();
+    if let Ok(records) = store.list_module_records::<PluginRecord>(KIND_PLUGIN) {
+        for rec in records.into_iter().filter(|r| r.enabled) {
+            if let Some(dir) = resolve_plugin_dir_for_id(store, workspace_root, &rec.id) {
+                if let Some(manifest) = read_json_file(&dir.join("nola-plugin.json")) {
+                    let mut errs = Vec::new();
+                    for p in parse_plugin_model_providers(&manifest, &rec.id, &mut errs) {
+                        if seen.insert((p.plugin_id.clone(), p.id.clone())) {
+                            providers.push(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    providers.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id).then_with(|| a.id.cmp(&b.id)));
+    providers
+}
+
 /// Summary of reconciled enabled plugins' declared runtime contributions.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginRuntimeSummary {
@@ -2860,6 +3124,7 @@ pub struct PluginRuntimeSummary {
     pub mcp_servers: Vec<McpServerConfig>,
     pub skill_dirs: Vec<PathBuf>,
     pub pages: Vec<Value>,
+    pub providers: Vec<PluginModelProviderSpec>,
     pub errors: Vec<String>,
 }
 
@@ -3789,8 +4054,11 @@ pub fn reconcile_enabled_plugins(store: &Store, workspace_root: &Path) -> Plugin
         };
         let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
         let id = plugin_manifest_id(&manifest, &folder_name);
+        let safe_id = sanitize_plugin_dir_name(&id);
         let enabled = stored
             .get(&id)
+            .or_else(|| stored.get(&folder_name))
+            .or_else(|| stored.get(&safe_id))
             .map(|r| r.enabled)
             .unwrap_or_else(|| Args(&manifest).bool("enabled", true));
         if !enabled {
@@ -3806,6 +4074,7 @@ pub fn reconcile_enabled_plugins(store: &Store, workspace_root: &Path) -> Plugin
         }));
         collect_plugin_tools(&manifest, &id, &dir, &mut summary);
         summary.pages.extend(plugin_page_documents(&dir, &folder_name, &id, &manifest));
+        summary.providers.extend(parse_plugin_model_providers(&manifest, &id, &mut summary.errors));
     }
 
     summary
@@ -3911,6 +4180,15 @@ fn has_valid_standalone_ui_page(dir: &Path, desc: &Value) -> bool {
     match mode {
         "local_service" => !url.is_empty() && validate_loopback_http_url(url).is_ok(),
         "html" | "a2ui" | "dsh_cordis" => {
+            if mode == "html"
+                && entry.is_empty()
+                && desc["html"]
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|h| !h.is_empty() && h.len() <= MAX_PLUGIN_HTML_BYTES)
+            {
+                return true;
+            }
             if entry.is_empty() {
                 return false;
             }
@@ -4458,6 +4736,18 @@ pub fn read_plugin_page_asset(
     if rel_raw.contains('\0') || rel_raw.contains('\\') {
         return Err((400, "invalid plugin asset path".into()));
     }
+    let full_page_id = format!("{pid}:{slug}");
+    let pages = list_plugin_pages(store, workspace_root);
+    if !pages.iter().any(|p| p["id"].as_str() == Some(full_page_id.as_str())) {
+        return Err((404, format!("plugin_page_not_found: {full_page_id}")));
+    }
+    let lower_rel = rel_raw.trim_start_matches("./").to_ascii_lowercase();
+    if matches!(
+        lower_rel.as_str(),
+        "nola-plugin.json" | "package.json" | "hooks.json" | ".env"
+    ) {
+        return Err((403, "plugin manifest/config files cannot be served as page assets".into()));
+    }
     let dir = resolve_plugin_dir_for_id(store, workspace_root, pid)
         .ok_or_else(|| (404, format!("plugin_not_found: {pid}")))?;
     let canon_root = fs::canonicalize(&dir).map_err(|e| (404, format!("plugin directory unavailable for '{pid}': {e}")))?;
@@ -4531,11 +4821,15 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
     };
 
     let mut pages = Vec::new();
+    let mut providers = Vec::new();
     if let Some(ref plugin_dir) = dir {
         let nola_manifest = parse_json(plugin_dir.join("nola-plugin.json"), "nola-plugin.json");
         let pkg_manifest = parse_json(plugin_dir.join("package.json"), "package.json");
         if nola_manifest.is_none() && pkg_manifest.is_none() && errors.is_empty() {
             errors.push("plugin directory missing nola-plugin.json or package.json".into());
+        }
+        if let Some(ref nm) = nola_manifest {
+            providers = parse_plugin_model_providers(nm, target_id, &mut errors);
         }
         let folder = plugin_dir.file_name().and_then(|s| s.to_str()).unwrap_or(target_id);
         pages = discover_plugin_pages_in_dir(
@@ -4590,6 +4884,7 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
         "native_compat": true,
         "render_modes": render_modes,
         "pages": pages,
+        "providers": providers,
         "skills": discovered_skills,
         "warnings": warnings,
         "errors": errors

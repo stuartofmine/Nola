@@ -343,6 +343,7 @@ fn sync_siwc_into_applied_config(store: &Store, account_id: &str, conn_snap: &Va
         provider: Some("openai".to_string()),
         api_key: token.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
         api_key_env: None,
+        headers: Default::default(),
         models: entries,
     };
     if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {

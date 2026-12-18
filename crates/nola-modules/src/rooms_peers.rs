@@ -547,8 +547,29 @@ fn execute_single_expert_turn(
         auto_recall_memory: true,
         inbox: None,
     };
-    let mut reply = json!({"room_id":turn_ctx.room.id, "expert_id":expert.id,
-        "expert_name":expert.name, "role":expert.role, "content":""});
+    let backend_str = if cfg.route.connection_id == "codex" {
+        "codex"
+    } else if let Some(b) = expert.execution_backend.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        b
+    } else {
+        "nola"
+    };
+    let attribution = nola_types::ReplyAttribution::resolve(
+        Some(backend_str),
+        Some(cfg.route.model.as_str()),
+        Some(expert.id.as_str()),
+        Some(expert.name.as_str()),
+    );
+    let mut reply = json!({
+        "room_id": turn_ctx.room.id,
+        "expert_id": expert.id,
+        "expert_name": expert.name,
+        "role": expert.role,
+        "execution_backend": backend_str,
+        "model_id": cfg.route.model,
+        "reply_attribution": attribution,
+        "content": ""
+    });
     match engine.run(&ctx, user_message, cfg, |_| {}) {
         Ok(result) => {
             reply["status"] = json!(if result.cancelled { "cancelled" } else if result.stop_reason.is_some() || result.final_text.is_empty() { "incomplete" } else { "completed" });

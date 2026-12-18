@@ -1605,6 +1605,43 @@ impl ConversationRuntime {
         true
     }
 
+    /// Reserve the turn slot, waiting briefly (up to `max_wait`) if the previous turn is
+    /// already cancelling (e.g., right after `steer_queued_message_now`), so immediate
+    /// follow-up turns do not spuriously fail with `409 conversation_busy`.
+    pub fn try_reserve_turn_wait_if_cancelling(
+        &self,
+        conversation_id: &str,
+        cancel_flag: Arc<AtomicBool>,
+        max_wait: std::time::Duration,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + max_wait;
+        loop {
+            let is_cancelling = {
+                let mut map = self
+                    .conversations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = map
+                    .entry(conversation_id.to_string())
+                    .or_insert_with(ConversationEntry::new);
+                if !entry.is_active() {
+                    entry.turn_slot_owner = Some(Arc::clone(&cancel_flag));
+                    entry.cancel_flag = Some(cancel_flag);
+                    return true;
+                }
+                entry.phase == ConversationPhase::Cancelling
+                    || entry
+                        .cancel_flag
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Relaxed))
+            };
+            if !is_cancelling || std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
     /// Release a previously reserved turn slot (typically from an RAII guard on exit/panic).
     /// Only releases if `cancel_flag` still matches the active slot owner. If the turn
     /// exited or panicked before calling `finish_turn_*`, finalizes any `Running` tool calls

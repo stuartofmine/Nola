@@ -772,6 +772,15 @@ struct MacComposerView: View {
                 }
                 if wasRunning {
                     _ = actions.perform(.stop(conversationID: conversationID))
+                    Task { @MainActor in
+                        for _ in 0..<40 {
+                            if !state.isVisiblyRunning { break }
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        if !state.isVisiblyRunning && !queuedMessages.isEmpty {
+                            drainNextQueuedMessage()
+                        }
+                    }
                 } else {
                     drainNextQueuedMessage()
                 }

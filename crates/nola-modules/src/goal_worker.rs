@@ -239,11 +239,17 @@ impl GoalWorker {
         let goal_ws_buf = PathBuf::from(&goal.workspace_root);
         let goal_ws = goal_ws_buf.as_path();
         if !path_within_workspace(&suite.workspace_root, goal_ws) {
-            return Err(format!(
+            let reason = format!(
                 "goal workspace '{}' escapes active workspace root '{}'",
                 goal.workspace_root,
                 suite.workspace_root.display()
-            ));
+            );
+            let mut failed_goal = goal;
+            failed_goal.status = GoalStatus::Failed;
+            failed_goal.progress_notes.push(format!("Blocked: {reason}"));
+            failed_goal.updated_at_ms = now;
+            let _ = suite.store.put_module_record(KIND_GOAL, goal_id, &failed_goal);
+            return Err(reason);
         }
 
         let goal = Self::try_acquire_lease(&suite.store, goal_id, DEFAULT_GOAL_LEASE_MS, now)?
@@ -259,6 +265,7 @@ impl GoalWorker {
         ctx.permission_profile = policy.profile;
         ctx.network_allowed = policy.network_allowed;
         ctx.sandbox_mode = SandboxMode::from_env();
+        ctx.cancel = Some(Arc::clone(&run_cancel));
 
         let criteria_block = if goal.acceptance_criteria.is_empty() {
             String::new()
@@ -435,11 +442,18 @@ where
                                 if shutdown.load(Ordering::Relaxed) {
                                     break;
                                 }
+                                let policy = EffectivePolicy::load(
+                                    &suite.workspace_root,
+                                    suite.user_home.as_deref(),
+                                    false,
+                                    Some(nola_types::PermissionProfile::Cautious),
+                                    true,
+                                );
                                 let _ = GoalWorker::execute_goal_ext(
                                     &suite,
                                     Arc::clone(&caller),
                                     route.clone(),
-                                    EffectivePolicy::default(),
+                                    policy,
                                     &goal.id,
                                     24,
                                     Arc::clone(&shutdown),

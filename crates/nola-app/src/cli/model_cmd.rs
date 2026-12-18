@@ -101,6 +101,7 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                         provider: Some("antigravity".to_string()),
                         api_key: None,
                         api_key_env: None,
+                        headers: Default::default(),
                         models: model_entries,
                     };
                     if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {

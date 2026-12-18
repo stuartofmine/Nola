@@ -2583,6 +2583,21 @@ internal fun ChatTranscript(
             } }
             if (showEarlierHistory) {
                 item(key = "chat.history.loadEarlier") {
+                    LaunchedEffect(showEarlierHistory, followsLatest, timelineMessages.firstOrNull()?.id) {
+                        if (!followsLatest && !loadingEarlier && !state.processingState.isGenerating &&
+                            state.compactionSourceStatus != CompactionSourceStatus.Loading
+                        ) {
+                            loadingEarlier = true
+                            try {
+                                if (listState.firstVisibleItemIndex < rows.headerCount && timelineMessages.isNotEmpty()) {
+                                    listState.scrollToItem(rows.headerCount)
+                                }
+                                onEarlierHistory()
+                            } finally {
+                                loadingEarlier = false
+                            }
+                        }
+                    }
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         TextButton(
                             modifier = Modifier.testTag("chat.history.loadEarlier"),
@@ -3979,9 +3994,29 @@ fun MessageBubble(
                 if (hasCanonicalSources) CanonicalSourceCards(message.canonicalParts.filter { it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation }, onReadText)
                 if (!hasCanonicalSources && answerSources.isNotEmpty()) AnswerSourcesList(answerSources)
                 if (isStreaming && !isRetryingModel && !isCompactingContext) {
-                    com.nola.ui.components.StreamingDotsIndicator(
-                        modifier = Modifier.padding(top = 2.dp).testTag("chat.assistant.streamingDots"),
-                    )
+                    val runningToolLabel = visibleHostToolEvents.lastOrNull { ev ->
+                        ev.status.equals("running", ignoreCase = true) || ev.status.equals("in_progress", ignoreCase = true)
+                    }?.toolName?.takeIf { it.isNotBlank() }
+                    val liveStatusLabel = runningToolLabel
+                        ?: if (message.text.isNotBlank()) stringResource(R.string.chat_processing)
+                        else stringResource(R.string.chat_thinking)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 2.dp),
+                    ) {
+                        Text(
+                            text = liveStatusLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        com.nola.ui.components.StreamingDotsIndicator(
+                            modifier = Modifier.testTag("chat.assistant.streamingDots"),
+                        )
+                    }
                 }
             }
             }

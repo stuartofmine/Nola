@@ -163,6 +163,14 @@ struct MacTranscriptView: View {
                         .padding(.vertical, 6)
                         .disabled(isLoadingHistoryPage)
                         .accessibilityIdentifier("chat.history.loadEarlier")
+                        .onAppear {
+                            guard !scrollController.followsLatest, !isLoadingHistoryPage else { return }
+                            if transcriptWindow.hasEarlierVisibleMessages {
+                                visibleMessageLimit += 20
+                            } else if hasEarlierStoredMessages {
+                                onLoadEarlierHistory()
+                            }
+                        }
                     }
                     ForEach(transcriptWindow.messages) { message in
                         let isEntering = !enteringMessageIDs.isEmpty && enteringMessageIDs.contains(message.id)

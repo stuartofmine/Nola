@@ -1334,12 +1334,28 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         return reply(req, if matches.is_empty() { 404 } else { 409 }, &json!({"error": "plugin_scope_mismatch"}));
                     };
                     let id = package["id"].as_str().unwrap_or("");
+                    let mut now_disabled = action == "remove";
                     let outcome = if action == "remove" {
                         nola_modules::local_models_plugins::remove_plugin_package(&suite, id)
                     } else {
                         store.with_write_tx(|tx| {
-                            let Some(mut rec) = tx.get_module_record::<PluginRecord>("plugin", id)? else { return Ok(false) };
-                            rec.enabled = match action { "enable" => true, "disable" => false, _ => body["enabled"].as_bool().unwrap_or(!rec.enabled) };
+                            let mut rec = match tx.get_module_record::<PluginRecord>("plugin", id)? {
+                                Some(existing) => existing,
+                                None => PluginRecord {
+                                    id: id.to_string(),
+                                    name: package["name"].as_str().unwrap_or(id).to_string(),
+                                    version: package["version"].as_str().unwrap_or("0.1.0").to_string(),
+                                    entry_path: String::new(),
+                                    enabled: package["enabled"].as_bool().unwrap_or(true),
+                                    capabilities: vec!["runtime:dsh".into()],
+                                },
+                            };
+                            rec.enabled = match action {
+                                "enable" => true,
+                                "disable" => false,
+                                _ => body["enabled"].as_bool().unwrap_or(!rec.enabled),
+                            };
+                            now_disabled = !rec.enabled;
                             tx.put_module_record("plugin", id, &rec)?;
                             Ok(true)
                         })
@@ -1348,6 +1364,35 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         Ok(true) => (),
                         Ok(false) => return reply_err(req, 404, "plugin_not_registered", crypto_tok),
                         Err(error) => return reply(req, 500, &json!({"error": error.to_string()})),
+                    }
+                    if now_disabled && !id.is_empty() {
+                        // Clean up orphaned model provider connections registered by this plugin.
+                        let prefix = format!("plugin:{id}:");
+                        let mut cfg = crate::config::load_active_config(&store);
+                        let removed_ids: Vec<String> = cfg
+                            .llm
+                            .connections
+                            .iter()
+                            .filter(|c| c.id.starts_with(&prefix))
+                            .map(|c| c.id.clone())
+                            .collect();
+                        if !removed_ids.is_empty() {
+                            cfg.llm.connections.retain(|c| !c.id.starts_with(&prefix));
+                            if let Ok(applied) = crate::config::prepare_applied_config(&store, &cfg) {
+                                let _ = store.set_kv(crate::config::KV_APPLIED_CONFIG, &applied);
+                            }
+                            for cid in removed_ids {
+                                let _ = store.delete_module_record("model_connection", &cid);
+                            }
+                        }
+                        // Disconnect any live MCP servers owned by this disabled/removed plugin.
+                        if let Ok(servers) = store.mcp_records() {
+                            for srv in servers {
+                                if srv.config.id.starts_with(&prefix) {
+                                    mcp_manager.disconnect(&srv.config.id);
+                                }
+                            }
+                        }
                     }
                     let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
                     let mut catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
@@ -1369,6 +1414,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 core_command(req, "plugin_pages_list", json!({}));
             }
+        }
+        (Method::Get, "/api/plugins/model-providers") => {
+            core_command(req, "plugin_model_providers_list", json!({}));
+        }
+        (Method::Post, "/api/plugins/model-providers/activate") => {
+            core_err_msg(req, "plugin_model_provider_activate", body);
         }
         (Method::Get, p)
             if p.starts_with("/api/plugins/") && p.contains("/pages/") && p.contains("/asset/") =>

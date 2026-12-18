@@ -29,7 +29,7 @@ use crate::{ToolContext, ToolHandler};
 
 pub(crate) const MAX_READ_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_READ_LINE_CHARS: usize = 2_000;
-const MAX_READ_RESPONSE_BYTES: usize = 32 * 1024;
+const MAX_READ_RESPONSE_BYTES: usize = 18 * 1024;
 
 pub(crate) fn clip_read_line(line: &str) -> String {
     let count = line.chars().count();

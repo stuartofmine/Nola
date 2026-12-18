@@ -116,6 +116,8 @@ pub struct ConnectionConfig {
     pub api_key: Option<String>,
     #[serde(default)]
     pub api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub headers: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub models: Vec<ModelEntry>,
 }
@@ -942,6 +944,7 @@ impl ConnectionConfig {
             capabilities: self.model_capabilities(model, entry, allow_net),
             reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
             prompt_cache_key: Some(format!("nola-v2-{}", self.id)),
+            headers: self.headers.clone(),
         }
     }
 
@@ -1243,7 +1246,7 @@ pub(crate) fn frozen_system_blocks_with_options(
              Principles:\n\
              - For greetings, general questions, or conversation that does not reference workspace files, answer directly without running workspace exploration tools (such as list_dir, glob, or bash).\n\
              {ui_guidance}\
-             - Workspace switching: If the user asks you to work on a local repository or folder outside the current workspace root (or asks you to switch/set the workspace), call `set_workspace` with that directory path (it requests user approval in cautious mode and takes effect immediately in this turn) instead of telling the user to manually reconfigure the app.\n\
+             - Workspace switching: Only call `set_workspace` when the user asks you to work on a local repository or folder OUTSIDE the current `Workspace root` (never call `set_workspace` with the current workspace root or a subdirectory already inside it; it takes effect immediately in this turn).\n\
              - Inspect files before editing; make surgical, verified changes when working on a codebase or files.\n\
              - Use the requested tool and respect explicit tool limits. If its schema is missing, call tool_search by exact name and wait for the result. Never issue dummy calls or substitute another tool without permission.\n\
              - Use browser for browser interactions, rendered pages and Chrome sessions. Keep the requested target. Never substitute web_fetch, bash or computer for a requested browser. Use web_fetch for direct public text retrieval.\n\

@@ -892,6 +892,9 @@ fn run_tier1_micro_compaction(history: &mut [HistoryMessage], force: bool) -> us
                     let end_line = val.get("end_line").and_then(Value::as_u64);
                     let has_byte_range =
                         val.get("start_byte").is_some() || val.get("end_byte").is_some();
+                    let is_paginated_or_binary = val.get("format").is_some()
+                        || val.get("extracted_pages").is_some()
+                        || val.get("partial") == Some(&Value::Bool(true));
                     let is_full_line_read = start_line == Some(1)
                         && val.get("truncated").and_then(Value::as_bool) == Some(false);
                     let entry = later_coverage.entry(p.clone()).or_default();
@@ -930,7 +933,7 @@ fn run_tier1_micro_compaction(history: &mut [HistoryMessage], force: bool) -> us
                                     entry.line_ranges.push((s, e));
                                 }
                             }
-                            _ if has_byte_range => {}
+                            _ if has_byte_range || is_paginated_or_binary => {}
                             _ => {
                                 entry.full_or_mutated = true;
                             }

@@ -317,10 +317,18 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
 
         let mut effective_max_tokens = req.max_output_tokens.max(1);
         let mut explicit_thinking_enabled = false;
+        let forces_tool_use = route.capabilities.tool_calls
+            && !req.prefix_stable_tools.is_empty()
+            && matches!(
+                params.tool_choice,
+                Some(nola_types::ToolChoice::Required | nola_types::ToolChoice::Named(_))
+            );
         if effort_norm.as_deref() == Some("none") {
-            body.insert("thinking".into(), json!({"type": "disabled"}));
+            if route.capabilities.reasoning {
+                body.insert("thinking".into(), json!({"type": "disabled"}));
+            }
         } else if let Some(budget) = explicit_budget {
-            if route.capabilities.reasoning && budget > 0 {
+            if route.capabilities.reasoning && budget > 0 && !forces_tool_use {
                 let clamped_budget = budget.max(1024);
                 if effective_max_tokens <= clamped_budget {
                     effective_max_tokens = clamped_budget.saturating_add(1024);
@@ -593,7 +601,11 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                     }
                 }
                 "message_delta" => {
-                    if let Some(sr) = payload.get("delta").and_then(|d| str_field(d, "stop_reason")) {
+                    if let Some(sr) = payload
+                        .get("delta")
+                        .and_then(|d| str_field(d, "stop_reason"))
+                        .filter(|s| !s.trim().is_empty())
+                    {
                         acc.stop_reason = map_anthropic_stop_reason(sr);
                     }
                     if let Some(u) = payload.get("usage") {

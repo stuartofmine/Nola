@@ -89,6 +89,25 @@ pub fn builtin_skills() -> Vec<SkillDescriptor> {
             path: "builtin://meeting-summary".into(),
             body: "1. Summarize key context and outcomes in 3-5 bullet points.\n2. List explicit decisions made and open questions remaining.\n3. Extract concrete action items with owner and due date where stated.".into(),
         },
+        SkillDescriptor {
+            name: "nola-plugin-builder".into(),
+            description: "Design, scaffold, validate, and end-to-end test Nola native plugins (universal model providers, MCP servers, UI pages, skills, and hooks)".into(),
+            path: "builtin://nola-plugin-builder".into(),
+            body: "\
+1. Layout: Create `<workspace>/.nola/plugins/<plugin-id>/nola-plugin.json` (lowercase kebab-case id, no symlinks, stay within 64 files / 2 MiB per file).\n\
+2. Manifest (`nola-plugin.json`) fields:\n\
+   - Required metadata: `id`, `name`, `version`, `description`, `enabled: true`.\n\
+   - Universal Model Providers (`providers` array): each item declares `id`, `name`, `protocol` (`chat_completions` | `responses` | `anthropic` | `gemini`), `endpoint` (`http://` or `https://`), optional `api_key_env`, optional `headers`, `default_model`, `supports_discovery`, and `models` (`[{id, display_name, context_window, max_output_tokens, reasoning, tool_calls, vision}]`).\n\
+   - UI Pages (`pages` array — ONLY include when the plugin genuinely provides a dedicated UI page): `{id, title, render_mode: \"html\"|\"a2ui\"|\"local_service\", entry}` (relative file inside plugin dir, or loopback URL for `local_service`).\n\
+   - MCP Servers (`mcp_servers` array): stdio/http/sse tool servers.\n\
+   - Bundled Skills: place under `skills/<skill-name>/SKILL.md`.\n\
+   - Lifecycle Hooks: optional `hooks.json` (`PreToolUse`, `PostToolUse`, `SessionStart`, `Stop`).\n\
+3. Mandatory Real Verification:\n\
+   - Run `plugin_manage` with `action: \"test\"` (or `plugin_test` RPC) and verify `ok: true`, `errors: []`, and that every declared `providers`, `pages`, and `skills` entry is discovered.\n\
+   - If the plugin declares `providers`, verify activation via `plugin_model_provider_activate` (`POST /api/plugins/model-providers/activate`) and confirm the connection appears in active model connections without leaking secrets.\n\
+   - If the plugin declares `pages`, verify `plugin_page_read` loads the HTML/A2UI document cleanly with valid relative assets.\n\
+   - Report exact file paths, test output, and any required API key environment variables.".into(),
+        },
     ]
 }
 
