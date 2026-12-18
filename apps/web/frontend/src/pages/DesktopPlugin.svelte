@@ -48,13 +48,10 @@
         }
     });
 
-    const dshCliMissing = $derived(
-        renderMode === 'dsh_cordis'
-        && (loaded?.dsh_cli_available === false || catalogPage?.dsh_cli_available === false),
-    );
+    const currentLoaded = $derived(loaded?.id === id ? loaded : undefined);
 
     const loopbackEmbedUrl = $derived.by(() => {
-        const rawUrl = loaded?.url ?? catalogPage?.url;
+        const rawUrl = currentLoaded?.url ?? catalogPage?.url;
         if (!rawUrl || !isLoopbackPluginUrl(rawUrl)) return undefined;
         try {
             const parsed = new URL(rawUrl);
@@ -72,17 +69,25 @@
         }
     });
 
+    const dshCliMissing = $derived(
+        renderMode === 'dsh_cordis'
+        && !currentLoaded?.html
+        && !loopbackEmbedUrl
+        && currentLoaded?.dsh_cli_available === false
+        && currentLoaded?.launch?.ready !== true,
+    );
+
     const invalidLocalServiceUrl = $derived(
         renderMode === 'local_service'
-        && Boolean(loaded?.url ?? catalogPage?.url)
+        && Boolean(currentLoaded?.url ?? catalogPage?.url)
         && !loopbackEmbedUrl,
     );
 
     const a2uiPayload = $derived<Record<string, unknown> | null>(
         renderMode === 'a2ui'
-        && (loaded?.a2ui ?? catalogPage?.a2ui)
-        && typeof (loaded?.a2ui ?? catalogPage?.a2ui) === 'object'
-            ? ((loaded?.a2ui ?? catalogPage?.a2ui) as Record<string, unknown>)
+        && (currentLoaded?.a2ui ?? catalogPage?.a2ui)
+        && typeof (currentLoaded?.a2ui ?? catalogPage?.a2ui) === 'object'
+            ? ((currentLoaded?.a2ui ?? catalogPage?.a2ui) as Record<string, unknown>)
             : null,
     );
 
@@ -97,17 +102,12 @@
         if (!location.active()) return;
 
         const mode = normalizeRenderMode(item.render_mode);
-        if (mode === 'dsh_cordis' && item.dsh_cli_available === false) {
+        if (nonce === 0 && (mode === 'dsh_cordis' || mode === 'local_service') && item.url) {
             loaded = { ...item };
             error = '';
             return;
         }
-        if ((mode === 'dsh_cordis' || mode === 'local_service') && item.url) {
-            loaded = { ...item };
-            error = '';
-            return;
-        }
-        if (mode === 'a2ui' && item.a2ui) {
+        if (nonce === 0 && mode === 'a2ui' && item.a2ui) {
             loaded = { ...item };
             error = '';
             return;

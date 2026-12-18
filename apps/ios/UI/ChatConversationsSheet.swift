@@ -171,6 +171,8 @@ nonisolated struct IOSConversationListPreview: Sendable {
 
 nonisolated enum IOSConversationOrganizationStore {
     static let archivedKey = "nola.ios.archivedConversations"
+    static let groupByWorkspaceKey = "nola.ios.groupConversationsByWorkspace"
+    static let autoArchiveDaysKey = "nola.ios.conversationAutoArchiveDays"
 
     static func normalizedKey(for id: UUID) -> String {
         id.uuidString.lowercased()
@@ -183,6 +185,22 @@ nonisolated enum IOSConversationOrganizationStore {
     static func saveArchived(_ ids: Set<String>, defaults: UserDefaults = .standard) {
         defaults.set(Array(ids).sorted(), forKey: archivedKey)
     }
+
+    static func workspaceDisplayName(for path: String?) -> String {
+        let trimmed = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return NSLocalizedString("chat.conversations.default_workspace", value: "Default Workspace", comment: "Fallback workspace group header")
+        }
+        let clean = trimmed.hasSuffix("/") && trimmed.count > 1 ? String(trimmed.dropLast()) : trimmed
+        let last = URL(fileURLWithPath: clean).lastPathComponent
+        return last.isEmpty ? clean : last
+    }
+
+    static func isAutoArchived(_ row: IOSConversationDirectoryEntry, autoArchiveDays: Int, now: Date = Date()) -> Bool {
+        guard autoArchiveDays > 0, !row.isPinned else { return false }
+        let ref = row.lastUserMessageAt ?? row.lastActiveAt
+        return now.timeIntervalSince(ref) >= TimeInterval(autoArchiveDays) * 86_400
+    }
 }
 
 /// The Chat tab's root list. It owns search/scroll state while a conversation is pushed.
@@ -192,6 +210,9 @@ struct ChatConversationsList: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage(AppleAppearancePreference.storageKey) private var appearance = "system"
+    @AppStorage(IOSConversationOrganizationStore.groupByWorkspaceKey) private var groupByWorkspace = true
+    @AppStorage(IOSConversationOrganizationStore.autoArchiveDaysKey) private var autoArchiveDays = 7
+    @State private var collapsedWorkspaces: Set<String> = []
     let onSelect: (UUID) -> Void
     var onContinueExpert: (IOSExpertHistoryContinuation) -> Void = { _ in }
     @State private var expandedParents: Set<UUID> = []
@@ -310,42 +331,89 @@ struct ChatConversationsList: View {
         }
     }
 
-    private func sections() -> (pinned: [IOSConversationDirectoryEntry], regular: [IOSConversationDirectoryEntry], archived: [IOSConversationDirectoryEntry]) {
+    private struct IOSWorkspaceGroup: Identifiable {
+        let id: String
+        let label: String
+        let entries: [IOSConversationDirectoryEntry]
+    }
+
+    private func sections() -> (pinned: [IOSConversationDirectoryEntry], regular: [IOSConversationDirectoryEntry], workspaceGroups: [IOSWorkspaceGroup], archived: [IOSConversationDirectoryEntry]) {
         let term = query
+        let now = Date()
         var pinned = [IOSConversationDirectoryEntry]()
         var regular = [IOSConversationDirectoryEntry]()
         var archived = [IOSConversationDirectoryEntry]()
         for row in conversations {
             if needsResponseOnly && !waiting(row.id) { continue }
-            guard term.isEmpty || title(row).localizedStandardContains(term) || previews[row.id]?.matches(term) == true else { continue }
+            guard term.isEmpty || title(row).localizedStandardContains(term) || previews[row.id]?.matches(term) == true || (row.workspaceRoot?.localizedStandardContains(term) == true) else { continue }
             if isPinned(row) { pinned.append(row) }
-            else if archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: row.id)) { archived.append(row) }
-            else { regular.append(row) }
+            else if archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: row.id))
+                || IOSConversationOrganizationStore.isAutoArchived(row, autoArchiveDays: autoArchiveDays, now: now) {
+                archived.append(row)
+            } else {
+                regular.append(row)
+            }
         }
-        return (pinned, regular, archived)
+        var workspaceGroups: [IOSWorkspaceGroup] = []
+        if groupByWorkspace && term.isEmpty {
+            var order: [String] = []
+            var buckets: [String: (label: String, items: [IOSConversationDirectoryEntry], latest: Date)] = [:]
+            for row in regular {
+                let key = (row.workspaceRoot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if var bucket = buckets[key] {
+                    bucket.items.append(row)
+                    if row.lastActiveAt > bucket.latest { bucket.latest = row.lastActiveAt }
+                    buckets[key] = bucket
+                } else {
+                    order.append(key)
+                    buckets[key] = (IOSConversationOrganizationStore.workspaceDisplayName(for: key), [row], row.lastActiveAt)
+                }
+            }
+            workspaceGroups = order
+                .compactMap { key -> (IOSWorkspaceGroup, Date)? in
+                    guard let b = buckets[key] else { return nil }
+                    return (IOSWorkspaceGroup(id: key, label: b.label, entries: b.items), b.latest)
+                }
+                .sorted { $0.1 > $1.1 }
+                .map(\.0)
+        }
+        return (pinned, regular, workspaceGroups, archived)
+    }
+
+    private var ambientCanvas: some View {
+        ZStack {
+            DesignTokens.backgroundColor
+            LinearGradient(
+                colors: colorScheme == .dark
+                    ? [Color.white.opacity(0.055), Color.accentColor.opacity(0.035), Color.clear]
+                    : [Color.white.opacity(0.75), Color.accentColor.opacity(0.03), Color.clear],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+        .ignoresSafeArea()
     }
 
     var body: some View {
-        let (pinnedConversations, regularConversations, archivedConversations) = sections()
+        let (pinnedConversations, regularConversations, workspaceGroups, archivedConversations) = sections()
         VStack(spacing: 0) {
             pinnedTopBar
                 .padding(.horizontal, pageInset)
                 .padding(.top, 8)
                 .padding(.bottom, 6)
-                .background(DesignTokens.backgroundColor)
             List {
                 if showListControls {
                     listHeader
                         .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
-                        .listRowBackground(DesignTokens.backgroundColor)
+                        .listRowBackground(Color.clear)
                 }
             if let loadError {
                 Section {
                     Text(loadError).foregroundStyle(.secondary)
                     Button(String(localized: "common.retry")) { Task { await refresh() } }
                 }
-                .listRowBackground(DesignTokens.backgroundColor)
+                .listRowBackground(Color.clear)
                 .listRowSeparatorTint(DesignTokens.borderColor)
                 .accessibilityIdentifier("chat.history.error")
             }
@@ -353,23 +421,23 @@ struct ChatConversationsList: View {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .listRowSeparator(.hidden)
-                    .listRowBackground(DesignTokens.backgroundColor)
+                    .listRowBackground(Color.clear)
             } else if conversations.isEmpty && query.isEmpty && !needsResponseOnly && loadError == nil {
                 emptyConversationsView
                     .listRowSeparator(.hidden)
-                    .listRowBackground(DesignTokens.backgroundColor)
+                    .listRowBackground(Color.clear)
             } else if loadError == nil && pinnedConversations.isEmpty && regularConversations.isEmpty && archivedConversations.isEmpty {
                 if !query.isEmpty && !IOSConversationListPreview.missing(in: conversations, cache: previews, visit: previewRefreshRevision).isEmpty {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .listRowSeparator(.hidden)
-                        .listRowBackground(DesignTokens.backgroundColor)
+                        .listRowBackground(Color.clear)
                 } else {
                     Text(String(localized: "chat.history.no_results"))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 20)
                         .listRowSeparator(.hidden)
-                        .listRowBackground(DesignTokens.backgroundColor)
+                        .listRowBackground(Color.clear)
                 }
             }
             if !pinnedConversations.isEmpty {
@@ -388,16 +456,70 @@ struct ChatConversationsList: View {
                 }
             }
             if !regularConversations.isEmpty {
-                Section {
-                    ForEach(regularConversations, id: \.id) { conversation in
-                        conversationRow(conversation)
+                if groupByWorkspace && query.isEmpty {
+                    ForEach(workspaceGroups) { group in
+                        let isCollapsed = collapsedWorkspaces.contains(group.id)
+                        Section {
+                            if !isCollapsed {
+                                ForEach(group.entries, id: \.id) { conversation in
+                                    conversationRow(conversation)
+                                }
+                            }
+                        } header: {
+                            Button {
+                                withAnimation(DesignTokens.disclosureAnimation) {
+                                    if isCollapsed {
+                                        collapsedWorkspaces.remove(group.id)
+                                    } else {
+                                        collapsedWorkspaces.insert(group.id)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Image(systemName: "folder")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                                    Text(group.label)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                                        .lineLimit(1)
+                                    Text("\(group.entries.count)")
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), in: Capsule())
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .glassSurface(
+                                    in: Capsule(style: .continuous),
+                                    strong: false,
+                                    borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+                                    borderWidth: 0.6,
+                                    interactive: false
+                                )
+                                .textCase(nil)
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                } header: {
-                    if !pinnedConversations.isEmpty {
-                        Text("workspace.today.recent")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DesignTokens.secondaryContentColor)
-                            .textCase(nil)
+                } else {
+                    Section {
+                        ForEach(regularConversations, id: \.id) { conversation in
+                            conversationRow(conversation)
+                        }
+                    } header: {
+                        if !pinnedConversations.isEmpty {
+                            Text("workspace.today.recent")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                                .textCase(nil)
+                        }
                     }
                 }
             }
@@ -432,7 +554,7 @@ struct ChatConversationsList: View {
                     }
                     .buttonStyle(.plain)
                     .listRowSeparator(.hidden)
-                    .listRowBackground(DesignTokens.backgroundColor)
+                    .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 10, leading: pageInset, bottom: 4, trailing: pageInset))
                     .accessibilityIdentifier("chat.conversations.archived.toggle")
 
@@ -448,11 +570,11 @@ struct ChatConversationsList: View {
         .listStyle(.plain)
         .modifier(IOSWorkspaceTopEdge())
         .scrollContentBackground(.hidden)
-        .background(DesignTokens.backgroundColor)
+        .background(Color.clear)
         .accessibilityIdentifier("chat.conversations.list")
         .scrollDismissesKeyboard(.interactively)
         }
-        .background(DesignTokens.backgroundColor.ignoresSafeArea())
+        .background(ambientCanvas)
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(horizontalSizeClass == .compact ? .hidden : .visible, for: .navigationBar)
@@ -633,10 +755,20 @@ struct ChatConversationsList: View {
                     .padding(.leading, 20)
             }
         }
-        .listRowSeparator(.visible, edges: .bottom)
-        .listRowSeparatorTint(DesignTokens.hairlineBorderColor(for: colorScheme))
-        .listRowBackground(DesignTokens.backgroundColor)
-        .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 2)
+        .glassSurface(
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+            strong: isActive,
+            borderColor: isActive
+                ? DesignTokens.focusBorderColor(for: colorScheme)
+                : DesignTokens.hairlineBorderColor(for: colorScheme),
+            borderWidth: isActive ? 1.0 : 0.65,
+            interactive: false
+        )
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: max(12, pageInset - 4), bottom: 4, trailing: max(12, pageInset - 4)))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             let pinned = isPinned(conversation)
             Button {
@@ -740,10 +872,18 @@ struct ChatConversationsList: View {
                         .pickerStyle(.inline)
                     } label: {
                         Image(systemName: needsResponseOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
-                            .font(.body.weight(.medium))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(DesignTokens.contentColor)
+                            .frame(width: 36, height: 36)
+                            .glassSurface(
+                                in: Circle(),
+                                strong: needsResponseOnly,
+                                borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+                                borderWidth: 0.65,
+                                interactive: false
+                            )
                             .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                            .contentShape(Circle())
                     }
                     .accessibilityLabel(Text("notifications.filter.title"))
                     .accessibilityValue(needsResponseOnly ? Text("workspace.today.needsResponse") : Text("activity.all"))
@@ -751,8 +891,16 @@ struct ChatConversationsList: View {
                 }
                 Button(action: startConversation) {
                     Image("nola-edit").renderingMode(.template).resizable().scaledToFit()
-                        .frame(width: 17, height: 17)
+                        .frame(width: 16, height: 16)
                         .foregroundStyle(DesignTokens.contentColor)
+                        .frame(width: 36, height: 36)
+                        .glassSurface(
+                            in: Circle(),
+                            strong: false,
+                            borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+                            borderWidth: 0.65,
+                            interactive: false
+                        )
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
@@ -788,16 +936,17 @@ struct ChatConversationsList: View {
                 }
             }
             .padding(.leading, 16).padding(.trailing, search.isEmpty ? 16 : 2)
-            .frame(minHeight: 44)
-            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .overlay {
-                if searchFocused {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(DesignTokens.focusBorderColor(for: colorScheme), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle())
+            .frame(minHeight: 42)
+            .glassSurface(
+                in: Capsule(style: .continuous),
+                strong: searchFocused,
+                borderColor: searchFocused
+                    ? DesignTokens.focusBorderColor(for: colorScheme)
+                    : DesignTokens.hairlineBorderColor(for: colorScheme),
+                borderWidth: searchFocused ? 1.0 : 0.75,
+                interactive: false
+            )
+            .contentShape(Capsule())
             .onTapGesture { searchFocused = true }
             if needsResponseOnly {
                 Button { needsResponseOnly = false } label: {
@@ -812,8 +961,8 @@ struct ChatConversationsList: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, pageInset)
-        .padding(.vertical, 4)
-        .background(DesignTokens.backgroundColor)
+        .padding(.vertical, 6)
+        .background(Color.clear)
     }
 
     private func waiting(_ id: UUID) -> Bool {

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use nola_engine::{
     compact_session_now, is_plan_mode, load_session_plan, load_session_todos, AgentEngine,
-    AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
+    AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
     SubagentManager,
 };
 use nola_llm::LlmClient;
@@ -337,7 +337,7 @@ fn should_invalidate_agent_settings_cache(method: &Method, path: &str) -> bool {
         return false;
     }
     const PREFIXES: &[&str] = &[
-        "/api/agent/settings", "/api/agent/skill-settings-review", "/api/skills", "/api/mcp",
+        "/api/agent/settings", "/api/agent/skill-settings-review", "/api/settings/hooks", "/api/skills", "/api/mcp",
         "/api/plugins", "/api/harness-plugins", "/api/harness/plugins", "/api/models",
         "/api/model-profiles", "/api/messaging-channels", "/api/messaging-channel-worker",
         "/api/native-browser",
@@ -524,6 +524,7 @@ pub fn run_web_server(
 ) -> Result<u8, String> {
     let mut host = "127.0.0.1".to_string();
     let mut port: u16 = 5001;
+    let mut explicit_port = false;
     let mut web_root: Option<PathBuf> = None;
     let mut assets_override: Option<PathBuf> = None;
     let mut tailcat_ingress = false;
@@ -543,6 +544,7 @@ pub fn run_web_server(
             "--port" => {
                 let raw = take_opt("--port")?.ok_or_else(|| "missing value for --port".to_string())?;
                 port = raw.parse::<u16>().map_err(|_| format!("invalid --port value: '{raw}'"))?;
+                explicit_port = true;
             }
             "--web-root" => if let Some(r) = take_opt("--web-root")? { web_root = Some(PathBuf::from(r)); },
             "--assets" => if let Some(a) = take_opt("--assets")? { assets_override = Some(PathBuf::from(a)); },
@@ -620,13 +622,58 @@ pub fn run_web_server(
         }
     };
 
-    let addr = format!("{host}:{port}");
-    let server = Arc::new(Server::http(&addr).map_err(|e| format!("failed to bind {addr}: {e}"))?);
+    let port_in_use = |candidate: u16| -> bool {
+        if candidate == 0 {
+            return false;
+        }
+        let timeout = Duration::from_millis(60);
+        let v4 = std::net::SocketAddr::from(([127, 0, 0, 1], candidate));
+        let v6 = std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], candidate));
+        std::net::TcpStream::connect_timeout(&v4, timeout).is_ok()
+            || std::net::TcpStream::connect_timeout(&v6, timeout).is_ok()
+    };
+
+    let server = if explicit_port {
+        if port > 0 && port_in_use(port) {
+            let suggested = port.saturating_add(1);
+            return Err(format!(
+                "Port {port} is already in use on this machine (for example, by Nola desktop Server Mode or another nola web process). Retry with --port {suggested} or omit --port to auto-select a free port."
+            ));
+        }
+        let addr = format!("{host}:{port}");
+        Arc::new(Server::http(&addr).map_err(|e| {
+            let suggested = port.saturating_add(1);
+            format!(
+                "Failed to bind {addr}: {e}. Retry with --port {suggested} or omit --port to auto-select a free port."
+            )
+        })?)
+    } else {
+        let mut bound: Option<Server> = None;
+        let max_candidate = port.saturating_add(20);
+        for candidate in port..=max_candidate {
+            if port_in_use(candidate) {
+                continue;
+            }
+            if let Ok(srv) = Server::http(format!("{host}:{candidate}")) {
+                bound = Some(srv);
+                break;
+            }
+        }
+        let srv = match bound {
+            Some(srv) => srv,
+            None => Server::http(format!("{host}:0"))
+                .map_err(|e| format!("failed to bind {host}:0 after probing {port}..={max_candidate}: {e}"))?,
+        };
+        Arc::new(srv)
+    };
     let bound_port = server
         .server_addr()
         .to_ip()
         .map(|s| s.port())
         .unwrap_or(port);
+    if !explicit_port && bound_port != port && !json_mode {
+        eprintln!("Port {port} is already in use; listening on {host}:{bound_port} instead.");
+    }
     let loopback = is_loopback_host(&host);
     let host_id = ensure_host_id(&store);
     let token_path = mobile_access_token_path();
@@ -1920,6 +1967,31 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Patch | Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-state") => {
             core_err_msg(req, "conversation_control_patch", json!({"conversation_id": conv_path_id(p, "/runtime-state"), "patch": body}));
         }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue") => {
+            let mut merged = with_body_field(&body, "conversation_id", json!(conv_path_id(p, "/queue")));
+            if !merged.is_object() { merged = json!({"conversation_id": conv_path_id(p, "/queue")}); }
+            core_err_msg(req, "conversation_queue_enqueue", merged);
+        }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/queue/pop") => {
+            core_err_msg(req, "conversation_queue_pop", json!({"conversation_id": conv_path_id(p, "/queue/pop")}));
+        }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.contains("/queue/") && p.ends_with("/steer") => {
+            let rest = p.trim_start_matches("/api/chat/conversations/");
+            if let Some((conv_id, tail)) = rest.split_once("/queue/") {
+                let item_id = tail.trim_end_matches("/steer");
+                core_err_msg(req, "conversation_queue_steer_now", json!({"conversation_id": conv_id, "item_id": item_id}));
+            } else {
+                return reply_err(req, 400, "invalid_queue_path", crypto_tok);
+            }
+        }
+        (Method::Delete, p) if p.starts_with("/api/chat/conversations/") && p.contains("/queue/") => {
+            let rest = p.trim_start_matches("/api/chat/conversations/");
+            if let Some((conv_id, item_id)) = rest.split_once("/queue/") {
+                core_err_msg(req, "conversation_queue_remove", json!({"conversation_id": conv_id, "item_id": item_id}));
+            } else {
+                return reply_err(req, 400, "invalid_queue_path", crypto_tok);
+            }
+        }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/permission") =>
         {
@@ -2952,6 +3024,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         merged["enable_local_dev_tools"] = json!(enabled);
                     }
                 }
+                if let Some(enabled) = body.bool_any(&["hooks_enabled"]) {
+                    merged["hooks_enabled"] = json!(enabled);
+                    tx.set_kv("assistant.hooks.enabled", &json!(enabled))?;
+                }
+                if let Some(enabled) = body.bool_any(&["plugin_hooks_enabled"]) {
+                    merged["plugin_hooks_enabled"] = json!(enabled);
+                    tx.set_kv("assistant.hooks.plugin_enabled", &json!(enabled))?;
+                }
                 tx.set_kv("agent_settings", &merged)?;
                 Ok(None)
             });
@@ -3087,6 +3167,143 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Err(e) => reply(req, 500, &json!({"ok": false, "error": e.to_string()})),
                 },
                 None => reply(req, 400, &json!({"ok": false, "error": "missing or invalid auto_compact_percent (50..=92)"})),
+            }
+        }
+        (Method::Get, "/api/settings/conversations") => {
+            let days = store.get_conversation_auto_archive_days();
+            let group_by_ws = store.get_group_conversations_by_workspace();
+            reply(req, 200, &json!({
+                "ok": true,
+                "autoArchiveDays": days,
+                "auto_archive_days": days,
+                "defaultDays": 7,
+                "groupByWorkspace": group_by_ws,
+                "group_by_workspace": group_by_ws
+            }));
+        }
+        (Method::Patch, "/api/settings/conversations") => {
+            let mut updated = false;
+            if let Some(raw_days) = body.u64_any(&["autoArchiveDays", "auto_archive_days"]) {
+                let days = raw_days.min(365) as u16;
+                if let Err(e) = store.set_conversation_auto_archive_days(days) {
+                    return reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
+                }
+                updated = true;
+            }
+            if let Some(group_ws) = body.bool_any(&["groupByWorkspace", "group_by_workspace"]) {
+                if let Err(e) = store.set_group_conversations_by_workspace(group_ws) {
+                    return reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
+                }
+                updated = true;
+            }
+            if !updated {
+                return reply(req, 400, &json!({"ok": false, "error": "missing autoArchiveDays or groupByWorkspace"}));
+            }
+            let days = store.get_conversation_auto_archive_days();
+            let group_by_ws = store.get_group_conversations_by_workspace();
+            reply(req, 200, &json!({
+                "ok": true,
+                "autoArchiveDays": days,
+                "auto_archive_days": days,
+                "groupByWorkspace": group_by_ws,
+                "group_by_workspace": group_by_ws
+            }));
+        }
+        (Method::Get, "/api/settings/hooks") => {
+            let user_hooks = nola_engine::hooks::read_user_hooks(suite.user_home.as_deref());
+            let ws_root = crate::web_api::host_effective_default_workspace(&store, &suite);
+            let workspace_hooks = nola_engine::hooks::read_hooks_from_file(&ws_root.join(".nola/hooks.json"));
+            let plugin_files = nola_modules::local_models_plugins::enabled_plugin_hook_files(&store, &ws_root);
+            let plugin_hooks: Vec<Value> = plugin_files
+                .iter()
+                .map(|path| {
+                    let plugin_id = path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("plugin");
+                    json!({
+                        "plugin_id": plugin_id,
+                        "hooks": nola_engine::hooks::read_hooks_from_file(path)
+                    })
+                })
+                .collect();
+            let hooks_path = suite
+                .user_home
+                .as_ref()
+                .map(|h| h.join(".nola/hooks.json").display().to_string())
+                .unwrap_or_default();
+            reply(req, 200, &json!({
+                "ok": true,
+                "hooks_path": hooks_path,
+                "user_hooks": user_hooks,
+                "workspace_hooks": workspace_hooks,
+                "plugin_hooks": plugin_hooks
+            }));
+        }
+        (Method::Post, "/api/settings/hooks") => {
+            let Some(user_home) = suite.user_home.as_deref() else {
+                return reply(req, 400, &json!({"ok": false, "error": "user_home unavailable"}));
+            };
+            let action = body.str_or(&["action"], "save");
+            let next_hooks = if action == "import" {
+                let imported = if let Some(raw) = body.get("raw").and_then(Value::as_str) {
+                    match nola_engine::hooks::parse_hooks_json(raw) {
+                        Ok(list) => list,
+                        Err(e) => return reply(req, 400, &json!({"ok": false, "error": e})),
+                    }
+                } else if let Some(arr) = body.get("hooks") {
+                    match serde_json::from_value::<Vec<nola_types::CommandHookConfig>>(arr.clone())
+                        .map_err(|e| format!("Invalid hook entry: {e}"))
+                        .and_then(nola_engine::hooks::normalize_and_validate_hooks)
+                    {
+                        Ok(list) => list,
+                        Err(e) => return reply(req, 400, &json!({"ok": false, "error": e})),
+                    }
+                } else {
+                    return reply(req, 400, &json!({"ok": false, "error": "missing raw or hooks"}));
+                };
+                if body.bool_any(&["replace"]).unwrap_or(false) {
+                    imported
+                } else {
+                    let mut merged = nola_engine::hooks::read_user_hooks(Some(user_home));
+                    for h in imported {
+                        let dup = merged.iter().any(|existing| {
+                            existing.event == h.event
+                                && existing.matcher == h.matcher
+                                && existing.command == h.command
+                        });
+                        if !dup {
+                            merged.push(h);
+                        }
+                    }
+                    match nola_engine::hooks::normalize_and_validate_hooks(merged) {
+                        Ok(list) => list,
+                        Err(e) => return reply(req, 400, &json!({"ok": false, "error": e})),
+                    }
+                }
+            } else {
+                let Some(arr) = body.get("hooks") else {
+                    return reply(req, 400, &json!({"ok": false, "error": "missing hooks array"}));
+                };
+                match serde_json::from_value::<Vec<nola_types::CommandHookConfig>>(arr.clone())
+                    .map_err(|e| format!("Invalid hook entry: {e}"))
+                    .and_then(nola_engine::hooks::normalize_and_validate_hooks)
+                {
+                    Ok(list) => list,
+                    Err(e) => return reply(req, 400, &json!({"ok": false, "error": e})),
+                }
+            };
+            match nola_engine::hooks::write_user_hooks(user_home, &next_hooks) {
+                Ok(saved_path) => {
+                    invalidate_agent_settings_cache(&store, &suite.workspace_root);
+                    reply(req, 200, &json!({
+                        "ok": true,
+                        "hooks_path": saved_path.display().to_string(),
+                        "user_hooks": next_hooks
+                    }));
+                }
+                Err(e) => reply(req, 500, &json!({"ok": false, "error": e})),
             }
         }
         (Method::Get, "/api/memory/core-profile") => {
@@ -3318,7 +3535,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     );
                     nola_modules::tool_policy::apply_grants(&mut policy, &active_caps);
                     let trusted = turn_policy.effective_permission_profile == PermissionProfile::AllowAll;
-                    let hooks = HookRunner::load(&ws_root_path, suite.user_home.as_deref(), trusted);
+                    let hooks = crate::web_api::load_configured_hooks(&store, &ws_root_path, suite.user_home.as_deref(), trusted);
                     let engine = AgentEngine::new(store.clone(), Arc::new(suite.tool_registry()), caller);
                     let mut ctx = ToolContext::new(&ws_root_path);
                     ctx.permission_profile = policy.profile;

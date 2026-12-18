@@ -1190,7 +1190,7 @@ def _text_source_flags(args):
 def find_text(args, state_dir):
     query, match_mode, case_sensitive = text_search_query(args)
     max_results = int_arg(args, "max_results", 20, 1, 100)
-    max_elements = int_arg(args, "max_elements", 160, 1, 500)
+    max_elements = int_arg(args, "max_elements", 80, 1, 500)
     min_confidence = _confidence_arg(args, "min_confidence", 0.25)
     include_accessibility, include_ocr = _text_source_flags(args)
 
@@ -1203,7 +1203,12 @@ def find_text(args, state_dir):
     if include_accessibility:
         try:
             snapshot = accessibility_snapshot(
-                {"max_elements": max_elements, "include_values": True, "include_state": True},
+                {
+                    "max_elements": max_elements,
+                    "include_values": True,
+                    "include_state": True,
+                    "timeout_sec": 6,
+                },
                 state_dir,
             )
             for element in snapshot.get("details", {}).get("elements", []):
@@ -1241,7 +1246,7 @@ def find_text(args, state_dir):
         try:
             screenshot = take_screenshot(screenshot_args, state_dir)
             region = ocr_source_region(screenshot_args, screenshot)
-            for row in run_vision_text_recognition(screenshot, int_arg(args, "timeout_sec", 20, 1, 120)):
+            for row in run_vision_text_recognition(screenshot, int_arg(args, "timeout_sec", 12, 1, 120)):
                 text = str(row.get("text") or "").strip()
                 if text:
                     candidates.append(text)
@@ -1750,16 +1755,35 @@ def parse_accessibility_snapshot(output, limit):
     return meta, elements
 
 
+ACCESSIBILITY_SNAPSHOT_MAX_BYTES = 16 * 1024
+
+
+def _trim_accessibility_elements_to_budget(elements, max_bytes=ACCESSIBILITY_SNAPSHOT_MAX_BYTES):
+    trimmed = []
+    used_bytes = 2  # "[]"
+    for element in elements:
+        encoded = json.dumps(element, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        extra = len(encoded) + (1 if trimmed else 0)
+        if trimmed and used_bytes + extra > max_bytes:
+            return trimmed, True
+        trimmed.append(element)
+        used_bytes += extra
+    return trimmed, False
+
+
 def accessibility_snapshot(args, state_dir):
     ensure_macos("accessibility snapshot")
-    meta, elements = accessibility_snapshot_elements(args)
-    text = _action_text(
-        "accessibility_snapshot",
+    meta, all_elements = accessibility_snapshot_elements(args)
+    elements, truncated = _trim_accessibility_elements_to_budget(all_elements)
+    lines = [
         f"Frontmost app: {meta.get('frontmost_app') or '(unknown)'}",
         f"Front window: {meta.get('front_window') or ''}",
-        f"Elements: {json.dumps(elements, ensure_ascii=False)}",
+        f"Elements: {json.dumps(elements, ensure_ascii=False, separators=(',', ':'))}",
         f"Screen size: {screen_size() or '(unknown)'}",
-    )
+    ]
+    if truncated:
+        lines.append(f"Truncated: showing {len(elements)} of {len(all_elements)} elements (size budget)")
+    text = _action_text("accessibility_snapshot", *lines)
     return ok(
         text,
         f"captured {len(elements)} accessibility elements",
@@ -1767,6 +1791,8 @@ def accessibility_snapshot(args, state_dir):
             "frontmost_app": meta.get("frontmost_app") or "",
             "front_window": meta.get("front_window") or "",
             "elements": elements,
+            "total_elements": len(all_elements),
+            "truncated": truncated,
         },
     )
 
@@ -1774,6 +1800,7 @@ def accessibility_snapshot(args, state_dir):
 def accessibility_snapshot_elements(args):
     _require_accessibility_permission("accessibility snapshot")
     limit = int_arg(args, "max_elements", 80, 1, 500)
+    timeout_sec = int_arg(args, "timeout_sec", 10, 1, 30)
     include_values = bool_arg(args, "include_values", False)
     include_actions = bool_arg(args, "include_actions", False)
     include_state = bool_arg(args, "include_state", False)
@@ -1885,7 +1912,7 @@ if (count of outputRows) > 0 then set outputText to outputText & linefeed & (out
 set AppleScript's text item delimiters to previousDelimiters
 return outputText
 '''
-    output = run_osascript(script, timeout=20)
+    output = run_osascript(script, timeout=timeout_sec)
     meta, elements = parse_accessibility_snapshot(output, limit)
     return meta, elements
 
@@ -3717,6 +3744,49 @@ def window_text_matches(value, expected, match_mode):
     return haystack == needle if match_mode == "exact" else needle in haystack
 
 
+_MACOS_APP_ALIAS_CACHE = {}
+
+
+def _macos_app_name_aliases(app_name):
+    cleaned = str(app_name or "").strip()
+    if not cleaned:
+        return []
+    key = cleaned.casefold()
+    cached = _MACOS_APP_ALIAS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    aliases = [cleaned]
+    if is_macos():
+        resolved = _macos_resolve_app_bundle(cleaned)
+        if resolved:
+            bundle_path = Path(resolved)
+            for candidate in (bundle_path.stem,):
+                if candidate and candidate.casefold() not in {a.casefold() for a in aliases}:
+                    aliases.append(candidate)
+            info_plist = bundle_path / "Contents" / "Info.plist"
+            if info_plist.is_file():
+                try:
+                    with info_plist.open("rb") as fp:
+                        info = plistlib.load(fp)
+                    for field in ("CFBundleName", "CFBundleExecutable", "CFBundleDisplayName"):
+                        val = str(info.get(field) or "").strip()
+                        if val and val.casefold() not in {a.casefold() for a in aliases}:
+                            aliases.append(val)
+                except Exception:
+                    pass
+    _MACOS_APP_ALIAS_CACHE[key] = aliases
+    return aliases
+
+
+def _window_app_matches(window_app, expected_app, match_mode):
+    if not expected_app:
+        return True
+    for candidate in _macos_app_name_aliases(expected_app):
+        if window_text_matches(window_app, candidate, match_mode):
+            return True
+    return False
+
+
 def _match_windows(args, state_dir, *, validate_lengths=False):
     index = optional_int_arg(args, "index", 1, 500)
     app = str(args.get("app") or "").strip()
@@ -3737,7 +3807,7 @@ def _match_windows(args, state_dir, *, validate_lengths=False):
         for window in windows
         if isinstance(window, dict)
         and (index is None or int(window.get("index") or 0) == index)
-        and (not app or window_text_matches(window.get("app"), app, match_mode))
+        and _window_app_matches(window.get("app"), app, match_mode)
         and (not title or window_text_matches(window.get("title"), title, match_mode))
     ]
     return frontmost, windows, matches, occurrence

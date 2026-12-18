@@ -13,6 +13,8 @@ nonisolated struct IOSConversationDirectoryEntry: Identifiable, Sendable {
     var configurationRevision: Int64?
     var hostBaseURL: String?
     var hostCertificate: String?
+    var workspaceRoot: String? = nil
+    var lastUserMessageAt: Date? = nil
     var canonicalID: String { sourceID ?? id.uuidString }
 }
 
@@ -48,13 +50,16 @@ nonisolated enum IOSWorkspaceReadFacts {
             guard seen.insert(id).inserted else {
                 throw IOSApplicationRuntimeError.rejected(String(localized: "chat.history.ambiguousIDs"))
             }
+            let trimmedWorkspace = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines)
             result.append(.init(id: id, title: summary.title,
                 lastActiveAt: Date(timeIntervalSince1970: Double(summary.updatedAtMs) / 1000),
                 knowledgePoints: (settings["knowledge"] as? [String: Any])?["keyPointsMarkdown"] as? String ?? "", sourceID: summary.id,
                 revision: summary.revision, isPinned: summary.isPinned ?? false,
                 configurationRevision: summary.configurationRevision,
                 hostBaseURL: binding?["baseURL"] as? String,
-                hostCertificate: binding?["tlsCertificateSHA256"] as? String))
+                hostCertificate: binding?["tlsCertificateSHA256"] as? String,
+                workspaceRoot: trimmedWorkspace?.isEmpty == false ? trimmedWorkspace : nil,
+                lastUserMessageAt: summary.lastUserMessageAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }))
         }
         return result.sorted { $0.lastActiveAt > $1.lastActiveAt }
     }

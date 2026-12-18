@@ -4,9 +4,30 @@ export interface ChatConversation {
     expertParentConversationId?: string;
     isPinned: boolean;
     conversationId: string; title: string; createdAt: string; updatedAt: string;
+    lastUserMessageAt?: string;
     selectedModelSource: string; selectedModelId: string; executionBackend: string;
     workspaceRoot?: string;
     revision: number; configurationRevision: number;
+}
+export function workspaceDisplayName(workspaceRoot: string | undefined, defaultLabel: string): string {
+    const cleaned = (workspaceRoot ?? '').trim().replace(/[\\/]+$/, '');
+    if (!cleaned) return defaultLabel;
+    const parts = cleaned.split(/[\\/]/).filter(Boolean);
+    return parts[parts.length - 1] || cleaned;
+}
+export function isConversationAutoArchived(
+    conversation: Pick<ChatConversation, 'conversationId' | 'isPinned' | 'lastUserMessageAt' | 'createdAt' | 'updatedAt'>,
+    autoArchiveDays: number,
+    activeId: string | null,
+    nowMs = Date.now(),
+): boolean {
+    if (!Number.isFinite(autoArchiveDays) || autoArchiveDays <= 0) return false;
+    if (conversation.isPinned) return false;
+    if (activeId && conversation.conversationId === activeId) return false;
+    const refIso = conversation.lastUserMessageAt || conversation.createdAt || conversation.updatedAt;
+    const refMs = Date.parse(refIso);
+    if (!Number.isFinite(refMs)) return false;
+    return nowMs - refMs >= autoArchiveDays * 86_400_000;
 }
 export interface ConversationOperationOwner { conversationId: string | null; generation: number }
 export function sameConversationOperation(a: ConversationOperationOwner, b: ConversationOperationOwner): boolean {
@@ -34,7 +55,13 @@ export function parseChatConversation(value: unknown): ChatConversation {
         : typeof object.workspaceRoot === 'string'
           ? object.workspaceRoot.trim()
           : '';
-    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
+    let lastUserMessageAt: string | undefined;
+    if (typeof object.lastUserMessageAt === 'string' && object.lastUserMessageAt.trim()) {
+        lastUserMessageAt = object.lastUserMessageAt.trim();
+    } else if (typeof object.last_user_message_at_ms === 'number' && Number.isFinite(object.last_user_message_at_ms)) {
+        lastUserMessageAt = new Date(object.last_user_message_at_ms).toISOString();
+    }
+    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
         revision: object.revision as number, configurationRevision: object.configurationRevision as number };
 }
 export function conversationPinRequest(configuration: unknown, expectedPinned: boolean): { expectedRevision: number; isPinned: boolean } {

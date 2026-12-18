@@ -458,6 +458,7 @@ struct ChatCanonicalExecutionProcess: View {
     }
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let parts: [IOSConversationProjectionV1.Part]
     let events: [HostAgentToolEvent]
     let activities: [AgentTraceActivity]
@@ -467,6 +468,72 @@ struct ChatCanonicalExecutionProcess: View {
     let toolExpanded: (String) -> Binding<Bool>
     let technicalExpanded: (String) -> Binding<Bool>
     let reader: (String) -> Binding<HostToolTextSnapshot?>
+    @State private var thinkingStartedAt: Date?
+    @State private var thinkingDurationSeconds: Int?
+    @State private var shimmerPhase: CGFloat = -0.8
+
+    private var activeThinkingSummary: String? {
+        guard isLive && !hasStartedText && activeStage == nil else { return nil }
+        for part in parts.reversed() {
+            if case .reasoning(let reasoning) = part,
+               let summary = reasoning.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !summary.isEmpty {
+                return summary
+            }
+        }
+        return nil
+    }
+
+    private var isActivelyThinking: Bool {
+        activeThinkingSummary != nil
+    }
+
+    private static func cleanLivePreview(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: #"(?m)^\s*#{1,6}\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\*\*(.+?)\*\*"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var activeThinkingHeading: String? {
+        guard let detail = activeThinkingSummary else { return nil }
+        for rawLine in detail.components(separatedBy: .newlines).reversed() {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            if line.hasPrefix("**") {
+                var stripped = String(line.dropFirst(2))
+                if stripped.hasSuffix(":") || stripped.hasSuffix("：") {
+                    stripped = String(stripped.dropLast())
+                }
+                if stripped.hasSuffix("**") {
+                    let heading = String(stripped.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if heading.count >= 3 && heading.count <= 60 { return heading }
+                }
+            }
+            if line.hasPrefix("#") {
+                let heading = line.drop(while: { $0 == "#" || $0 == " " }).replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if heading.count >= 3 && heading.count <= 60 { return heading }
+            }
+        }
+        return nil
+    }
+
+    private func headingText(at now: Date) -> String {
+        if isActivelyThinking {
+            let start = thinkingStartedAt ?? now
+            let elapsed = max(0, Int(now.timeIntervalSince(start)))
+            if elapsed >= 1 {
+                return String(format: NSLocalizedString("chat.thinking.live_seconds", value: "Thinking · %ds", comment: "Live thinking duration"), elapsed)
+            }
+            return processHeading
+        }
+        if let secs = thinkingDurationSeconds, secs >= 1, !containsTools {
+            return String(format: NSLocalizedString("chat.thinking.thought_for_seconds", value: "Thought for %ds", comment: "Completed thinking duration"), secs)
+        }
+        return processHeading
+    }
 
     private var containsTools: Bool {
         parts.contains { if case .tool = $0 { true } else { false } }
@@ -489,13 +556,36 @@ struct ChatCanonicalExecutionProcess: View {
         return nil
     }
 
+    private var activeToolIntentTitle: String? {
+        guard isLive else { return nil }
+        guard let activeTool = parts.last(where: { part in
+            if case .tool(let tool) = part {
+                return [.running, .pending].contains(tool.state)
+            }
+            return false
+        }), case .tool(let tool) = activeTool else {
+            return nil
+        }
+        if case .object(let dict) = tool.input,
+           case .string(let desc) = dict["description"] {
+            let trimmed = desc.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        let title = tool.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty,
+           title.caseInsensitiveCompare(tool.capabilityID) != .orderedSame {
+            return title
+        }
+        return nil
+    }
+
     private var processHeading: String {
         if !isLive && !hasReasoning && parts.count == 1, case .tool(let tool) = parts[0] {
             return localizedHostToolDisplayName(tool.capabilityID)
         }
         return ChatExecutionProcessPolicy.heading(
             live: isLive && !hasStartedText,
-            currentTitle: activeStage?.activeNarrative(),
+            currentTitle: activeToolIntentTitle ?? activeStage?.activeNarrative(),
             containsTools: containsTools,
             hasReasoning: hasReasoning
         )
@@ -566,6 +656,7 @@ struct ChatCanonicalExecutionProcess: View {
     var body: some View {
         let currentReasoningID = activeReasoningID
         let entries = expandedEntries
+        VStack(alignment: .leading, spacing: 0) {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(entries) { entry in
@@ -674,11 +765,42 @@ struct ChatCanonicalExecutionProcess: View {
                 }
                 .frame(width: 16, height: 16)
 
-                Text(processHeading)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(isLive ? DesignTokens.contentColor : .secondary)
+                TimelineView(.periodic(from: .now, by: isActivelyThinking ? 1.0 : 60.0)) { context in
+                    let labelText = headingText(at: context.date)
+                    HStack(spacing: 6) {
+                        Text(labelText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .font(.callout.weight(.medium).monospacedDigit())
+                            .foregroundStyle(isLive ? DesignTokens.contentColor : .secondary)
+                            .overlay {
+                                if isActivelyThinking && !reduceMotion {
+                                    GeometryReader { geo in
+                                        LinearGradient(
+                                            stops: [
+                                                .init(color: .clear, location: 0.0),
+                                                .init(color: Color.primary.opacity(0.65), location: 0.5),
+                                                .init(color: .clear, location: 1.0),
+                                            ],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                        .frame(width: geo.size.width * 0.7)
+                                        .offset(x: shimmerPhase * geo.size.width)
+                                    }
+                                    .mask(Text(labelText).font(.callout.weight(.medium).monospacedDigit()))
+                                }
+                            }
+
+                        if isActivelyThinking, let heading = activeThinkingHeading {
+                            Text(verbatim: "· \(heading)")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                }
 
                 Spacer(minLength: 4)
             }
@@ -688,6 +810,91 @@ struct ChatCanonicalExecutionProcess: View {
         .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.execution.process")
+
+        if let summary = activeThinkingSummary, !expanded {
+            let previewText = Self.cleanLivePreview(summary)
+            let needsTopMask = previewText.count > 110 || previewText.components(separatedBy: .newlines).count > 3
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(verbatim: previewText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary.opacity(0.9))
+                            .lineSpacing(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .transaction { $0.animation = nil }
+                        Color.clear
+                            .frame(height: 1)
+                            .id("ios-thinking-live-bottom")
+                    }
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+                }
+                .frame(maxHeight: 76)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black.opacity(needsTopMask ? 0.0 : 1.0), location: 0.0),
+                            .init(color: .black, location: 0.30),
+                            .init(color: .black, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: needsTopMask)
+                )
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(DesignTokens.borderColor)
+                        .frame(width: 2)
+                        .padding(.leading, 7)
+                }
+                .padding(.top, 2)
+                .padding(.bottom, 6)
+                .onChange(of: summary) { _, _ in
+                    proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom)
+                }
+                .onAppear {
+                    proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom)
+                }
+            }
+            .transition(.opacity)
+        }
+        }
+        .onAppear {
+            if isActivelyThinking {
+                if thinkingStartedAt == nil { thinkingStartedAt = Date() }
+                if !reduceMotion {
+                    shimmerPhase = -0.8
+                    withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+                        shimmerPhase = 1.6
+                    }
+                }
+            }
+        }
+        .onChange(of: hasStartedText) { _, started in
+            if started && expanded {
+                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
+                    expanded = false
+                }
+            }
+        }
+        .onChange(of: isActivelyThinking) { wasActive, isActive in
+            if isActive {
+                if thinkingStartedAt == nil { thinkingStartedAt = Date() }
+                if !reduceMotion {
+                    shimmerPhase = -0.8
+                    withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+                        shimmerPhase = 1.6
+                    }
+                }
+            } else if wasActive, let started = thinkingStartedAt {
+                thinkingDurationSeconds = max(1, Int(round(Date().timeIntervalSince(started))))
+                thinkingStartedAt = nil
+                shimmerPhase = -0.8
+            }
+        }
     }
 }
 

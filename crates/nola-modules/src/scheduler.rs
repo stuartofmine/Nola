@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use nola_engine::{
-    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
+    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, ModelCaller,
 };
 use nola_llm::{LlmClient, LlmError};
 use nola_store::{Store, Vault};
@@ -1174,7 +1174,8 @@ fn execute_automation_turn(
         ctx.sandbox_mode = SandboxMode::from_env();
         ctx.cancel = Some(Arc::clone(&cancel));
 
-        let hooks = HookRunner::load(
+        let hooks = crate::local_models_plugins::load_configured_hooks(
+            &suite.store,
             rec_ws,
             suite.user_home.as_deref(),
             effective_policy.workspace_trusted,

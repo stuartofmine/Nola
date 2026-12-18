@@ -1632,4 +1632,21 @@
     <string name="execution_stage_desktop_live">Управление рабочим столом…</string>
     <string name="execution_stage_desktop_header">Действия на рабочем столе</string>
     <string name="execution_stage_desktop_done">Действия на рабочем столе · %1$d</string>
+    <string name="reading_font_title">Шрифт текста</string>
+    <string name="reading_font_system">Системный</string>
+    <string name="reading_font_serif">Засечки</string>
+    <string name="reading_font_mono">Моно</string>
+    <string name="chat_thinking_live_seconds">Обдумываю · %d с</string>
+    <string name="chat_thought_for_seconds">Обдумывание заняло %d с</string>
+    <string name="conversations_default_workspace">Рабочая область по умолчанию</string>
+    <string name="settings_conversations_group_by_workspace">Группировать диалоги по рабочим областям</string>
+    <string name="settings_conversations_auto_archive">Автоархивация неактивных диалогов</string>
+    <string name="settings_conversations_auto_archive_off">Никогда</string>
+    <string name="settings_conversations_auto_archive_days_short">%d дн.</string>
+    <string name="settings_about_me">Обо мне</string>
+    <string name="settings_about_created_by">Создано Gao.</string>
+    <string name="chat_queue_header">Очередь · %1$d</string>
+    <string name="chat_queue_send">В очередь</string>
+    <string name="chat_queue_steer_now">Сразу обработать</string>
+    <string name="chat_queue_remove">Убрать из очереди</string>
 </resources>

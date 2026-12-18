@@ -1632,4 +1632,21 @@
     <string name="execution_stage_desktop_live">正在操作桌面应用…</string>
     <string name="execution_stage_desktop_header">桌面操作</string>
     <string name="execution_stage_desktop_done">桌面操作 · %1$d</string>
+    <string name="reading_font_title">正文字体</string>
+    <string name="reading_font_system">跟随系统</string>
+    <string name="reading_font_serif">衬线体</string>
+    <string name="reading_font_mono">等宽</string>
+    <string name="chat_thinking_live_seconds">思考中 · %d 秒</string>
+    <string name="chat_thought_for_seconds">已思考 %d 秒</string>
+    <string name="conversations_default_workspace">默认工作区</string>
+    <string name="settings_conversations_group_by_workspace">按工作区划分会话列表</string>
+    <string name="settings_conversations_auto_archive">自动折叠归档不活跃会话</string>
+    <string name="settings_conversations_auto_archive_off">不自动归档</string>
+    <string name="settings_conversations_auto_archive_days_short">%d 天</string>
+    <string name="settings_about_me">关于我</string>
+    <string name="settings_about_created_by">由 Gao 创造。</string>
+    <string name="chat_queue_header">待处理队列 · %1$d</string>
+    <string name="chat_queue_send">加入队列</string>
+    <string name="chat_queue_steer_now">立即处理</string>
+    <string name="chat_queue_remove">移出队列</string>
 </resources>

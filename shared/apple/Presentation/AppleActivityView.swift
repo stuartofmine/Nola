@@ -80,8 +80,21 @@ private struct AppleActivityLiquidGlassModifier<S: InsettableShape>: ViewModifie
                     .allowsHitTesting(false)
                 }
         } else {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, macOS 26.0, *) {
+            #if os(macOS)
+            content
+                .background {
+                    shape.fill(colorScheme == .dark ? Color.white.opacity(0.05) : MacDesignColor.panel)
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        accentBorder?.opacity(colorScheme == .dark ? 0.44 : 0.36)
+                            ?? (colorScheme == .dark ? Color.white.opacity(0.11) : MacDesignColor.borderSubtle),
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
+                }
+            #elseif compiler(>=6.2)
+            if #available(iOS 26.0, *) {
                 content
                     .glassEffect(
                         interactive ? .regular.interactive() : .regular,
@@ -287,10 +300,8 @@ struct AppleActivityView: View {
                     tabButton(.attention, titleKey: "activity.tab.attention", badgeCount: attentionBadgeCount)
                     tabButton(.background, titleKey: "activity.tab.background", badgeCount: 0)
                 }
-                #if os(macOS)
                 .padding(3)
                 .activityLiquidGlass(in: Capsule(), showShadow: false)
-                #endif
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(Text("activity.source"))
 
@@ -319,11 +330,7 @@ struct AppleActivityView: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(height: actionSize)
-                    #if os(macOS)
                     .activityLiquidGlass(in: Capsule(), showShadow: false)
-                    #else
-                    .background(Color("NolaDivider").opacity(0.55), in: RoundedRectangle(cornerRadius: 11))
-                    #endif
 
                     Button { requestReload(more: false) } label: {
                         Label("activity.refresh", systemImage: "arrow.clockwise")
@@ -333,9 +340,7 @@ struct AppleActivityView: View {
                             .frame(width: actionSize, height: actionSize)
                     }
                     .buttonStyle(.plain)
-                    #if os(macOS)
                     .activityLiquidGlass(in: Circle(), showShadow: false)
-                    #endif
                     .disabled(busy)
                     .help(Text("activity.refresh"))
                     .accessibilityIdentifier("activity.refresh")
@@ -366,7 +371,7 @@ struct AppleActivityView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if currentEntries.isEmpty && !busy && !waitingForCurrentQuery && errorForCurrentQuery == nil {
+                    if currentEntries.isEmpty && errorForCurrentQuery == nil {
                         emptyStateCard
                     } else {
                         if !partitioned.attention.isEmpty {
@@ -767,7 +772,8 @@ struct AppleActivityView: View {
                     : (colorScheme == .dark ? Color.white.opacity(0.62) : Color.secondary)
             )
             #if os(macOS)
-            .frame(maxWidth: .infinity, minHeight: max(32, actionSize - 4))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 30)
             .background {
                 if isSelected {
                     Capsule()
@@ -780,9 +786,17 @@ struct AppleActivityView: View {
                 }
             }
             #else
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .overlay(alignment: .bottom) {
-                if isSelected { Capsule().fill(Color("NolaTextPrimary")).frame(width: 18, height: 2) }
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.92))
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.5)
+                        }
+                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.05), radius: 4, y: 1)
+                }
             }
             #endif
             .contentShape(Rectangle())

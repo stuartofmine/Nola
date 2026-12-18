@@ -512,7 +512,7 @@ private fun NolaTabIcon(
             NolaTab.Chat -> Icon(painterResource(R.drawable.nola_chat), contentDescription, tint = resolvedTint, modifier = modifier)
             NolaTab.Activity -> Icon(painterResource(R.drawable.nola_bell), contentDescription, tint = resolvedTint, modifier = modifier)
             NolaTab.Information -> Icon(painterResource(R.drawable.nola_folder), contentDescription, tint = resolvedTint, modifier = modifier)
-            NolaTab.Intelligence -> Icon(Icons.Filled.Memory, contentDescription, tint = resolvedTint, modifier = modifier)
+            NolaTab.Intelligence -> Icon(painterResource(R.drawable.nola_execution), contentDescription, tint = resolvedTint, modifier = modifier)
             NolaTab.Models -> Icon(painterResource(R.drawable.nola_models), contentDescription, tint = resolvedTint, modifier = modifier)
             NolaTab.Settings -> Icon(painterResource(R.drawable.nola_settings), contentDescription, tint = resolvedTint, modifier = modifier)
         }

@@ -110,7 +110,7 @@ nonisolated enum AppleRemoteHostHTTP {
     }
 
     static func makeRequest(
-        url: URL, method: String = "GET", token: String, clientName: String, timeout: TimeInterval = 30,
+        url: URL, method: String = "GET", token: String, clientName: String, timeout: TimeInterval = AppleRemoteHostTimeoutPreference.currentSeconds,
         accept: String = "application/json", jsonBody: [String: Any]? = nil, rawBodyData: Data? = nil,
         encryptBody: Bool = false, mobileCryptoHeader: Bool = true, clearAuthorizationHeader: Bool = false
     ) throws -> URLRequest {
@@ -156,7 +156,7 @@ nonisolated enum AppleRemoteHostHTTP {
     }
 
     static func sendJSONObject(
-        endpoint: AppleRemoteHostEndpoint, url: URL, method: String = "GET", timeout: TimeInterval = 30,
+        endpoint: AppleRemoteHostEndpoint, url: URL, method: String = "GET", timeout: TimeInterval = AppleRemoteHostTimeoutPreference.currentSeconds,
         jsonBody: [String: Any]? = nil, rawBodyData: Data? = nil, encryptBody: Bool = false, mobileCryptoHeader: Bool = true
     ) async throws -> [String: Any] {
         let req = try makeRequest(

@@ -378,7 +378,7 @@
                     <button type="button" class="capability-open" onclick={() => edit(item, index)} disabled={busy}>
                         <span class="capability-title-row">
                             <span class="capability-icon" class:connection={mode === 'mcp'}>
-                                <PrototypeIcon name={mode === 'mcp' ? 'progress' : 'artifacts'} size={16} />
+                                <PrototypeIcon name={mode === 'mcp' ? 'link' : 'puzzle'} size={16} />
                             </span>
                             <strong>{displayName(item)}</strong>
                         </span>

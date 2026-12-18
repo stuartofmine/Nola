@@ -29,6 +29,14 @@ export type DesktopPluginPage = {
 
 export type DesktopPluginDocument = DesktopPluginPage & {
     html?: string;
+    launch?: {
+        ready?: boolean;
+        runtime?: string;
+        profile?: string;
+        plugin?: string;
+        client_entry?: string;
+        install_package?: string;
+    };
 };
 
 export type PluginThemeTokens = {
@@ -125,6 +133,8 @@ export function dispatchOpenChatWithPrompt(detail: OpenChatWithPromptDetail): bo
 export const desktopPluginCatalog = readable<Catalog>({ pages: [], ready: false }, set => {
     let controller: AbortController | undefined;
     let lastFetchedAt = 0;
+    let lastPages: DesktopPluginPage[] = [];
+    let hadReady = false;
     const FOCUS_TTL_MS = 30_000;
     async function refresh(force = false) {
         if (document.hidden) return;
@@ -137,9 +147,13 @@ export const desktopPluginCatalog = readable<Catalog>({ pages: [], ready: false 
         try {
             const { pages } = await api<{ pages: DesktopPluginPage[] }>('/api/plugins/pages', { signal: request.signal });
             if (request.signal.aborted) return;
+            lastPages = pages;
+            hadReady = true;
             set({ pages, ready: true });
         } catch (error) {
-            if (!request.signal.aborted) set({ pages: [], ready: false, error: errorMessage(error) });
+            if (!request.signal.aborted) {
+                set({ pages: lastPages, ready: hadReady, error: errorMessage(error) });
+            }
         }
     }
     const forceRefresh = () => { void refresh(true); };

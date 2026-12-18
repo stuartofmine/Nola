@@ -15,6 +15,10 @@ nonisolated enum MacProductSettingKeys {
     static let defaultReasoningEffort = "assistant.default_reasoning_effort"
     static let defaultResponseStyle = "assistant.default_response_style"
     static let autoCompactTriggerPercent = "assistant.auto_compact_trigger_percent"
+    static let hooksEnabled = "assistant.hooks.enabled"
+    static let pluginHooksEnabled = "assistant.hooks.plugin_enabled"
+    static let conversationAutoArchiveDays = "conversations.auto_archive_days"
+    static let groupConversationsByWorkspace = "conversations.group_by_workspace"
     static let defaultWorkspacePath = "assistant.default_workspace_path"
     static let initialSection = "app.initial_section"
     static let hiddenBuiltInSkills = "skill.builtin.hidden"
@@ -32,6 +36,10 @@ nonisolated enum MacProductSettingKeys {
         defaultReasoningEffort,
         defaultResponseStyle,
         autoCompactTriggerPercent,
+        hooksEnabled,
+        pluginHooksEnabled,
+        conversationAutoArchiveDays,
+        groupConversationsByWorkspace,
         defaultWorkspacePath,
         initialSection,
         hiddenBuiltInSkills,
@@ -160,6 +168,42 @@ enum MacAssistantPreferences {
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 
+    static var conversationAutoArchiveDays: Int {
+        min(max(value(for: MacProductSettingKeys.conversationAutoArchiveDays, default: 7, in: MacApplicationPort.shared), 0), 365)
+    }
+
+    static func setConversationAutoArchiveDays(_ days: Int, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(min(max(days, 0), 365), for: MacProductSettingKeys.conversationAutoArchiveDays, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var hooksEnabled: Bool {
+        value(for: MacProductSettingKeys.hooksEnabled, default: false, in: MacApplicationPort.shared)
+    }
+
+    static func setHooksEnabled(_ enabled: Bool, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(enabled, for: MacProductSettingKeys.hooksEnabled, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var pluginHooksEnabled: Bool {
+        value(for: MacProductSettingKeys.pluginHooksEnabled, default: false, in: MacApplicationPort.shared)
+    }
+
+    static func setPluginHooksEnabled(_ enabled: Bool, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(enabled, for: MacProductSettingKeys.pluginHooksEnabled, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static var groupConversationsByWorkspace: Bool {
+        value(for: MacProductSettingKeys.groupConversationsByWorkspace, default: true, in: MacApplicationPort.shared)
+    }
+
+    static func setGroupConversationsByWorkspace(_ enabled: Bool, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(enabled, for: MacProductSettingKeys.groupConversationsByWorkspace, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
     static var defaultWorkspacePath: String {
         value(for: MacProductSettingKeys.defaultWorkspacePath, default: "", in: MacApplicationPort.shared)
     }
@@ -258,5 +302,113 @@ enum MacAssistantPreferences {
                 "error": error.localizedDescription,
             ])
         }
+    }
+}
+
+struct MacCommandHook: Codable, Equatable, Identifiable, Sendable {
+    var event: String
+    var matcher: String = "*"
+    var command: String
+    var timeoutMs: Int = 10_000
+    var failClosed: Bool = false
+
+    var id: String { "\(event)|\(matcher)|\(command)" }
+
+    enum CodingKeys: String, CodingKey {
+        case event, matcher, command
+        case timeoutMs = "timeout_ms"
+        case failClosed = "fail_closed"
+    }
+
+    init(event: String, matcher: String = "*", command: String, timeoutMs: Int = 10_000, failClosed: Bool = false) {
+        self.event = event
+        self.matcher = matcher.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : matcher.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.command = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.timeoutMs = min(max(timeoutMs, 500), 120_000)
+        self.failClosed = failClosed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        event = try c.decode(String.self, forKey: .event)
+        matcher = (try c.decodeIfPresent(String.self, forKey: .matcher) ?? "*").trimmingCharacters(in: .whitespacesAndNewlines)
+        if matcher.isEmpty { matcher = "*" }
+        command = try c.decode(String.self, forKey: .command).trimmingCharacters(in: .whitespacesAndNewlines)
+        timeoutMs = min(max(try c.decodeIfPresent(Int.self, forKey: .timeoutMs) ?? 10_000, 500), 120_000)
+        failClosed = try c.decodeIfPresent(Bool.self, forKey: .failClosed) ?? false
+    }
+}
+
+enum MacHooksStore {
+    static let validEvents = ["PreToolUse", "PostToolUse", "SessionStart", "Stop"]
+
+    static var hooksFileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".nola", isDirectory: true)
+            .appendingPathComponent("hooks.json", isDirectory: false)
+    }
+
+    static func loadUserHooks() -> [MacCommandHook] {
+        guard let data = try? Data(contentsOf: hooksFileURL) else { return [] }
+        return (try? parseHooks(from: data)) ?? []
+    }
+
+    static func parseHooks(from data: Data) throws -> [MacCommandHook] {
+        struct Wrapper: Decodable { let hooks: [MacCommandHook] }
+        let decoded: [MacCommandHook]
+        if let arr = try? JSONDecoder().decode([MacCommandHook].self, from: data) {
+            decoded = arr
+        } else if let wrapped = try? JSONDecoder().decode(Wrapper.self, from: data) {
+            decoded = wrapped.hooks
+        } else {
+            throw NSError(domain: "MacHooksStore", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid hooks JSON: expected an array or {\"hooks\": [...]}"
+            ])
+        }
+        return try validate(decoded)
+    }
+
+    static func validate(_ hooks: [MacCommandHook]) throws -> [MacCommandHook] {
+        guard hooks.count <= 100 else {
+            throw NSError(domain: "MacHooksStore", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Too many hooks (maximum 100)"
+            ])
+        }
+        var out: [MacCommandHook] = []
+        for h in hooks {
+            guard validEvents.contains(h.event) else {
+                throw NSError(domain: "MacHooksStore", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "Unsupported hook event: \(h.event)"
+                ])
+            }
+            guard !h.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw NSError(domain: "MacHooksStore", code: 4, userInfo: [
+                    NSLocalizedDescriptionKey: "Hook command must not be empty"
+                ])
+            }
+            out.append(MacCommandHook(event: h.event, matcher: h.matcher, command: h.command, timeoutMs: h.timeoutMs, failClosed: h.failClosed))
+        }
+        return out
+    }
+
+    static func saveUserHooks(_ hooks: [MacCommandHook]) throws {
+        let validated = try validate(hooks)
+        let dir = hooksFileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        var data = try encoder.encode(validated)
+        data.append(0x0A)
+        try data.write(to: hooksFileURL, options: .atomic)
+    }
+
+    static func importUserHooks(from data: Data) throws -> [MacCommandHook] {
+        let imported = try parseHooks(from: data)
+        var merged = loadUserHooks()
+        for h in imported where !merged.contains(where: { $0.event == h.event && $0.matcher == h.matcher && $0.command == h.command }) {
+            merged.append(h)
+        }
+        try saveUserHooks(merged)
+        return merged
     }
 }

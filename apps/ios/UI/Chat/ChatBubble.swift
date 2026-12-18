@@ -433,6 +433,7 @@ struct ChatBubble: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
                         .background(bubbleShape.fill(DesignTokens.userBubbleColor))
+                        .overlay(bubbleShape.strokeBorder(DesignTokens.userBubbleBorderColor, lineWidth: 0.75))
                         .opacity(message.includeInContext ? 1 : 0.82)
                         .frame(maxWidth: 580, alignment: .trailing)
                 }
@@ -1095,20 +1096,25 @@ struct ChatBubble: View {
                     answerText(answer, streaming: isStreaming)
                 }
 
-                // The status and action row occupy the same slot, even while
-                // the markdown scheduler is settling the final chunk.
-                if isStreaming && hasStartedText {
+                // Keep the 3-dot activity indicator persistent throughout the
+                // streaming response (even when thinking is hidden), then smoothly
+                // reveal the action row once the reply is completely finished.
+                let showsTopWaiting = runtime.showsWaiting || (isLatestAssistant && runtime.showsPhase)
+                if isStreaming && !showsTopWaiting {
                     ChatStreamingActivityIndicator()
                         .frame(height: 44)
                         .padding(.top, 2)
+                        .transition(.opacity)
                 } else if !isStreaming {
                     let hasRetry = onRetry != nil && !ownerIsRunning
                     if !copyableText.isEmpty || hasRetry {
                         assistantActionRow
+                            .transition(.opacity.combined(with: .offset(y: 4)))
                     }
                     answerContextFooter
                 }
             }
+            .animation(.easeOut(duration: 0.24), value: isStreaming)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .padding(.vertical, 8)

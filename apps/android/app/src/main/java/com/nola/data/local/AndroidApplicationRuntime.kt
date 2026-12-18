@@ -259,6 +259,46 @@ class AndroidApplicationRuntime(
         },
     )
 
+    fun enqueueConversationMessage(
+        conversationId: String,
+        content: String,
+        mode: String = "queue",
+    ): ConversationQueueResponse = ConversationRuntimeSnapshotDecoder.decodeQueueResponse(
+        exec("conversation_queue_enqueue") {
+            put("conversation_id", conversationId)
+            put("content", content)
+            put("mode", mode)
+        },
+    )
+
+    fun steerQueuedMessageNow(
+        conversationId: String,
+        itemId: String,
+    ): ConversationQueueResponse = ConversationRuntimeSnapshotDecoder.decodeQueueResponse(
+        exec("conversation_queue_steer_now") {
+            put("conversation_id", conversationId)
+            put("item_id", itemId)
+        },
+    )
+
+    fun removeQueuedMessage(
+        conversationId: String,
+        itemId: String,
+    ): ConversationQueueResponse = ConversationRuntimeSnapshotDecoder.decodeQueueResponse(
+        exec("conversation_queue_remove") {
+            put("conversation_id", conversationId)
+            put("item_id", itemId)
+        },
+    )
+
+    fun popNextQueuedMessage(
+        conversationId: String,
+    ): ConversationQueueResponse = ConversationRuntimeSnapshotDecoder.decodeQueueResponse(
+        exec("conversation_queue_pop") {
+            put("conversation_id", conversationId)
+        },
+    )
+
     data class ChatGptPlanModel(val id: String, val name: String)
     data class ChatGptPlanStatus(
         val state: String,
@@ -1385,6 +1425,8 @@ data class CanonicalConversation(
     val messages: List<CanonicalConversationMessage>,
     val configurationRevision: Long? = null,
     val isPinned: Boolean = false,
+    val workspaceRoot: String? = null,
+    val lastUserMessageAtMs: Long? = null,
 )
 
 sealed interface ConfigurationCommitResult {
@@ -1471,6 +1513,8 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
         configurationRevision = root.optLong("configuration_revision", "configurationRevision") ?: 0L,
         createdAtMs = root.optLong("created_at_ms", "createdAtMs") ?: 0L,
         updatedAtMs = root.optLong("updated_at_ms", "updatedAtMs") ?: 0L,
+        workspaceRoot = root.optStr("workspace_root", "workspaceRoot")?.trim()?.takeIf { it.isNotEmpty() },
+        lastUserMessageAtMs = root.optLong("last_user_message_at_ms", "lastUserMessageAtMs"),
         settingsJson = root.optStr("settings_json", "settingsJson") ?: optStr("settings_json", "settingsJson"),
         messages = rawMessages.map { messageValue ->
             val message = messageValue.jsonObject

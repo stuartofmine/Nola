@@ -260,41 +260,47 @@ private fun hostToolTint(status: String, error: Boolean): Color = when (resolveH
 }
 
 internal fun thinkingExpandedAfterStatusChange(current: Boolean, finished: Boolean, userChangedExpansion: Boolean): Boolean =
-    if (finished || userChangedExpansion) current else true
+    if (userChangedExpansion) current else !finished
 
 internal val ThinkingBodyVisibleCharactersKey = SemanticsPropertyKey<Int>("ThinkingBodyVisibleCharacters")
 
 @Composable
-private fun WaitingForReply(modifier: Modifier) {
+fun StreamingDotsIndicator(modifier: Modifier = Modifier) {
     val ink = MaterialTheme.colorScheme.onSurfaceVariant
     val phase = if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
-        rememberInfiniteTransition(label = "waiting").animateFloat(
+        rememberInfiniteTransition(label = "streaming-dots").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(1260, easing = androidx.compose.animation.core.LinearEasing)),
-            label = "waiting-wave",
+            label = "streaming-dots-wave",
         )
     } else null
+    androidx.compose.foundation.Canvas(
+        modifier = modifier.padding(vertical = 6.dp).size(20.dp, 12.dp),
+    ) {
+        // Read animation state while drawing, without recomposing the transcript.
+        repeat(3) { index ->
+            val wave = phase?.let {
+                (0.5 + 0.5 * kotlin.math.cos((it.value - index * 0.16) * 2 * Math.PI)).toFloat()
+            } ?: 0.5f
+            drawCircle(
+                color = ink.copy(alpha = 0.32f + 0.60f * wave),
+                radius = 1.75.dp.toPx(),
+                center = androidx.compose.ui.geometry.Offset(
+                    (3 + index * 7).dp.toPx(), center.y + (0.5f - wave) * 2.dp.toPx()
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WaitingForReply(modifier: Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.chat_thinking), style = MaterialTheme.typography.labelLarge, color = ink)
-        androidx.compose.foundation.Canvas(
-            modifier = Modifier.padding(vertical = 6.dp).size(20.dp, 12.dp),
-        ) {
-            // Read animation state while drawing, without recomposing the transcript.
-            repeat(3) { index ->
-                val wave = phase?.let {
-                    (0.5 + 0.5 * kotlin.math.cos((it.value - index * 0.16) * 2 * Math.PI)).toFloat()
-                } ?: 0.5f
-                drawCircle(
-                    color = ink.copy(alpha = 0.32f + 0.60f * wave),
-                    radius = 1.75.dp.toPx(),
-                    center = androidx.compose.ui.geometry.Offset(
-                        (3 + index * 7).dp.toPx(), center.y + (0.5f - wave) * 2.dp.toPx()
-                    ),
-                )
-            }
-        }
+        StreamingDotsIndicator()
     }
 }
 

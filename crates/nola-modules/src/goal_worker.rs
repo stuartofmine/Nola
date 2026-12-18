@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use nola_engine::{
-    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller,
+    AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HttpModelCaller,
     ModelCaller,
 };
 use nola_store::Store;
@@ -268,7 +268,8 @@ impl GoalWorker {
                 goal.acceptance_criteria.join("\n- ")
             )
         };
-        let hooks = HookRunner::load(
+        let hooks = crate::local_models_plugins::load_configured_hooks(
+            &suite.store,
             goal_ws,
             suite.user_home.as_deref(),
             policy.workspace_trusted,

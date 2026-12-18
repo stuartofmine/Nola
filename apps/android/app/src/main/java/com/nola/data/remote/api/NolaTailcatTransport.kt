@@ -417,17 +417,41 @@ class NolaTailcatTransport internal constructor(
         try {
             val leaseId = entry.lease ?: return
             val requestedAt = nowMs()
+            val payload = buildJsonObject {
+                put("operation", "renew")
+                put("leaseId", leaseId)
+            }
+            // Prefer renewing through the active WireGuard/DERP Tailcat tunnel so off-LAN
+            // (cellular / remote Wi-Fi) devices keep their tunnel alive without LAN reachability.
+            val activeEndpoint = entry.resolvedEndpoint
             val response = withTimeout(10_000) {
-                postEncryptedWebHostRequest(
-                    direct,
-                    entry.configuration.origin + "/api/mobile/transport/tailcat",
-                    entry.configuration.token,
-                    buildJsonObject {
-                        put("operation", "renew")
-                        put("leaseId", leaseId)
-                    },
-                    maximumResponseBytes = 65536
-                )
+                if (!activeEndpoint.isNullOrBlank() && activeEndpoint != entry.configuration.origin) {
+                    runCatching {
+                        postEncryptedWebHostRequest(
+                            direct,
+                            "$activeEndpoint/api/mobile/transport/tailcat",
+                            entry.configuration.token,
+                            payload,
+                            maximumResponseBytes = 65536
+                        )
+                    }.getOrElse {
+                        postEncryptedWebHostRequest(
+                            direct,
+                            entry.configuration.origin + "/api/mobile/transport/tailcat",
+                            entry.configuration.token,
+                            payload,
+                            maximumResponseBytes = 65536
+                        )
+                    }
+                } else {
+                    postEncryptedWebHostRequest(
+                        direct,
+                        entry.configuration.origin + "/api/mobile/transport/tailcat",
+                        entry.configuration.token,
+                        payload,
+                        maximumResponseBytes = 65536
+                    )
+                }
             }
             val responseHost = response["hostId"]?.jsonPrimitive?.content
             if (responseHost != null && entry.configuration.host.isNotEmpty()) {

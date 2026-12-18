@@ -649,7 +649,7 @@ pub(super) fn execute_agent_turn(
     let cancel = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancel));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancel));
-    let hooks = HookRunner::load(workspace, home.as_deref(), workspace_trusted);
+    let hooks = crate::web_api::load_configured_hooks(store, workspace, home.as_deref(), workspace_trusted);
 
     if opts.debug {
         eprintln!(

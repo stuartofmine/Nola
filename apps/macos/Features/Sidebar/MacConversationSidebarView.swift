@@ -171,21 +171,83 @@ struct MacConversationSidebar: View {
     @State private var deletionTarget: MacConversation?
     @State private var isCancellingRename = false
     @FocusState private var focusedRenameID: String?
+    @State private var groupByWorkspace = MacAssistantPreferences.groupConversationsByWorkspace
+    @State private var autoArchiveDays = MacAssistantPreferences.conversationAutoArchiveDays
+    @State private var collapsedWorkspaces: Set<String> = []
+    @State private var isArchivedExpanded = false
 
-    private func partitionedConversations() -> (pinned: [MacConversation], recent: [MacConversation]) {
+    private struct WorkspaceGroup: Identifiable {
+        let id: String
+        let label: String
+        let fullPath: String
+        let conversations: [MacConversation]
+    }
+
+    private func workspaceDisplayName(for path: String?) -> (label: String, fullPath: String) {
+        let trimmed = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            let fallback = String(localized: "mac.sidebar.default_workspace", defaultValue: "Default Workspace")
+            return (fallback, fallback)
+        }
+        let clean = trimmed.hasSuffix("/") && trimmed.count > 1 ? String(trimmed.dropLast()) : trimmed
+        let last = URL(fileURLWithPath: clean).lastPathComponent
+        return (last.isEmpty ? clean : last, clean)
+    }
+
+    private func isAutoArchived(_ conversation: MacConversation, now: Date) -> Bool {
+        guard autoArchiveDays > 0 else { return false }
+        if conversation.isPinned { return false }
+        if model.selectedConversationID == conversation.id { return false }
+        let refDate = conversation.lastUserMessageAt ?? conversation.updatedAt
+        return now.timeIntervalSince(refDate) >= TimeInterval(autoArchiveDays) * 86_400
+    }
+
+    private func partitionedConversations() -> (pinned: [MacConversation], active: [MacConversation], workspaceGroups: [WorkspaceGroup], archived: [MacConversation]) {
         let filtered = model.filteredConversations
+        let isSearching = !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if isSearching {
+            return ([], filtered, [], [])
+        }
+        let now = Date()
         var pinnedList: [MacConversation] = []
-        var recentList: [MacConversation] = []
+        var activeList: [MacConversation] = []
+        var archivedList: [MacConversation] = []
         pinnedList.reserveCapacity(filtered.count)
-        recentList.reserveCapacity(filtered.count)
+        activeList.reserveCapacity(filtered.count)
         for conversation in filtered {
             if conversation.isPinned {
                 pinnedList.append(conversation)
+            } else if isAutoArchived(conversation, now: now) {
+                archivedList.append(conversation)
             } else {
-                recentList.append(conversation)
+                activeList.append(conversation)
             }
         }
-        return (pinnedList, recentList)
+        var workspaceGroups: [WorkspaceGroup] = []
+        if groupByWorkspace {
+            var order: [String] = []
+            var buckets: [String: (label: String, fullPath: String, items: [MacConversation], latest: Date)] = [:]
+            for conversation in activeList {
+                let key = (conversation.workspaceRoot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if var bucket = buckets[key] {
+                    bucket.items.append(conversation)
+                    if conversation.updatedAt > bucket.latest { bucket.latest = conversation.updatedAt }
+                    buckets[key] = bucket
+                } else {
+                    let info = workspaceDisplayName(for: key)
+                    order.append(key)
+                    buckets[key] = (info.label, info.fullPath, [conversation], conversation.updatedAt)
+                }
+            }
+            workspaceGroups = order
+                .compactMap { key -> (WorkspaceGroup, Date)? in
+                    guard let b = buckets[key] else { return nil }
+                    return (WorkspaceGroup(id: key, label: b.label, fullPath: b.fullPath, conversations: b.items), b.latest)
+                }
+                .sorted { $0.1 > $1.1 }
+                .map(\.0)
+        }
+        return (pinnedList, activeList, workspaceGroups, archivedList)
     }
 
 
@@ -276,15 +338,70 @@ struct MacConversationSidebar: View {
             ScrollView {
                 let groups = partitionedConversations()
                 let pinned = groups.pinned
-                let recent = groups.recent
+                let active = groups.active
+                let workspaceGroups = groups.workspaceGroups
+                let archived = groups.archived
+                let isSearching = !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 LazyVStack(alignment: .leading, spacing: 3) {
-                    if !pinned.isEmpty {
-                        conversationSection(String(localized: "Pinned"), conversations: pinned)
+                    if isSearching {
+                        conversationRows(active)
+                    } else {
+                        if !pinned.isEmpty {
+                            conversationSection(String(localized: "Pinned"), conversations: pinned)
+                        }
+
+                        if groupByWorkspace {
+                            ForEach(workspaceGroups) { group in
+                                let isCollapsed = collapsedWorkspaces.contains(group.id)
+                                collapsibleGroupHeader(
+                                    title: group.label,
+                                    symbol: "folder",
+                                    count: group.conversations.count,
+                                    isCollapsed: isCollapsed,
+                                    tooltip: group.fullPath
+                                ) {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        if isCollapsed {
+                                            collapsedWorkspaces.remove(group.id)
+                                        } else {
+                                            collapsedWorkspaces.insert(group.id)
+                                        }
+                                    }
+                                }
+                                if !isCollapsed {
+                                    conversationRows(group.conversations)
+                                }
+                            }
+                        } else if pinned.isEmpty {
+                            conversationRows(active)
+                        } else {
+                            conversationSection(String(localized: "Recent"), conversations: active)
+                        }
+
+                        if !archived.isEmpty {
+                            Rectangle()
+                                .fill(MacDesignColor.hairline)
+                                .frame(height: 1)
+                                .padding(.horizontal, 4)
+                                .padding(.top, 8)
+                            collapsibleGroupHeader(
+                                title: String(localized: "mac.sidebar.archived", defaultValue: "Archived"),
+                                symbol: "clock",
+                                count: archived.count,
+                                isCollapsed: !isArchivedExpanded,
+                                tooltip: nil
+                            ) {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    isArchivedExpanded.toggle()
+                                }
+                            }
+                            if isArchivedExpanded {
+                                conversationRows(archived)
+                            }
+                        }
                     }
 
-                    if pinned.isEmpty { conversationRows(recent) }
-                    else { conversationSection(String(localized: "Recent"), conversations: recent) }
-                    if pinned.isEmpty && recent.isEmpty {
+                    if pinned.isEmpty && active.isEmpty && archived.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(model.searchText.isEmpty
                                 ? String(localized: "No conversations yet")
@@ -305,6 +422,10 @@ struct MacConversationSidebar: View {
                 .padding(.bottom, 10)
             }
             .background(Color.clear)
+            .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
+                groupByWorkspace = MacAssistantPreferences.groupConversationsByWorkspace
+                autoArchiveDays = MacAssistantPreferences.conversationAutoArchiveDays
+            }
 
             Rectangle()
                 .fill(MacDesignColor.hairline)
@@ -382,6 +503,46 @@ struct MacConversationSidebar: View {
         Text(title)
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
+    }
+
+    private func collapsibleGroupHeader(
+        title: String,
+        symbol: String,
+        count: Int,
+        isCollapsed: Bool,
+        tooltip: String?,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                    .frame(width: 10, alignment: .center)
+                Image(systemName: symbol)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(verbatim: title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Text(verbatim: "\(count)")
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+            }
+            .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+            .padding(.horizontal, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 5)
+        .help(tooltip ?? title)
     }
 
     @ViewBuilder

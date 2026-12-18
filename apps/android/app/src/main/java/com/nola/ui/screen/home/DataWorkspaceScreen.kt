@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -239,7 +240,15 @@ internal fun InformationOverview(
                 }
             }
             item(key = "info_entries_card") {
-                Column(Modifier.fillMaxWidth()) {
+                val cardShape = com.nola.ui.theme.NolaContinuousShape(18.dp)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(NolaColors.glassBrush, cardShape)
+                        .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
+                        .padding(horizontal = 14.dp),
+                ) {
                     sections.forEachIndexed { index, (page, label, subtitle) ->
                         val count = when (page) { 4 -> overview.knowledgeCount; 1 -> overview.memoryCount; else -> overview.dataSourceCount }
                         Row(

@@ -197,7 +197,7 @@
             <div
                 class="local-model-popover"
                 role="dialog"
-                aria-label={t($locale, 'local.indicator.running')}
+                aria-label={t($locale, isStarting ? 'local.indicator.starting' : 'local.indicator.running')}
                 data-testid="local-model-status-popover"
             >
                 <div class="popover-head">

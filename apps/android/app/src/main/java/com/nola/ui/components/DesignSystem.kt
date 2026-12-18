@@ -358,7 +358,11 @@ fun NolaTopAppBar(
         navigationIcon = {
             if (onBack != null) {
                 IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
+                    Icon(
+                        androidx.compose.ui.res.painterResource(com.nola.R.drawable.nola_back),
+                        stringResource(R.string.common_back),
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         },
@@ -451,8 +455,8 @@ fun NolaPageHeader(
                 if (icon != null) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(NolaContinuousShape(NolaRadius.lg))
+                            .size(40.dp)
+                            .clip(NolaContinuousShape(10.dp))
                             .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -486,6 +490,10 @@ fun NolaCard(
             .fillMaxWidth()
             .then(
                 Modifier.nolaSurface(radius = NolaRadius.card, raised = !plain)
+                    .then(
+                        if (plain) Modifier.border(0.75.dp, NolaColors.hairlineBorder, NolaContinuousShape(NolaRadius.card))
+                        else Modifier
+                    )
                     .padding(NolaSpacing.lg)
             )
     ) {

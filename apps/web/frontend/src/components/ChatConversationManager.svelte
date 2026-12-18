@@ -12,10 +12,11 @@
     import ConversationRowDetails from './ConversationRowDetails.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
-    import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle } from '../lib/chatConversations';
+    import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationAutoArchived } from '../lib/chatConversations';
     import type { ChatConversation, ConversationOperationOwner } from '../lib/chatConversations';
     import { conversationPinRequest, conversationPinConfirmed } from '../lib/chatConversations';
     import { committedConversationConfiguration } from '../lib/conversationConfigurationCommit';
+    import { readWebPreferences, writeWebPreferences } from '../lib/webPreferences';
     interface Change { type: 'created' | 'renamed' | 'deleted' | 'branched' | 'truncated' | 'refreshed'; conversationId: string; conversation?: ChatConversation }
     interface Props { activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation) => void; onchange?: (event: Change) => void }
     let { activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
@@ -34,7 +35,30 @@
     let renameInput = $state<HTMLInputElement>();
     let renameOpener: HTMLElement | undefined;
     let renameCompositionEndMs = 0;
+    const COLLAPSED_WS_KEY = 'nola.web.collapsedWorkspaces.v1';
+    function loadCollapsedWorkspaces(): Set<string> {
+        try {
+            const raw = localStorage.getItem(COLLAPSED_WS_KEY);
+            if (!raw) return new Set();
+            const arr = JSON.parse(raw);
+            return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set();
+        } catch {
+            return new Set();
+        }
+    }
     let listElement: HTMLDivElement;
+    let initialPrefs = readWebPreferences();
+    let autoArchiveDays = $state(initialPrefs.conversationAutoArchiveDays);
+    let groupByWorkspace = $state(initialPrefs.groupConversationsByWorkspace);
+    let collapsedWorkspaces = $state<Set<string>>(loadCollapsedWorkspaces());
+    let archivedExpanded = $state(false);
+    function toggleWorkspaceSection(key: string) {
+        const next = new Set(collapsedWorkspaces);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        collapsedWorkspaces = next;
+        try { localStorage.setItem(COLLAPSED_WS_KEY, JSON.stringify([...next])); } catch {}
+    }
     async function rename(conversation: ChatConversation, opener?: HTMLElement) {
         if (rowLocked(conversation)) return;
         const captured = owner();
@@ -88,10 +112,52 @@
             ? conversations.filter(
                   item =>
                       labelFor(item).toLocaleLowerCase($locale).includes(q) ||
-                      item.title.toLocaleLowerCase($locale).includes(q),
+                      item.title.toLocaleLowerCase($locale).includes(q) ||
+                      (item.workspaceRoot ?? '').toLocaleLowerCase($locale).includes(q),
               )
             : [...conversations];
         return list.sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+    });
+    const partitioned = $derived.by(() => {
+        const pinned: ChatConversation[] = [];
+        const activeList: ChatConversation[] = [];
+        const archived: ChatConversation[] = [];
+        const nowMs = Date.now();
+        for (const conv of visible) {
+            if (conv.isPinned) {
+                pinned.push(conv);
+            } else if (isConversationAutoArchived(conv, autoArchiveDays, activeId, nowMs)) {
+                archived.push(conv);
+            } else {
+                activeList.push(conv);
+            }
+        }
+        const workspaceGroups: Array<{ key: string; label: string; fullPath: string; items: ChatConversation[] }> = [];
+        if (groupByWorkspace) {
+            const byKey = new Map<string, { key: string; label: string; fullPath: string; items: ChatConversation[]; latestMs: number }>();
+            const defaultLabel = t($locale, 'chatConversations.defaultWorkspace');
+            for (const conv of activeList) {
+                const key = (conv.workspaceRoot ?? '').trim();
+                const updatedMs = Date.parse(conv.updatedAt) || 0;
+                const existing = byKey.get(key);
+                if (existing) {
+                    existing.items.push(conv);
+                    if (updatedMs > existing.latestMs) existing.latestMs = updatedMs;
+                } else {
+                    byKey.set(key, {
+                        key,
+                        label: workspaceDisplayName(key, defaultLabel),
+                        fullPath: key || defaultLabel,
+                        items: [conv],
+                        latestMs: updatedMs,
+                    });
+                }
+            }
+            for (const group of [...byKey.values()].sort((a, b) => b.latestMs - a.latestMs)) {
+                workspaceGroups.push({ key: group.key, label: group.label, fullPath: group.fullPath, items: group.items });
+            }
+        }
+        return { pinned, activeList, archived, workspaceGroups };
     });
     const owner = (): ConversationOperationOwner => ({ conversationId: activeId, generation });
     const current = (captured: ConversationOperationOwner) => !disposed && sameConversationOperation(captured, owner());
@@ -198,7 +264,36 @@
             });
         }
     });
-    onMount(() => { mounted = true; void refresh(); return () => { disposed = true; loadController?.abort(); }; });
+    onMount(() => {
+        mounted = true;
+        void refresh();
+        const onPrefsChanged = () => {
+            const next = readWebPreferences();
+            autoArchiveDays = next.conversationAutoArchiveDays;
+            groupByWorkspace = next.groupConversationsByWorkspace;
+        };
+        window.addEventListener('nola:preferences-changed', onPrefsChanged);
+        void api<{ autoArchiveDays?: number; groupByWorkspace?: boolean }>('/api/settings/conversations')
+            .then(res => {
+                if (disposed || !res) return;
+                const patch: Partial<ReturnType<typeof readWebPreferences>> = {};
+                if (typeof res.autoArchiveDays === 'number' && Number.isFinite(res.autoArchiveDays) && res.autoArchiveDays >= 0 && res.autoArchiveDays <= 365) {
+                    autoArchiveDays = Math.round(res.autoArchiveDays);
+                    patch.conversationAutoArchiveDays = autoArchiveDays;
+                }
+                if (typeof res.groupByWorkspace === 'boolean') {
+                    groupByWorkspace = res.groupByWorkspace;
+                    patch.groupConversationsByWorkspace = groupByWorkspace;
+                }
+                if (Object.keys(patch).length > 0) writeWebPreferences(patch);
+            })
+            .catch(() => {});
+        return () => {
+            disposed = true;
+            loadController?.abort();
+            window.removeEventListener('nola:preferences-changed', onPrefsChanged);
+        };
+    });
     export async function mutateMessage(operation: 'branch' | 'truncate', messageId: string, captured: ConversationOperationOwner) {
         if (!current(captured) || !messageIds.includes(messageId)) return;
         return await mutate(operation, messageId);
@@ -292,8 +387,7 @@
 
     {#if error || loadError}<p class="error" role="alert">{t($locale, error || loadError)}</p>{/if}
     {#if loading}<p role="status" class:sr-only={conversations.length > 0}>{t($locale, 'chatConversations.loading')}</p>{/if}
-    <div class="conversation-list" bind:this={listElement}>{#each visible as conversation, index (conversation.conversationId)}
-        {#if !query.trim() && (layout !== 'sidebar' || visible.some(item => item.isPinned)) && (index === 0 || conversationGroup(conversation) !== conversationGroup(visible[index - 1]))}<h3 class="group-title">{conversationGroup(conversation)}</h3>{/if}
+    {#snippet conversationRow(conversation: ChatConversation)}
         <div class="conversation-row" data-conversation-id={conversation.conversationId}>
             <button type="button" class="conversation" aria-current={highlightSelection && activeId === conversation.conversationId ? 'true' : undefined} disabled={navigationDisabled || writing} onclick={() => selectConversation(conversation)}>
                 <span class="sr-only">{t($locale, 'chatConversations.open')} </span>
@@ -362,7 +456,71 @@
                 </form>
             {/if}
         </div>
-    {/each}</div>
+    {/snippet}
+    <div class="conversation-list" bind:this={listElement}>
+        {#if query.trim()}
+            {#each visible as conversation (conversation.conversationId)}
+                {@render conversationRow(conversation)}
+            {/each}
+        {:else}
+            {#if partitioned.pinned.length > 0}
+                <h3 class="group-title">{t($locale, 'chatConversations.pinned')}</h3>
+                {#each partitioned.pinned as conversation (conversation.conversationId)}
+                    {@render conversationRow(conversation)}
+                {/each}
+            {/if}
+            {#if groupByWorkspace}
+                {#each partitioned.workspaceGroups as group (group.key)}
+                    {@const isCollapsed = collapsedWorkspaces.has(group.key)}
+                    <button
+                        type="button"
+                        class="workspace-group-header"
+                        class:collapsed={isCollapsed}
+                        aria-expanded={!isCollapsed}
+                        title={group.fullPath}
+                        onclick={() => toggleWorkspaceSection(group.key)}
+                    >
+                        <span class="group-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={12} /></span>
+                        <span class="group-icon" aria-hidden="true"><PrototypeIcon name="folder" size={13} /></span>
+                        <span class="group-name">{group.label}</span>
+                        <span class="group-count">{group.items.length}</span>
+                    </button>
+                    {#if !isCollapsed}
+                        {#each group.items as conversation (conversation.conversationId)}
+                            {@render conversationRow(conversation)}
+                        {/each}
+                    {/if}
+                {/each}
+            {:else}
+                {#each partitioned.activeList as conversation, index (conversation.conversationId)}
+                    {#if (layout !== 'sidebar' || partitioned.pinned.length > 0) && (index === 0 || conversationGroup(conversation) !== conversationGroup(partitioned.activeList[index - 1]))}
+                        <h3 class="group-title">{conversationGroup(conversation)}</h3>
+                    {/if}
+                    {@render conversationRow(conversation)}
+                {/each}
+            {/if}
+            {#if partitioned.archived.length > 0}
+                <button
+                    type="button"
+                    class="workspace-group-header archived-group-header"
+                    class:collapsed={!archivedExpanded}
+                    aria-expanded={archivedExpanded}
+                    title={autoArchiveDays > 0 ? t($locale, 'settings.conversations.autoArchiveDays', { days: autoArchiveDays }) : undefined}
+                    onclick={() => { archivedExpanded = !archivedExpanded; }}
+                >
+                    <span class="group-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={12} /></span>
+                    <span class="group-icon" aria-hidden="true"><PrototypeIcon name="clock" size={13} /></span>
+                    <span class="group-name">{t($locale, 'chatConversations.archived')}</span>
+                    <span class="group-count">{partitioned.archived.length}</span>
+                </button>
+                {#if archivedExpanded}
+                    {#each partitioned.archived as conversation (conversation.conversationId)}
+                        {@render conversationRow(conversation)}
+                    {/each}
+                {/if}
+            {/if}
+        {/if}
+    </div>
     {#if !loading && !loadError && !visible.length}<p class="muted">{t($locale, query.trim() ? 'chatConversations.empty' : 'chatConversations.noConversations')}</p>{/if}
 </section>
 <style>
@@ -374,7 +532,7 @@
     svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
     .search-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .conversation-search { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; padding-left: 14px; padding-right: 10px; background: var(--glass-bg); border: 1px solid var(--glass-rim); border-radius: 999px; color: var(--muted); transition: border-color var(--motion-fast) ease; }
-    .conversation-search:focus-within { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); }
+    .conversation-search:focus-within { border-color: color-mix(in srgb, var(--content) 42%, transparent); box-shadow: none; }
     .conversation-search input { min-height: 44px; padding: 8px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 15px; }
     .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; }
     .pin-indicator { width: 13px; height: 13px; flex: none; color: var(--muted); align-self: center; }
@@ -382,6 +540,25 @@
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .group-title { display: flex; align-items: center; gap: 12px; font-size: 12px; line-height: 20px; color: var(--muted); margin: 12px 0 4px; font-weight: 500; }
     .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
+    .workspace-group-header {
+        display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px;
+        margin-top: 8px; padding: 3px 8px; border: 0; border-radius: 8px;
+        background: transparent; box-shadow: none; color: var(--muted);
+        font-size: 11.5px; font-weight: 600; text-align: left; cursor: pointer;
+        transition: background-color 140ms ease, color 140ms ease;
+    }
+    .workspace-group-header:first-child { margin-top: 2px; }
+    .workspace-group-header:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
+    .workspace-group-header .group-chevron { display: inline-flex; align-items: center; transition: transform 160ms ease; transform: rotate(90deg); opacity: 0.72; }
+    .workspace-group-header.collapsed .group-chevron { transform: rotate(0deg); }
+    .workspace-group-header .group-icon { display: inline-flex; align-items: center; opacity: 0.85; flex: none; }
+    .workspace-group-header .group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .workspace-group-header .group-count {
+        flex: none; font-size: 10.5px; font-weight: 600; line-height: 1;
+        padding: 2px 6px; border-radius: 999px;
+        background: var(--accent-subtle); color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+    .archived-group-header { margin-top: 12px; padding-top: 6px; border-top: 1px solid var(--hairline); border-radius: 0 0 8px 8px; }
     .conversation-list { display: grid; gap: 3px; }
     .conversation-row { scroll-margin-block-end: var(--mobile-navigation-clearance, 8px); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
     .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--content); padding: 7px 36px 7px 11px; min-height: 36px; text-align: left; overflow-wrap: anywhere; font-size: 13.5px; }
@@ -400,11 +577,25 @@
     .page-list .list-heading h1 { white-space: normal; overflow-wrap: anywhere; }
     .page-list .new-conversation { flex: 0 0 auto; max-width: 100%; padding-inline: 4px; }
     .page-list .conversation-list { max-height: none; overflow: visible; gap: 3px; }
-    .page-list .conversation-row .conversation { padding: 14px 12px; border-radius: 12px; }
+    .page-list { display: grid; gap: 8px; }
+    .page-list .conversation-row {
+        border-bottom: 0;
+        border-radius: 16px;
+        border: 1px solid var(--glass-rim);
+        background: color-mix(in srgb, var(--surface) 74%, transparent);
+        backdrop-filter: blur(18px) saturate(160%);
+        -webkit-backdrop-filter: blur(18px) saturate(160%);
+        box-shadow: var(--glass-inset-highlight);
+        transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+    }
+    .page-list .conversation-row:hover {
+        background: color-mix(in srgb, var(--surface) 88%, transparent);
+    }
+    .page-list .conversation-row .conversation { padding: 14px 14px; border-radius: 15px; }
     .page-list .conversation-row .conversation-heading small { font-variant-numeric: tabular-nums; }
     .page-list .conversation-row .conversation[aria-current] { background: var(--accent-subtle); }
-    .page-list .conversation-row:has(.conversation[aria-current]) { border-bottom-color: transparent; }
-    .page-list .conversation-row { border-bottom: 1px solid var(--hairline); }
+    .page-list .conversation-row:has(.conversation[aria-current]) { border-color: color-mix(in srgb, var(--accent) 38%, var(--glass-rim)); }
+    .sidebar-list .conversation-row { border-bottom: 1px solid var(--hairline); }
     .page-list .conversation { gap: 4px; min-height: 68px; align-content: start; }
     .page-list .conversation-heading > span { font-size: 15px; line-height: 22px; font-weight: 550; }
     @media (max-width: 760px) {

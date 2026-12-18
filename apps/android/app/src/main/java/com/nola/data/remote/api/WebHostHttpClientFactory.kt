@@ -135,8 +135,8 @@ class WebHostHttpClientFactory @Inject constructor(
 
     private fun createClient(certificateSha256: String?, allowSelfSignedPin: Boolean = false): HttpClient = HttpClient(CIO) {
         install(HttpTimeout) {
-            requestTimeoutMillis = 60_000
-            connectTimeoutMillis = 20_000
+            requestTimeoutMillis = 30_000
+            connectTimeoutMillis = 10_000
             socketTimeoutMillis = 60_000
         }
         if (certificateSha256 != null) {

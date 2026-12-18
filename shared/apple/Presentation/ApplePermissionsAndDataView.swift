@@ -146,12 +146,21 @@ struct ApplePermissionsAndDataView: View {
 
     private var headerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            #if os(macOS)
+            MacSegmentedTabBar(
+                options: ApplePermissionsTab.allCases,
+                selection: $selectedTab,
+                title: \.title
+            )
+            .accessibilityIdentifier("settings.permissions.tab_picker")
+            #else
             Picker("", selection: $selectedTab) {
                 ForEach(ApplePermissionsTab.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .accessibilityIdentifier("settings.permissions.tab_picker")
+            #endif
 
             if let errorMessage, !errorMessage.isEmpty {
                 #if os(macOS)

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use nola_engine::{
     register_planning_tools, register_subagent_tools, AgentEngine, AgentEvent, AgentRunConfig,
-    ApprovalCallback, ConversationRuntime, ForceToolSet, HookRunner, ModelCaller,
+    ApprovalCallback, ConversationRuntime, ForceToolSet, ModelCaller,
     PlanningState, SubagentManager, UserInputCallback,
 };
 use nola_mcp::McpManager;
@@ -469,7 +469,8 @@ pub(super) fn handle_sse_chat_turn(
         network_allowed,
         false,
     );
-    let hooks = HookRunner::load(
+    let hooks = crate::web_api::load_configured_hooks(
+        &store,
         &effective_workspace_root,
         suite.user_home.as_deref(),
         workspace_trusted,

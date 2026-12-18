@@ -435,7 +435,7 @@ internal actor NolaTailcatLeaseCoordinator<LeaseHandle: Sendable> {
         for configuration: NolaTailcatTransport.Configuration,
         isParked: @Sendable () -> Bool,
         open: @escaping @Sendable (NolaTailcatTransport.Configuration) async throws -> (LeaseSnapshot, @Sendable () -> Bool, @Sendable () async -> Void),
-        renew: @escaping @Sendable (NolaTailcatTransport.Configuration, String) async throws -> TimeInterval,
+        renew: @escaping @Sendable (NolaTailcatTransport.Configuration, String, URL) async throws -> TimeInterval,
         onModeChange: @escaping @Sendable (String, NolaTailcatTransport.Mode) -> Void
     ) async throws -> URL {
         let key = configuration.origin.absoluteString
@@ -462,7 +462,7 @@ internal actor NolaTailcatLeaseCoordinator<LeaseHandle: Sendable> {
                         let renewalTask = Task {
                             let requestedAt = Date()
                             do {
-                                let newExpiresIn = try await renew(configuration, leaseID)
+                                let newExpiresIn = try await renew(configuration, leaseID, snapshot.endpoint)
                                 state.applyRenewal(
                                     expiresAt: requestedAt.addingTimeInterval(newExpiresIn),
                                     expiresIn: newExpiresIn
@@ -664,7 +664,8 @@ private actor NolaTailcatConnections {
                 let native = Native(configuration)
                 do {
                     let inspect = configuration.origin.appendingPathComponent("api/web/session")
-                    var check = URLRequest(url: inspect); check.timeoutInterval = 8
+                    var check = URLRequest(url: inspect)
+                    check.timeoutInterval = AppleRemoteHostTimeoutPreference.currentSeconds
                     let (statusData, statusResponse) = try await URLSession.shared.data(for: check)
                     guard (statusResponse as? HTTPURLResponse)?.statusCode == 200,
                           let status = try JSONSerialization.jsonObject(with: statusData) as? [String: Any],
@@ -719,11 +720,23 @@ private actor NolaTailcatConnections {
                     throw error
                 }
             },
-            renew: { configuration, leaseID in
-                let receipt = try await NolaTailcatGrant.exchange(configuration, payload: [
+            renew: { configuration, leaseID, activeEndpoint in
+                let payload = [
                     "operation": "renew",
                     "leaseId": leaseID,
-                ])
+                ]
+                // Prefer renewing through the active WireGuard/DERP Tailcat tunnel so off-LAN
+                // (5G / remote Wi-Fi) clients stay connected indefinitely without LAN reachability.
+                let receipt: NolaTailcatGrantReceipt
+                if activeEndpoint != configuration.origin {
+                    do {
+                        receipt = try await NolaTailcatGrant.exchange(configuration, payload: payload, endpointOverride: activeEndpoint)
+                    } catch {
+                        receipt = try await NolaTailcatGrant.exchange(configuration, payload: payload)
+                    }
+                } else {
+                    receipt = try await NolaTailcatGrant.exchange(configuration, payload: payload)
+                }
                 guard let seconds = receipt.expiresIn, (31...1200).contains(seconds) else {
                     throw URLError(.badServerResponse)
                 }
@@ -760,12 +773,17 @@ private nonisolated enum NolaTailcatGrant {
         value += String(repeating: "=", count: (4 - value.count % 4) % 4)
         guard let data = Data(base64Encoded: value) else { throw URLError(.cannotDecodeContentData) }; return data
     }
-    static func exchange(_ configuration: NolaTailcatTransport.Configuration, payload: [String: String]) async throws -> NolaTailcatGrantReceipt {
+    static func exchange(
+        _ configuration: NolaTailcatTransport.Configuration,
+        payload: [String: String],
+        endpointOverride: URL? = nil
+    ) async throws -> NolaTailcatGrantReceipt {
         let key = SymmetricKey(data: Data(SHA256.hash(data: Data(configuration.token.utf8))))
         let aad = Data("nola-mobile-bridge-v1".utf8)
         let sealed = try AES.GCM.seal(JSONSerialization.data(withJSONObject: payload), using: key, authenticating: aad)
         let body = try JSONSerialization.data(withJSONObject: ["v": 1, "alg": "AES-256-GCM", "nonce": base64(Data(sealed.nonce)), "ciphertext": base64(sealed.ciphertext), "tag": base64(sealed.tag)])
-        var request = URLRequest(url: configuration.origin.appendingPathComponent("api/mobile/transport/tailcat"))
+        let targetOrigin = endpointOverride ?? configuration.origin
+        var request = URLRequest(url: targetOrigin.appendingPathComponent("api/mobile/transport/tailcat"))
         let op = payload["operation"]
         request.httpMethod = "POST"
         request.httpBody = body

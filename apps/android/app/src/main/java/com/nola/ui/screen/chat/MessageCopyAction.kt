@@ -88,12 +88,21 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
             },
             label = "message-copy-icon",
         ) { isCopied ->
-            Icon(
-                if (isCopied) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (isCopied) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Icon(
+                    androidx.compose.ui.res.painterResource(R.drawable.nola_copy),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         if (!compact) {
             Spacer(Modifier.width(5.dp))

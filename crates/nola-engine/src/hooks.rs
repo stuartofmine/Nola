@@ -39,6 +39,23 @@ impl HookRunner {
     /// Load user hooks (`~/.nola/hooks.json`) and, ONLY when `workspace_trusted == true`,
     /// project hooks (`<ws>/.nola/hooks.json`).
     pub fn load(workspace_root: &Path, user_home: Option<&Path>, workspace_trusted: bool) -> Self {
+        Self::load_with_options(workspace_root, user_home, workspace_trusted, true, &[])
+    }
+
+    /// Load hooks only when `enabled == true`, optionally including enabled plugin hook files.
+    pub fn load_with_options(
+        workspace_root: &Path,
+        user_home: Option<&Path>,
+        workspace_trusted: bool,
+        enabled: bool,
+        extra_hook_files: &[PathBuf],
+    ) -> Self {
+        if !enabled {
+            return Self {
+                hooks: Vec::new(),
+                workspace_root: workspace_root.to_path_buf(),
+            };
+        }
         let mut hooks = Vec::new();
         if let Some(home) = user_home {
             hooks.extend(read_hooks_file(&home.join(".nola/hooks.json")));
@@ -46,10 +63,17 @@ impl HookRunner {
         if workspace_trusted {
             hooks.extend(read_hooks_file(&workspace_root.join(".nola/hooks.json")));
         }
+        for file in extra_hook_files {
+            hooks.extend(read_hooks_file(file));
+        }
         Self {
             hooks,
             workspace_root: workspace_root.to_path_buf(),
         }
+    }
+
+    pub fn hook_count(&self) -> usize {
+        self.hooks.len()
     }
 
     pub fn from_configs(workspace_root: PathBuf, hooks: Vec<CommandHookConfig>) -> Self {
@@ -107,11 +131,74 @@ impl HookRunner {
     }
 }
 
+pub fn read_hooks_from_file(path: &Path) -> Vec<CommandHookConfig> {
+    read_hooks_file(path)
+}
+
+pub fn read_user_hooks(user_home: Option<&Path>) -> Vec<CommandHookConfig> {
+    user_home
+        .map(|home| read_hooks_file(&home.join(".nola/hooks.json")))
+        .unwrap_or_default()
+}
+
+pub fn parse_hooks_json(raw: &str) -> Result<Vec<CommandHookConfig>, String> {
+    let val: Value = serde_json::from_str(raw.trim())
+        .map_err(|e| format!("Invalid hooks JSON: {e}"))?;
+    let hooks: Vec<CommandHookConfig> = if val.is_array() {
+        serde_json::from_value(val).map_err(|e| format!("Invalid hook entry: {e}"))?
+    } else if let Some(arr) = val.get("hooks").filter(|v| v.is_array()) {
+        serde_json::from_value(arr.clone()).map_err(|e| format!("Invalid hook entry: {e}"))?
+    } else {
+        return Err("Expected a JSON array of hooks or an object with a \"hooks\" array".into());
+    };
+    normalize_and_validate_hooks(hooks)
+}
+
+pub fn normalize_and_validate_hooks(
+    hooks: Vec<CommandHookConfig>,
+) -> Result<Vec<CommandHookConfig>, String> {
+    if hooks.len() > 100 {
+        return Err("Too many hooks (maximum 100)".into());
+    }
+    let mut out = Vec::with_capacity(hooks.len());
+    for mut h in hooks {
+        h.command = h.command.trim().to_string();
+        if h.command.is_empty() {
+            return Err("Hook command must not be empty".into());
+        }
+        h.matcher = h.matcher.trim().to_string();
+        if h.matcher.is_empty() {
+            h.matcher = "*".to_string();
+        }
+        h.timeout_ms = h.timeout_ms.clamp(500, 120_000);
+        out.push(h);
+    }
+    Ok(out)
+}
+
+pub fn write_user_hooks(
+    user_home: &Path,
+    hooks: &[CommandHookConfig],
+) -> Result<PathBuf, String> {
+    let validated = normalize_and_validate_hooks(hooks.to_vec())?;
+    let dir = user_home.join(".nola");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+    let path = dir.join("hooks.json");
+    let tmp = dir.join(format!(".hooks.json.{}.tmp", std::process::id()));
+    let content = serde_json::to_string_pretty(&validated)
+        .map_err(|e| format!("Failed to serialize hooks: {e}"))?;
+    fs::write(&tmp, format!("{content}\n"))
+        .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &path)
+        .map_err(|e| format!("Failed to save {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 fn read_hooks_file(path: &Path) -> Vec<CommandHookConfig> {
     let Ok(raw) = fs::read_to_string(path) else {
         return Vec::new();
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    parse_hooks_json(&raw).unwrap_or_default()
 }
 
 fn matcher_matches(matcher: &str, tool_name: &str) -> bool {

@@ -543,7 +543,7 @@ class ModelsViewModel @Inject constructor(
                     return@launch
                 }
 
-                val modelCount = openAiProvider.testConnection(endpoint, apiKey)
+                val modelCount = openAiProvider.testConnection(endpoint, apiKey, _uiState.value.apiWireProtocol)
                 publishStatus(context.getString(R.string.models_test_ok_format, modelCount), true)
             } catch (e: CancellationException) {
                 throw e

@@ -104,10 +104,12 @@ struct ChatEmptyStateCard: View {
             } else {
                 Button(action: onPrimaryAction) {
                     Label(primaryActionTitle, systemImage: "plus")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(DesignTokens.contentColor)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(DesignTokens.onActionColor)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 42)
+                        .background(Capsule(style: .continuous).fill(DesignTokens.actionColor))
+                        .contentShape(Capsule(style: .continuous))
                 }
                 .buttonStyle(.nolaTactileControl)
             }

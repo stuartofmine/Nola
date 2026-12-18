@@ -67,7 +67,8 @@ class ModelRepositoryImpl @Inject constructor(
         val (resolved, secret) = memoryProfileDataStore.resolveApiProfile(profile, parameters)
         val runtime = resolved["runtime"] as? kotlinx.serialization.json.JsonObject
         val source = Json.parseToJsonElement(profile.sourceJson).jsonObject
-        val protocol = checkNotNull(ModelWireProtocol.fromWireValue(source.getValue("wireProtocol").jsonPrimitive.content)) { "Unsupported device model protocol" }
+        val wireRaw = source["wireProtocol"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "chat_completions"
+        val protocol = checkNotNull(ModelWireProtocol.fromWireValue(wireRaw)) { "Unsupported device model protocol" }
         val endpoint = resolved["endpoint"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             ?: source["baseURL"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val model = resolved["model"]?.jsonPrimitive?.contentOrNull

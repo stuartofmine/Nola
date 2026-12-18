@@ -6,6 +6,7 @@ nonisolated enum MacModelWireProtocol: String, Codable, CaseIterable, Identifiab
     case responses
     case siwcResponses = "siwc_responses"
     case anthropic
+    case gemini
     var id: String { rawValue }
     var usesResponsesTransport: Bool { self == .responses || self == .siwcResponses }
     var title: String {
@@ -14,6 +15,7 @@ nonisolated enum MacModelWireProtocol: String, Codable, CaseIterable, Identifiab
         case .responses: return "Responses"
         case .siwcResponses: return String(localized: "ChatGPT Authorization · Responses")
         case .anthropic: return "Anthropic Messages"
+        case .gemini: return "Google Gemini"
         }
     }
 }

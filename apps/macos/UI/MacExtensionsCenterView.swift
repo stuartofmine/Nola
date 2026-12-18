@@ -475,8 +475,11 @@ struct MacExtensionsCenterView: View {
 
     private var sourcePicker: some View {
         ViewThatFits(in: .horizontal) {
-            Picker(macExtensionsText("mac.extensions.source.label", "Source"), selection: $navigation.sourceFilter) { sourcePickerOptions }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 228)
+            MacSegmentedTabBar(
+                options: SourceFilter.allCases,
+                selection: $navigation.sourceFilter,
+                title: \.title
+            )
             Picker(macExtensionsText("mac.extensions.source.label", "Source"), selection: $navigation.sourceFilter) { sourcePickerOptions }
                 .labelsHidden().pickerStyle(.menu)
         }
@@ -1651,18 +1654,15 @@ struct MacExpertsAndSkillsCenterView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Picker(String(localized: "Capability library"), selection: Binding(get: { skillsNavigation.centerTab }, set: { next in
-                    guard next != skillsNavigation.centerTab else { return }
-                    requestLeaveActiveTab { skillsNavigation.centerTab = next }
-                })) {
-                    ForEach(Tab.allCases) { tab in
-                        Text(tab.title).tag(tab).accessibilityIdentifier("workspace.extensions.tab." + tab.id)
-                    }
-                }
+                MacSegmentedTabBar(
+                    options: Tab.allCases,
+                    selection: Binding(get: { skillsNavigation.centerTab }, set: { next in
+                        guard next != skillsNavigation.centerTab else { return }
+                        requestLeaveActiveTab { skillsNavigation.centerTab = next }
+                    }),
+                    title: \.title
+                )
                 .accessibilityIdentifier("workspace.extensions.tabs")
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, MacDesignTokens.Layout.pageGutter)

@@ -295,8 +295,8 @@
         try {
             const result = await catalogReads.run(signal => api<Catalog>('/api/local-models', { signal }));
             if (disposed || !result) return;
-            catalog = result;
             recordDownloadSpeeds(result.downloads ?? (result.acquisition ? [result.acquisition] : []));
+            catalog = result;
             error = '';
             if (tab === 'local' && linkedModelId) {
                 const linked = result.models.find(model => model.id === linkedModelId && model.installed);
@@ -762,6 +762,11 @@
     </div>
     <div id="panel-external" role="tabpanel" aria-labelledby="tab-external" hidden={tab !== 'external'}>
         {#if externalAgentError}<div class="notice error" role="alert">{externalAgentError}</div>{/if}
+        {#if externalAgentUsageLoading && externalAgentUsage.length === 0}
+            <div class="card empty" role="status" aria-live="polite">
+                <span class="muted">{t($locale, 'models.loading')}</span>
+            </div>
+        {:else}
         <section class="external-agents-grid" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
             {#each (externalAgentUsage.length > 0 ? externalAgentUsage : [
                 { id: 'codex', display_name: 'Codex', available: false, models: [], usage_quota: null },
@@ -886,6 +891,7 @@
                     </article>
                 {/each}
         </section>
+        {/if}
     </div>
 </div>
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeEditor(); }} bind:this={dialog} oncancel={closeEditor} aria-label={t($locale, 'models.configureTitle', { name: editing?.displayName || editing?.name || editing?.id || '' })}>
@@ -895,7 +901,9 @@
             {#if editorError}<div class="notice error" role="alert">{modelValidationText($locale, editorError)} <button type="button" onclick={reloadEditor} disabled={!!busy}>{t($locale, 'models.reload')}</button></div>{/if}
             <div class="fields">
                 {#each numericFields.filter(field => field.key === 'contextTokens') as field}
-                    <label>{t($locale, field.label)}<input type="number" bind:value={draft[field.key]} min={editing.minimumContextWindowTokens ?? field.min} max={editing.nativeContextTokens || editing.contextWindowTokens || field.max} step={field.step} disabled={!!busy} required /></label>
+                    {@const maxCtx = editing.nativeContextTokens || editing.contextWindowTokens || field.max}
+                    {@const minCtx = Math.min(editing.minimumContextWindowTokens ?? field.min, maxCtx)}
+                    <label>{t($locale, field.label)}<input type="number" bind:value={draft[field.key]} min={minCtx} max={maxCtx} step={field.step} disabled={!!busy} required /></label>
                 {/each}
                 <label>{t($locale, 'models.compactThreshold')}<input type="number" value={draft.compactThresholdTokens == null ? '' : Number(draft.compactThresholdTokens)} placeholder={t($locale, 'models.compactThresholdPlaceholder')} oninput={event => { if (draft) draft.compactThresholdTokens = event.currentTarget.value === '' ? null : event.currentTarget.valueAsNumber; }} min="1024" max={editing.nativeContextTokens || editing.contextWindowTokens || 4000000} step="1" disabled={!!busy} /></label>
             </div>
@@ -952,7 +960,14 @@
     }
     .model-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
     .model-row > .actions { align-self: center; align-items: center; max-width: 320px; }
-    .model-row .actions button:not(.primary) { border-color: transparent; background: transparent; }
+    .model-row .actions button:not(.primary) {
+        border: 1px solid var(--border);
+        background: var(--surface-subtle);
+        border-radius: 999px;
+    }
+    .model-row .actions button:not(.primary):hover:not(:disabled) {
+        background: var(--hover-bg, color-mix(in srgb, var(--content) 8%, transparent));
+    }
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
     .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
     .storage-card h2 { font-size: .875rem; }
@@ -965,10 +980,10 @@
     .default-model-picker span { flex: none; max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
     .models-toolbar > .tabs { min-width: 0; }
     .default-model-picker select { width: auto; text-overflow: ellipsis; min-width: 0; border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
-    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
+    .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: stretch; }
     .external-agent-card {
         --agent-tone: #0d9488;
-        display: grid; gap: 14px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box;
+        display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box;
         padding: 18px 20px; border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-radius: var(--radius-card);
         background: radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent), transparent 58%), var(--surface);
         box-shadow: var(--glass-inset-highlight);
@@ -1036,6 +1051,7 @@
         border-color: color-mix(in srgb, var(--attr-external-accent, var(--success)) 35%, transparent);
     }
     .external-agent-footer {
+        margin-top: auto;
         display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
         padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
     }

@@ -50,6 +50,7 @@ struct IOSModelSetupForm: View {
         [
             .init(id: "openai", title: "OpenAI", endpoint: "https://api.openai.com/v1", wire: "responses", defaultName: "OpenAI"),
             .init(id: "anthropic", title: "Anthropic", endpoint: "https://api.anthropic.com", wire: "anthropic", defaultName: "Anthropic"),
+            .init(id: "gemini", title: "Google Gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta", wire: "gemini", defaultName: "Google Gemini"),
             .init(id: "deepseek", title: "DeepSeek", endpoint: "https://api.deepseek.com/v1", wire: "chat_completions", defaultName: "DeepSeek"),
             .init(id: "openrouter", title: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", wire: "chat_completions", defaultName: "OpenRouter"),
             .init(id: "ollama", title: "Ollama", endpoint: "http://127.0.0.1:11434/v1", wire: "chat_completions", defaultName: "Ollama"),
@@ -214,6 +215,7 @@ struct IOSModelSetupForm: View {
                             Text(verbatim: "Chat Completions").tag("chat_completions")
                             Text(verbatim: "Responses").tag("responses")
                             Text(verbatim: "Anthropic Messages").tag("anthropic")
+                            Text(verbatim: "Google Gemini").tag("gemini")
                         }
                         .pickerStyle(.menu)
                         .labelsHidden()
@@ -407,6 +409,7 @@ struct IOSModelProtocolEditor: View {
                     Text(verbatim: "Responses").tag(ModelWireProtocol.responses)
                     Text(verbatim: "Chat Completions").tag(ModelWireProtocol.chatCompletions)
                     Text(verbatim: "Anthropic Messages").tag(ModelWireProtocol.anthropic)
+                    Text(verbatim: "Google Gemini").tag(ModelWireProtocol.gemini)
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("model.protocol.selection")

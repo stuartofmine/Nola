@@ -2781,3 +2781,15 @@
 "chat.execution.stage.skill.group" = "技能";
 "chat.execution.stage.desktop.active" = "正在操作桌面應用…";
 "chat.execution.stage.desktop.group" = "桌面操作";
+
+"chat.thinking.live_seconds" = "思考中 · %d 秒";
+"chat.thinking.thought_for_seconds" = "已思考 %d 秒";
+"chat.conversations.default_workspace" = "預設工作區";
+"settings.conversations.group_by_workspace" = "依工作區劃分對話清單";
+"settings.conversations.auto_archive" = "自動摺疊封存不活躍對話";
+"settings.conversations.auto_archive_off" = "不自動封存";
+"settings.conversations.auto_archive_days" = "%d 天無新使用者輸入";
+
+"settings.about.platform" = "平台";
+"settings.about.me" = "關於我";
+"settings.about.created_by" = "由 Gao 創造。";

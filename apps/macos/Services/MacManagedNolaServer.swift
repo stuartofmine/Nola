@@ -199,9 +199,19 @@ nonisolated struct MacManagedTailcatConfiguration: Equatable, Sendable {
         }
     }
 
-    static func load(from defaults: UserDefaults = .standard) -> Self {
-        Self(
-            enabled: defaults.bool(forKey: MacManagedNolaServer.tailcatEnabledKey),
+    static func defaultEnabled(bundle: Bundle = .main) -> Bool {
+        bundledHelperURL(bundle: bundle) != nil
+    }
+
+    static func load(from defaults: UserDefaults = .standard, bundle: Bundle = .main, port: Int = 5001) -> Self {
+        let enabled: Bool
+        if let stored = defaults.object(forKey: MacManagedNolaServer.tailcatEnabledKey) as? Bool {
+            enabled = stored
+        } else {
+            enabled = port > 0 && defaultEnabled(bundle: bundle)
+        }
+        return Self(
+            enabled: enabled,
             helperPath: defaults.string(forKey: MacManagedNolaServer.tailcatHelperPathKey) ?? "",
             helperSHA256: defaults.string(forKey: MacManagedNolaServer.tailcatHelperSHA256Key) ?? ""
         )
@@ -282,6 +292,7 @@ private struct MacManagedNolaServerHandshake: Decodable {
     let hostID: String
     let accessToken: String
     let credentialsPath: String
+    let bindHost: String?
 
     enum CodingKeys: String, CodingKey {
         case type, origin
@@ -290,6 +301,7 @@ private struct MacManagedNolaServerHandshake: Decodable {
         case hostID = "host_id"
         case accessToken = "access_token"
         case credentialsPath = "credentials_path"
+        case bindHost = "bind_host"
     }
 }
 
@@ -408,9 +420,10 @@ final class MacManagedNolaServer {
             guard let executableURL = executableOverride ?? MacAgentHostExecutableLocator.resolve() else {
                 throw MacManagedNolaServerError.executableUnavailable
             }
-            let tailcatConfig = MacManagedTailcatConfiguration.load(from: defaults)
             let bindAddress = self.bindAddress
-            let port = self.port
+            let preferredPort = self.port
+            let port = preferredPort > 0 ? Self.resolveAvailablePort(preferred: preferredPort) : 0
+            let tailcatConfig = MacManagedTailcatConfiguration.load(from: defaults, port: port)
             let arguments = try await Task.detached(priority: .userInitiated) {
                 try Self.launchArguments(
                     bindAddress: bindAddress,
@@ -465,10 +478,12 @@ final class MacManagedNolaServer {
             self.stdinPipe = input
             self.stdoutReadHandle = output.fileHandleForReading
             self.stderrReadHandle = errors.fileHandleForReading
+            let startupStderr = StartupStderrBuffer()
             stderrTask = Task.detached {
                 do {
                     for try await line in errors.fileHandleForReading.bytes.lines {
                         guard !Task.isCancelled else { return }
+                        startupStderr.append(line)
                         await Logger.shared.log(.debug, "MacNolaServer", line)
                     }
                 } catch {
@@ -486,18 +501,42 @@ final class MacManagedNolaServer {
                 guard revision == launchRevision, state == .starting else { return }
                 launchRevision &+= 1
                 stopProcess()
-                state = .failed(MacManagedNolaServerError.startupTimedOut.localizedDescription)
+                let detail = startupStderr.summary()
+                state = .failed(
+                    detail.isEmpty
+                        ? MacManagedNolaServerError.startupTimedOut.localizedDescription
+                        : MacManagedNolaServerError.launchFailed(detail).localizedDescription
+                )
             }
             defer { deadline.cancel() }
-            let line = try await Self.readStartupLine(from: output.fileHandleForReading)
+            let line: String
+            do {
+                line = try await Self.readStartupLine(from: output.fileHandleForReading)
+            } catch {
+                try? await Task.sleep(for: .milliseconds(60))
+                let detail = startupStderr.summary()
+                if !detail.isEmpty {
+                    throw MacManagedNolaServerError.launchFailed(detail)
+                }
+                throw error
+            }
             guard revision == launchRevision, self.process === process, process.isRunning else { return }
             let handshake = try JSONDecoder().decode(
                 MacManagedNolaServerHandshake.self,
                 from: Data(line.utf8)
             )
+            let allowedBindHosts: Set<String> = ["0.0.0.0", "::", "127.0.0.1", "::1"]
+            let originHost = handshake.origin.host ?? ""
+            let originScheme = handshake.origin.scheme?.lowercased() ?? ""
+            let hasValidOriginHost = allowedBindHosts.contains(originHost)
+                || (
+                    (originScheme == "http" || originScheme == "https")
+                    && !originHost.isEmpty
+                    && handshake.bindHost.map { allowedBindHosts.contains($0) } == true
+                )
             guard handshake.type == "server.started",
                   handshake.protocolVersion == 1,
-                  ["0.0.0.0", "::", "127.0.0.1", "::1"].contains(handshake.origin.host ?? ""),
+                  hasValidOriginHost,
                   handshake.clientAPI.path.hasPrefix("/api/mobile"),
                   !handshake.hostID.isEmpty,
                   !handshake.accessToken.isEmpty else {
@@ -541,17 +580,52 @@ final class MacManagedNolaServer {
                     tailcatIngressActive: tailcatConfig.enabled
                 )
             )
+            Logger.shared.log(
+                .info,
+                "MacNolaServer",
+                "Server ready {origin=\(advertisedOrigin.absoluteString), bind=\(bindAddress):\(port), tailcat=\(tailcatConfig.enabled)}"
+            )
         } catch {
             guard revision == launchRevision else { return }
+            Logger.shared.log(.error, "MacNolaServer", "Failed to start server: \(error.localizedDescription)")
             stopProcess()
             state = .failed(error.localizedDescription)
         }
+    }
+
+    nonisolated private static func resolveAvailablePort(preferred: Int) -> Int {
+        guard preferred > 0 else { return preferred }
+        for candidate in preferred..<(preferred + 20) {
+            if !isLoopbackPortOccupied(candidate) {
+                return candidate
+            }
+        }
+        return preferred
+    }
+
+    nonisolated private static func isLoopbackPortOccupied(_ port: Int) -> Bool {
+        guard port > 0 && port <= Int(UInt16.max) else { return false }
+        let sock = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard sock >= 0 else { return false }
+        defer { Darwin.close(sock) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(port).bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let result = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return result == 0
     }
 
     func stop() {
         launchRevision &+= 1
         stopProcess()
         state = .stopped
+        Logger.shared.log(.info, "MacNolaServer", "Server stopped")
     }
 
     private func stopProcess() {
@@ -593,9 +667,31 @@ final class MacManagedNolaServer {
         stderrTask?.cancel()
         stderrTask = nil
         launchRevision &+= 1
+        Logger.shared.log(.warn, "MacNolaServer", "Server exited unexpectedly {pid=\(processIdentifier), status=\(status)}")
         state = .failed(
             String(format: String(localized: "Nola Server stopped unexpectedly with status %d."), status)
         )
+    }
+
+    nonisolated private final class StartupStderrBuffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+
+        func append(_ line: String) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            lock.lock()
+            defer { lock.unlock() }
+            if lines.count < 8 {
+                lines.append(trimmed)
+            }
+        }
+
+        func summary() -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            return lines.joined(separator: " | ")
+        }
     }
 
     nonisolated private final class StartupReadCancelFlag: @unchecked Sendable {

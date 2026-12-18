@@ -122,6 +122,9 @@ export function formatToolInlinePreview(tc: V2ToolCall, summary: string): string
         return firstLine.replace(/\/(?:var\/folders\/[^\s]+|private\/tmp\/[^\s]+|tmp\/[^\s]+)/g, m => shortenDisplayPath(m));
     }
     if (args) {
+        if (typeof args.description === 'string' && args.description.trim()) {
+            return args.description.trim().split('\n')[0];
+        }
         for (const key of ['path', 'file_path', 'filePath', 'target_path', 'target']) {
             if (typeof args[key] === 'string' && args[key].trim()) {
                 const shortened = shortenDisplayPath(args[key]);

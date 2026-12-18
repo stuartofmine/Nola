@@ -50,12 +50,26 @@
     const elapsedText = $derived(formatElapsedDuration(elapsedMs));
 
     const betweenTools = $derived(!runningTools.length && !hasContent && toolCalls.length > 0);
-    const liveHeading = $derived(betweenTools || activeStage === 'analyzing'
-        ? t($locale, 'chatPage.thinkingLive')
-        : t($locale, `chatPage.execStageLive_${activeStage}`));
+    const activeToolDescription = $derived.by(() => {
+        if (betweenTools || activeStage === 'draftingReply') return '';
+        const anchor = resolveAnchorToolCall(toolCalls);
+        const args = anchor?.arguments && typeof anchor.arguments === 'object' && !Array.isArray(anchor.arguments)
+            ? (anchor.arguments as Record<string, unknown>)
+            : null;
+        if (args && typeof args.description === 'string') {
+            const cleaned = args.description.trim().split('\n')[0].trim();
+            if (cleaned) return cleaned;
+        }
+        return '';
+    });
+    const liveHeading = $derived(activeToolDescription
+        ? activeToolDescription
+        : betweenTools || activeStage === 'analyzing'
+            ? t($locale, 'chatPage.thinkingLive')
+            : t($locale, `chatPage.execStageLive_${activeStage}`));
 
     const activeTarget = $derived.by(() => {
-        if (betweenTools || activeStage === 'draftingReply') return '';
+        if (activeToolDescription || betweenTools || activeStage === 'draftingReply') return '';
         const anchor = resolveAnchorToolCall(toolCalls);
         if (!anchor) return '';
         const preview = formatToolInlinePreview(anchor, '') || localizedToolName($locale, anchor.name);
@@ -79,13 +93,27 @@
         }, 1800);
     }
 
+    let expanded = $state(false);
+    let prevHasContent = false;
+    $effect(() => {
+        if (hasContent && !prevHasContent && expanded) {
+            expanded = false;
+        }
+        prevHasContent = hasContent;
+    });
+
     onDestroy(() => {
         clearTimeout(copyTimer);
     });
 </script>
 
-<details class="tool-history" data-live={activeLive ? 'true' : 'false'}>
-    <summary class="tool-history-heading">
+<div class="tool-history" data-live={activeLive ? 'true' : 'false'} data-open={expanded ? 'true' : 'false'}>
+    <button
+        type="button"
+        class="tool-history-heading"
+        aria-expanded={expanded}
+        onclick={() => { expanded = !expanded; }}
+    >
         {#if activeLive}
             <span class="exec-live-dot" aria-hidden="true"></span>
             <span class="exec-narrative">{liveHeading}</span>
@@ -104,7 +132,8 @@
         <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M4 6l4 4 4-4" />
         </svg>
-    </summary>
+    </button>
+    <div class="tool-calls-collapse" data-open={expanded ? 'true' : 'false'}>
     <div class="tool-calls">
         {#each stageGroups as group (group.id)}
             {#if group.stage === 'compacting'}
@@ -208,10 +237,10 @@
             {/if}
         {/each}
     </div>
-</details>
+    </div>
+</div>
 
 <style>
-    details.tool-history > summary,
     .tool-history-heading {
         list-style: none;
         display: flex;
@@ -226,17 +255,32 @@
         color: var(--muted);
         font-size: 13px;
         line-height: 20px;
-        padding-block: 0;
-    }
-    .tool-history-heading::-webkit-details-marker {
-        display: none;
+        padding: 0;
+        width: 100%;
+        background: transparent;
+        border: 0;
+        text-align: left;
     }
     .tool-history-heading .disclosure-chevron {
         margin-inline-start: auto;
+        transition: transform 200ms cubic-bezier(0.25, 0.1, 0.25, 1), opacity 180ms ease;
     }
-    .tool-history[open] > .tool-history-heading .disclosure-chevron {
+    .tool-history[data-open='true'] > .tool-history-heading .disclosure-chevron {
         transform: rotate(180deg);
         opacity: 0.9;
+    }
+    .tool-calls-collapse {
+        display: grid;
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transition: grid-template-rows 220ms cubic-bezier(0.25, 0.1, 0.25, 1), opacity 180ms ease;
+    }
+    .tool-calls-collapse[data-open='true'] {
+        grid-template-rows: 1fr;
+        opacity: 1;
+    }
+    .tool-calls-collapse > .tool-calls {
+        overflow: hidden;
     }
     .exec-live-dot {
         width: 8px;
@@ -529,7 +573,7 @@
             opacity: 0;
             transition: height 220ms ease, opacity 180ms ease, content-visibility 220ms allow-discrete;
         }
-        .tool-history[open]::details-content, .tool-card[open]::details-content {
+        .tool-card[open]::details-content {
             height: auto;
             opacity: 1;
         }

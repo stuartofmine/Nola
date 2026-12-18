@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { appearance } from '../lib/appearance';
+    import { appearance, readingFont } from '../lib/appearance';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { workspaceElements } from '../lib/workspacePageLocation';
@@ -29,13 +29,161 @@
     import { readWebPreferences, writeWebPreferences, type SendShortcutMode } from '../lib/webPreferences';
     import type { V2ReasoningEffort } from '../lib/v2Chat';
     const BASE_AUTO_COMPACT_OPTIONS = [50, 60, 70, 75, 80, 85, 90, 92] as const;
+    const BASE_AUTO_ARCHIVE_OPTIONS = [0, 3, 7, 14, 30, 90] as const;
     let webPrefs = $state(readWebPreferences());
     let agentPrefError = $state('');
+    let hooksError = $state('');
     const autoCompactOptions = $derived(
         (BASE_AUTO_COMPACT_OPTIONS as readonly number[]).includes(webPrefs.autoCompactTriggerPercent)
             ? [...BASE_AUTO_COMPACT_OPTIONS]
             : [...BASE_AUTO_COMPACT_OPTIONS, webPrefs.autoCompactTriggerPercent].sort((a, b) => a - b)
     );
+    const autoArchiveOptions = $derived(
+        (BASE_AUTO_ARCHIVE_OPTIONS as readonly number[]).includes(webPrefs.conversationAutoArchiveDays)
+            ? [...BASE_AUTO_ARCHIVE_OPTIONS]
+            : [...BASE_AUTO_ARCHIVE_OPTIONS, webPrefs.conversationAutoArchiveDays].sort((a, b) => a - b)
+    );
+    type HookEventName = 'PreToolUse' | 'PostToolUse' | 'SessionStart' | 'Stop';
+    type CommandHookItem = {
+        event: HookEventName;
+        matcher: string;
+        command: string;
+        timeout_ms: number;
+        fail_closed: boolean;
+    };
+    const HOOK_EVENTS: readonly HookEventName[] = ['PreToolUse', 'PostToolUse', 'SessionStart', 'Stop'];
+    let hooksEnabled = $state(false);
+    let pluginHooksEnabled = $state(false);
+    let hooksCount = $state(0);
+    let hooksBusy = $state(false);
+    let userHooks = $state<CommandHookItem[]>([]);
+    let newHookEvent = $state<HookEventName>('PreToolUse');
+    let newHookMatcher = $state('*');
+    let newHookCommand = $state('');
+    let newHookFailClosed = $state(false);
+    let hooksFileInput = $state<HTMLInputElement | null>(null);
+
+    async function loadUserHooks() {
+        try {
+            const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks');
+            if (!disposed && Array.isArray(res?.user_hooks)) {
+                userHooks = res.user_hooks;
+            }
+        } catch {
+            // Keep existing list on transient read error
+        }
+    }
+
+    async function saveUserHooks(next: CommandHookItem[]) {
+        if (hooksBusy || disposed) return;
+        hooksBusy = true;
+        hooksError = '';
+        try {
+            const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks', {
+                method: 'POST',
+                body: JSON.stringify({ action: 'save', hooks: next }),
+            });
+            if (!disposed && Array.isArray(res?.user_hooks)) {
+                userHooks = res.user_hooks;
+                const agentRes = await api<{ hooks_count?: number }>('/api/agent/settings').catch(() => null);
+                if (!disposed) hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
+            }
+        } catch (cause) {
+            if (!disposed) hooksError = errorMessage(cause);
+        } finally {
+            if (!disposed) hooksBusy = false;
+        }
+    }
+
+    async function addCustomHook() {
+        const cmd = newHookCommand.trim();
+        if (!cmd) return;
+        const next: CommandHookItem[] = [
+            ...userHooks,
+            {
+                event: newHookEvent,
+                matcher: newHookMatcher.trim() || '*',
+                command: cmd,
+                timeout_ms: 10000,
+                fail_closed: newHookFailClosed,
+            },
+        ];
+        await saveUserHooks(next);
+        if (!hooksError) {
+            newHookCommand = '';
+            newHookMatcher = '*';
+            newHookFailClosed = false;
+        }
+    }
+
+    async function removeUserHook(index: number) {
+        const next = userHooks.filter((_, i) => i !== index);
+        await saveUserHooks(next);
+    }
+
+    async function importHooksFile(event: Event) {
+        const input = event.currentTarget as HTMLInputElement;
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file || hooksBusy || disposed) return;
+        hooksBusy = true;
+        hooksError = '';
+        try {
+            const raw = await file.text();
+            const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks', {
+                method: 'POST',
+                body: JSON.stringify({ action: 'import', raw }),
+            });
+            if (!disposed && Array.isArray(res?.user_hooks)) {
+                userHooks = res.user_hooks;
+                const agentRes = await api<{ hooks_count?: number }>('/api/agent/settings').catch(() => null);
+                if (!disposed) hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
+            }
+        } catch (cause) {
+            if (!disposed) hooksError = errorMessage(cause);
+        } finally {
+            if (!disposed) hooksBusy = false;
+        }
+    }
+
+    function exportHooksJson() {
+        const blob = new Blob([JSON.stringify(userHooks, null, 2) + '\n'], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'hooks.json';
+        a.click();
+        URL.revokeObjectURL(url);
+    }
+
+    async function updateHookSetting(patch: { hooks_enabled?: boolean; plugin_hooks_enabled?: boolean }) {
+        if (hooksBusy || disposed) return;
+        hooksBusy = true;
+        agentPrefError = '';
+        const prevHooks = hooksEnabled;
+        const prevPluginHooks = pluginHooksEnabled;
+        if (typeof patch.hooks_enabled === 'boolean') hooksEnabled = patch.hooks_enabled;
+        if (typeof patch.plugin_hooks_enabled === 'boolean') pluginHooksEnabled = patch.plugin_hooks_enabled;
+        try {
+            const res = await api<{ hooks_enabled?: boolean; plugin_hooks_enabled?: boolean; hooks_count?: number }>('/api/agent/settings', {
+                method: 'POST',
+                body: JSON.stringify(patch),
+            });
+            if (!disposed && res) {
+                if (typeof res.hooks_enabled === 'boolean') hooksEnabled = res.hooks_enabled;
+                if (typeof res.plugin_hooks_enabled === 'boolean') pluginHooksEnabled = res.plugin_hooks_enabled;
+                if (typeof res.hooks_count === 'number') hooksCount = res.hooks_count;
+            }
+        } catch (cause) {
+            if (!disposed) {
+                hooksEnabled = prevHooks;
+                pluginHooksEnabled = prevPluginHooks;
+                hooksError = errorMessage(cause);
+            }
+        } finally {
+            if (!disposed) hooksBusy = false;
+        }
+    }
     function updateWebPref<K extends keyof typeof webPrefs>(key: K, value: (typeof webPrefs)[K]) {
         const previous = webPrefs[key];
         webPrefs = writeWebPreferences({ [key]: value });
@@ -49,6 +197,22 @@
                 webPrefs = writeWebPreferences({ autoCompactTriggerPercent: previous as number });
                 agentPrefError = errorMessage(cause) || t($locale, 'models.reloadFailed');
             });
+        } else if (key === 'conversationAutoArchiveDays' && typeof value === 'number') {
+            void api('/api/settings/conversations', {
+                method: 'PATCH',
+                body: JSON.stringify({ autoArchiveDays: value }),
+            }).catch(() => {
+                if (disposed) return;
+                webPrefs = writeWebPreferences({ conversationAutoArchiveDays: previous as number });
+            });
+        } else if (key === 'groupConversationsByWorkspace' && typeof value === 'boolean') {
+            void api('/api/settings/conversations', {
+                method: 'PATCH',
+                body: JSON.stringify({ groupByWorkspace: value }),
+            }).catch(() => {
+                if (disposed) return;
+                webPrefs = writeWebPreferences({ groupConversationsByWorkspace: previous as boolean });
+            });
         }
     }
     let confirmation: ConfirmationDialog;
@@ -56,10 +220,20 @@
     let loading = $state(false), busy = $state(false);
     let error = $state('');
     let disposed = false;
+    let appVersion = $state('2.0.0');
+    const platformLabel = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+        ? (navigator.userAgent.includes('Windows') ? 'Windows' : navigator.userAgent.includes('Mac') ? 'macOS' : 'Desktop')
+        : 'Web';
     const categoryIcons = {
-        general: 'settings', providers: 'models', agent: 'person',
-        permissions: 'review', connections: 'folder', diagnostics: 'overview',
+        general: 'settings', providers: 'models', agent: 'person', hooks: 'link',
+        permissions: 'shield', connections: 'host', diagnostics: 'execution', about: 'info',
     } as const satisfies Record<Category, string>;
+    const settingsGroups: ReadonlyArray<{ id: string; titleKey: string; items: readonly Category[]; pinnedBottom?: boolean }> = [
+        { id: 'application', titleKey: 'settings.category.general', items: ['general'] },
+        { id: 'intelligence', titleKey: 'shell.nav.models', items: ['providers', 'agent', 'hooks'] },
+        { id: 'workspace', titleKey: 'settings.group.workspace', items: ['permissions', 'connections'] },
+        { id: 'system', titleKey: 'settings.group.system', items: ['diagnostics', 'about'], pinnedBottom: true },
+    ];
     let selected = $state<Category>('general');
     let narrow = $state(window.innerWidth <= 760);
     let overview = $state(!resolveSettingsCategory(pageLocation.read().searchParams.get('section')));
@@ -152,6 +326,37 @@
                 }
             })
             .catch(() => {});
+        void loadUserHooks();
+        void api<{ version?: string }>('/api/health')
+            .then(res => {
+                if (!disposed && typeof res?.version === 'string' && res.version.trim()) {
+                    appVersion = res.version.trim();
+                }
+            })
+            .catch(() => {});
+        void api<{ hooks_enabled?: boolean; plugin_hooks_enabled?: boolean; hooks_count?: number }>('/api/agent/settings')
+            .then(res => {
+                if (disposed || !res) return;
+                if (typeof res.hooks_enabled === 'boolean') hooksEnabled = res.hooks_enabled;
+                if (typeof res.plugin_hooks_enabled === 'boolean') pluginHooksEnabled = res.plugin_hooks_enabled;
+                if (typeof res.hooks_count === 'number') hooksCount = res.hooks_count;
+            })
+            .catch(() => {});
+        void api<{ autoArchiveDays?: number; groupByWorkspace?: boolean }>('/api/settings/conversations')
+            .then(res => {
+                if (disposed || !res) return;
+                const patch: Partial<typeof webPrefs> = {};
+                if (typeof res.autoArchiveDays === 'number' && Number.isFinite(res.autoArchiveDays) && res.autoArchiveDays >= 0 && res.autoArchiveDays <= 365) {
+                    patch.conversationAutoArchiveDays = Math.round(res.autoArchiveDays);
+                }
+                if (typeof res.groupByWorkspace === 'boolean') {
+                    patch.groupConversationsByWorkspace = res.groupByWorkspace;
+                }
+                if (Object.keys(patch).length > 0) {
+                    webPrefs = writeWebPreferences(patch);
+                }
+            })
+            .catch(() => {});
         return () => { disposed = true; reads.cancel(); };
     });
     async function logout() {
@@ -188,18 +393,23 @@
             {#each categories as category}<a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}><PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>{/each}
         </nav>
         <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
-            <a href="/capabilities"><PrototypeIcon name="artifacts" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
-            <a href="/scheduled-actions"><PrototypeIcon name="clock" /><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+            <a href="/capabilities"><PrototypeIcon name="puzzle" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+            <a href="/scheduled-actions"><PrototypeIcon name="automation" /><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
         </nav>
     </div>
     {/if}
     <aside class="settings-sidebar" hidden={showMobileOverview}>
         <div role="tablist" aria-label={t($locale, 'settings.sections')} aria-orientation={narrow ? 'horizontal' : 'vertical'}>
-            {#each categories as category}
-                <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={`settings-panel-${category}`} aria-selected={selected === category} tabindex={selected === category ? 0 : -1} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>
-                    <PrototypeIcon name={categoryIcons[category]} size={16} />
-                    <span>{t($locale, `settings.category.${category}`)}</span>
-                </button>
+            {#each settingsGroups as group (group.id)}
+                <div class="settings-group" class:pinned-bottom={group.pinnedBottom}>
+                    <div class="settings-group-label" aria-hidden="true">{t($locale, group.titleKey)}</div>
+                    {#each group.items as category}
+                        <button type="button" role="tab" id={`settings-tab-${category}`} aria-controls={`settings-panel-${category}`} aria-selected={selected === category} tabindex={selected === category ? 0 : -1} onclick={() => select(category)} onkeydown={event => navigate(event, category)}>
+                            <PrototypeIcon name={categoryIcons[category]} size={15} />
+                            <span>{t($locale, `settings.category.${category}`)}</span>
+                        </button>
+                    {/each}
+                </div>
             {/each}
         </div>
     </aside>
@@ -215,9 +425,21 @@
     <label>{t($locale, 'shell.appearance')}<select bind:value={$appearance}>
         <option value="system">{t($locale, 'shell.appearanceSystem')}</option><option value="light">{t($locale, 'shell.appearanceLight')}</option><option value="dark">{t($locale, 'shell.appearanceDark')}</option>
     </select></label>
+    <label>{t($locale, 'shell.readingFont')}<select bind:value={$readingFont}>
+        <option value="system">{t($locale, 'shell.readingFontSystem')}</option><option value="serif">{t($locale, 'shell.readingFontSerif')}</option><option value="mono">{t($locale, 'shell.readingFontMono')}</option>
+    </select></label>
     <label>{t($locale, 'settings.sendShortcut')}<select value={webPrefs.sendShortcut} onchange={e => updateWebPref('sendShortcut', e.currentTarget.value as SendShortcutMode)}>
         <option value="enter">{t($locale, 'settings.sendShortcutEnter')}</option>
         <option value="mod_enter">{t($locale, 'settings.sendShortcutModEnter')}</option>
+    </select></label>
+    <label class="preference-switch-row">
+        <span>{t($locale, 'settings.conversations.groupByWorkspace')}</span>
+        <input type="checkbox" role="switch" checked={webPrefs.groupConversationsByWorkspace} onchange={e => updateWebPref('groupConversationsByWorkspace', e.currentTarget.checked)} />
+    </label>
+    <label>{t($locale, 'settings.conversations.autoArchive')}<select value={String(webPrefs.conversationAutoArchiveDays)} onchange={e => updateWebPref('conversationAutoArchiveDays', Number(e.currentTarget.value))}>
+        {#each autoArchiveOptions as days (days)}
+            <option value={String(days)}>{days === 0 ? t($locale, 'settings.conversations.autoArchiveOff') : t($locale, 'settings.conversations.autoArchiveDays', { days })}</option>
+        {/each}
     </select></label></section>
     <div id="settings-notifications"><NotificationSettings /></div>
     <div id="settings-updates"><SoftwareUpdateSettings /></div>
@@ -256,7 +478,7 @@
                         {/each}
                     </select>
                 </label>
-                {#if agentPrefError}<p role="alert" class="error">{agentPrefError}</p>{/if}
+                {#if hooksError}<p role="alert" class="error">{hooksError}</p>{/if}
             </section>
             <section class="card permissions-redirect-card">
                 <h2>{t($locale, 'settings.agentPermissionsLink.title')}</h2>
@@ -266,6 +488,72 @@
                         {t($locale, 'settings.agentPermissionsLink.open')}
                     </button>
                 </div>
+            </section>
+        {/if}
+    </div>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-hooks" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-hooks"} hidden={selected !== 'hooks'}>
+        {#if visited.has('hooks')}
+            <section class="card preferences-card">
+                <h2>{t($locale, 'settings.hooks.title')}</h2>
+                <label class="preference-switch-row">
+                    <span>{t($locale, 'settings.hooks.enable')}</span>
+                    <input type="checkbox" role="switch" checked={hooksEnabled} disabled={hooksBusy} onchange={e => void updateHookSetting({ hooks_enabled: e.currentTarget.checked })} />
+                </label>
+                <p class="muted">{t($locale, 'settings.hooks.enableDetail')}</p>
+                {#if hooksEnabled}
+                    <label class="preference-switch-row">
+                        <span>{t($locale, 'settings.hooks.pluginEnable')}</span>
+                        <input type="checkbox" role="switch" checked={pluginHooksEnabled} disabled={hooksBusy} onchange={e => void updateHookSetting({ plugin_hooks_enabled: e.currentTarget.checked })} />
+                    </label>
+                    <p class="muted">{t($locale, 'settings.hooks.pluginEnableDetail')}</p>
+                {/if}
+                <p class="muted">{t($locale, 'settings.hooks.count', { count: hooksCount })}</p>
+                <div class="hooks-toolbar">
+                    <input bind:this={hooksFileInput} type="file" accept=".json,application/json" hidden onchange={e => void importHooksFile(e)} />
+                    <button type="button" disabled={hooksBusy} onclick={() => hooksFileInput?.click()}>{t($locale, 'settings.hooks.import')}</button>
+                    <button type="button" disabled={hooksBusy || !userHooks.length} onclick={exportHooksJson}>{t($locale, 'settings.hooks.export')}</button>
+                </div>
+                {#if userHooks.length}
+                    <ul class="hooks-list">
+                        {#each userHooks as hook, idx (`${hook.event}:${hook.matcher}:${hook.command}:${idx}`)}
+                            <li class="hook-item">
+                                <div class="hook-item-main">
+                                    <span class="hook-badge">{hook.event}</span>
+                                    <code class="hook-matcher">{hook.matcher}</code>
+                                    <code class="hook-cmd">{hook.command}</code>
+                                </div>
+                                <button type="button" class="danger-link" disabled={hooksBusy} onclick={() => void removeUserHook(idx)}>{t($locale, 'settings.hooks.delete')}</button>
+                            </li>
+                        {/each}
+                    </ul>
+                {:else}
+                    <p class="muted">{t($locale, 'settings.hooks.empty')}</p>
+                {/if}
+                <div class="hook-add-form">
+                    <label>{t($locale, 'settings.hooks.event')}
+                        <select bind:value={newHookEvent} disabled={hooksBusy}>
+                            {#each HOOK_EVENTS as ev (ev)}
+                                <option value={ev}>{ev}</option>
+                            {/each}
+                        </select>
+                    </label>
+                    <label>{t($locale, 'settings.hooks.matcher')}
+                        <input type="text" bind:value={newHookMatcher} placeholder="*" disabled={hooksBusy} />
+                    </label>
+                    <label>{t($locale, 'settings.hooks.command')}
+                        <input type="text" bind:value={newHookCommand} placeholder="echo ok" disabled={hooksBusy} />
+                    </label>
+                    <label class="preference-switch-row">
+                        <span>{t($locale, 'settings.hooks.failClosed')}</span>
+                        <input type="checkbox" role="switch" bind:checked={newHookFailClosed} disabled={hooksBusy} />
+                    </label>
+                    <div class="actions">
+                        <button type="button" class="primary" disabled={hooksBusy || !newHookCommand.trim()} onclick={() => void addCustomHook()}>
+                            {t($locale, 'settings.hooks.add')}
+                        </button>
+                    </div>
+                </div>
+                {#if hooksError}<p role="alert" class="error">{hooksError}</p>{/if}
             </section>
         {/if}
     </div>
@@ -296,6 +584,27 @@
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-diagnostics" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-diagnostics"} hidden={selected !== 'diagnostics'}>
         {#if visited.has('diagnostics')}<HostDiagnostics />{/if}
     </div>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
+        <section class="card preferences-card about-card">
+            <dl class="about-dl">
+                <dt>{t($locale, 'settings.about.github')}</dt>
+                <dd><a href="https://github.com/stuartofmine/Nola" target="_blank" rel="noopener noreferrer">https://github.com/stuartofmine/Nola</a></dd>
+                <dt>{t($locale, 'settings.about.platform')}</dt>
+                <dd>{platformLabel}</dd>
+                <dt>{t($locale, 'settings.about.version')}</dt>
+                <dd><code>{appVersion}</code></dd>
+            </dl>
+        </section>
+        <section class="card preferences-card about-me-card">
+            <h2>{t($locale, 'settings.about.me')}</h2>
+            <p class="about-creator">{t($locale, 'settings.about.createdBy')}</p>
+        </section>
+        <footer class="about-poem" lang="zh-Hans" aria-hidden="true">
+            <p>多年之前的一个黄昏</p>
+            <p>我听见巨石落下。有人在耳边轻声说</p>
+            <p>“痛苦不会摧毁痛苦的可能性……”</p>
+        </footer>
+    </div>
     </div>
 </div>
 </div>
@@ -315,14 +624,41 @@
         }
     }
     .preferences-card :global(label){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;min-height:52px;padding-block:6px}
+    .preferences-card :global(label.preference-switch-row){padding-inline:0}
     .preferences-card :global(select){width:min(260px,100%);min-width:min(160px,100%);min-height:38px}
+    .hooks-toolbar{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0}
+    .hooks-list{list-style:none;margin:4px 0 8px;padding:0;display:grid;gap:6px}
+    .hook-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px;background:var(--surface-subtle,transparent)}
+    .hook-item-main{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+    .hook-badge{font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:var(--accent-subtle);color:var(--content)}
+    .hook-matcher,.hook-cmd{font-family:var(--font-code,monospace);font-size:12px;word-break:break-all}
+    .danger-link{border:0;background:transparent;color:var(--danger,#d93025);font-size:12.5px;padding:4px 6px;cursor:pointer}
+    .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-top:8px;display:grid;gap:4px}
+    .hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
+    .about-card,.about-me-card{padding:16px 18px !important}
+    .about-dl{margin:0;display:grid;grid-template-columns:minmax(110px,auto) minmax(0,1fr);gap:12px 20px;align-items:center}
+    .about-dl dt{color:var(--muted);font-size:13.5px}
+    .about-dl dd{margin:0;font-size:14px;word-break:break-all}
+    .about-dl a{color:var(--accent);text-decoration:none}
+    .about-dl a:hover{text-decoration:underline}
+    .about-creator{margin:8px 0 2px;font-size:14.5px;color:var(--content)}
+    .about-poem{margin-top:20px;padding:8px 4px 12px;text-align:center;color:var(--muted);opacity:0.72;font-size:13px;line-height:1.9;letter-spacing:0.02em}
+    .about-poem p{margin:0}
     @media (pointer: coarse) { .preferences-card :global(select) { min-height: 44px; } }
     .settings-layout.overview{display:block}
     .settings-sidebar[hidden]{display:none}
-    .settings-layout{display:grid;grid-template-columns:180px minmax(0,1fr);gap:32px;align-items:start}
-    .settings-sidebar{position:sticky;top:20px;min-width:0}.settings-sidebar [role=tablist]{display:flex;flex-direction:column;gap:3px}
-    .settings-sidebar button{display:flex;align-items:center;gap:9px;border-color:transparent;background:transparent;box-shadow:none;color:var(--muted);border-radius:10px;min-height:36px;text-align:start;white-space:normal;overflow-wrap:anywhere;padding:7px 12px;font-size:13.5px;font-weight:500}
+    .settings-layout{display:grid;grid-template-columns:212px minmax(0,1fr);gap:28px;align-items:start}
+    .settings-sidebar{position:sticky;top:20px;min-width:0}
+    .settings-sidebar [role=tablist]{display:flex;flex-direction:column;gap:14px;min-height:min(480px, 72vh)}
+    .settings-group{display:flex;flex-direction:column;gap:3px}
+    .settings-group.pinned-bottom{margin-top:auto;padding-top:12px;border-top:1px solid var(--hairline)}
+    .settings-group-label{font-size:11.5px;font-weight:600;color:var(--muted);padding:0 11px 3px;letter-spacing:0.01em;user-select:none}
+    .settings-sidebar button{display:flex;align-items:center;gap:9px;border-color:transparent;background:transparent;box-shadow:none;color:var(--muted);border-radius:10px;min-height:34px;text-align:start;white-space:nowrap;padding:6px 11px;font-size:13.5px;font-weight:500;transition:background-color 140ms ease,color 140ms ease}
+    .settings-sidebar button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .settings-sidebar button :global(svg){color:var(--muted);transition:color 140ms ease}
     .settings-sidebar button:hover:not(:disabled){background:var(--composer-pill-hover-bg);border-color:transparent;color:var(--content)}
+    .settings-sidebar button:hover:not(:disabled) :global(svg),
+    .settings-sidebar button[aria-selected=true] :global(svg){color:var(--content)}
     .settings-sidebar button[aria-selected=true]{background:var(--accent-subtle);color:var(--content);border-color:transparent;box-shadow:none;font-weight:600;border-radius:10px}
     .settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:16px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
     .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
@@ -339,7 +675,9 @@
     @container settings (max-width: 720px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
         .settings-sidebar { position: static; }
-        .settings-sidebar [role=tablist] { display: flex; flex-direction: row; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 4px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
+        .settings-sidebar [role=tablist] { display: flex; flex-direction: row; min-height: 0; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 4px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
+        .settings-group, .settings-group.pinned-bottom { display: contents; margin-top: 0; padding-top: 0; border-top: 0; }
+        .settings-group-label { display: none; }
         .settings-sidebar button { flex: 0 0 auto; text-align: center; padding: 8px 12px; white-space: nowrap; }
     }
     @media (max-width: 760px) {

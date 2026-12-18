@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -181,10 +182,13 @@ fun SettingsMain(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle(initialValue = AppearancePreference.System)
+    val readingFont by viewModel.readingFont.collectAsStateWithLifecycle(initialValue = com.nola.data.local.datastore.ReadingFontPreference.System)
     SettingsContent(
         state = state,
         appearance = appearance,
         onAppearanceChange = viewModel::setAppearance,
+        readingFont = readingFont,
+        onReadingFontChange = viewModel::setReadingFont,
         onRefresh = viewModel::refresh,
         onClearAllData = viewModel::clearAllData,
         onCreateExportArchive = viewModel::createExportArchive,
@@ -208,6 +212,8 @@ internal fun SettingsContent(
     state: SettingsUiState,
     appearance: AppearancePreference,
     onAppearanceChange: (AppearancePreference) -> Unit,
+    readingFont: com.nola.data.local.datastore.ReadingFontPreference = com.nola.data.local.datastore.ReadingFontPreference.System,
+    onReadingFontChange: (com.nola.data.local.datastore.ReadingFontPreference) -> Unit = {},
     onRefresh: () -> Unit,
     onClearAllData: () -> Boolean = { false },
     onCreateExportArchive: suspend () -> java.io.File = { error("Export unavailable") },
@@ -415,10 +421,35 @@ internal fun SettingsContent(
                 HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
                 IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, onOpenExperts)
                 HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
-                IMSettingsRow(R.drawable.nola_execution, R.string.settings_capabilities, onOpenIntelligence)
+                IMSettingsRow(Icons.Outlined.Extension, R.string.settings_capabilities, onOpenIntelligence)
             }
             MobileSettingsGroup(R.string.settings_group_security) {
                 IMSettingsRow(Icons.Outlined.Shield, R.string.settings_permissions_and_data) { detailSection = "privacy" }
+            }
+            MobileSettingsGroup(R.string.settings_about) {
+                val versionName = remember(context) {
+                    runCatching {
+                        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                    }.getOrNull().orEmpty().ifBlank { "—" }
+                }
+                SettingsInfoRow("GitHub", "stuartofmine/Nola")
+                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
+                SettingsInfoRow("Android", "Android ${android.os.Build.VERSION.RELEASE}")
+                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
+                SettingsInfoRow(stringResource(R.string.settings_version), versionName)
+                HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
+                SettingsInfoRow(stringResource(R.string.settings_about_me), stringResource(R.string.settings_about_created_by))
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                val poemStyle = MaterialTheme.typography.bodySmall
+                val poemColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                Text("多年之前的一个黄昏", style = poemStyle, color = poemColor)
+                Text("我听见巨石落下。有人在耳边轻声说", style = poemStyle, color = poemColor)
+                Text("“痛苦不会摧毁痛苦的可能性……”", style = poemStyle, color = poemColor)
             }
             return@SettingsPage
         }
@@ -427,6 +458,13 @@ internal fun SettingsContent(
         NolaCard(plain = true) {
             NolaSectionTitle(title = stringResource(R.string.appearance_title))
             AppearanceChoices(appearance, onAppearanceChange)
+            Box(Modifier.padding(top = 8.dp)) {
+                NolaSectionTitle(title = stringResource(R.string.reading_font_title))
+            }
+            ReadingFontChoices(readingFont, onReadingFontChange)
+            Box(Modifier.padding(top = 8.dp)) {
+                ConversationListOrganizationControls(context)
+            }
         }
             SettingsLanguageCard()
             SettingsNotificationsCard(onNotifications, { openNotificationSettings(context) }, notificationsAllowed)
@@ -437,7 +475,10 @@ internal fun SettingsContent(
                     context.packageManager.getPackageInfo(context.packageName, 0).versionName
                 }.getOrNull().orEmpty().ifBlank { "—" }
             }
+            SettingsInfoRow("GitHub", "https://github.com/stuartofmine/Nola")
+            SettingsInfoRow("Android", "Android ${android.os.Build.VERSION.RELEASE}")
             SettingsInfoRow(stringResource(R.string.settings_version), versionName)
+            SettingsInfoRow(stringResource(R.string.settings_about_me), stringResource(R.string.settings_about_created_by))
             SoftwareUpdateControls()
             var showLogsDialog by rememberSaveable { mutableStateOf(false) }
             SettingsNavRow(
@@ -461,6 +502,17 @@ internal fun SettingsContent(
                     }
                 }
             }
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            val poemStyle = MaterialTheme.typography.bodySmall
+            val poemColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+            Text("多年之前的一个黄昏", style = poemStyle, color = poemColor)
+            Text("我听见巨石落下。有人在耳边轻声说", style = poemStyle, color = poemColor)
+            Text("“痛苦不会摧毁痛苦的可能性……”", style = poemStyle, color = poemColor)
         }
         }
 
@@ -746,6 +798,50 @@ private suspend fun shareDiagnosticPreview(context: Context, snapshot: String) {
 }
 
 @Composable
+private fun ReadingFontChoices(
+    selected: com.nola.data.local.datastore.ReadingFontPreference,
+    onSelect: (com.nola.data.local.datastore.ReadingFontPreference) -> Unit,
+) {
+    val choices = listOf(
+        com.nola.data.local.datastore.ReadingFontPreference.System to stringResource(R.string.reading_font_system),
+        com.nola.data.local.datastore.ReadingFontPreference.Serif to stringResource(R.string.reading_font_serif),
+        com.nola.data.local.datastore.ReadingFontPreference.Mono to stringResource(R.string.reading_font_mono),
+    )
+    val haptics = com.nola.ui.components.rememberNolaHaptics()
+    Row(
+        Modifier.fillMaxWidth()
+            .background(NolaColors.segmentTrack, CircleShape)
+            .border(1.dp, NolaColors.glassBorder, CircleShape)
+            .padding(3.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        choices.forEach { (choice, label) ->
+            val isSelected = selected == choice
+            Box(
+                Modifier.weight(1f).heightIn(min = 44.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) NolaColors.segmentSelected else Color.Transparent)
+                    .selectable(selected = isSelected, role = Role.RadioButton, onClick = {
+                        if (!isSelected) haptics.selection()
+                        onSelect(choice)
+                    })
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AppearanceChoices(selected: AppearancePreference, onSelect: (AppearancePreference) -> Unit) {
     val choices = listOf(
         AppearancePreference.System to stringResource(R.string.appearance_system),
@@ -840,12 +936,84 @@ private fun SettingsDetailHeader(section: String, onBack: () -> Unit) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ConversationListOrganizationControls(context: Context) {
+    var groupByWorkspace by remember {
+        mutableStateOf(com.nola.ui.screen.chat.AndroidConversationOrganizationPrefs.isGroupByWorkspace(context))
+    }
+    var autoArchiveDays by remember {
+        mutableStateOf(com.nola.ui.screen.chat.AndroidConversationOrganizationPrefs.autoArchiveDays(context))
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_conversations_group_by_workspace),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+            )
+            androidx.compose.material3.Switch(
+                checked = groupByWorkspace,
+                onCheckedChange = { next ->
+                    groupByWorkspace = next
+                    com.nola.ui.screen.chat.AndroidConversationOrganizationPrefs.setGroupByWorkspace(context, next)
+                },
+            )
+        }
+        NolaSectionTitle(title = stringResource(R.string.settings_conversations_auto_archive))
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf(0, 3, 7, 14, 30, 90).forEach { days ->
+                val selected = autoArchiveDays == days
+                androidx.compose.material3.FilterChip(
+                    selected = selected,
+                    onClick = {
+                        autoArchiveDays = days
+                        com.nola.ui.screen.chat.AndroidConversationOrganizationPrefs.setAutoArchiveDays(context, days)
+                    },
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    colors = com.nola.ui.components.nolaChoiceChipColors(),
+                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = selected),
+                    label = {
+                        Text(
+                            if (days == 0) stringResource(R.string.settings_conversations_auto_archive_off)
+                            else stringResource(R.string.settings_conversations_auto_archive_days_short, days)
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun MobileSettingsGroup(label: Int, content: @Composable () -> Unit) {
+    val cardShape = com.nola.ui.theme.NolaContinuousShape(18.dp)
     Column(Modifier.fillMaxWidth()) {
-        Text(stringResource(label), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 3.dp))
-        content()
+        Text(
+            stringResource(label),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(NolaColors.glassBrush, cardShape)
+                .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
+                .padding(horizontal = 14.dp),
+        ) {
+            content()
+        }
     }
 }
 

@@ -29,39 +29,37 @@ Native installers for macOS, Windows and Android are also available on [GitHub R
 2. In **Models**, add a connection with the endpoint, model ID and credentials your provider requires. Choose a model that supports tool calls for the examples below.
 3. Start a chat, choose the model and keep **Cautious** permissions. Try “List the document names in this workspace. Don't open them.” Expand the execution history to see what ran.
 
-## Three tasks to try
+## See Nola in action
 
-### Turn notes into a plan
+### Workspace reasoning with live diagrams & tool traces
 
-> Read notes.txt and organize the open day preparations by time.
+> Read `architecture.md` and map out how Nola connects devices, tools, and coding agents.
 
-Nola reads the workspace file and puts the times, tasks and owners into a table. The missing owner for the spare microphone becomes a follow-up question.
+Nola reads workspace files under an authoritative Rust permission policy, renders interactive Mermaid diagrams and structured tables with unified system typography, and keeps every tool call inspectable.
 
-![Nola Web reads the notes, returns a schedule and shows the file operation](docs/demos/chat.gif)
+![Nola workspace chat rendering a live Mermaid architecture diagram and structured comparison table](docs/demos/hero-workspace.png)
 
-### Work through a website
+### Unified Model & External Coding Agent Hub
 
-> Find photography workshops on Sunday and add the 2 pm session to my schedule.
+Switch seamlessly between **Local models** (llama.cpp / MLX), **API providers** (OpenAI, Anthropic, Gemini, ChatGPT), and installed **External Agents** (**Codex**, **Claude Code**, **Antigravity**, **OpenCode**) — all orchestrated from one interface with isolated workspaces and per-action approvals.
 
-Nola can launch a managed browser. The numbers mark interactive controls. After filtering, Nola finds the session on the updated page. To work with an existing Chrome login, [connect the extension](docs/guide/README.en.md#existing-chrome-tabs).
+![Nola Models hub showing active Codex, Claude Code, Antigravity and OpenCode external coding agents](docs/demos/model-hub.png)
 
-![The browser tool identifies controls, searches for photography, filters by day and saves a session](docs/demos/browser.gif)
+### Experts, Skills, MCP & Plugins
 
-### Inspect a Mac or Windows desktop
+Delegate tasks with `@Experts`, scope tools with custom **Toolsets**, connect **MCP** servers, or install **Skills & Plugins** directly from GitHub.
 
-> List the displays on the host without taking a screenshot.
+![Nola Experts and Skills hub with built-in workflows, MCP, toolsets and plugins](docs/demos/capabilities-hub.png)
 
-The same `computer` tool uses the execution host’s native desktop APIs. Nola can query displays, windows and accessibility controls. When layout matters, request a specific screen or region. The execution machine's system permissions govern clicks, typing and shortcuts.
+### Unified Appearance, Reading Font & Cross-Device Control
 
-![A chat queries the main display dimensions and scale and expands the desktop tool record](docs/demos/desktop.gif)
+Customize **Appearance** (System / Light / Dark), **Reading font** (System / Serif / Monospace), **9 languages**, and notification anti-spam policies across macOS, iOS, Android, and Web.
 
-The three demos above use timed key frames recorded from this branch. The browser tool drives a local sample site. Both chat demos use the real Web client, Host and tools with scripted model replies. Check the release notes for features in a particular build.
+![Nola dark mode Settings showing Appearance, unified Reading font and notification policies](docs/demos/settings-dark.png)
 
 ## What runs where
 
-The native Mac app can start its bundled Host from **Settings → Connection**. This recording shows startup and shutdown on a loopback address. For [phone pairing](docs/guide/README.en.md#connect-a-phone-to-a-computer), use a reachable address from the sharing panel.
-
-![Native Mac settings start the Host, show the ready state and stop sharing](docs/demos/mac-host.gif)
+Enable **Share this Mac** in **Settings → Connection** to turn your Mac into a personal Nola Host. Built-in **Tailcat** (WireGuard + DERP) remote tunneling is enabled automatically when bundled — pair your phone on LAN once, then roam onto 5G or remote Wi-Fi with automatic off-LAN tunnel renewal and zero port forwarding. For details, see [phone pairing](docs/guide/README.en.md#connect-a-phone-to-a-computer).
 
 | Client | Runtime |
 | --- | --- |

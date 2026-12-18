@@ -36,7 +36,11 @@ internal fun MessageEditAction(message: ConversationMessage, generating: Boolean
             .size(48.dp)
             .testTag("chat.message.edit." + (message.meta?.get("nola.canonicalMessageID") ?: message.id))
     ) {
-        Icon(Icons.Filled.Edit, stringResource(R.string.chat_edit_resend), Modifier.size(18.dp))
+        Icon(
+            androidx.compose.ui.res.painterResource(R.drawable.nola_edit),
+            stringResource(R.string.chat_edit_resend),
+            Modifier.size(18.dp),
+        )
     }
 }
 

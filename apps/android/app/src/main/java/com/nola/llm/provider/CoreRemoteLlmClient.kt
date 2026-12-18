@@ -43,6 +43,7 @@ internal object CoreRemoteLlmClient {
             ModelWireProtocol.Responses -> "openai_responses"
             ModelWireProtocol.ChatCompletions -> "openai_chat"
             ModelWireProtocol.Anthropic -> "anthropic"
+            ModelWireProtocol.Gemini -> "gemini"
         }
         val enableThinking = input.userPrefs["enable_thinking"] != "false"
         val budget = config.reasoningSelection?.takeIf { it.str("kind") == "budget" }?.int("tokens")

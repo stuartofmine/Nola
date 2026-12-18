@@ -9,7 +9,7 @@
     let confirmation: ConfirmationHandle;
     import { mobileInformationTabs } from './lib/dataSources';
     import { resolveSettingsCategory } from './lib/settingsCategories';
-    import { pageLoader } from './lib/pageRoutes';
+    import { getCachedPage, pageLoader, prefetchPrimaryPages } from './lib/pageRoutes';
     import { observedPageLoad } from './lib/pageLoad';
     function loadPage(path: string) {
         const loader = pageLoader(path);
@@ -43,6 +43,7 @@
     onMount(dismissKeyboardOnBackgroundTap);
     const primaryRoot = $derived(['/conversations', '/activity', '/settings', '/data-sources'].includes(path));
     let page = $state(loadPage(initialLocation.pathname));
+    let resolvedPage = $state(getCachedPage(initialLocation.pathname));
     let content: HTMLDivElement;
     const UPDATE_BANNER_DISMISS_STORAGE_KEY = 'nola.web.dismissedUpdate';
     let availableUpdate = $state<SoftwareUpdateBannerInfo | null>(null);
@@ -89,7 +90,12 @@
             }
         }
         path = target.pathname; currentSearch = target.search; loadingDetail = isMobileDetail(target); routeVersion++;
-        page = loadPage(path);
+        resolvedPage = getCachedPage(path);
+        page = resolvedPage ? Promise.resolve(resolvedPage) : loadPage(path);
+        if (!resolvedPage && page) {
+            const targetPath = path;
+            void page.then(mod => { if (path === targetPath) resolvedPage = mod; }, () => {});
+        }
         window.scrollTo(0, 0);
     }
     function pageReady(node: HTMLElement) {
@@ -113,6 +119,7 @@
         try { dismissedUpdateKey = sessionStorage.getItem(UPDATE_BANNER_DISMISS_STORAGE_KEY); } catch { /* Optional browser preference. */ }
         const updateController = new AbortController();
         if (path !== '/login') {
+            prefetchPrimaryPages();
             void api<unknown>('/api/software-update', { signal: updateController.signal })
                 .then(snapshot => {
                     if (!updateController.signal.aborted) {
@@ -238,13 +245,21 @@
 </script>
 
 {#snippet pageContent()}
-    {#key routeVersion}{#await page}
-        <div class="content" class:loading-detail={loadingDetail} role="status">{t($locale, 'shell.pageLoading')}</div>
-    {:then module}
-        {#if module}<module.default /><span hidden aria-hidden="true" use:pageReady></span>{:else}<div class="content" role="alert">{t($locale, 'shell.pageLoadFailed')}</div>{/if}
-    {:catch}
-        <div class="content" role="alert"><p>{t($locale, 'shell.pageLoadFailed')}</p><button onclick={() => window.location.reload()}>{t($locale, 'shell.retry')}</button></div>
-    {/await}{/key}
+    {#key routeVersion}
+        {#if resolvedPage}
+            <div class="page-transition-shell">
+                <resolvedPage.default /><span hidden aria-hidden="true" use:pageReady></span>
+            </div>
+        {:else}
+            {#await page}
+                <div class="content" class:loading-detail={loadingDetail} role="status">{t($locale, 'shell.pageLoading')}</div>
+            {:then module}
+                {#if module}<div class="page-transition-shell"><module.default /><span hidden aria-hidden="true" use:pageReady></span></div>{:else}<div class="content" role="alert">{t($locale, 'shell.pageLoadFailed')}</div>{/if}
+            {:catch}
+                <div class="content" role="alert"><p>{t($locale, 'shell.pageLoadFailed')}</p><button onclick={() => window.location.reload()}>{t($locale, 'shell.retry')}</button></div>
+            {/await}
+        {/if}
+    {/key}
 {/snippet}
 
 <svelte:window bind:innerWidth={viewportWidth} />
@@ -381,6 +396,7 @@
     .mobile-primary-navigation span { max-width: 100%; text-align: center; hyphens: auto; overflow-wrap: anywhere; }
     .workspace-content:focus, #page-main:focus { outline: none; }
     .workspace-content.chat-route { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
+    .workspace-content.chat-route > .page-transition-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .workspace-content.chat-route :global(.chat-shell) { flex: 1; height: auto; min-height: 0; }
     .software-update-banner {
         display: flex;

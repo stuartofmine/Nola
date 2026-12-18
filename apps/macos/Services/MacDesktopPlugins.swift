@@ -40,7 +40,13 @@ nonisolated struct MacDesktopPluginLibrary: Decodable, Sendable {
             }
         }
         var id: String { runtime + "/" + profile }
-        var title: String { runtime == "pi" ? "Pi" : "DeepSeek Harness · " + (profile == "web" ? "Web" : "TUI") }
+        var title: String {
+            switch runtime.lowercased() {
+            case "pi": "Pi"
+            case "dsh": "DeepSeek Harness"
+            default: runtime
+            }
+        }
     }
     let profiles: [Profile]
     var workspacePages: [MacDesktopPluginPage] {

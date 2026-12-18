@@ -513,7 +513,6 @@ extension ChatManager {
         }
         remoteObservationUnresolved = true
         remoteRunObservationError = nil
-        processingState = .streaming(progress: 0)
         struct KnownRun: Decodable { let run_id: String; let assistant_message_id: String? }
         var known: KnownRun?
         do {
@@ -523,6 +522,11 @@ extension ChatManager {
             known = try JSONDecoder().decode(KnownRun?.self, from: JSONEncoder().encode(raw))
             if let known, known.assistant_message_id?.isEmpty != false {
                 throw IOSApplicationRuntimeError.rejected("Known Host Run has no durable root assistant")
+            }
+            // Only mark as streaming when a durable active Run is already confirmed in Core;
+            // otherwise avoid flashing "Running" on idle Host conversations during app relaunch.
+            if known != nil {
+                processingState = .streaming(progress: 0)
             }
         } catch {
             remoteRunObservationError = error.localizedDescription
@@ -616,6 +620,9 @@ extension ChatManager {
                 self.cancelHostPermissionInteraction()
             }
             self.remoteRunNeedsResume = observation.recovery == "resume_required"
+            if observation.recovery != "terminal", !self.processingState.blocksInput {
+                self.processingState = .streaming(progress: 0.05)
+            }
             if observation.recovery == "terminal" {
                 guard consumer.terminalStatus == observation.status else {
                     throw IOSApplicationRuntimeError.rejected("Run terminal publication is not yet received")

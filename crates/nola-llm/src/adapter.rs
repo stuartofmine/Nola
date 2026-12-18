@@ -136,9 +136,9 @@ pub fn extract_provider_error_message(body: &str) -> String {
 
         let code = root
             .pointer("/error/code")
-            .or_else(|| root.pointer("/error/type"))
-            .or_else(|| root.pointer("/error/status"))
             .and_then(|v| v.as_str())
+            .or_else(|| root.pointer("/error/type").and_then(|v| v.as_str()))
+            .or_else(|| root.pointer("/error/status").and_then(|v| v.as_str()))
             .map(str::trim)
             .filter(|s| !s.is_empty());
 

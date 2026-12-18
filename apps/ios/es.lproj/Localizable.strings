@@ -3005,3 +3005,15 @@
 "chat.execution.stage.skill.group" = "Habilidades";
 "chat.execution.stage.desktop.active" = "Controlando aplicación de escritorio…";
 "chat.execution.stage.desktop.group" = "Acciones de escritorio";
+
+"chat.thinking.live_seconds" = "Pensando · %d s";
+"chat.thinking.thought_for_seconds" = "Pensó durante %d s";
+"chat.conversations.default_workspace" = "Espacio predeterminado";
+"settings.conversations.group_by_workspace" = "Agrupar conversaciones por espacio de trabajo";
+"settings.conversations.auto_archive" = "Archivar automáticamente conversaciones inactivas";
+"settings.conversations.auto_archive_off" = "Nunca";
+"settings.conversations.auto_archive_days" = "Tras %d días sin entrada del usuario";
+
+"settings.about.platform" = "Plataforma";
+"settings.about.me" = "Sobre mí";
+"settings.about.created_by" = "Creado por Gao.";

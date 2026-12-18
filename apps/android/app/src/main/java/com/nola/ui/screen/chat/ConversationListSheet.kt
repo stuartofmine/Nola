@@ -5,6 +5,9 @@ import com.nola.ui.components.normalizeLatexForMarkwon
 import com.nola.ui.components.NolaRootPageTitle
 import com.nola.ui.components.NolaSize
 import com.nola.ui.components.NolaListSearch
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
@@ -51,7 +54,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +67,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +89,42 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 
+internal object AndroidConversationOrganizationPrefs {
+    private const val PREFS_NAME = "nola_conversation_org_prefs"
+    private const val KEY_GROUP_BY_WORKSPACE = "group_by_workspace"
+    private const val KEY_AUTO_ARCHIVE_DAYS = "auto_archive_days"
+
+    fun isGroupByWorkspace(context: android.content.Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .getBoolean(KEY_GROUP_BY_WORKSPACE, true)
+
+    fun setGroupByWorkspace(context: android.content.Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_GROUP_BY_WORKSPACE, enabled).apply()
+    }
+
+    fun autoArchiveDays(context: android.content.Context): Int =
+        context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .getInt(KEY_AUTO_ARCHIVE_DAYS, 7).coerceIn(0, 365)
+
+    fun setAutoArchiveDays(context: android.content.Context, days: Int) {
+        context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .edit().putInt(KEY_AUTO_ARCHIVE_DAYS, days.coerceIn(0, 365)).apply()
+    }
+
+    fun workspaceDisplayName(workspaceRoot: String?, defaultLabel: String): String {
+        val cleaned = workspaceRoot?.trim()?.trimEnd('/', '\\').orEmpty()
+        if (cleaned.isEmpty()) return defaultLabel
+        return cleaned.substringAfterLast('/').substringAfterLast('\\').ifBlank { cleaned }
+    }
+}
+
+internal data class WorkspaceConversationGroup(
+    val key: String,
+    val label: String,
+    val items: List<Conversation>,
+)
+
 internal data class PartitionedConversations(
     val pinned: List<Conversation>,
     val active: List<Conversation>,
@@ -93,13 +135,23 @@ internal fun partitionConversations(
     conversations: List<Conversation>,
     pinnedIds: Set<String>,
     archivedIds: Set<String>,
+    autoArchiveDays: Int = 7,
+    currentConversationId: String? = null,
+    nowMs: Long = System.currentTimeMillis(),
 ): PartitionedConversations {
     val pinned = mutableListOf<Conversation>()
     val active = mutableListOf<Conversation>()
     val archived = mutableListOf<Conversation>()
+    val cutoffMs = if (autoArchiveDays > 0) nowMs - autoArchiveDays.toLong() * 86_400_000L else Long.MIN_VALUE
     for (conversation in conversations) {
+        val refMs = conversation.lastUserMessageAt ?: conversation.lastActiveAt
+        val autoArchived = autoArchiveDays > 0 &&
+            conversation.id !in pinnedIds &&
+            conversation.id != currentConversationId &&
+            refMs > 0L &&
+            refMs <= cutoffMs
         when {
-            conversation.id in archivedIds -> archived += conversation
+            conversation.id in archivedIds || autoArchived -> archived += conversation
             conversation.id in pinnedIds -> pinned += conversation
             else -> active += conversation
         }
@@ -143,6 +195,20 @@ fun ConversationListScreen(
     val showControls = conversations.isNotEmpty() || search.isNotEmpty() || needsResponseOnly
     val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    var groupByWorkspace by remember { mutableStateOf(AndroidConversationOrganizationPrefs.isGroupByWorkspace(context)) }
+    var autoArchiveDays by remember { mutableStateOf(AndroidConversationOrganizationPrefs.autoArchiveDays(context)) }
+    DisposableEffect(context) {
+        val prefs = context.getSharedPreferences("nola_conversation_org_prefs", android.content.Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            groupByWorkspace = AndroidConversationOrganizationPrefs.isGroupByWorkspace(context)
+            autoArchiveDays = AndroidConversationOrganizationPrefs.autoArchiveDays(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    var collapsedWorkspaces by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val defaultWorkspaceLabel = stringResource(R.string.conversations_default_workspace)
     val deleteTarget = deleteTargetId?.let { id -> conversations.firstOrNull { it.id == id } }
     val timeFmt = remember(Locale.getDefault()) { DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()) }
     val dayFmt = remember(Locale.getDefault()) { DateFormat.getDateInstance(DateFormat.SHORT, Locale.getDefault()) }
@@ -209,8 +275,25 @@ fun ConversationListScreen(
         )
     }
 
+    val isDark = NolaColors.isDark
+    val ambientBg = remember(isDark) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = if (isDark) {
+                listOf(
+                    androidx.compose.ui.graphics.Color(0xFF141821),
+                    androidx.compose.ui.graphics.Color(0xFF0A0C10),
+                )
+            } else {
+                listOf(
+                    androidx.compose.ui.graphics.Color(0xFFF6F8FC),
+                    androidx.compose.ui.graphics.Color(0xFFF2F3F7),
+                )
+            }
+        )
+    }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        modifier = Modifier.fillMaxSize().background(ambientBg),
         contentWindowInsets = WindowInsets(0),
         topBar = {
             NolaRootPageTitle(stringResource(R.string.conversations_title), Modifier.padding(horizontal = nolaPageGutter())) {
@@ -274,13 +357,40 @@ fun ConversationListScreen(
                     (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id].orEmpty().contains(query, true) ||
                         draftFor(it.id).contains(query, true))
             }
-            val partitioned = remember(visible, pinnedConversationIds, archivedConversationIds) {
-                partitionConversations(visible, pinnedConversationIds, archivedConversationIds)
+            val partitioned = remember(visible, pinnedConversationIds, archivedConversationIds, autoArchiveDays, currentConversationId) {
+                partitionConversations(
+                    conversations = visible,
+                    pinnedIds = pinnedConversationIds,
+                    archivedIds = archivedConversationIds,
+                    autoArchiveDays = autoArchiveDays,
+                    currentConversationId = currentConversationId,
+                )
+            }
+            val workspaceGroups = remember(partitioned.active, groupByWorkspace, search, defaultWorkspaceLabel) {
+                if (!groupByWorkspace || search.isNotBlank()) {
+                    emptyList()
+                } else {
+                    val byKey = LinkedHashMap<String, MutableList<Conversation>>()
+                    for (conv in partitioned.active) {
+                        val key = conv.workspaceRoot?.trim().orEmpty()
+                        byKey.getOrPut(key) { mutableListOf() }.add(conv)
+                    }
+                    byKey.entries
+                        .sortedByDescending { entry -> entry.value.maxOfOrNull { it.lastActiveAt } ?: 0L }
+                        .map { (key, list) ->
+                            WorkspaceConversationGroup(
+                                key = key,
+                                label = AndroidConversationOrganizationPrefs.workspaceDisplayName(key, defaultWorkspaceLabel),
+                                items = list,
+                            )
+                        }
+                }
             }
             val showArchivedItems = archivedExpanded || search.isNotBlank()
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("chat.conversations.list")
             ) {
                 if (visible.isEmpty()) item {
@@ -331,6 +441,82 @@ fun ConversationListScreen(
                         )
                     }
                 }
+                if (groupByWorkspace && search.isBlank() && workspaceGroups.isNotEmpty()) {
+                    workspaceGroups.forEach { group ->
+                        val isCollapsed = group.key in collapsedWorkspaces
+                        item(key = "section.workspace.${group.key}") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .clickable {
+                                        collapsedWorkspaces = if (isCollapsed) {
+                                            collapsedWorkspaces - group.key
+                                        } else {
+                                            collapsedWorkspaces + group.key
+                                        }
+                                    }
+                                    .padding(horizontal = nolaPageGutter(), vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = group.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = group.items.size.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (!isCollapsed) {
+                            items(group.items, key = { it.id }) { conv ->
+                                ConversationListRow(
+                                    conv = conv,
+                                    isCurrent = currentConversationId != null && conv.id == currentConversationId,
+                                    isPinned = false,
+                                    isArchived = false,
+                                    showDivider = conv.id != group.items.lastOrNull()?.id,
+                                    menuExpanded = menuTargetId == conv.id,
+                                    onOpenMenu = { menuTargetId = conv.id },
+                                    onDismissMenu = { menuTargetId = null },
+                                    onSelect = { onConversationSelected(conv.id) },
+                                    onLoadPreview = onLoadPreview,
+                                    onTogglePin = { onTogglePinConversation(conv.id) },
+                                    onToggleArchive = { onToggleArchiveConversation(conv.id) },
+                                    onRename = { displayedTitle ->
+                                        renameTargetId = conv.id
+                                        renameDraft = displayedTitle
+                                    },
+                                    onDelete = { deleteTargetId = conv.id },
+                                    live = activity[conv.id],
+                                    draft = draftFor(conv.id),
+                                    previewText = previews[conv.id].orEmpty(),
+                                    timeFmt = timeFmt,
+                                    dayFmt = dayFmt,
+                                )
+                            }
+                        }
+                    }
+                } else {
                 if (partitioned.pinned.isNotEmpty() && partitioned.active.isNotEmpty()) {
                     item(key = "section.recent") {
                         Text(
@@ -367,6 +553,7 @@ fun ConversationListScreen(
                         timeFmt = timeFmt,
                         dayFmt = dayFmt,
                     )
+                }
                 }
                 if (partitioned.archived.isNotEmpty()) {
                     item(key = "section.archived") {
@@ -460,22 +647,28 @@ private fun ConversationListRow(
     val gutter = nolaPageGutter()
     val marker = MaterialTheme.colorScheme.onSurface
     val menuLabel = stringResource(R.string.conversation_more_options, displayedTitle)
+    val cardShape = com.nola.ui.theme.NolaContinuousShape(16.dp)
+    val cardBorder = if (isCurrent) NolaColors.composerBorderFocused else NolaColors.hairlineBorder
+    val cardBorderWidth = if (isCurrent) 1.dp else 0.75.dp
     Row(
         Modifier
             .fillMaxWidth()
+            .padding(horizontal = (gutter - 4.dp).coerceAtLeast(12.dp))
+            .clip(cardShape)
+            .background(NolaColors.glassBrush, cardShape)
+            .border(cardBorderWidth, cardBorder, cardShape)
             .heightIn(min = 66.dp)
             .semantics { selected = isCurrent }
             .drawBehind {
                 if (isCurrent) {
-                    val inset = gutter.toPx() / 2
-                    val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) inset else size.width - inset
-                    val half = 8.dp.toPx()
-                    drawLine(marker, Offset(x, center.y - half), Offset(x, center.y + half), 2.dp.toPx())
+                    val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 6.dp.toPx() else size.width - 6.dp.toPx()
+                    val half = 10.dp.toPx()
+                    drawLine(marker, Offset(x, center.y - half), Offset(x, center.y + half), 2.5.dp.toPx())
                 }
             }
             .combinedClickable(onClick = onSelect, onLongClick = onOpenMenu)
             .testTag("chat.conversation.${conv.id}")
-            .padding(horizontal = gutter, vertical = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -574,13 +767,6 @@ private fun ConversationListRow(
                 )
             }
         }
-    }
-    if (showDivider) {
-        HorizontalDivider(
-            modifier = Modifier.padding(horizontal = nolaPageGutter()),
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant
-        )
     }
 }
 

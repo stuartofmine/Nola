@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use nola_engine::{
     register_planning_tools, register_subagent_tools, AgentEngine, AgentEvent, AgentRunConfig,
-    ApprovalCallback, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
+    ApprovalCallback, EffectivePolicy, ForceToolSet, ModelCaller,
     PlanningState, SubagentManager, UserInputCallback,
 };
 use nola_modules::a2ui::register_scoped_tools_with_turn as register_a2ui_tools;

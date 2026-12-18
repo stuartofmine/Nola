@@ -1101,14 +1101,14 @@ pub fn format_tool_activity_title(name: &str, args: &Value) -> String {
         format!("Run {}", clip(cleaned, 48))
     }
 
-    // Prefer an explicit concise description if the caller provided one (e.g. bash/subagent/custom)
+    // Prefer an explicit concise description if the caller provided one (e.g. bash/web/browser/subagent/custom)
     if let Some(desc) = args
         .get("description")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= 60)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 80)
     {
-        return clip(desc, 52);
+        return clip(desc, 64);
     }
 
     match name {
@@ -1432,6 +1432,17 @@ pub struct BackgroundTaskSummary {
 }
 
 /// Complete, client-agnostic snapshot of a conversation's live execution state.
+/// A user message queued on an active conversation turn, owned authoritatively by
+/// `ConversationRuntime` across Web, macOS, iOS, Android, and CLI/TUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedMessageItem {
+    pub id: String,
+    pub content: String,
+    /// `"queue"` (FIFO after current turn) or `"steer"` (promote to front & interrupt active turn).
+    pub mode: String,
+    pub created_at_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationSnapshot {
     pub schema_version: u32,
@@ -1445,6 +1456,8 @@ pub struct ConversationSnapshot {
     pub pending_interactions: Vec<PendingInteractionView>,
     #[serde(default)]
     pub control: ConversationControlState,
+    #[serde(default)]
+    pub queued_messages: Vec<QueuedMessageItem>,
     #[serde(default)]
     pub background_tasks: Vec<BackgroundTaskSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1511,6 +1524,7 @@ struct ConversationEntry {
     committed_text_len: usize,
     committed_reasoning_len: usize,
     control: ConversationControlState,
+    queued_messages: VecDeque<QueuedMessageItem>,
     last_error: Option<String>,
     last_error_detail: Option<CanonicalError>,
     updated_at_ms: i64,
@@ -1528,6 +1542,7 @@ impl ConversationEntry {
             committed_text_len: 0,
             committed_reasoning_len: 0,
             control: ConversationControlState::default(),
+            queued_messages: VecDeque::new(),
             last_error: None,
             last_error_detail: None,
             updated_at_ms: now_ms(),
@@ -2164,6 +2179,126 @@ impl ConversationRuntime {
         snap
     }
 
+    /// Enqueue a user message while a conversation is active.
+    /// - `mode == "steer"`: pushes to the front of the queue and cancels the active run so this
+    ///   message executes immediately once the interrupted turn unwinds.
+    /// - `mode == "queue"` (default): appends to the back in strict FIFO order.
+    pub fn enqueue_message(
+        &self,
+        conversation_id: &str,
+        content: String,
+        mode: &str,
+    ) -> Result<(QueuedMessageItem, Vec<QueuedMessageItem>, bool), &'static str> {
+        const MAX_QUEUED_MESSAGES: usize = 20;
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err("empty_message");
+        }
+        let normalized_mode = if mode.eq_ignore_ascii_case("steer") { "steer" } else { "queue" };
+        static NEXT_QUEUE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let now = now_ms();
+        let seq = NEXT_QUEUE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let item = QueuedMessageItem {
+            id: format!("q-{now}-{seq}"),
+            content: trimmed.to_string(),
+            mode: normalized_mode.to_string(),
+            created_at_ms: now,
+        };
+        let (list, should_cancel) = {
+            let mut map = self.conversations.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map
+                .entry(conversation_id.to_string())
+                .or_insert_with(ConversationEntry::new);
+            if entry.queued_messages.len() >= MAX_QUEUED_MESSAGES {
+                return Err("queue_full");
+            }
+            if normalized_mode == "steer" {
+                entry.queued_messages.push_front(item.clone());
+            } else {
+                entry.queued_messages.push_back(item.clone());
+            }
+            entry.touch();
+            let list: Vec<QueuedMessageItem> = entry.queued_messages.iter().cloned().collect();
+            (list, normalized_mode == "steer" && entry.is_active())
+        };
+        let cancelled = if should_cancel {
+            self.request_cancel(conversation_id)
+        } else {
+            false
+        };
+        Ok((item, list, cancelled))
+    }
+
+    /// Promote an existing queued message to the front and immediately cancel any active run.
+    pub fn steer_queued_message_now(
+        &self,
+        conversation_id: &str,
+        item_id: &str,
+    ) -> Option<(QueuedMessageItem, Vec<QueuedMessageItem>, bool)> {
+        let (promoted, list, should_cancel) = {
+            let mut map = self.conversations.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map.get_mut(conversation_id)?;
+            let pos = entry.queued_messages.iter().position(|it| it.id == item_id)?;
+            let mut item = entry.queued_messages.remove(pos)?;
+            item.mode = "steer".to_string();
+            entry.queued_messages.push_front(item.clone());
+            entry.touch();
+            let list: Vec<QueuedMessageItem> = entry.queued_messages.iter().cloned().collect();
+            (item, list, entry.is_active())
+        };
+        let cancelled = if should_cancel {
+            self.request_cancel(conversation_id)
+        } else {
+            false
+        };
+        Some((promoted, list, cancelled))
+    }
+
+    /// Remove a queued message by id.
+    pub fn remove_queued_message(
+        &self,
+        conversation_id: &str,
+        item_id: &str,
+    ) -> (bool, Vec<QueuedMessageItem>) {
+        let mut map = self.conversations.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = map.get_mut(conversation_id) else {
+            return (false, Vec::new());
+        };
+        let before = entry.queued_messages.len();
+        entry.queued_messages.retain(|it| it.id != item_id);
+        let removed = entry.queued_messages.len() != before;
+        if removed {
+            entry.touch();
+        }
+        (removed, entry.queued_messages.iter().cloned().collect())
+    }
+
+    /// Pop the next queued message in FIFO (or steer-promoted front) order.
+    pub fn pop_next_queued_message(
+        &self,
+        conversation_id: &str,
+    ) -> (Option<QueuedMessageItem>, Vec<QueuedMessageItem>) {
+        let mut map = self.conversations.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = map.get_mut(conversation_id) else {
+            return (None, Vec::new());
+        };
+        let next = entry.queued_messages.pop_front();
+        if next.is_some() {
+            entry.touch();
+        }
+        (next, entry.queued_messages.iter().cloned().collect())
+    }
+
+    /// List queued messages for `conversation_id`.
+    pub fn queued_messages(&self, conversation_id: &str) -> Vec<QueuedMessageItem> {
+        self.conversations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(conversation_id)
+            .map(|e| e.queued_messages.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// Read just the foreground identity without cloning the live transcript.
     pub fn active_run_id(&self, conversation_id: &str) -> Option<String> {
         self.conversations
@@ -2199,6 +2334,7 @@ impl ConversationRuntime {
                 live_turn,
                 pending_interactions: pending,
                 control: entry.control.clone(),
+                queued_messages: entry.queued_messages.iter().cloned().collect(),
                 background_tasks: Vec::new(),
                 last_error: entry.last_error.clone(),
                 last_error_detail: entry.last_error_detail.clone(),
@@ -2218,6 +2354,7 @@ impl ConversationRuntime {
                 live_turn: None,
                 pending_interactions: pending,
                 control: ConversationControlState::default(),
+                queued_messages: Vec::new(),
                 background_tasks: Vec::new(),
                 last_error: None,
                 last_error_detail: None,

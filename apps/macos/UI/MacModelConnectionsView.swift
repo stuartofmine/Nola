@@ -9,6 +9,7 @@ struct MacModelConnectionsView: View {
     private enum ProviderPreset: String, CaseIterable, Identifiable {
         case openai
         case anthropic
+        case gemini
         case deepseek
         case openrouter
         case ollama
@@ -20,6 +21,7 @@ struct MacModelConnectionsView: View {
             switch self {
             case .openai: "OpenAI"
             case .anthropic: "Anthropic"
+            case .gemini: "Google Gemini"
             case .deepseek: "DeepSeek"
             case .openrouter: "OpenRouter"
             case .ollama: "Ollama"
@@ -31,6 +33,7 @@ struct MacModelConnectionsView: View {
             switch self {
             case .openai: "https://api.openai.com/v1"
             case .anthropic: "https://api.anthropic.com"
+            case .gemini: "https://generativelanguage.googleapis.com/v1beta"
             case .deepseek: "https://api.deepseek.com/v1"
             case .openrouter: "https://openrouter.ai/api/v1"
             case .ollama: "http://127.0.0.1:11434/v1"
@@ -42,6 +45,7 @@ struct MacModelConnectionsView: View {
             switch self {
             case .openai: "responses"
             case .anthropic: "anthropic"
+            case .gemini: "gemini"
             case .deepseek, .openrouter, .ollama, .custom: "chat_completions"
             }
         }
@@ -394,11 +398,11 @@ struct MacModelConnectionsView: View {
                     }
                 }
                 .padding(24)
-                .frame(maxWidth: 720, alignment: .leading)
+                .frame(maxWidth: 760, alignment: .leading)
                 .macPanel()
             }
             .padding(28)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
 
@@ -1264,6 +1268,7 @@ struct MacModelConnectionsView: View {
                         Text(verbatim: "Responses").tag("responses")
                         Text(verbatim: "Chat Completions").tag("chat_completions")
                         Text(verbatim: "Anthropic Messages").tag("anthropic")
+                    Text(verbatim: "Google Gemini").tag("gemini")
                     }
                     .padding(.top, 4)
                 }
@@ -1322,6 +1327,7 @@ struct MacModelConnectionsView: View {
                     Text(verbatim: "Responses").tag("responses")
                     Text(verbatim: "Chat Completions").tag("chat_completions")
                     Text(verbatim: "Anthropic Messages").tag("anthropic")
+                    Text(verbatim: "Google Gemini").tag("gemini")
                 }
                 if !editEndpoint.isEmpty && !Self.isValidEndpoint(editEndpoint) {
                     Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter"))
@@ -1560,6 +1566,7 @@ struct MacModelConnectionsView: View {
         case "responses": "Responses"
         case "chat_completions": "Chat Completions"
         case "anthropic": "Anthropic Messages"
+        case "gemini": "Google Gemini"
         default: value
         }
     }
@@ -1569,6 +1576,7 @@ struct MacModelConnectionsView: View {
         case "responses": "Responses"
         case "chat_completions": "Chat"
         case "anthropic": "Anthropic"
+        case "gemini": "Gemini"
         case "siwc_responses": "ChatGPT"
         default: value
         }

@@ -372,9 +372,12 @@ struct MacLocalModelManagerView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(name).font(.body.weight(.medium)).lineLimit(2)
                     Text(status).font(.caption).foregroundStyle(.secondary)
-                    if selectedModelID == id {
-                        Text(String(localized: "Runtime target", table: "ModelCenter"))
-                            .font(.caption).foregroundStyle(MacDesignColor.brand)
+                    if selectedModelID == id && downloaded {
+                        MacStatusBadge(
+                            title: String(localized: "Runtime target", table: "ModelCenter"),
+                            tint: MacDesignColor.brand,
+                            symbol: "checkmark"
+                        )
                     }
                     if preference.isDefault(id) {
                         Label(String(localized: "Default for chat", table: "ModelCenter"), systemImage: "checkmark.circle.fill")
@@ -717,14 +720,14 @@ struct MacLocalModelManagerView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 7) {
-                            Label("256K", systemImage: "text.line.first.and.arrowtriangle.forward")
+                            Label("256K", systemImage: "doc.text")
                             Text("·")
                             Text(String(localized: "Runtime", table: "ModelCenter") + " ~" + bytes(model.estimatedRuntimeBytesAt64K))
                             Text("·")
                             Text(String(localized: "Recommended memory", table: "ModelCenter") + " " + bytes(Int64(model.recommendedUnifiedMemoryBytes)))
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Label("256K", systemImage: "text.line.first.and.arrowtriangle.forward")
+                            Label("256K", systemImage: "doc.text")
                             Text(String(localized: "Runtime", table: "ModelCenter") + " ~" + bytes(model.estimatedRuntimeBytesAt64K))
                             Text(String(localized: "Recommended memory", table: "ModelCenter") + " " + bytes(Int64(model.recommendedUnifiedMemoryBytes)))
                         }

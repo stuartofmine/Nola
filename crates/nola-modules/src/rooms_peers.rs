@@ -721,7 +721,8 @@ impl RoomRuntime {
             DEFAULT_MAX_EVENTS_PER_SCOPE,
         );
 
-        let hooks = HookRunner::load(
+        let hooks = crate::local_models_plugins::load_configured_hooks(
+            &suite.store,
             room_ws,
             suite.user_home.as_deref(),
             policy.workspace_trusted,

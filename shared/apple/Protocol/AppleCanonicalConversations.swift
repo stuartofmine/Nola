@@ -134,6 +134,8 @@ nonisolated struct AppleCanonicalConversationSummary: Codable, Equatable, Sendab
     var isPinned: Bool? = nil
     var configurationRevision: Int64? = nil
     var settingsJSON: String? = nil
+    var workspaceRoot: String? = nil
+    var lastUserMessageAtMs: Int64? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, revision, isPinned, configurationRevision
@@ -141,6 +143,8 @@ nonisolated struct AppleCanonicalConversationSummary: Codable, Equatable, Sendab
         case settingsJSON = "settings_json"
         case createdAtMs = "created_at_ms"
         case updatedAtMs = "updated_at_ms"
+        case workspaceRoot = "workspace_root"
+        case lastUserMessageAtMs = "last_user_message_at_ms"
     }
 }
 

@@ -50,15 +50,44 @@ fn resolve_search_base(ctx: &ToolContext, args: &Value) -> Result<PathBuf, ToolE
 }
 
 fn build_search_walker(base: &Path, max_depth: Option<usize>, single_file_override: bool) -> ignore::Walk {
+    build_search_walker_with_ignore(base, max_depth, single_file_override, false)
+}
+
+fn build_search_walker_with_ignore(
+    base: &Path,
+    max_depth: Option<usize>,
+    single_file_override: bool,
+    bypass_gitignore: bool,
+) -> ignore::Walk {
     let mut builder = WalkBuilder::new(base);
     builder
         .hidden(false)
         .max_depth(max_depth)
         .filter_entry(|e| e.depth() == 0 || !is_noise_dir(&e.file_name().to_string_lossy()));
-    if single_file_override && base.is_file() {
+    if bypass_gitignore || (single_file_override && base.is_file()) {
         builder.ignore(false).git_ignore(false).git_global(false).git_exclude(false);
     }
     builder.build()
+}
+
+/// Extract the leading literal directory prefix of a glob pattern (before the first wildcard).
+/// When the caller explicitly targets a gitignored directory like `.github/workflows/*`,
+/// walking from that directory with `git_ignore(false)` returns matches instead of 0 files.
+fn literal_dir_prefix(pattern: &str) -> Option<PathBuf> {
+    let mut prefix = PathBuf::new();
+    for raw_seg in pattern.split(['/', '\\']) {
+        if raw_seg.is_empty() || raw_seg == "." {
+            continue;
+        }
+        if raw_seg == ".."
+            || raw_seg.contains(['*', '?', '[', ']', '{', '}'])
+            || is_noise_dir(raw_seg)
+        {
+            break;
+        }
+        prefix.push(raw_seg);
+    }
+    (!prefix.as_os_str().is_empty()).then_some(prefix)
 }
 
 fn cancelled_result(label: &str) -> ToolExecutionResult {
@@ -198,7 +227,11 @@ impl ToolHandler for GlobTool {
         let max_results = args.get("max_results").and_then(Value::as_u64).filter(|&n| n > 0).map_or(200, |n| (n as usize).clamp(1, 2000));
         let mut matches: Vec<(u128, String)> = Vec::new();
         let mut truncated = false;
-        for dent in build_search_walker(&base, None, false).flatten() {
+        let (walk_root, bypass_gitignore) = literal_dir_prefix(pattern)
+            .map(|p| base.join(p))
+            .filter(|p| p.is_dir())
+            .map_or_else(|| (base.clone(), false), |p| (p, true));
+        for dent in build_search_walker_with_ignore(&walk_root, None, false, bypass_gitignore).flatten() {
             if ctx.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return cancelled_result("glob search");
             }

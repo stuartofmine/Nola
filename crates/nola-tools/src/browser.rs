@@ -3135,7 +3135,7 @@ impl ToolHandler for BrowserTool {
             "group_color": {"type":"string", "enum":["grey","blue","red","yellow","green","pink","purple","cyan","orange"]}
         });
         for (kind, names) in [
-            ("string", "url ref selector url_substring url_contains target_id source_ref target_ref source_selector target_selector value label path prompt_text expression key filter method resource_type request_id group_title"),
+            ("string", "url description ref selector url_substring url_contains target_id source_ref target_ref source_selector target_selector value label path prompt_text expression key filter method resource_type request_id group_title"),
             ("number", "x y device_scale_factor"),
             ("integer", "click_count delta_x limit min_status width height duration_ms timeout_ms"),
             ("boolean", "submit annotate full_page checked accept failed_only hidden network_idle mobile reset headless group"),
@@ -3147,7 +3147,7 @@ impl ToolHandler for BrowserTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "browser".into(),
-                description: "Control a real browser. Start with navigate(url), then snapshot for visible text and links. Managed: prefer snapshot ref (e1 etc.) for interactions. Attached: tabs, switch_page, snapshot then CSS selector or x/y, never managed refs. Omitted target prefers connected Chrome unless managed is running. Prefer snapshot over eval. Use press_key for chords, type_text with submit for Enter, screenshot with annotate for numbered targets. Stop and explain if the requested target is unavailable.".into(),
+                description: "Control a real browser ONLY when JavaScript rendering, interactive UI actions, screenshots, or signed-in pages are required; do NOT launch browser for static public pages, articles, paper lists, or link extraction that web_fetch (which preserves Markdown links) or web_search can handle. Start with navigate(url), then snapshot for visible text and links. Managed: prefer snapshot ref (e1 etc.) for interactions. Attached: tabs, switch_page, snapshot then CSS selector or x/y, never managed refs. Omitted target prefers connected Chrome unless managed is running. Prefer snapshot over eval. Use press_key for chords, type_text with submit for Enter, screenshot with annotate for numbered targets. Stop and explain if the requested target is unavailable.".into(),
                 parameters: json!({"type":"object", "properties":props, "required":["action"]}),
             },
             tier: ToolTier::Core,

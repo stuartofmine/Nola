@@ -49,6 +49,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
             case .chatCompletions: "openai_chat"
             case .responses: "openai_responses"
             case .anthropic: "anthropic"
+            case .gemini: "gemini"
             }
             var route: [String: Any] = [
                 "protocol": protocolName,

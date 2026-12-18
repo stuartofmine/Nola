@@ -1915,6 +1915,109 @@ impl Store {
         Ok(clamped)
     }
 
+    /// Return the timestamp (epoch ms) of the most recent user input event in a conversation,
+    /// or `None` if the conversation has no user messages yet.
+    pub fn last_user_message_at_ms(&self, session_id: &str) -> Result<Option<i64>, StoreError> {
+        self.with_conn(|conn| {
+            let ts: Option<i64> = conn.query_row(
+                "SELECT MAX(created_at_ms) FROM events WHERE scope = ?1 AND kind IN ('user_message', 'chat_user')",
+                params![session_id],
+                |r| r.get(0),
+            )?;
+            Ok(ts)
+        })
+    }
+
+    /// Read the user-configured auto-archive threshold in days (`0` = disabled, default `7`, `0..=365`).
+    pub fn get_conversation_auto_archive_days(&self) -> u16 {
+        let Some(raw) = self
+            .get_kv("product_setting:conversations.auto_archive_days")
+            .ok()
+            .flatten()
+        else {
+            return 7;
+        };
+        let inner = if raw.get("__nola_setting").and_then(Value::as_bool) == Some(true) {
+            if raw.get("deleted").and_then(Value::as_bool) == Some(true) {
+                return 7;
+            }
+            match raw.get("value") {
+                Some(v) => v,
+                None => return 7,
+            }
+        } else {
+            &raw
+        };
+        inner
+            .as_u64()
+            .or_else(|| inner.as_i64().and_then(|v| (v >= 0).then_some(v as u64)))
+            .or_else(|| inner.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            .map(|v| v.min(365) as u16)
+            .unwrap_or(7)
+    }
+
+    /// Persist the auto-archive threshold in days (`0` = disabled, `0..=365`).
+    pub fn set_conversation_auto_archive_days(&self, days: u16) -> Result<u16, StoreError> {
+        let clamped = days.min(365);
+        let key = "product_setting:conversations.auto_archive_days";
+        let prev_rev = self
+            .get_kv(key)?
+            .and_then(|v| v.get("revision").and_then(Value::as_u64))
+            .unwrap_or(0);
+        let entry = serde_json::json!({
+            "__nola_setting": true,
+            "key": "conversations.auto_archive_days",
+            "value": clamped,
+            "revision": prev_rev + 1,
+            "deleted": false,
+            "updated_at_ms": now_ms(),
+        });
+        self.set_kv(key, &entry)?;
+        Ok(clamped)
+    }
+
+    /// Read whether conversations should be grouped by workspace in the sidebar (default `true`).
+    pub fn get_group_conversations_by_workspace(&self) -> bool {
+        let Some(raw) = self
+            .get_kv("product_setting:conversations.group_by_workspace")
+            .ok()
+            .flatten()
+        else {
+            return true;
+        };
+        let inner = if raw.get("__nola_setting").and_then(Value::as_bool) == Some(true) {
+            if raw.get("deleted").and_then(Value::as_bool) == Some(true) {
+                return true;
+            }
+            match raw.get("value") {
+                Some(v) => v,
+                None => return true,
+            }
+        } else {
+            &raw
+        };
+        inner.as_bool().unwrap_or(true)
+    }
+
+    /// Persist whether conversations should be grouped by workspace in the sidebar.
+    pub fn set_group_conversations_by_workspace(&self, enabled: bool) -> Result<bool, StoreError> {
+        let key = "product_setting:conversations.group_by_workspace";
+        let prev_rev = self
+            .get_kv(key)?
+            .and_then(|v| v.get("revision").and_then(Value::as_u64))
+            .unwrap_or(0);
+        let entry = serde_json::json!({
+            "__nola_setting": true,
+            "key": "conversations.group_by_workspace",
+            "value": enabled,
+            "revision": prev_rev + 1,
+            "deleted": false,
+            "updated_at_ms": now_ms(),
+        });
+        self.set_kv(key, &entry)?;
+        Ok(enabled)
+    }
+
     /// Atomically write a JSON KV value only if the stored JSON object's `"revision"` field
     /// matches `expected_revision` (missing `"revision"` is treated as `0`).
     ///

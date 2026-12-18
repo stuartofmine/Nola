@@ -197,6 +197,39 @@ class ChatViewModel @Inject constructor(
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
+    suspend fun loadQueuedMessages(conversationId: String): List<com.nola.data.local.QueuedMessageItem> =
+        withContext(Dispatchers.IO) {
+            runCatching { applicationRuntime.conversationRuntimeSnapshot(conversationId).queuedMessages }
+                .getOrDefault(emptyList())
+        }
+
+    suspend fun enqueueQueuedMessage(
+        conversationId: String,
+        content: String,
+    ): com.nola.data.local.ConversationQueueResponse? = withContext(Dispatchers.IO) {
+        runCatching { applicationRuntime.enqueueConversationMessage(conversationId, content, "queue") }.getOrNull()
+    }
+
+    suspend fun steerQueuedMessageNow(
+        conversationId: String,
+        itemId: String,
+    ): com.nola.data.local.ConversationQueueResponse? = withContext(Dispatchers.IO) {
+        runCatching { applicationRuntime.steerQueuedMessageNow(conversationId, itemId) }.getOrNull()
+    }
+
+    suspend fun removeQueuedMessage(
+        conversationId: String,
+        itemId: String,
+    ): com.nola.data.local.ConversationQueueResponse? = withContext(Dispatchers.IO) {
+        runCatching { applicationRuntime.removeQueuedMessage(conversationId, itemId) }.getOrNull()
+    }
+
+    suspend fun popNextQueuedMessage(
+        conversationId: String,
+    ): com.nola.data.local.ConversationQueueResponse? = withContext(Dispatchers.IO) {
+        runCatching { applicationRuntime.popNextQueuedMessage(conversationId) }.getOrNull()
+    }
+
     private inline fun <T> runCancellable(block: () -> T): Result<T> = try {
         Result.success(block())
     } catch (cancelled: CancellationException) {

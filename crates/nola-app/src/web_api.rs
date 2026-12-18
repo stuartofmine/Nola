@@ -76,6 +76,22 @@ pub fn normalize_permission_profile(raw: Option<&str>) -> &'static str {
         .as_canonical_str()
 }
 
+/// Read `hooks_enabled` and `plugin_hooks_enabled` from Rust Core settings (both default false)
+/// and construct the active `HookRunner`.
+pub(crate) fn load_configured_hooks(
+    store: &Store,
+    workspace_root: &Path,
+    user_home: Option<&Path>,
+    workspace_trusted: bool,
+) -> nola_engine::hooks::HookRunner {
+    nola_modules::local_models_plugins::load_configured_hooks(
+        store,
+        workspace_root,
+        user_home,
+        workspace_trusted,
+    )
+}
+
 /// Read the host-wide default permission profile from KV `"agent_settings"`, falling back to
 /// `PermissionProfile::WorkspaceAuto` when absent or invalid.
 pub(crate) fn global_default_permission_profile(store: &Store) -> PermissionProfile {
@@ -541,6 +557,7 @@ pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
     };
     let reasoning_effort = meta.str_or(&["reasoningEffort"], "automatic");
     let knowledge = load_conversation_knowledge(store, &s.id);
+    let last_user_ms = store.last_user_message_at_ms(&s.id).ok().flatten();
 
 
     json!({
@@ -550,6 +567,7 @@ pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
         "isPinned": is_pinned,
         "createdAt": ms_to_rfc3339(s.created_at_ms),
         "updatedAt": ms_to_rfc3339(s.updated_at_ms),
+        "lastUserMessageAt": last_user_ms.map(ms_to_rfc3339),
         "selectedModelSource": s.model_connection.as_deref().unwrap_or(""),
         "selectedModelId": meta.str_non_empty(&["selectedModelId"]).or(s.model_id.as_deref()).unwrap_or(""),
         "permissionProfile": permission_profile,
@@ -560,7 +578,8 @@ pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
         "knowledge": knowledge,
         "workspace_root": s.workspace_root,
         "created_at_ms": s.created_at_ms,
-        "updated_at_ms": s.updated_at_ms
+        "updated_at_ms": s.updated_at_ms,
+        "last_user_message_at_ms": last_user_ms
     })
 }
 
@@ -1234,6 +1253,17 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
     let default_ws_str = default_workspace_dir.display().to_string();
     let shared_root_dirs: Vec<String> = host_shared_root_dirs(store, suite).into_iter().map(|p| p.display().to_string()).collect();
 
+    let (hooks_enabled, plugin_hooks_enabled) = nola_modules::local_models_plugins::read_hooks_settings(store);
+    let plugin_hook_files = nola_modules::local_models_plugins::enabled_plugin_hook_files(store, &default_workspace_dir);
+    let hooks_count = nola_engine::hooks::HookRunner::load_with_options(
+        &default_workspace_dir,
+        suite.user_home.as_deref(),
+        true,
+        true,
+        if plugin_hooks_enabled { &plugin_hook_files } else { &[] },
+    )
+    .hook_count();
+
     json!({
         "source_store_epoch": source_store_epoch,
         "host_identity": {"id": host_id, "name": host_name, "display_name": host_name,
@@ -1241,6 +1271,9 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "permission_profile": normalize_permission_profile(saved.str_any(&["permission_profile"])),
         "custom_system_prompt": saved.str_or(&["custom_system_prompt"], ""),
         "enable_local_dev_tools": saved.bool_any(&["enable_local_dev_tools"]).unwrap_or(true),
+        "hooks_enabled": hooks_enabled,
+        "plugin_hooks_enabled": plugin_hooks_enabled,
+        "hooks_count": hooks_count,
         "allowed_dirs": allowed_dirs, "shared_root_dirs": shared_root_dirs,
         "default_workspace_dir": default_ws_str, "workspace_root": default_ws_str, "workspaceRoot": default_ws_str,
         "is_scratch_workspace": is_scratch_workspace_path(&default_workspace_dir),

@@ -2211,4 +2211,57 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let revoked = try port.revokePermissionGrant(grantID, revokedAtMs: nowMs + 1_000)
         XCTAssertTrue(revoked, "revokePermissionGrant must return true for existing grant")
     }
+
+    // MARK: - 12. Real MacManagedNolaServer Start / Health / Stop / Restart Lifecycle
+
+    @MainActor
+    func testManagedNolaServerStartStopRestartOnRealRuntime() async throws {
+        guard let executable = MacAgentHostExecutableLocator.resolve() else {
+            XCTFail("Bundled nola-runtime executable must be resolvable for real server E2E")
+            return
+        }
+        let defaultsSuite = "com.nola.tests.managed-server.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+
+        let server = MacManagedNolaServer(
+            environment: .shared,
+            executable: executable,
+            bindAddress: "0.0.0.0",
+            port: 0,
+            startupTimeout: .seconds(15),
+            defaults: defaults
+        )
+        defer { server.stop() }
+
+        // 1. First real startup on 0.0.0.0 (LAN-resolved origin + bind_host handshake).
+        await server.start()
+        guard case .ready(let info) = server.state else {
+            XCTFail("Expected MacManagedNolaServer .ready, got \(server.state)")
+            return
+        }
+        XCTAssertFalse(info.hostID.isEmpty)
+        XCTAssertFalse(info.accessToken.isEmpty)
+        XCTAssertTrue(info.clientAPI.path.hasPrefix("/api/mobile"))
+
+        // Verify live HTTP reachability using the handshake origin + bearer token.
+        var request = URLRequest(url: info.clientAPI.appendingPathComponent("agent/settings"))
+        request.setValue("Bearer \(info.accessToken)", forHTTPHeaderField: "Authorization")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200, "Live MacManagedNolaServer must serve /api/mobile/agent/settings")
+
+        // 2. Clean stop and second startup (restart lifecycle).
+        server.stop()
+        XCTAssertEqual(server.state, .stopped)
+
+        await server.start()
+        guard case .ready(let restartedInfo) = server.state else {
+            XCTFail("Expected MacManagedNolaServer .ready after restart, got \(server.state)")
+            return
+        }
+        XCTAssertEqual(restartedInfo.hostID, info.hostID)
+        server.stop()
+        XCTAssertEqual(server.state, .stopped)
+    }
 }

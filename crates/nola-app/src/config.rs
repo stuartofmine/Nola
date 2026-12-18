@@ -1247,6 +1247,7 @@ pub(crate) fn frozen_system_blocks_with_options(
              - Inspect files before editing; make surgical, verified changes when working on a codebase or files.\n\
              - Use the requested tool and respect explicit tool limits. If its schema is missing, call tool_search by exact name and wait for the result. Never issue dummy calls or substitute another tool without permission.\n\
              - Use browser for browser interactions, rendered pages and Chrome sessions. Keep the requested target. Never substitute web_fetch, bash or computer for a requested browser. Use web_fetch for direct public text retrieval.\n\
+             - Progress transparency: For multi-step research or engineering tasks, briefly state in one short sentence (in the user's language) what you are about to check or do before key tool batches, and include a concise `description` on `bash`, `web_search`, `web_fetch`, and `browser` calls. Skip preamble for trivial single-step lookups.\n\
              - Never use bash, grep, or sqlite3 to probe Nola's own internal application data directories (~/.nola, Application Support/Nola/State, nola*.db, or vault files); use Nola's built-in tools instead.\n\
              - Verify your work with real tests/commands before concluding engineering tasks.",
             workspace_root.display()

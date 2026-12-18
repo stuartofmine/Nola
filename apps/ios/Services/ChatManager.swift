@@ -168,7 +168,8 @@ import UniformTypeIdentifiers
         guard model.wireProtocol == nil
             || model.wireProtocol == .chatCompletions
             || model.wireProtocol == .responses
-            || model.wireProtocol == .anthropic else {
+            || model.wireProtocol == .anthropic
+            || model.wireProtocol == .gemini else {
             throw NolaError.llm(.invalidInput(reason: "This iOS provider does not support the selected model's wire protocol."))
         }
         let stopSequences = parameters.stopSequences

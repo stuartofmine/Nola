@@ -106,12 +106,14 @@ class OpenAiProvider @Inject constructor(
 
     override val supportsNativeEventStream: Boolean get() = true
 
-    suspend fun testConnection(baseUrl: String, apiKey: String): Int {
-        val responseBody = httpClient.get(openAiModelsUrl(baseUrl)) {
-            if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
-        }.body<String>()
-        val obj = NolaJson.Lenient.decodeFromString<JsonObject>(responseBody)
-        return obj.arr("data")?.size ?: obj.arr("models")?.size ?: 0
+    suspend fun testConnection(
+        baseUrl: String,
+        apiKey: String,
+        wireProtocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
+    ): Int = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val normalized = baseUrl.trim().trimEnd('/')
+        require(normalized.isNotEmpty()) { "Endpoint must not be empty" }
+        discoverRemoteModelIdsViaCore(normalized, apiKey, wireProtocol).size
     }
 
     override suspend fun generateSummary(input: ModelInput, timeout: Duration?): ModelOutput {
@@ -224,15 +226,26 @@ private class NativeToolCallState(
     val pendingArguments: StringBuilder = StringBuilder(),
 )
 
-internal fun openAiChatCompletionsUrl(configuredUrl: String): String {
-    val normalized = configuredUrl.trim().trimEnd('/')
-    require(normalized.isNotEmpty()) { "OpenAI endpoint must not be empty" }
-    return when {
-        normalized.endsWith("/chat/completions", ignoreCase = true) -> normalized
-        normalized.endsWith("/v1", ignoreCase = true) -> "$normalized/chat/completions"
-        else -> "$normalized/v1/chat/completions"
+internal fun discoverRemoteModelIdsViaCore(
+    endpoint: String,
+    apiKey: String,
+    wireProtocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
+): List<String> {
+    val req = buildJsonObject {
+        put("endpoint", endpoint.trim())
+        put("wire_protocol", wireProtocol.wireValue)
+        put("api_key", apiKey)
+    }.toString().toByteArray(Charsets.UTF_8)
+    val raw = com.nola.core.AgentCoreNative.nativeModelCatalogDiscover(req)
+        ?: throw IllegalStateException("Core model catalog discovery returned null")
+    val obj = NolaJson.Lenient.decodeFromString<JsonObject>(raw.toString(Charsets.UTF_8))
+    if (obj["ok"]?.jsonPrimitive?.content != "true") {
+        val err = obj["error"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: "Model discovery failed"
+        throw IllegalStateException(err)
     }
+    val models = obj.arr("models") ?: return emptyList()
+    return models.mapNotNull { item ->
+        val m = item as? JsonObject ?: return@mapNotNull null
+        m["model_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+    }.distinct().sorted()
 }
-
-internal fun openAiModelsUrl(configuredUrl: String): String =
-    openAiChatCompletionsUrl(configuredUrl).removeSuffix("/chat/completions") + "/models"

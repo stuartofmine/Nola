@@ -3143,3 +3143,15 @@
 "chat.execution.stage.skill.group" = "Skills";
 "chat.execution.stage.desktop.active" = "Controlling desktop…";
 "chat.execution.stage.desktop.group" = "Desktop actions";
+
+"chat.thinking.live_seconds" = "Thinking · %ds";
+"chat.thinking.thought_for_seconds" = "Thought for %ds";
+"chat.conversations.default_workspace" = "Default Workspace";
+"settings.conversations.group_by_workspace" = "Group conversations by workspace";
+"settings.conversations.auto_archive" = "Auto-archive inactive conversations";
+"settings.conversations.auto_archive_off" = "Never";
+"settings.conversations.auto_archive_days" = "After %d days without user input";
+
+"settings.about.platform" = "Platform";
+"settings.about.me" = "About Me";
+"settings.about.created_by" = "Created by Gao.";

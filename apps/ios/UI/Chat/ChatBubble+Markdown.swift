@@ -165,6 +165,12 @@ struct ChatMarkdownView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+
+    private var readingFontDesign: Font.Design {
+        (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign
+    }
+
     @ViewBuilder
     private func blockView(_ block: ChatMarkdownBlock, isMutableTail: Bool) -> some View {
         switch block {
@@ -180,7 +186,7 @@ struct ChatMarkdownView: View {
                 .accessibilityIdentifier("chat.assistant.markdown.heading.\(level)")
         case .paragraph(let text):
             ChatMarkdownInlineText(text)
-                .font(.system(.body, design: .serif))
+                .font(.system(.body, design: readingFontDesign))
                 .foregroundColor(.primary)
                 .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 5))
         case .unorderedList(let items):
@@ -196,11 +202,11 @@ struct ChatMarkdownView: View {
                 ForEach(items.indices, id: \.self) { index in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(items[index].number).")
-                            .font(.system(.body, design: .serif, weight: .semibold))
+                            .font(.system(.body, design: readingFontDesign, weight: .semibold))
                             .foregroundColor(.secondary)
                             .monospacedDigit()
                         ChatMarkdownInlineText(items[index].text)
-                            .font(.system(.body, design: .serif))
+                            .font(.system(.body, design: readingFontDesign))
                             .foregroundColor(.primary)
                             .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 5))
                     }
@@ -214,7 +220,7 @@ struct ChatMarkdownView: View {
                     .fill(DesignTokens.primaryColor.opacity(0.55))
                     .frame(width: 3)
                 ChatMarkdownInlineText(text)
-                    .font(.system(.callout, design: .serif))
+                    .font(.system(.callout, design: readingFontDesign))
                     .foregroundColor(.secondary)
                     .lineSpacing(4.5)
             }
@@ -244,13 +250,13 @@ struct ChatMarkdownView: View {
     private func headingFont(_ level: Int) -> Font {
         switch level {
         case 1:
-            return .system(.title3, design: .serif, weight: .bold)
+            return .system(.title3, design: readingFontDesign, weight: .bold)
         case 2:
-            return .system(.headline, design: .serif, weight: .bold)
+            return .system(.headline, design: readingFontDesign, weight: .bold)
         case 3:
-            return .system(.subheadline, design: .serif, weight: .bold)
+            return .system(.subheadline, design: readingFontDesign, weight: .bold)
         default:
-            return .system(.callout, design: .serif, weight: .semibold)
+            return .system(.callout, design: readingFontDesign, weight: .semibold)
         }
     }
 }
@@ -373,21 +379,26 @@ struct ChatMarkdownListItem {
 
 private struct ChatMarkdownListItemView: View {
     let item: ChatMarkdownListItem
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+
+    private var readingFontDesign: Font.Design {
+        (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let taskState = item.taskState {
                 Image(systemName: taskState == .checked ? "checkmark.square.fill" : "square")
-                    .font(.system(.body, design: .serif, weight: .semibold))
+                    .font(.system(.body, design: readingFontDesign, weight: .semibold))
                     .foregroundColor(taskState == .checked ? DesignTokens.primaryColor : .secondary)
                     .accessibilityHidden(true)
             } else {
                 Text("•")
-                    .font(.system(.body, design: .serif, weight: .semibold))
+                    .font(.system(.body, design: readingFontDesign, weight: .semibold))
                     .foregroundColor(.secondary)
             }
             ChatMarkdownInlineText(item.text)
-                .font(.system(.body, design: .serif))
+                .font(.system(.body, design: readingFontDesign))
                 .foregroundColor(.primary)
                 .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 5))
         }
@@ -1124,7 +1135,7 @@ struct SelectableMessageText: UIViewRepresentable {
                 resolved = face.resolve(in: context.environment.fontResolutionContext).ctFont as UIFont
             } else {
                 let base = UIFont.preferredFont(forTextStyle: .body)
-                let design: UIFontDescriptor.SystemDesign = intent.contains(.code) ? .monospaced : (userBubble ? .default : .serif)
+                let design: UIFontDescriptor.SystemDesign = intent.contains(.code) ? .monospaced : (userBubble ? .default : AppleReadingFontPreference.current.uiFontDesign)
                 var descriptor = base.fontDescriptor.withDesign(design) ?? base.fontDescriptor
                 var traits = descriptor.symbolicTraits
                 if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }

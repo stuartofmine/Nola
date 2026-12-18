@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use nola_engine::{
     register_planning_tools, AgentEngine, AgentEvent, AgentRunConfig, ApprovalCallback,
-    ForceToolSet, HookRunner, HttpModelCaller, ModelCaller, PlanningState,
+    ForceToolSet, HttpModelCaller, ModelCaller, PlanningState,
     UserInputCallback,
 };
 use nola_engine::runtime::ApprovalResolution;
@@ -1003,6 +1003,13 @@ fn run_agent_turn_worker(
         policy.profile = req.permission_profile;
     }
 
+    let hooks = crate::web_api::load_configured_hooks(
+        &store,
+        &workspace_root,
+        user_home.as_deref(),
+        policy.workspace_trusted,
+    );
+
     let run_cfg = AgentRunConfig {
         session_id: Some(req.conversation_id.clone()),
         resume: req.resume,
@@ -1013,7 +1020,7 @@ fn run_agent_turn_worker(
             network_allowed: req.network_allowed,
         },
         policy,
-        hooks: HookRunner::default(),
+        hooks,
         approval: approval_cb,
         max_steps: req.max_steps,
         force_tool_set: ForceToolSet::default(),

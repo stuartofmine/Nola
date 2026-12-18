@@ -546,6 +546,127 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
     }
 }
 
+nonisolated struct AppleQueuedMessageItem: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let content: String
+    let mode: String
+    let createdAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case content
+        case mode
+        case createdAtMs = "created_at_ms"
+    }
+
+    init(id: String, content: String, mode: String = "queue", createdAtMs: Int64 = 0) {
+        self.id = id
+        self.content = content
+        self.mode = mode
+        self.createdAtMs = createdAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        self.mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "queue"
+        self.createdAtMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
+    }
+}
+
+nonisolated struct AppleConversationQueueResponse: Decodable, Sendable {
+    let item: AppleQueuedMessageItem?
+    let queuedMessages: [AppleQueuedMessageItem]
+    let cancelledActiveRun: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case item
+        case queuedMessages = "queued_messages"
+        case cancelledActiveRun = "cancelled_active_run"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.item = try c.decodeIfPresent(AppleQueuedMessageItem.self, forKey: .item)
+        self.queuedMessages = try c.decodeIfPresent([AppleQueuedMessageItem].self, forKey: .queuedMessages) ?? []
+        self.cancelledActiveRun = try c.decodeIfPresent(Bool.self, forKey: .cancelledActiveRun) ?? false
+    }
+}
+
+enum AppleQueueCopy {
+    private static var langCode: String {
+        let preferred = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        if preferred.hasPrefix("zh-hant") || preferred.hasPrefix("zh-tw") || preferred.hasPrefix("zh-hk") || preferred.hasPrefix("zh-mo") {
+            return "zh-Hant"
+        }
+        if preferred.hasPrefix("zh") { return "zh-Hans" }
+        if preferred.hasPrefix("ja") { return "ja" }
+        if preferred.hasPrefix("ko") { return "ko" }
+        if preferred.hasPrefix("de") { return "de" }
+        if preferred.hasPrefix("es") { return "es" }
+        if preferred.hasPrefix("fr") { return "fr" }
+        if preferred.hasPrefix("ru") { return "ru" }
+        return "en"
+    }
+
+    static func queuedHeader(count: Int) -> String {
+        switch langCode {
+        case "zh-Hans": return "待处理队列 · \(count)"
+        case "zh-Hant": return "待處理佇列 · \(count)"
+        case "ja": return "待機キュー · \(count)"
+        case "ko": return "대기열 · \(count)"
+        case "de": return "Warteschlange · \(count)"
+        case "es": return "En cola · \(count)"
+        case "fr": return "File d’attente · \(count)"
+        case "ru": return "Очередь · \(count)"
+        default: return "Queued · \(count)"
+        }
+    }
+
+    static var queueSend: String {
+        switch langCode {
+        case "zh-Hans": return "加入队列"
+        case "zh-Hant": return "加入佇列"
+        case "ja": return "キューに追加"
+        case "ko": return "대기열에 추가"
+        case "de": return "In Warteschlange"
+        case "es": return "Añadir a la cola"
+        case "fr": return "Mettre en file"
+        case "ru": return "В очередь"
+        default: return "Queue message"
+        }
+    }
+
+    static var steerNow: String {
+        switch langCode {
+        case "zh-Hans": return "立即处理"
+        case "zh-Hant": return "立即處理"
+        case "ja": return "今すぐ処理"
+        case "ko": return "즉시 처리"
+        case "de": return "Sofort senden"
+        case "es": return "Enviar ahora"
+        case "fr": return "Traiter maintenant"
+        case "ru": return "Сразу обработать"
+        default: return "Send now"
+        }
+    }
+
+    static var queueRemove: String {
+        switch langCode {
+        case "zh-Hans": return "移出队列"
+        case "zh-Hant": return "移出佇列"
+        case "ja": return "キューから削除"
+        case "ko": return "대기열에서 제거"
+        case "de": return "Aus Warteschlange entfernen"
+        case "es": return "Quitar de la cola"
+        case "fr": return "Retirer de la file"
+        case "ru": return "Убрать из очереди"
+        default: return "Remove from queue"
+        }
+    }
+}
+
 nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendable {
     let schemaVersion: UInt32
     let conversationID: String
@@ -554,6 +675,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
     let activeRunID: String?
     let liveTurn: AppleLiveTurnSnapshot?
     let pendingInteractions: [AppleRuntimePendingInteraction]
+    let queuedMessages: [AppleQueuedMessageItem]
     let control: AppleConversationControlState
     public var backgroundTasks: [AppleBackgroundTaskSummary]
     let lastError: String?
@@ -568,6 +690,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
         case activeRunID = "active_run_id"
         case liveTurn = "live_turn"
         case pendingInteractions = "pending_interactions"
+        case queuedMessages = "queued_messages"
         case control
         case backgroundTasks = "background_tasks"
         case lastError = "last_error"
@@ -584,6 +707,7 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
         self.activeRunID = try c.decodeIfPresent(String.self, forKey: .activeRunID)
         self.liveTurn = try c.decodeIfPresent(AppleLiveTurnSnapshot.self, forKey: .liveTurn)
         self.pendingInteractions = try c.decodeIfPresent([AppleRuntimePendingInteraction].self, forKey: .pendingInteractions) ?? []
+        self.queuedMessages = try c.decodeIfPresent([AppleQueuedMessageItem].self, forKey: .queuedMessages) ?? []
         self.control = try c.decodeIfPresent(AppleConversationControlState.self, forKey: .control) ?? AppleConversationControlState()
         self.backgroundTasks = try c.decodeIfPresent([AppleBackgroundTaskSummary].self, forKey: .backgroundTasks) ?? []
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)

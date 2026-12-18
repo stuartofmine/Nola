@@ -914,9 +914,11 @@ struct ChatView: View {
     }
 
     @State private var availableModels: [ModelInfo] = []
+    @State private var queuedMessages: [AppleQueuedMessageItem] = []
+    @State private var isDrainingQueue = false
 
     private var isEditable: Bool {
-        !processingState.blocksInput
+        true
     }
 
     private func loadHybridCapabilitySettings() {
@@ -2763,14 +2765,17 @@ struct ChatView: View {
                                 .offset(x: 4, y: 2)
                         }
                     }
-                if horizontalSizeClass == .regular {
-                    Text(permissionMode.title).font(.footnote.weight(.medium)).lineLimit(1)
-                }
+                Text(permissionMode.title)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
                 if let name {
+                    Text(verbatim: "·")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                     Text(name)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
-                        .frame(maxWidth: horizontalSizeClass == .regular ? 140 : 78, alignment: .leading)
+                        .frame(maxWidth: horizontalSizeClass == .regular ? 140 : 72, alignment: .leading)
                     if extra > 0 {
                         Text("+\(extra)").font(.caption.weight(.semibold)).fixedSize()
                     }
@@ -2778,8 +2783,13 @@ struct ChatView: View {
             }
             .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor :
                 (permissionMode == .allowAll ? Color.orange : DesignTokens.secondaryContentColor))
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 8)
+            .frame(minWidth: 44, minHeight: 36)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
+            )
+            .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title") + " · " + permissionMode.title)
@@ -2949,7 +2959,205 @@ struct ChatView: View {
             if composerHostName != nil {
                 hostComposerToolbar
             }
+            if !queuedMessages.isEmpty {
+                iosQueuedMessagesTray
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .opacity
+                    ))
+            }
             composerEditor
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: queuedMessages)
+        .task(id: container.chatManager.currentConversationId) {
+            guard let conversationID = container.chatManager.currentConversationId else {
+                queuedMessages = []
+                return
+            }
+            let conversationKey = conversationID.uuidString.lowercased()
+            let loaded = await Task.detached(priority: .utility) {
+                (try? IOSApplicationRuntime.shared?.conversationRuntimeSnapshot(conversationID: conversationKey))?.queuedMessages ?? []
+            }.value
+            guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID else { return }
+            queuedMessages = loaded
+        }
+        .onChange(of: processingState.blocksInput) { wasBlocking, nowBlocking in
+            guard wasBlocking && !nowBlocking && !queuedMessages.isEmpty else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !processingState.blocksInput else { return }
+                drainNextQueuedMessage()
+            }
+        }
+    }
+
+    private var iosQueuedMessagesTray: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(verbatim: AppleQueueCopy.queuedHeader(count: queuedMessages.count))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            ForEach(Array(queuedMessages.enumerated()), id: \.element.id) { index, item in
+                HStack(spacing: 8) {
+                    Text(verbatim: "\(index + 1)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(Color.primary.opacity(0.06), in: Circle())
+
+                    Text(item.content)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        steerQueuedMessage(item)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "bolt.fill")
+                                .font(.caption2.weight(.semibold))
+                            Text(verbatim: AppleQueueCopy.steerNow)
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(DesignTokens.primaryColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.18 : 0.11),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.queue.steer.\(item.id)")
+
+                    Button {
+                        removeQueuedMessage(item)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(AppleQueueCopy.queueRemove)
+                    .accessibilityIdentifier("chat.queue.remove.\(item.id)")
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(
+                    Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .glassSurface(in: shape, strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.75, interactive: false)
+        .padding(.horizontal, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.composer.queued-tray")
+    }
+
+    private func enqueueCurrentDraft() {
+        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let conversationID = container.chatManager.currentConversationId else { return }
+        let conversationKey = conversationID.uuidString.lowercased()
+        inputText = ""
+        Task.detached(priority: .userInitiated) {
+            let response = try? IOSApplicationRuntime.shared?.enqueueConversationMessage(
+                conversationID: conversationKey,
+                content: trimmed,
+                mode: "queue"
+            )
+            await MainActor.run {
+                guard let response else { return }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    queuedMessages = response.queuedMessages
+                }
+            }
+        }
+    }
+
+    private func steerQueuedMessage(_ item: AppleQueuedMessageItem) {
+        guard let conversationID = container.chatManager.currentConversationId else { return }
+        let conversationKey = conversationID.uuidString.lowercased()
+        let wasRunning = processingState.blocksInput
+        NolaHaptics.selection()
+        Task.detached(priority: .userInitiated) {
+            let response = try? IOSApplicationRuntime.shared?.steerQueuedMessageNow(
+                conversationID: conversationKey,
+                itemID: item.id
+            )
+            await MainActor.run {
+                if let response {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        queuedMessages = response.queuedMessages
+                    }
+                }
+                if wasRunning {
+                    stopGeneration()
+                } else {
+                    drainNextQueuedMessage()
+                }
+            }
+        }
+    }
+
+    private func removeQueuedMessage(_ item: AppleQueuedMessageItem) {
+        guard let conversationID = container.chatManager.currentConversationId else { return }
+        let conversationKey = conversationID.uuidString.lowercased()
+        let shouldRestore = inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        Task.detached(priority: .userInitiated) {
+            let response = try? IOSApplicationRuntime.shared?.removeQueuedMessage(
+                conversationID: conversationKey,
+                itemID: item.id
+            )
+            await MainActor.run {
+                if let response {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        queuedMessages = response.queuedMessages
+                    }
+                }
+                if shouldRestore {
+                    inputText = item.content
+                }
+            }
+        }
+    }
+
+    private func drainNextQueuedMessage() {
+        guard !isDrainingQueue,
+              !queuedMessages.isEmpty,
+              let conversationID = container.chatManager.currentConversationId else { return }
+        let conversationKey = conversationID.uuidString.lowercased()
+        isDrainingQueue = true
+        Task.detached(priority: .userInitiated) {
+            let response = try? IOSApplicationRuntime.shared?.popNextQueuedMessage(conversationID: conversationKey)
+            await MainActor.run {
+                defer { isDrainingQueue = false }
+                guard let response else { return }
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    queuedMessages = response.queuedMessages
+                }
+                guard let nextItem = response.item,
+                      !nextItem.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return
+                }
+                inputText = nextItem.content
+                Task { @MainActor in
+                    await Task.yield()
+                    sendMessage()
+                }
+            }
         }
     }
 
@@ -2972,6 +3180,7 @@ struct ChatView: View {
             },
             onSend: { sendMessage() },
             onStop: stopGeneration,
+            onQueueMessage: { enqueueCurrentDraft() },
             mentionsVisible: commandsVisible || expertMentionsVisible,
             mentionCommand: handleComposerKey,
             mentionEditor: .init(mentions: composerDrafts.current.mentions, caretRequest: mentionCaret,
@@ -5052,24 +5261,52 @@ struct IOSHostWorkspacePickerSheet: View {
 
             Section {
                 if let currentPath = listing?.path, !currentPath.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(currentPath).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder.fill")
+                                .font(.caption)
+                                .foregroundStyle(DesignTokens.primaryColor)
+                            Text(IOSPairedHostRoster.abbreviateWorkspacePath(currentPath))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                        }
                         HStack(spacing: 10) {
-                            Button { Task { await loadDirectories(path: listing?.parent) } } label: {
-                                Label(NSLocalizedString("chat.host_workspace.up", value: "Up", comment: "Go up one directory"), systemImage: "arrow.up.left")
+                            Button {
+                                Task { await loadDirectories(path: listing?.parent) }
+                            } label: {
+                                Label(
+                                    NSLocalizedString("chat.host_workspace.up", value: "Up", comment: "Go up one directory"),
+                                    systemImage: "arrow.up.left"
+                                )
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
                             }
-                            .buttonStyle(.bordered).controlSize(.small).disabled(isLoading || isUpdating)
+                            .buttonStyle(.borderless)
+                            .disabled(isLoading || isUpdating)
+                            .accessibilityIdentifier("chat.host_workspace.up")
+
                             Spacer(minLength: 4)
-                            Button { Task { await applyWorkspace(currentPath) } } label: {
+
+                            Button {
+                                Task { await applyWorkspace(currentPath) }
+                            } label: {
                                 Text(NSLocalizedString("chat.host_workspace.use_this", value: "Use this directory", comment: "Use current browsed directory"))
                                     .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DesignTokens.onActionColor)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(DesignTokens.primaryColor, in: Capsule(style: .continuous))
                             }
-                            .buttonStyle(.borderedProminent).foregroundStyle(DesignTokens.onActionColor)
-                            .controlSize(.small).disabled(isUpdating)
+                            .buttonStyle(.borderless)
+                            .disabled(isUpdating)
                             .accessibilityIdentifier("chat.host_workspace.use_this")
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
                 }
 
                 if isLoading {
@@ -5095,12 +5332,16 @@ struct IOSHostWorkspacePickerSheet: View {
                                 }
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain).disabled(isLoading || isUpdating)
+                            .buttonStyle(.borderless).disabled(isLoading || isUpdating)
 
                             Button { Task { await applyWorkspace(entry.path) } } label: {
-                                Text(NSLocalizedString("chat.host_workspace.select", value: "Use", comment: "Select workspace directory")).font(.caption.weight(.medium))
+                                Text(NSLocalizedString("chat.host_workspace.select", value: "Use", comment: "Select workspace directory"))
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
                             }
-                            .buttonStyle(.bordered).controlSize(.mini).disabled(isUpdating)
+                            .buttonStyle(.borderless).disabled(isUpdating)
                         }
                     }
                 } else {
