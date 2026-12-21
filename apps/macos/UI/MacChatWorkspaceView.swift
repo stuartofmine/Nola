@@ -1539,7 +1539,7 @@ struct MacChatWorkspaceView: View {
                         .accessibilityLabel(String(localized: "Close"))
                         .accessibilityIdentifier("mac-inspector-close")
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .frame(width: inspectorWidth(availableWidth: availableWidth) + 1, height: 52)
                     .overlay(alignment: .leading) {
                         Rectangle().fill(MacDesignColor.hairline).frame(width: 1)
@@ -2170,8 +2170,6 @@ struct MacChatWorkspaceView: View {
                             Label(String(localized: "Configure Model", table: "Chat"), systemImage: "square.3.layers.3d")
                         }
                         .buttonStyle(.nolaProminent)
-                        .tint(MacDesignColor.primaryAction)
-                        .foregroundStyle(MacDesignColor.onPrimaryAction)
                         .controlSize(.large)
                         .accessibilityIdentifier("chat.configureModel")
                         if !model.availableModelOptions.isEmpty { modelSelector }
@@ -2278,10 +2276,19 @@ struct MacChatWorkspaceView: View {
                         let available = descriptor.isAvailable
                         Button {
                             model.selectExecutionBackend(option, available: available)
-                            if let initialModel = descriptor.models.first(where: {
-                                $0.id == descriptor.defaultModelID
-                            }) ?? descriptor.models.first {
-                                model.selectExternalModel(initialModel, backendID: option.id)
+                            if model.selectedConversation?.externalExecutionModelIDs?[option.id] == nil {
+                                let preferredModelID = MacAssistantPreferences.preferredExternalModelID(for: option.id)
+                                if let initialModel = descriptor.models.first(where: {
+                                    $0.id == preferredModelID
+                                }) ?? descriptor.models.first(where: {
+                                    $0.id == descriptor.defaultModelID
+                                }) ?? descriptor.models.first {
+                                    model.selectExternalModel(initialModel, backendID: option.id)
+                                }
+                            }
+                            if model.conversationModelOverride.reasoningPreference == nil,
+                               let preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: option.id) {
+                                model.selectExternalReasoningEffort(preferredEffort)
                             }
                         } label: {
                             Label(
@@ -2334,8 +2341,12 @@ struct MacChatWorkspaceView: View {
                         ? (selected?.reasoningEfforts ?? [])
                         : (descriptor.models.first?.reasoningEfforts ?? [])
                     if !externalEfforts.isEmpty {
-                        let currentEffort = model.effectiveModelParameters.reasoningPreference ?? "automatic"
-                        let defaultHint = selected?.defaultReasoningEffort ?? descriptor.defaultReasoningEffort
+                        let preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: descriptor.id)
+                        let currentEffort = model.conversationModelOverride.reasoningPreference
+                            ?? preferredEffort
+                            ?? model.effectiveModelParameters.reasoningPreference
+                            ?? "automatic"
+                        let defaultHint = preferredEffort ?? selected?.defaultReasoningEffort ?? descriptor.defaultReasoningEffort
                         Section(String(localized: "Reasoning", table: "Chat")) {
                             Button {
                                 model.selectExternalReasoningEffort("automatic")
@@ -2535,6 +2546,8 @@ struct MacChatWorkspaceView: View {
         defer { isDiscoveringLocalExecutionBackends = false }
         do {
             localExecutionBackends = try await MacLocalExecutionBackendCatalog.fetch()
+        } catch is CancellationError {
+            return
         } catch {
             Logger.shared.log(
                 .error,
@@ -2598,6 +2611,7 @@ struct MacChatWorkspaceView: View {
                             .font(.callout)
                         Spacer()
                     }
+                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(
@@ -2631,6 +2645,7 @@ struct MacChatWorkspaceView: View {
                             }
                             Text(host.displayName)
                                 .font(.callout.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
                                 .lineLimit(1)
                             Spacer()
                             if let ms = host.lastLatencyMs {
@@ -2681,6 +2696,7 @@ struct MacChatWorkspaceView: View {
                                 .frame(width: 14)
                             Text(path)
                                 .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer()
@@ -2722,7 +2738,7 @@ struct MacChatWorkspaceView: View {
                 } label: {
                     Label(String(localized: "Browse…"), systemImage: "folder.badge.gearshape")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(MacActionButtonStyle())
                 .controlSize(.small)
                 .disabled(!remoteHostConnectionState.isConfigured)
 
@@ -3045,8 +3061,7 @@ struct MacRunningLocalModelIndicator: View {
                     Label(String(localized: "local.runtime.indicator.stop"), systemImage: "stop.fill")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(MacDesignColor.danger)
+                .buttonStyle(.nolaDestructiveProminent)
                 .disabled(isStopping)
                 .accessibilityIdentifier("workspace.runningLocalModel.stop")
 
@@ -3056,7 +3071,7 @@ struct MacRunningLocalModelIndicator: View {
                 } label: {
                     Text(String(localized: "local.runtime.indicator.open_models"))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(MacActionButtonStyle())
                 .accessibilityIdentifier("workspace.runningLocalModel.openModels")
             }
         }

@@ -653,7 +653,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
             let cache_key = profile_id(source, &model);
             let mut capabilities = ModelCapabilities::default();
             capabilities.reasoning = true;
-            return Ok(ModelRouteConfig {
+            let mut route = ModelRouteConfig {
                 connection_id: source.to_owned(),
                 endpoint: SIWC_ENDPOINT.into(),
                 protocol: ModelProtocol::SiwcResponses,
@@ -669,7 +669,9 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
                 reasoning_effort: None,
                 prompt_cache_key: Some(cache_key),
                 headers: Default::default(),
-            });
+            };
+            crate::config::ensure_fresh_route_credentials(store, &mut route);
+            return Ok(route);
         }
     }
     Err("chatgpt_plan_reauthorization_required")

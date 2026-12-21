@@ -44,6 +44,7 @@ struct MacHealthSummaryView: View {
                     if store.isSyncing { ProgressView().controlSize(.small) }
                     else { Label(macHealthText("mac.health.sync_now", "Sync Now"), systemImage: "arrow.triangle.2.circlepath") }
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .disabled(store.isSyncing || !store.cloudSyncAvailable)
             }
 
@@ -59,6 +60,7 @@ struct MacHealthSummaryView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color("NolaTextPrimary"))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(L10n.close)

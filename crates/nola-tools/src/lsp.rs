@@ -302,15 +302,60 @@ impl Drop for LspSession {
                     }
                 }
             }
+            #[cfg(windows)]
+            {
+                crate::process_util::kill_windows_process_tree(ch.id());
+            }
             let _ = ch.kill();
             let _ = ch.wait();
         }
     }
 }
 
+#[cfg(windows)]
+fn resolve_lsp_binary(bin: &str) -> PathBuf {
+    if bin.contains('/') || bin.contains('\\') {
+        return PathBuf::from(bin);
+    }
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        search_dirs.extend(std::env::split_paths(&path_var));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        search_dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let root = PathBuf::from(profile);
+        search_dirs.push(root.join(".cargo").join("bin"));
+        search_dirs.push(root.join(".local").join("bin"));
+    }
+    let has_ext = Path::new(bin).extension().is_some();
+    for dir in search_dirs {
+        if !has_ext {
+            for ext in ["exe", "cmd", "bat"] {
+                let cand = dir.join(format!("{bin}.{ext}"));
+                if cand.is_file() {
+                    return cand;
+                }
+            }
+        }
+        let direct = dir.join(bin);
+        if direct.is_file() {
+            return direct;
+        }
+    }
+    PathBuf::from(bin)
+}
+
+#[cfg(not(windows))]
+fn resolve_lsp_binary(bin: &str) -> PathBuf {
+    PathBuf::from(bin)
+}
+
 impl LspSession {
     fn spawn(spec: &LspServerSpec, workspace_root: &Path) -> Result<Self, String> {
-        let mut cmd = Command::new(&spec.bin);
+        let resolved_bin = resolve_lsp_binary(&spec.bin);
+        let mut cmd = Command::new(&resolved_bin);
         cmd.args(&spec.args)
             .current_dir(workspace_root)
             .stdin(Stdio::piped())

@@ -192,7 +192,7 @@ impl ToolExecutionMiddleware {
 
         // Stage 4: Execute tool handler
         let (latest, has_persisted_profile) = self.effective_policy_snapshot_with_source(&ctx.workspace_root);
-        let decision = latest.evaluate(&spec, &args, &ctx.workspace_root);
+        let decision = latest.evaluate_with_store(&spec, &args, &ctx.workspace_root, self.store.as_ref());
         if decision.action == PermissionAction::Deny {
             return MiddlewareOutcome {
                 result: ToolExecutionResult::err_structured(
@@ -472,7 +472,7 @@ impl ToolExecutionMiddleware {
             _ => {}
         }
         let effective = self.effective_policy_snapshot(workspace_root);
-        let decision = effective.evaluate(spec, args, workspace_root);
+        let decision = effective.evaluate_with_store(spec, args, workspace_root, self.store.as_ref());
         match decision.action {
             PermissionAction::Allow => None,
             PermissionAction::Deny => {

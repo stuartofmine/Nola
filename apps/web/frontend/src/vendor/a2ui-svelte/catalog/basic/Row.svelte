@@ -35,4 +35,9 @@
 		margin: 0;
 		padding: 0;
 	}
+	.a2ui-row > :global(.a2ui-metric) {
+		flex: 1 1 0;
+		min-width: 140px;
+		align-self: stretch;
+	}
 </style>

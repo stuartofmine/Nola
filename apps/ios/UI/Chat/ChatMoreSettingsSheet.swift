@@ -265,6 +265,7 @@ struct ChatMoreSettingsSheet: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.bold))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }

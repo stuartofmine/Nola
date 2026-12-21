@@ -579,8 +579,6 @@ test("real browser chat E2E: CJK IME Enter guard, mid-stream SSE cancel preserve
         req.on("data", (chunk) => { body += chunk.toString("utf8"); });
         req.on("end", () => {
             llmCalls += 1;
-            const parsed = JSON.parse(body || "{}") as { messages?: Array<{ role?: string; content?: unknown }> };
-            const hasToolResult = (parsed.messages ?? []).some((m) => m.role === "tool");
 
             res.writeHead(200, {
                 "Content-Type": "text/event-stream; charset=utf-8",
@@ -609,51 +607,21 @@ test("real browser chat E2E: CJK IME Enter guard, mid-stream SSE cancel preserve
                 return;
             }
 
-            if (!hasToolResult) {
-                // Turn 2 step 1: invoke real Rust render_ui_surface tool for an interactive A2UI card.
-                const args = JSON.stringify({
-                    sendDataModel: true,
-                    surface_id: "trip_prefs",
-                    summary: "Trip Preferences",
-                    root_id: "card",
-                    components: [
-                        { id: "card", component: "Card", child: "col" },
-                        { id: "col", component: "Column", children: ["title", "dest", "go"] },
-                        { id: "title", component: "Text", variant: "h3", text: "Plan your trip" },
-                        { id: "dest", component: "TextField", label: "Destination", bind: "/destination" },
-                        { id: "go", component: "Button", variant: "primary", child: "go_lbl", action_id: "plan_trip" },
-                        { id: "go_lbl", component: "Text", text: "Generate Plan" },
-                    ],
-                    data_model: { destination: "Kyoto" },
-                });
-                res.write(
-                    `data: ${JSON.stringify({
-                        id: "cmpl-2a",
-                        object: "chat.completion.chunk",
-                        choices: [{
-                            index: 0,
-                            delta: {
-                                role: "assistant",
-                                tool_calls: [{ index: 0, id: "call_a2ui_1", type: "function", function: { name: "render_ui_surface", arguments: args } }],
-                            },
-                            finish_reason: null,
-                        }],
-                    })}\n\n`,
-                );
-                res.write(
-                    `data: ${JSON.stringify({
-                        id: "cmpl-2a",
-                        object: "chat.completion.chunk",
-                        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
-                    })}\n\n`,
-                );
-                res.write("data: [DONE]\n\n");
-                res.end();
-                return;
-            }
-
-            // Turn 2 step 2: return Markdown table with <br> to verify real DOM table line breaks & Copy button.
-            const content = "Summary ready.\n\n| Item | Detail |\n| --- | --- |\n| Schedule | Day 1<br>Day 2 |\n";
+            // Turn 2: stream an inline ```nola-ui JSX block + Markdown table with <br>
+            // to verify interactive A2UI rendering and real DOM table line breaks & Copy button.
+            const content =
+                "Summary ready.\n\n" +
+                "```nola-ui id=\"trip_prefs\"\n" +
+                "<State>{\"destination\": \"Kyoto\"}</State>\n" +
+                "<Card id=\"card\" summary=\"Trip Preferences\">\n" +
+                "  <Column id=\"col\">\n" +
+                "    <Text id=\"title\" variant=\"h3\">Plan your trip</Text>\n" +
+                "    <TextField id=\"dest\" label=\"Destination\" bind=\"/destination\" />\n" +
+                "    <Button id=\"go\" variant=\"primary\" action_id=\"plan_trip\">Generate Plan</Button>\n" +
+                "  </Column>\n" +
+                "</Card>\n" +
+                "```\n\n" +
+                "| Item | Detail |\n| --- | --- |\n| Schedule | Day 1<br>Day 2 |\n";
             res.write(
                 `data: ${JSON.stringify({
                     id: "cmpl-2b",

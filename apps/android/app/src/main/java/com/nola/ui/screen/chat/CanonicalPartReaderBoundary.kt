@@ -45,12 +45,14 @@ internal fun CanonicalPartReaderBoundary(
     val owner = conversationId to messageId
     val activation = remember(owner) { Any() }
     var snapshot by remember(owner) { mutableStateOf<CanonicalPartTextSnapshot?>(null) }
-    val partIds = parts.mapTo(mutableSetOf()) { it.partId }
+    val partIds = remember(parts) { parts.mapTo(mutableSetOf()) { it.partId } }
     val latestOwner by rememberUpdatedState(owner)
     val latestActivation by rememberUpdatedState(activation)
     val latestPartIds by rememberUpdatedState(partIds)
-    LaunchedEffect(owner, partIds) {
-        if (snapshot?.partId?.let { it !in latestPartIds } == true) snapshot = null
+    if (snapshot != null) {
+        LaunchedEffect(owner, partIds) {
+            if (snapshot?.partId?.let { it !in latestPartIds } == true) snapshot = null
+        }
     }
     content { requested ->
         if (latestActivation === activation && latestOwner == owner && requested.partId in latestPartIds) snapshot = requested

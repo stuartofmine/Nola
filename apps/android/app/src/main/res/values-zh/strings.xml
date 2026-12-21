@@ -1637,6 +1637,11 @@
     <string name="reading_font_system">跟随系统</string>
     <string name="reading_font_serif">衬线体</string>
     <string name="reading_font_mono">等宽</string>
+    <string name="settings_font_size">字体大小</string>
+    <string name="settings_font_size_small">小</string>
+    <string name="settings_font_size_standard">标准</string>
+    <string name="settings_font_size_large">大</string>
+    <string name="settings_font_size_xlarge">特大</string>
     <string name="chat_thinking_live_seconds">思考中 · %d 秒</string>
     <string name="chat_thought_for_seconds">已思考 %d 秒</string>
     <string name="conversations_default_workspace">默认工作区</string>
@@ -1650,4 +1655,18 @@
     <string name="chat_queue_send">加入队列</string>
     <string name="chat_queue_steer_now">立即处理</string>
     <string name="chat_queue_remove">移出队列</string>
+    <string name="models_subagent_routing_title">子代理与分层路由</string>
+    <string name="models_subagent_routing_subtitle">可选地为临时子代理与快速/强力分层指定模型；留空则自动继承当前对话模型。</string>
+    <string name="models_subagent_routing_auto_summary">自动 / 继承</string>
+    <string name="models_subagent_routing_configured_summary">已配置 %1$d 项</string>
+    <string name="models_subagent_routing_auto_option">自动 / 继承当前对话模型</string>
+    <string name="models_subagent_routing_default_label">默认子代理模型</string>
+    <string name="models_subagent_routing_default_hint">未显式指定模型或档位时，临时子代理默认使用的模型。</string>
+    <string name="models_subagent_routing_fast_label">快速模型</string>
+    <string name="models_subagent_routing_fast_hint">用于轻量级、快速档位的子代理任务。</string>
+    <string name="models_subagent_routing_strong_label">强力模型</string>
+    <string name="models_subagent_routing_strong_hint">用于复杂推理与验证类强力档位子代理任务。</string>
+    <string name="models_subagent_routing_load_failed">无法加载子代理路由设置。</string>
+    <string name="models_subagent_routing_save_failed">无法保存子代理路由设置。</string>
+    <string name="models_subagent_routing_custom">%1$s（自定义）</string>
 </resources>

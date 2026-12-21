@@ -54,9 +54,13 @@ struct MacChatModelCatalog {
                     allowedForChat: model.capabilities.contains(.chat), availability: .available),
                 sourceName: normalizedSource, executionCapabilityStatus: model.executionCapabilityStatus)
         }
+        let automaticRank = Dictionary(
+            automaticOrder.enumerated().map { ($1, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         entries.sort {
-            (automaticOrder.firstIndex(of: $0.candidate.profileID) ?? Int.max)
-                < (automaticOrder.firstIndex(of: $1.candidate.profileID) ?? Int.max)
+            (automaticRank[$0.candidate.profileID] ?? Int.max)
+                < (automaticRank[$1.candidate.profileID] ?? Int.max)
         }
         let local = application === MacApplicationPort.shared
             ? MacLocalModelConfigurationStore.shared

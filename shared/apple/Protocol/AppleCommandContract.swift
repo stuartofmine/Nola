@@ -182,6 +182,7 @@ nonisolated enum AppleCommandContract {
         "observe_automation_worker",
         "observe_mobile_task",
         "orchestration_diff",
+        "orchestration_get",
         "orchestration_list",
         "peek_agent_command",
         "pending_sync_changes",

@@ -393,6 +393,9 @@ private fun FocusAndDelegationOverview(
                 maxLines = 2,
             )
         }
+        formatTaskExecutionTarget(activeSubagent?.executionBackend, activeSubagent?.resolvedModel)?.let {
+            TaskExecutionTargetPill(text = it)
+        }
         val activeSubagentProgress = activeSubagent?.progress
         if (activeSubagent != null && activeSubagentProgress != null && !activeSubagent.state.isTerminal) {
             LinearProgressIndicator(
@@ -536,6 +539,9 @@ private fun FocusAndDelegationOverview(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
                                     )
+                                    formatTaskExecutionTarget(task.executionBackend, task.resolvedModel)?.let {
+                                        TaskExecutionTargetPill(text = it)
+                                    }
                                     if (taskProgress != null && !task.state.isTerminal) {
                                         LinearProgressIndicator(
                                             progress = { taskProgress.toFloat().coerceIn(0f, 1f) },

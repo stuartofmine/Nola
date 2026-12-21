@@ -546,12 +546,271 @@ function findSafeFreezeSpaceIndex(tokens: readonly Token[]): number {
 }
 
 /**
+ * Stabilizes an active streaming Markdown tail so incomplete syntax (unclosed
+ * code fences, dangling openers, partial links, or open inline spans) renders
+ * cleanly without visual flicker. Never called for non-streaming parses or
+ * frozen prefix blocks.
+ */
+export function stabilizeStreamingTail(tail: string): string {
+    if (!tail) return tail;
+
+    // 1. Track fenced code blocks (``` / ~~~) across lines.
+    const lines = tail.split('\n');
+    let openFence: { char: '`' | '~'; len: number } | null = null;
+    let lastClosedFenceLine = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!openFence) {
+            const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+            if (openMatch) {
+                const fence = openMatch[1];
+                const ch = fence[0] as '`' | '~';
+                const rest = openMatch[2];
+                // CommonMark: backtick fence info strings cannot contain backticks.
+                if (ch === '~' || !rest.includes('`')) {
+                    openFence = { char: ch, len: fence.length };
+                }
+            }
+        } else {
+            const closeMatch = /^[ \t]{0,3}(`+|~+)[ \t]*$/.exec(line);
+            if (closeMatch && closeMatch[1][0] === openFence.char && closeMatch[1].length >= openFence.len) {
+                openFence = null;
+                lastClosedFenceLine = i;
+            }
+        }
+    }
+
+    if (openFence) {
+        const closing = openFence.char.repeat(openFence.len);
+        return (tail.endsWith('\n') ? tail : `${tail}\n`) + closing;
+    }
+
+    // 2. Suppress bare 1-2 leading backticks at EOF (before the 3rd opens a fence)
+    //    and strip trailing bare heading markers (#..######) with no content yet.
+    let result = tail;
+    result = result.replace(/(^|\n)[ \t]{0,3}`{1,2}$/, '$1');
+    result = result.replace(/(^|\n)[ \t]{0,3}#{1,6}[ \t]*$/, '$1');
+    if (!result) return result;
+
+    // Restrict inline stabilization to the active trailing paragraph after any
+    // closed fence or blank line so earlier blocks are never altered.
+    let activeStart = 0;
+    if (lastClosedFenceLine >= 0) {
+        let offset = 0;
+        for (let i = 0; i <= lastClosedFenceLine && i < lines.length; i++) {
+            offset += lines[i].length + 1;
+        }
+        if (offset <= result.length) activeStart = offset;
+    }
+    const lastBlank = result.lastIndexOf('\n\n');
+    if (lastBlank >= activeStart) {
+        activeStart = lastBlank + 2;
+    }
+
+    const head = result.slice(0, activeStart);
+    let seg = result.slice(activeStart);
+    if (!seg) return head;
+
+    // 3. Replace an incomplete trailing link `[label](https://...` (no closing `)`)
+    //    outside inline code with `label` so partial URLs do not flash or wrap-jump.
+    {
+        let inCode = 0;
+        let lastIncompleteLinkStart = -1;
+        let lastIncompleteLinkLabel = '';
+        for (let i = 0; i < seg.length; i++) {
+            const ch = seg[i];
+            if (inCode > 0) {
+                if (ch === '`') {
+                    let run = 1;
+                    while (i + run < seg.length && seg[i + run] === '`') run++;
+                    if (run === inCode) inCode = 0;
+                    i += run - 1;
+                }
+                continue;
+            }
+            if (ch === '\\' && i + 1 < seg.length) {
+                i++;
+                continue;
+            }
+            if (ch === '`') {
+                let run = 1;
+                while (i + run < seg.length && seg[i + run] === '`') run++;
+                inCode = run;
+                i += run - 1;
+                continue;
+            }
+            if (ch === '[') {
+                const start = i > 0 && seg[i - 1] === '!' ? i - 1 : i;
+                const rest = seg.slice(i + 1);
+                const m = /^([^\]\n]+)\]\(([^)\n]*)$/.exec(rest);
+                if (m) {
+                    lastIncompleteLinkStart = start;
+                    lastIncompleteLinkLabel = m[1];
+                }
+            }
+        }
+        if (lastIncompleteLinkStart >= 0) {
+            seg = seg.slice(0, lastIncompleteLinkStart) + lastIncompleteLinkLabel;
+        }
+    }
+
+    // 4. Scan inline spans (`code`, **, __, ~~, *) to strip dangling openers
+    //    with no content and auto-close genuinely open spans that have content.
+    type SpanKind = '**' | '__' | '~~' | '*';
+    const stack: Array<{ kind: SpanKind; pos: number }> = [];
+    const findLastSpan = (kind: SpanKind): number => {
+        for (let k = stack.length - 1; k >= 0; k--) {
+            if (stack[k].kind === kind) return k;
+        }
+        return -1;
+    };
+    let codeTickLen = 0;
+    let codeStart = -1;
+    let atLineStart = true;
+
+    const isWordChar = (c: string | undefined) => Boolean(c && /[A-Za-z0-9_]/.test(c));
+    const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n';
+
+    for (let i = 0; i < seg.length; i++) {
+        const ch = seg[i];
+        if (codeTickLen > 0) {
+            if (ch === '`') {
+                let run = 1;
+                while (i + run < seg.length && seg[i + run] === '`') run++;
+                if (run === codeTickLen) {
+                    codeTickLen = 0;
+                    codeStart = -1;
+                }
+                i += run - 1;
+            }
+            continue;
+        }
+
+        if (ch === '\n') {
+            atLineStart = true;
+            continue;
+        }
+        if (atLineStart && (ch === ' ' || ch === '\t')) {
+            continue;
+        }
+
+        if (ch === '\\' && i + 1 < seg.length) {
+            atLineStart = false;
+            i++;
+            continue;
+        }
+
+        if (ch === '`') {
+            atLineStart = false;
+            let run = 1;
+            while (i + run < seg.length && seg[i + run] === '`') run++;
+            codeTickLen = run;
+            codeStart = i;
+            i += run - 1;
+            continue;
+        }
+
+        // Ignore list bullets `* item` at the start of a line.
+        if (atLineStart && ch === '*' && (seg[i + 1] === ' ' || seg[i + 1] === '\t')) {
+            atLineStart = false;
+            continue;
+        }
+        atLineStart = false;
+
+        if (ch === '*' && seg[i + 1] === '*') {
+            const idx = findLastSpan('**');
+            if (idx >= 0) {
+                stack.length = idx;
+            } else {
+                stack.push({ kind: '**', pos: i });
+            }
+            i++;
+            continue;
+        }
+
+        if (ch === '_' && seg[i + 1] === '_') {
+            const prev = i > 0 ? seg[i - 1] : undefined;
+            const next = seg[i + 2];
+            if (isWordChar(prev) && isWordChar(next)) {
+                i++;
+                continue;
+            }
+            const idx = findLastSpan('__');
+            if (idx >= 0) {
+                stack.length = idx;
+            } else {
+                stack.push({ kind: '__', pos: i });
+            }
+            i++;
+            continue;
+        }
+
+        if (ch === '~' && seg[i + 1] === '~') {
+            const idx = findLastSpan('~~');
+            if (idx >= 0) {
+                stack.length = idx;
+            } else {
+                stack.push({ kind: '~~', pos: i });
+            }
+            i++;
+            continue;
+        }
+
+        if (ch === '*') {
+            const prev = i > 0 ? seg[i - 1] : undefined;
+            const next = seg[i + 1];
+            const idx = findLastSpan('*');
+            if (idx >= 0) {
+                if (!isSpace(prev)) {
+                    stack.length = idx;
+                }
+            } else if (i + 1 === seg.length || !isSpace(next)) {
+                stack.push({ kind: '*', pos: i });
+            }
+        }
+    }
+
+    if (codeTickLen > 0 && codeStart >= 0) {
+        const afterTicks = seg.slice(codeStart + codeTickLen);
+        if (afterTicks.length === 0) {
+            seg = seg.slice(0, codeStart);
+        } else {
+            seg += '`'.repeat(codeTickLen);
+        }
+    }
+
+    // Strip any dangling inline openers at EOF that have no content yet.
+    while (stack.length > 0) {
+        const top = stack[stack.length - 1];
+        const after = seg.slice(top.pos + top.kind.length);
+        if (after.trim().length === 0) {
+            seg = seg.slice(0, top.pos);
+            stack.pop();
+        } else {
+            break;
+        }
+    }
+
+    // Auto-close remaining genuinely open inline spans in LIFO order.
+    if (stack.length > 0) {
+        seg = seg.replace(/[ \t]+$/, '');
+        for (let i = stack.length - 1; i >= 0; i--) {
+            seg += stack[i].kind;
+        }
+    }
+
+    return head + seg;
+}
+
+/**
  * Incremental $O(\text{tail})$ Markdown block & text-offset prefix cache for SSE streaming.
  * Guarantees 100% AST and search-offset equivalence with `parseMarkdown(source)`.
  */
 export class StreamingMarkdownCache {
     private rawSource = '';
     private rawEndedWithCR = false;
+    private lastStreaming = false;
     private normalizedSource = '';
     private stablePrefix = '';
     private stableBlocks: MarkdownBlock[] = [];
@@ -590,6 +849,7 @@ export class StreamingMarkdownCache {
     reset(): void {
         this.rawSource = '';
         this.rawEndedWithCR = false;
+        this.lastStreaming = false;
         this.normalizedSource = '';
         this.lastSnapshot = null;
         this.resetStableState();
@@ -667,11 +927,12 @@ export class StreamingMarkdownCache {
         };
     }
 
-    update(source: string): StreamingMarkdownSnapshot {
-        if (source === this.rawSource && this.lastSnapshot) {
+    update(source: string, streaming = false): StreamingMarkdownSnapshot {
+        if (source === this.rawSource && streaming === this.lastStreaming && this.lastSnapshot) {
             this.lastParsedLength = 0;
             return this.lastSnapshot;
         }
+        this.lastStreaming = streaming;
 
         const normalized = this.normalizeInput(source);
         if (!normalized) {
@@ -690,7 +951,7 @@ export class StreamingMarkdownCache {
         }
 
         try {
-            return this.lexAndCommit(normalized, reusedPrefix);
+            return this.lexAndCommit(normalized, reusedPrefix, streaming);
         } catch {
             this.resetStableState();
             const fallbackBlocks: MarkdownBlock[] = [{ kind: 'paragraph', children: [{ kind: 'text', text: source }] }];
@@ -701,7 +962,7 @@ export class StreamingMarkdownCache {
         }
     }
 
-    private lexAndCommit(normalized: string, reusedPrefix: boolean): StreamingMarkdownSnapshot {
+    private lexAndCommit(normalized: string, reusedPrefix: boolean, streaming: boolean): StreamingMarkdownSnapshot {
         let mutableInput = normalized.slice(this.stablePrefix.length);
         this.lastParsedLength = mutableInput.length;
         this.totalParsedChars += mutableInput.length;
@@ -764,6 +1025,17 @@ export class StreamingMarkdownCache {
                     mutableInput = tailRaw;
                     tailTokens = remainingTokens;
                 }
+            }
+        }
+
+        if (streaming && mutableInput.length > 0) {
+            const stabilized = stabilizeStreamingTail(mutableInput);
+            if (stabilized !== mutableInput) {
+                const tailLexer = new Lexer(markdownParser.defaults);
+                if (this.stableLinkCount > 0) {
+                    Object.assign(tailLexer.tokens.links, this.stableLinks);
+                }
+                tailTokens = tailLexer.lex(stabilized);
             }
         }
 

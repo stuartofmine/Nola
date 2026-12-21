@@ -20,7 +20,6 @@ use nola_engine::{
     ApprovalCallback, EffectivePolicy, ForceToolSet, ModelCaller,
     PlanningState, SubagentManager, UserInputCallback,
 };
-use nola_modules::a2ui::register_scoped_tools_with_turn as register_a2ui_tools;
 use nola_modules::local_models_plugins::{
     find_binary_on_path, install_plugin_package, active_desktop_plugin_pages, list_harness_plugins,
     probe_engine_status, probe_hardware, recommend_local_models, reconcile_enabled_plugins,
@@ -50,6 +49,7 @@ use crate::tui::i18n::TuiLocale;
 use crate::tui::TuiLaunchOptions;
 
 mod domain_cmds;
+mod channel_cmd;
 mod model_cmd;
 mod model_import;
 pub(crate) mod model_siwc;
@@ -401,6 +401,15 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             }
             // Internal native-app / host runtime bridges:
             "model" => return handle_model_cmd(&store, &workspace, &opts.positional[1..]),
+            "channel" | "channels" => {
+                return channel_cmd::handle_channel_cmd(
+                    &store,
+                    &suite,
+                    &db_path,
+                    &workspace,
+                    &opts.positional[1..],
+                )
+            }
             "model-import-bridge" => {
                 return handle_model_import_bridge_cmd(&store, &suite, &opts.positional[1..])
             }
@@ -1529,6 +1538,7 @@ const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
          Usage:\n  \
            nola [--resume] [--session <id>] [-m <model>] [--permission-profile <profile>] [--lang <locale>] [--project <dir>] [--db <path>]\n  \
            nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
+           nola channel [list | add <telegram|feishu|weixin> ... | approve <id> <code> | remove <id> | run]\n  \
            nola config [init [--force] | check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
            nola sessions [list | show <id> | delete <id> | backup <dest>]\n  \
            nola update [check [manifest_url] | download <dest_dir>]\n  \

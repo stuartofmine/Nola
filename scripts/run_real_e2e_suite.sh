@@ -10,9 +10,12 @@ export NOLA_E2E_EVIDENCE_DIR="$EVIDENCE_DIR"
 
 python3 scripts/generate_command_contract.py --check
 python3 scripts/generate_document_limits.py --check
+python3 scripts/generate_design_tokens.py --check
+python3 scripts/check_design_tokens.py
 
-echo "==> [Phase 1/6] Rust Real-Environment Runtime E2E (isolated macOS GUI env + real g++ Seatbelt + SQLite v2 + live nola web)"
+echo "==> [Phase 1/6] Rust Real-Environment Runtime E2E (isolated macOS GUI env + real g++ Seatbelt + SQLite v2 + live nola web + IM gateway)"
 cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
+cargo test --locked -p nola-app --test im_gateway_e2e < /dev/null
 
 echo "==> [Phase 2/6] Web Frontend Build + Real-Browser Chrome CDP E2E + All-Pages Mobile Geometry & Screenshots"
 npm --prefix apps/web/frontend run build

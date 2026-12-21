@@ -414,7 +414,7 @@
         border-radius: 9px;
         border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
         background: color-mix(in srgb, var(--danger) 10%, transparent);
-        color: var(--danger);
+        color: var(--danger-button-text, var(--danger));
         font-size: 12.5px;
         font-weight: 600;
         cursor: pointer;

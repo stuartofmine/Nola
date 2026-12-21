@@ -2,14 +2,21 @@
 package com.nola
 
 import com.nola.core.NolaJson
+import com.nola.data.local.AndroidJournalPresentation
 import com.nola.data.local.ConversationControlPatch
+import com.nola.data.local.ConversationRuntimeSnapshotDecoder
 import com.nola.data.remote.api.WebHostApiService
 import com.nola.data.remote.api.WebHostHttpClientFactory
 import com.nola.data.remote.api.mobileAuthHeaders
+import com.nola.data.remote.dto.AgentSettingsResponse
+import com.nola.data.remote.dto.ExecutionBackendsUsageResponseDto
 import com.nola.data.remote.mobile_crypto.EncryptedEnvelope
 import com.nola.data.remote.mobile_crypto.MobileCrypto
 import com.nola.data.remote.sse.SseClient
 import com.nola.data.remote.sse.SseEvent
+import com.nola.data.remote.sse.decodeSsePayload
+import com.nola.domain.projection.ConversationProjectionV1
+import com.nola.domain.projection.ConversationProjectionV1Decoder
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
@@ -24,13 +31,20 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -376,7 +390,18 @@ class RealHostComplexScenarioE2ETest {
             // 3. Settings & Permissions & Data: GET / PATCH /api/security/policy roundtrip
             val (secGetStatus, secInitial) = mobileJsonRequest(client, hostUrl, mobileToken, "security/policy")
             assertEquals("GET /api/security/policy must return 200", 200, secGetStatus)
-            assertTrue("Security policy must contain data_boundary", secInitial.containsKey("data_boundary"))
+            val toolPolicy = secInitial["tool_policy"]?.jsonObject
+            assertNotNull("Security policy must contain tool_policy: $secInitial", toolPolicy)
+            assertNotNull(
+                "Security policy tool_policy must contain boolean is_scratch_workspace: $toolPolicy",
+                toolPolicy?.get("is_scratch_workspace")?.jsonPrimitive?.booleanOrNull
+            )
+            val dataBoundary = secInitial["data_boundary"]?.jsonObject
+            assertNotNull("Security policy must contain data_boundary: $secInitial", dataBoundary)
+            assertNotNull(
+                "Security policy data_boundary must contain boolean memory_host_allowed: $dataBoundary",
+                dataBoundary?.get("memory_host_allowed")?.jsonPrimitive?.booleanOrNull
+            )
 
             val (secPatchStatus, secPatched) = mobileJsonRequest(
                 client = client,
@@ -411,16 +436,46 @@ class RealHostComplexScenarioE2ETest {
             )
             assertEquals(200, secRestoreStatus)
 
-            // 4. Models, Capabilities & Activity on live Host
-            val endpoints = listOf(
-                "model-connections",
+            // 4. Production DTO decoding for execution-backends/usage & live Host capability endpoints
+            val (usageStatus, usagePayload) = mobileJsonRequest(
+                client,
+                hostUrl,
+                mobileToken,
                 "execution-backends/usage",
+            )
+            assertEquals(
+                "GET /api/mobile/execution-backends/usage must return 200: $usagePayload",
+                200,
+                usageStatus
+            )
+            val decodedUsage = NolaJson.Wire.decodeFromJsonElement<ExecutionBackendsUsageResponseDto>(usagePayload)
+            assertTrue(
+                "execution-backends/usage must decode non-empty backends: $decodedUsage",
+                decodedUsage.backends.isNotEmpty()
+            )
+            assertTrue(
+                "Every decoded backend must have a non-blank id: ${decodedUsage.backends}",
+                decodedUsage.backends.all { it.id.isNotBlank() }
+            )
+            assertTrue(
+                "execution-backends/usage must include valid usageQuota objects: ${decodedUsage.backends}",
+                decodedUsage.backends.any { it.usageQuota != null }
+            )
+
+            val (connStatus, connPayload) = mobileJsonRequest(client, hostUrl, mobileToken, "model-connections")
+            assertEquals("GET /api/mobile/model-connections must return 200: $connPayload", 200, connStatus)
+            assertTrue(
+                "Seeded e2e_conn model connection must be present in model-connections payload",
+                connPayload.toString().contains("e2e_conn")
+            )
+
+            val remainingEndpoints = listOf(
                 "skills",
                 "agent-rooms",
                 "goals",
                 "automations",
             )
-            for (endpoint in endpoints) {
+            for (endpoint in remainingEndpoints) {
                 val (status, payload) = mobileJsonRequest(client, hostUrl, mobileToken, endpoint)
                 assertEquals("GET /api/$endpoint must return 200 on live Host, got $payload", 200, status)
             }
@@ -438,7 +493,7 @@ class RealHostComplexScenarioE2ETest {
             hostUrl.isNotEmpty() && mobileToken.isNotEmpty()
         )
 
-        // Session 1: connect to live Host, verify health + mobile agent settings + create conversation.
+        // Session 1: connect to live Host, decode real AgentSettingsResponse via production Kotlinx DTO, create conversation.
         val client1 = liveHttpClient()
         val createdConvId: String
         val hostId1: String
@@ -451,6 +506,24 @@ class RealHostComplexScenarioE2ETest {
 
             val (settingsStatus1, settings1) = mobileJsonRequest(client1, hostUrl, mobileToken, "agent/settings")
             assertEquals("GET /api/mobile/agent/settings must return 200: $settings1", 200, settingsStatus1)
+            val decodedSettings1 = NolaJson.Wire.decodeFromJsonElement<AgentSettingsResponse>(settings1)
+            assertTrue(
+                "AgentSettingsResponse must decode non-empty executionBackends: $decodedSettings1",
+                decodedSettings1.executionBackends.isNotEmpty()
+            )
+            val installCommands1 = decodedSettings1.executionBackends.flatMap { it.installCommands }
+            assertTrue(
+                "AgentSettingsResponse executionBackends must include decoded installCommands",
+                installCommands1.isNotEmpty() && installCommands1.all { it.command.isNotBlank() }
+            )
+            val seededMcp1 = decodedSettings1.mcpServers.orEmpty().firstOrNull {
+                it.serverId == "e2e_stdio_mcp" || it.name == "E2E Stdio Echo"
+            }
+            assertNotNull(
+                "Seeded Stdio MCP server with null endpoint must decode into AgentSettingsResponse.mcpServers: ${decodedSettings1.mcpServers}",
+                seededMcp1
+            )
+            assertNull("Seeded Stdio MCP server must preserve null endpoint", seededMcp1?.endpoint)
 
             val api1 = WebHostApiService(client1, SseClient(client1), WebHostHttpClientFactory(client1))
             createdConvId = api1.v2CreateConversation(hostUrl, token = mobileToken, title = "Android Reconnect E2E")
@@ -470,6 +543,16 @@ class RealHostComplexScenarioE2ETest {
 
             val (settingsStatus2, settings2) = mobileJsonRequest(client2, hostUrl, mobileToken, "agent/settings")
             assertEquals("Reconnected GET /api/mobile/agent/settings must return 200: $settings2", 200, settingsStatus2)
+            val decodedSettings2 = NolaJson.Wire.decodeFromJsonElement<AgentSettingsResponse>(settings2)
+            assertTrue(
+                "Reconnected AgentSettingsResponse must decode non-empty executionBackends",
+                decodedSettings2.executionBackends.isNotEmpty()
+            )
+            val seededMcp2 = decodedSettings2.mcpServers.orEmpty().firstOrNull {
+                it.serverId == "e2e_stdio_mcp" || it.name == "E2E Stdio Echo"
+            }
+            assertNotNull("Reconnected AgentSettingsResponse must retain seeded Stdio MCP server", seededMcp2)
+            assertNull("Reconnected Stdio MCP server must preserve null endpoint", seededMcp2?.endpoint)
 
             val (snapshotStatus, snapshotBody) = mobileJsonRequest(
                 client2,
@@ -478,12 +561,255 @@ class RealHostComplexScenarioE2ETest {
                 "chat/conversations/$createdConvId/runtime-snapshot",
             )
             assertEquals("Reconnected runtime-snapshot must return 200: $snapshotBody", 200, snapshotStatus)
-            assertEquals(
-                createdConvId,
-                snapshotBody["conversation_id"]?.jsonPrimitive?.contentOrNull
-            )
+            val decodedSnapshot = ConversationRuntimeSnapshotDecoder.decode(createdConvId, snapshotBody)
+            assertEquals(createdConvId, decodedSnapshot.conversationId)
+            assertTrue("Decoded runtime snapshot must have valid schemaVersion", decodedSnapshot.schemaVersion >= 1)
         } finally {
             client2.close()
         }
+    }
+
+    @Test
+    fun contractLockstepProjectionJournalAndDeviceToolSseRouting() {
+        // 1. ConversationProjectionV1Decoder must accept Core tool parts carrying display_category,
+        //    is_plumbing, execution_stage and error parts carrying message without throwing.
+        val messageId = "msg-lockstep-1"
+        val coreToolPart = buildJsonObject {
+            put("kind", "tool")
+            put("part_id", "part-tool-1")
+            put("revision", 3L)
+            put("tool_call_id", "call-lockstep-1")
+            put("capability_id", "grep_search")
+            putJsonObject("execution_source") {
+                put("kind", "model")
+            }
+            put("state", "completed")
+            put("display_key", "tool.grep_search")
+            put("display_category", "search")
+            put("is_plumbing", true)
+            put("execution_stage", "discover")
+            put("title", "Search workspace")
+            put("summary", "Found 2 matches")
+            putJsonObject("origin") {
+                put("kind", "builtin")
+                put("provider_id", "core")
+                put("provider_title", "Core")
+                put("namespace", "workspace")
+            }
+            put("permission", JsonNull)
+            putJsonObject("input") { put("query", "AgentSettingsResponse") }
+            putJsonObject("output") { put("matches", 2) }
+            put("output_preview", "2 matches")
+            put("full_output", JsonNull)
+            putJsonArray("artifacts") {}
+            put("started_at_ms", 1700000000000L)
+            put("finished_at_ms", 1700000000250L)
+            putJsonArray("affected_resources") {}
+        }
+        val decodedTool = ConversationProjectionV1Decoder.decodeDisplayPart(coreToolPart, messageId)
+        assertTrue("Expected decoded Part.Tool, got $decodedTool", decodedTool is ConversationProjectionV1.Part.Tool)
+        val toolPart = decodedTool as ConversationProjectionV1.Part.Tool
+        assertEquals("call-lockstep-1", toolPart.toolCallId)
+        assertEquals("grep_search", toolPart.capabilityId)
+        assertEquals(ConversationProjectionV1.ActivityState.Completed, toolPart.state)
+
+        val coreErrorPart = buildJsonObject {
+            put("kind", "error")
+            put("part_id", "part-err-1")
+            put("revision", 4L)
+            put("code", "tool_timeout")
+            put("display_key", "error.tool_timeout")
+            put("recoverable", true)
+            put("message", "Tool execution timed out after 30s")
+        }
+        val decodedError = ConversationProjectionV1Decoder.decodeDisplayPart(coreErrorPart, messageId)
+        assertTrue("Expected decoded Part.Error, got $decodedError", decodedError is ConversationProjectionV1.Part.Error)
+        val errorPart = decodedError as ConversationProjectionV1.Part.Error
+        assertEquals("tool_timeout", errorPart.code)
+        assertEquals("Tool execution timed out after 30s", errorPart.message)
+
+        // 2. AndroidJournalPresentation must strip journal-only tool hints (display_category, is_plumbing,
+        //    execution_stage) and preserve error.message when presenting journal heads.
+        val identity = buildJsonObject {
+            put("host_id", "host-lockstep")
+            put("conversation_id", "conv-lockstep")
+            put("assistant_message_id", messageId)
+            put("run_id", "run-lockstep-1")
+        }
+        val cursor = buildJsonObject {
+            put("identity", identity)
+            put("sequence", "2")
+            put("record_digest", "sha256:lockstep")
+        }
+        val toolBodies = mapOf(
+            "tool_input" to """{"protocol_version":1,"value":{"query":"AgentSettingsResponse"}}""",
+            "tool_output" to """{"protocol_version":1,"value":{"matches":2}}""",
+            "tool_output_text" to "2 matches",
+            "tool_artifacts" to """{"protocol_version":1,"artifacts":[]}""",
+        )
+        val toolHead = buildJsonObject {
+            put("identity", identity)
+            put("part_id", "part-tool-1")
+            put("generation", "1")
+            put("revision", "1")
+            put("metadata_revision", "1")
+            putJsonObject("order_key") {
+                put("section", "transcript")
+                put("position", "1")
+            }
+            putJsonObject("metadata") {
+                put("kind", "tool")
+                putJsonObject("data") {
+                    put("tool_call_id", "call-lockstep-1")
+                    put("capability_id", "grep_search")
+                    putJsonObject("execution_source") { put("kind", "model") }
+                    put("state", "completed")
+                    put("display_key", "tool.grep_search")
+                    put("display_category", "search")
+                    put("is_plumbing", true)
+                    put("execution_stage", "discover")
+                    putJsonObject("title") {
+                        put("kind", "inline")
+                        put("value", "Search workspace")
+                    }
+                    putJsonObject("summary") {
+                        put("kind", "inline")
+                        put("value", "Found 2 matches")
+                    }
+                    putJsonObject("origin") {
+                        put("kind", "builtin")
+                        putJsonObject("provider_id") {
+                            put("kind", "inline")
+                            put("value", "core")
+                        }
+                        putJsonObject("provider_title") {
+                            put("kind", "inline")
+                            put("value", "Core")
+                        }
+                        putJsonObject("namespace") {
+                            put("kind", "inline")
+                            put("value", "workspace")
+                        }
+                    }
+                    put("permission", JsonNull)
+                    put("full_output", JsonNull)
+                    put("started_at_ms", "1700000000000")
+                    put("finished_at_ms", "1700000000250")
+                    putJsonObject("affected_resources") {
+                        put("kind", "inline")
+                        putJsonArray("value") {}
+                    }
+                }
+            }
+            putJsonArray("bodies") {
+                for ((fieldName, content) in toolBodies) {
+                    val bytes = content.toByteArray(Charsets.UTF_8).size
+                    add(buildJsonObject {
+                        put("field", fieldName)
+                        put("content_generation", "1")
+                        put("content_root", "root-$fieldName")
+                        put("utf8_bytes", bytes.toString())
+                    })
+                }
+            }
+        }
+        val errorHead = buildJsonObject {
+            put("identity", identity)
+            put("part_id", "part-err-1")
+            put("generation", "1")
+            put("revision", "2")
+            put("metadata_revision", "1")
+            putJsonObject("order_key") {
+                put("section", "transcript")
+                put("position", "2")
+            }
+            putJsonObject("metadata") {
+                put("kind", "error")
+                putJsonObject("data") {
+                    put("code", "tool_timeout")
+                    put("display_key", "error.tool_timeout")
+                    put("recoverable", true)
+                    put("message", "Journal error detail")
+                }
+            }
+            put("bodies", JsonArray(emptyList()))
+        }
+        val presentation = AndroidJournalPresentation { cmd ->
+            when (cmd["type"]?.jsonPrimitive?.contentOrNull) {
+                "open_assistant_journal_snapshot" -> buildJsonObject {
+                    put("snapshot_id", "snap-1")
+                    put("at", cursor)
+                }
+                "read_assistant_journal_parts" -> buildJsonObject {
+                    put("at", cursor)
+                    put("parts", JsonArray(listOf(toolHead, errorHead)))
+                    put("next_part_id", JsonNull)
+                }
+                "read_assistant_journal_range" -> {
+                    val fieldName = cmd["content"]?.jsonObject?.get("field")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val text = toolBodies.getValue(fieldName)
+                    val total = text.toByteArray(Charsets.UTF_8).size
+                    buildJsonObject {
+                        put("offset_bytes", "0")
+                        put("next_offset_bytes", total.toString())
+                        put("total_utf8_bytes", total.toString())
+                        put("end_of_content", true)
+                        put("text", text)
+                    }
+                }
+                "release_assistant_journal_snapshot" -> buildJsonObject { put("ok", true) }
+                else -> error("Unexpected journal command: $cmd")
+            }
+        }
+        val journalParts = presentation.partsFor(cursor, localRevision = 7L)
+        assertEquals(2, journalParts.size)
+        val presentedTool = journalParts[0] as ConversationProjectionV1.Part.Tool
+        assertEquals("call-lockstep-1", presentedTool.toolCallId)
+        assertEquals("grep_search", presentedTool.capabilityId)
+        val presentedError = journalParts[1] as ConversationProjectionV1.Part.Error
+        assertEquals("tool_timeout", presentedError.code)
+        assertEquals("Journal error detail", presentedError.message)
+
+        // 3. SseClient must route Core `device_tool_request` SSE frames carrying nested `trace`
+        //    to SseEvent.DeviceToolRequest rather than hijacking them as AgentTraceEvent.
+        val deviceToolSseFrame = buildJsonObject {
+            put("type", "device_tool_request")
+            put("id", "dev-req-42")
+            put("nonce", "nonce-42")
+            put("host_id", "host-lockstep")
+            put("client_id", "android-e2e")
+            put("session_id", "conv-lockstep")
+            put("tool_name", "device_search_contacts")
+            put("capability", "contacts")
+            putJsonObject("arguments") {
+                put("query", "Alice")
+                put("limit", 5)
+            }
+            put("expires_at", 1799999999000L)
+            put("protocol_version", 1)
+            putJsonObject("trace") {
+                put("trace_id", "tr-42")
+                put("span_id", "sp-42")
+                put("kind", "tool_call")
+                put("status", "started")
+                putJsonObject("payload") {
+                    put("tool", "device_search_contacts")
+                }
+            }
+        }
+        val decodedSse = decodeSsePayload(
+            payload = NolaJson.Wire.encodeToString(JsonObject.serializer(), deviceToolSseFrame),
+            mobileCryptoToken = null,
+        )
+        assertTrue(
+            "device_tool_request with nested trace must route to SseEvent.DeviceToolRequest, got: $decodedSse",
+            decodedSse is SseEvent.DeviceToolRequest
+        )
+        val deviceToolEvent = decodedSse as SseEvent.DeviceToolRequest
+        assertEquals("dev-req-42", deviceToolEvent.id)
+        assertEquals("device_search_contacts", deviceToolEvent.toolName)
+        assertEquals("contacts", deviceToolEvent.capability)
+        assertEquals("conv-lockstep", deviceToolEvent.sessionId)
+        assertEquals("Alice", deviceToolEvent.arguments["query"]?.jsonPrimitive?.contentOrNull)
     }
 }

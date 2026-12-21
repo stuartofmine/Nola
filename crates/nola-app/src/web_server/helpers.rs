@@ -222,8 +222,17 @@ pub(super) fn collect_conversation_context_blocks(
         let tools: Vec<&str> = exp.arr_any(&["allowed_tools"]).filter(|a| !a.is_empty())
             .or_else(|| exp.pointer("/defaults/allowedTools").and_then(Value::as_array))
             .map(|arr| arr.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        let tool_note = if tools.is_empty() { "tools: all default".to_string() } else { format!("tools: {}", tools.join(", ")) };
-        Some(if desc.is_empty() { format!("- @{name} (id={eid}; {tool_note})") } else { format!("- @{name} (id={eid}; {tool_note}) — {desc}") })
+        let mut meta = vec![format!("id={eid}")];
+        let backend = nola_engine::expert_executor::read_expert_backend(exp);
+        if !backend.eq_ignore_ascii_case("nola") {
+            meta.push(format!("backend={backend}"));
+        }
+        if let Some(model) = nola_engine::subagents::expert_model_override(exp) {
+            meta.push(format!("model={model}"));
+        }
+        meta.push(if tools.is_empty() { "tools: all default".to_string() } else { format!("tools: {}", tools.join(", ")) });
+        let meta_str = meta.join("; ");
+        Some(if desc.is_empty() { format!("- @{name} ({meta_str})") } else { format!("- @{name} ({meta_str}) — {desc}") })
     }).collect();
     if !expert_lines.is_empty() {
         extra.push(FrozenSystemBlock {
@@ -231,6 +240,10 @@ pub(super) fn collect_conversation_context_blocks(
             text: format!("[Available Experts (Callable as Subagents)]\nYou can directly invoke any of these saved experts as a focused subagent via `delegate_expert` or `spawn_agent(expert=...)` when delegating specialized work helps the user's request:\n{}", expert_lines.join("\n")),
         });
     }
+    extra.push(FrozenSystemBlock {
+        id: "execution_targets_summary".into(),
+        text: crate::config::execution_targets_prompt_summary(store),
+    });
     extra
 }
 
@@ -686,7 +699,8 @@ pub(super) fn handle_conversation_goal_control(
 
     if matches!(action.to_ascii_lowercase().as_str(), "run" | "start") {
         let cfg = load_active_config(store);
-        if let (Ok(route), Ok(caller)) = (resolve_model_route(&cfg), crate::config::http_model_caller(300)) {
+        if let (Ok(mut route), Ok(caller)) = (resolve_model_route(&cfg), crate::config::http_model_caller(300)) {
+            crate::config::ensure_fresh_route_credentials(store, &mut route);
             let (suite_bg, gid_bg) = (Arc::clone(suite), record.id.clone());
             let policy = EffectivePolicy::load(&suite.workspace_root, suite.user_home.as_deref(), false, Some(PermissionProfile::Cautious), true);
             let _ = std::thread::Builder::new()
@@ -1109,7 +1123,8 @@ pub(super) fn handle_auxiliary_dispatch(
     }
     let claimed = claim.1["revision"].as_u64();
     let run = || -> Result<(Value, Option<nola_types::TokenUsage>), String> {
-        let route = resolve_model_route(&cfg)?;
+        let mut route = resolve_model_route(&cfg)?;
+        crate::config::ensure_fresh_route_credentials(store, &mut route);
         if route.connection_id != connection || route.model != model {
             return Err("auxiliary_profile_changed".into());
         }
@@ -1337,7 +1352,9 @@ pub(super) fn list_workspace_checkpoints(suite: &ModulesSuite, ws_root: &Path) -
 }
 
 pub(super) fn safe_git_stash_pop_nola_undo(ws_root: &Path) -> Result<String, (u16, String)> {
-    let list_out = Command::new("git")
+    let mut list_cmd = Command::new("git");
+    nola_modules::local_models_plugins::hide_console_window(&mut list_cmd);
+    let list_out = list_cmd
         .args(["stash", "list", "-n", "1", "--format=%s"])
         .current_dir(ws_root)
         .output()
@@ -1352,7 +1369,9 @@ pub(super) fn safe_git_stash_pop_nola_undo(ws_root: &Path) -> Result<String, (u1
             "refusing git stash pop: top stash entry does not have nola-v2-undo marker".into(),
         ));
     }
-    let pop_out = Command::new("git")
+    let mut pop_cmd = Command::new("git");
+    nola_modules::local_models_plugins::hide_console_window(&mut pop_cmd);
+    let pop_out = pop_cmd
         .args(["stash", "pop"])
         .current_dir(ws_root)
         .output()

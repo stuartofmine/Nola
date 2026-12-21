@@ -188,7 +188,7 @@ private fun PolicySwitchRow(
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        com.nola.ui.components.NolaSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }
 

@@ -93,6 +93,7 @@ extension EnvironmentValues {
 
 struct ChatBubble: View {
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.iosExpertReplyAvailableWidth) private var expertReplyAvailableWidth
@@ -421,13 +422,14 @@ struct ChatBubble: View {
                         topTrailingRadius: 20,
                         style: .continuous
                     )
+                    let userFontSize = UIFont.preferredFont(forTextStyle: .body).pointSize * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
                     ExpertMentionText(
                         text: message.content,
                         mentions: message.expertMentions,
                         mentionTint: Color(red: 0.58, green: 0.77, blue: 1.0),
                         renderText: { AnyView(SelectableMessageText(value: $0, userBubble: true)) }
                     )
-                        .font(.system(.body, design: (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign))
+                        .font(.system(size: userFontSize, design: (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign))
                         .lineSpacing(IOSChatProseMetrics.lineSpacing)
                         .foregroundColor(DesignTokens.userBubbleForegroundColor)
                         .multilineTextAlignment(.leading)
@@ -1112,21 +1114,23 @@ struct ChatBubble: View {
                 // streaming response (even when thinking is hidden), then smoothly
                 // reveal the action row once the reply is completely finished.
                 let showsTopWaiting = runtime.showsWaiting || (isLatestAssistant && runtime.showsPhase)
-                if isStreaming && !showsTopWaiting {
-                    ChatStreamingActivityIndicator()
-                        .frame(height: 44)
-                        .padding(.top, 2)
-                        .transition(.opacity)
-                } else if !isStreaming {
-                    let hasRetry = onRetry != nil && !ownerIsRunning
-                    if !copyableText.isEmpty || hasRetry {
-                        assistantActionRow
-                            .transition(.opacity.combined(with: .offset(y: 4)))
+                VStack(alignment: .leading, spacing: 5) {
+                    if isStreaming && !showsTopWaiting {
+                        ChatStreamingActivityIndicator()
+                            .frame(height: 44)
+                            .padding(.top, 2)
+                            .transition(.opacity)
+                    } else if !isStreaming {
+                        let hasRetry = onRetry != nil && !ownerIsRunning
+                        if !copyableText.isEmpty || hasRetry {
+                            assistantActionRow
+                                .transition(.opacity.combined(with: .offset(y: 4)))
+                        }
+                        answerContextFooter
                     }
-                    answerContextFooter
                 }
+                .animation(.easeOut(duration: 0.24), value: isStreaming)
             }
-            .animation(.easeOut(duration: 0.24), value: isStreaming)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .padding(.vertical, 8)

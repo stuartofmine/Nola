@@ -1,6 +1,8 @@
 <script module lang="ts">
+    import { MediaQuery } from 'svelte/reactivity';
     type FrameTicker = (now: number) => boolean;
 
+    const reducedMotionQuery = new MediaQuery('(prefers-reduced-motion: reduce)');
     const activeTickers = new Set<FrameTicker>();
     let sharedRafId = 0;
 
@@ -42,8 +44,7 @@
 
     const preserveSelection = getContext<(() => void) | undefined>(STREAMING_TEXT_SELECTION);
     const reveal = new TextReveal();
-    const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    let view = $state.raw(untrack(() => reveal.update(text, visiblePrefix, streaming, performance.now(), reducedMotion)));
+    let view = $state.raw(untrack(() => reveal.update(text, visiblePrefix, streaming, performance.now(), reducedMotionQuery.current)));
     const nodes = new Map<number, { node: HTMLElement; piece: RevealPiece }>();
 
     function paint(node: HTMLElement, piece: RevealPiece, now: number) {
@@ -70,7 +71,7 @@
     $effect.pre(() => {
         const nextText = text, prefix = visiblePrefix, active = streaming;
         untrack(() => {
-            const next = reveal.update(nextText, prefix, active, performance.now(), reducedMotion);
+            const next = reveal.update(nextText, prefix, active, performance.now(), reducedMotionQuery.current);
             if (next.settled !== view.settled || next.pieces.length !== view.pieces.length) {
                 preserveSelection?.();
                 view = next;

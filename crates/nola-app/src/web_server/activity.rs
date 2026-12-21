@@ -124,6 +124,9 @@ pub(crate) fn build_conversation_task_projection_items(store: &Store, conv_id: &
                 "child_session_id": task.child_session_id,
                 "worktree_path": task.worktree_path,
                 "branch": task.branch,
+                "execution_backend": task.execution_backend,
+                "resolved_model": task.resolved_model,
+                "reasoning_effort": task.reasoning_effort,
                 "updated_at_ms": task.updated_at_ms
             })
         })

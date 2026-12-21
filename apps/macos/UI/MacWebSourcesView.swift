@@ -251,6 +251,7 @@ struct MacWebSourcesView: View {
         } label: {
             MacWebSourceRefreshLabel(isRefreshing: !store.refreshingIDs.isEmpty)
         }
+        .buttonStyle(MacActionButtonStyle())
         .disabled(!store.refreshingIDs.isEmpty)
         .accessibilityIdentifier("webSources.refreshAll")
     }
@@ -442,10 +443,12 @@ private struct MacWebSourceDetail: View {
             Button(role: .destructive, action: delete) {
                 Label(macWebSourcesText("mac.web_sources.delete", "Delete"), systemImage: "trash")
             }
+            .buttonStyle(MacActionButtonStyle())
             .disabled(isRefreshing)
             Button(action: edit) {
                 Label(macWebSourcesText("mac.web_sources.edit", "Edit"), systemImage: "square.and.pencil")
             }
+            .buttonStyle(MacActionButtonStyle())
             Button {
                 Task { await store.refresh(source) }
             } label: {
@@ -583,6 +586,7 @@ struct MacWebSourceEditor: View {
                 .frame(maxWidth: 300, minHeight: 34, alignment: .leading)
                 Spacer()
                 Button(isSaving ? macWebSourcesText("mac.web_sources.stop_testing", "Stop Testing") : macWebSourcesText("mac.web_sources.cancel", "Cancel"), action: requestCancel)
+                    .buttonStyle(MacActionButtonStyle())
                     .accessibilityIdentifier("webSources.editor.cancel")
                     .keyboardShortcut(.cancelAction)
                 Button(

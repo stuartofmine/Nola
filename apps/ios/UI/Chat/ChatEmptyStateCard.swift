@@ -128,13 +128,10 @@ struct ChatEmptyStateCard: View {
                 Button(action: onPrimaryAction) {
                     Label(primaryActionTitle, systemImage: "plus")
                         .font(.callout.weight(.semibold))
-                        .foregroundStyle(DesignTokens.onActionColor)
                         .padding(.horizontal, 18)
                         .frame(minHeight: 42)
-                        .background(Capsule(style: .continuous).fill(DesignTokens.actionColor))
-                        .contentShape(Capsule(style: .continuous))
                 }
-                .buttonStyle(.nolaTactileControl)
+                .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: DesignTokens.radius_pill))
             }
         }
         .padding(.horizontal, 18)

@@ -31,6 +31,52 @@ pub enum ModelProtocol {
 /// Alias for `ModelProtocol` used by callers referring to wire protocol contracts.
 pub type WireProtocol = ModelProtocol;
 
+/// Semantic model tier for subagent and expert execution routing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTier {
+    Inherit,
+    Fast,
+    Balanced,
+    Strong,
+}
+
+impl ModelTier {
+    pub fn parse_strict(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "inherit" => Ok(Self::Inherit),
+            "fast" => Ok(Self::Fast),
+            "balanced" => Ok(Self::Balanced),
+            "strong" => Ok(Self::Strong),
+            other => Err(format!(
+                "invalid model_tier '{other}'; expected one of: inherit, fast, balanced, strong"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Fast => "fast",
+            Self::Balanced => "balanced",
+            Self::Strong => "strong",
+        }
+    }
+}
+
+/// Optional per-call execution target specification for subagent/expert routing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionTargetSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_tier: Option<ModelTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
 impl ModelProtocol {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -78,6 +124,8 @@ pub struct ModelCapabilities {
     pub tool_calls: bool,
     #[serde(default = "default_true", alias = "image_input")]
     pub image_input: bool,
+    #[serde(default, alias = "image_generation")]
+    pub image_generation: bool,
     #[serde(default, alias = "native_pdf_input")]
     pub native_pdf_input: bool,
     #[serde(default)]
@@ -103,6 +151,7 @@ impl Default for ModelCapabilities {
             sampling_requires_no_reasoning: false,
             tool_calls: true,
             image_input: true,
+            image_generation: false,
             native_pdf_input: false,
             reasoning: false,
             sampling_parameters: false,

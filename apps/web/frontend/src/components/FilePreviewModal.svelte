@@ -284,8 +284,9 @@
         transition: background-color 140ms ease, color 140ms ease;
     }
 
-    .file-preview-close-btn:hover {
+    .file-preview-close-btn:hover:not(:disabled) {
         background: var(--control-hover-bg);
+        border-color: transparent;
         color: var(--content);
     }
 
@@ -339,7 +340,7 @@
         height: 100%;
         min-height: 540px;
         border: none;
-        background: #ffffff;
+        background: var(--surface-subtle);
     }
 
     .file-preview-text {

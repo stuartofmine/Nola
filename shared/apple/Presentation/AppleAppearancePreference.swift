@@ -264,3 +264,95 @@ struct AppleRemoteHostTimeoutPicker: View {
         .accessibilityIdentifier("settings.hostConnectTimeout")
     }
 }
+
+nonisolated enum AppleFontScalePreference: String, CaseIterable, Sendable {
+    static let storageKey = "nola.font_scale"
+    case small, standard, large, extraLarge
+
+    static var current: Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? Self.standard.rawValue) ?? .standard
+    }
+
+    var multiplier: CGFloat {
+        switch self {
+        case .small: 0.90
+        case .standard: 1.00
+        case .large: 1.12
+        case .extraLarge: 1.25
+        }
+    }
+
+    static var pickerTitle: String {
+        let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return "字體大小" }
+        if lang.hasPrefix("zh") { return "字体大小" }
+        if lang.hasPrefix("ja") { return "文字サイズ" }
+        if lang.hasPrefix("ko") { return "글자 크기" }
+        if lang.hasPrefix("de") { return "Schriftgröße" }
+        if lang.hasPrefix("es") { return "Tamaño de fuente" }
+        if lang.hasPrefix("fr") { return "Taille de police" }
+        if lang.hasPrefix("ru") { return "Размер шрифта" }
+        return "Font Size"
+    }
+
+    var title: String {
+        let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
+        let isZhHant = lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk")
+        let isZh = !isZhHant && lang.hasPrefix("zh")
+        switch self {
+        case .small:
+            if isZhHant { return "小" }
+            if isZh { return "小" }
+            if lang.hasPrefix("ja") { return "小" }
+            if lang.hasPrefix("ko") { return "작게" }
+            if lang.hasPrefix("de") { return "Klein" }
+            if lang.hasPrefix("es") { return "Pequeño" }
+            if lang.hasPrefix("fr") { return "Petite" }
+            if lang.hasPrefix("ru") { return "Мелкий" }
+            return "Small"
+        case .standard:
+            if isZhHant { return "標準（預設）" }
+            if isZh { return "标准（默认）" }
+            if lang.hasPrefix("ja") { return "標準（デフォルト）" }
+            if lang.hasPrefix("ko") { return "보통 (기본값)" }
+            if lang.hasPrefix("de") { return "Standard" }
+            if lang.hasPrefix("es") { return "Estándar" }
+            if lang.hasPrefix("fr") { return "Standard" }
+            if lang.hasPrefix("ru") { return "Обычный" }
+            return "Standard"
+        case .large:
+            if isZhHant { return "大" }
+            if isZh { return "大" }
+            if lang.hasPrefix("ja") { return "大" }
+            if lang.hasPrefix("ko") { return "크게" }
+            if lang.hasPrefix("de") { return "Groß" }
+            if lang.hasPrefix("es") { return "Grande" }
+            if lang.hasPrefix("fr") { return "Grande" }
+            if lang.hasPrefix("ru") { return "Крупный" }
+            return "Large"
+        case .extraLarge:
+            if isZhHant { return "特大" }
+            if isZh { return "特大" }
+            if lang.hasPrefix("ja") { return "特大" }
+            if lang.hasPrefix("ko") { return "매우 크게" }
+            if lang.hasPrefix("de") { return "Sehr groß" }
+            if lang.hasPrefix("es") { return "Muy grande" }
+            if lang.hasPrefix("fr") { return "Très grande" }
+            if lang.hasPrefix("ru") { return "Очень крупный" }
+            return "Extra Large"
+        }
+    }
+}
+
+struct AppleFontScalePicker: View {
+    @AppStorage(AppleFontScalePreference.storageKey) private var preference = AppleFontScalePreference.standard.rawValue
+
+    var body: some View {
+        Picker(AppleFontScalePreference.pickerTitle, selection: $preference) {
+            ForEach(AppleFontScalePreference.allCases, id: \.rawValue) { value in
+                Text(value.title).tag(value.rawValue)
+            }
+        }
+        .accessibilityIdentifier("settings.fontSize")
+    }
+}

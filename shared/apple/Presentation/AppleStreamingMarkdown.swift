@@ -261,68 +261,444 @@ enum AppleStreamingMarkdownPartitioner {
 }
 
 enum AppleStreamingMarkdownTailNormalizer {
+    private struct OpenFence {
+        let marker: Character
+        let count: Int
+    }
+
+    private struct InlineScanState {
+        var openBacktickCount: Int = 0
+        var openBacktickHasContent: Bool = false
+        var strongStarOpen: Bool = false
+        var strongUnderOpen: Bool = false
+        var strikeOpen: Bool = false
+        var emStarOpen: Bool = false
+    }
+
     static func stabilize(_ source: String) -> String {
         guard !source.isEmpty else { return source }
-        let inlineSource = markdownOutsideFences(source)
-        var suffix = ""
-        if inlineSource.filter({ $0 == "`" }).count.isMultiple(of: 2) == false {
-            suffix += "`"
+
+        // If the tail ends inside an unclosed fenced code block (``` or ~~~),
+        // auto-close it with the matching fence so it renders as a formatted
+        // code block immediately instead of flashing raw fence characters.
+        if let openFence = unclosedFence(in: source) {
+            return closeOpenFence(in: source, fence: openFence.marker, count: openFence.count)
         }
-        if occurrenceCount(of: "**", in: inlineSource).isMultiple(of: 2) == false {
+
+        // Outside code fences, normalize only the active suffix after the last
+        // closed fence so completed fenced code blocks stay untouched.
+        let (prefix, activeTail) = splitAfterLastClosedFence(source)
+        guard !activeTail.isEmpty else { return source }
+
+        var tail = replaceIncompleteTailLink(in: activeTail)
+        tail = stripIncompleteTrailingSyntax(in: tail)
+        tail = closeOpenInlineSpans(in: tail)
+        return prefix + tail
+    }
+
+    private static func unclosedFence(in source: String) -> OpenFence? {
+        var openFence: OpenFence?
+        for line in source.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            guard let first = trimmed.first, first == "`" || first == "~" else { continue }
+            let count = trimmed.prefix(while: { $0 == first }).count
+            guard count >= 3 else { continue }
+
+            if let current = openFence {
+                if first == current.marker,
+                   count >= current.count,
+                   trimmed.dropFirst(count).allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+                    openFence = nil
+                }
+            } else {
+                openFence = OpenFence(marker: first, count: count)
+            }
+        }
+        return openFence
+    }
+
+    private static func closeOpenFence(in source: String, fence: Character, count: Int) -> String {
+        if let lastNewline = source.lastIndex(of: "\n") {
+            let lastLine = source[source.index(after: lastNewline)...]
+            let trimmed = lastLine.drop(while: { $0 == " " || $0 == "\t" })
+            if !trimmed.isEmpty,
+               trimmed.count < count,
+               trimmed.allSatisfy({ $0 == fence }) {
+                return source + String(repeating: fence, count: count - trimmed.count)
+            }
+        }
+        let separator = source.hasSuffix("\n") ? "" : "\n"
+        return source + separator + String(repeating: fence, count: count)
+    }
+
+    private static func splitAfterLastClosedFence(_ source: String) -> (prefix: String, tail: String) {
+        var openFence: OpenFence?
+        var splitIndex = source.startIndex
+        var lineStart = source.startIndex
+
+        while lineStart < source.endIndex {
+            let lineEnd = source[lineStart...].firstIndex(of: "\n") ?? source.endIndex
+            let line = source[lineStart..<lineEnd]
+            let nextLineStart = lineEnd < source.endIndex ? source.index(after: lineEnd) : source.endIndex
+
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if let first = trimmed.first, first == "`" || first == "~" {
+                let count = trimmed.prefix(while: { $0 == first }).count
+                if count >= 3 {
+                    if let current = openFence {
+                        if first == current.marker,
+                           count >= current.count,
+                           trimmed.dropFirst(count).allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+                            openFence = nil
+                            splitIndex = nextLineStart
+                        }
+                    } else {
+                        openFence = OpenFence(marker: first, count: count)
+                    }
+                }
+            }
+            lineStart = nextLineStart
+        }
+        return (String(source[..<splitIndex]), String(source[splitIndex...]))
+    }
+
+    private static func replaceIncompleteTailLink(in source: String) -> String {
+        var index = source.startIndex
+        var openBackticks = 0
+
+        while index < source.endIndex {
+            let ch = source[index]
+            if openBackticks == 0, ch == "\\" {
+                let next = source.index(after: index)
+                index = next < source.endIndex ? source.index(after: next) : source.endIndex
+                continue
+            }
+            if ch == "`" {
+                let runEnd = source[index...].firstIndex(where: { $0 != "`" }) ?? source.endIndex
+                let runCount = source.distance(from: index, to: runEnd)
+                if openBackticks == 0 {
+                    openBackticks = runCount
+                } else if runCount == openBackticks {
+                    openBackticks = 0
+                }
+                index = runEnd
+                continue
+            }
+            if openBackticks == 0, ch == "[" {
+                if let label = matchIncompleteTailLink(from: index, in: source) {
+                    var replaceStart = index
+                    if index > source.startIndex {
+                        let prev = source.index(before: index)
+                        if source[prev] == "!", !isEscaped(at: prev, in: source) {
+                            replaceStart = prev
+                        }
+                    }
+                    return String(source[..<replaceStart]) + label
+                }
+            }
+            index = source.index(after: index)
+        }
+        return source
+    }
+
+    private static func matchIncompleteTailLink(
+        from openBracket: String.Index,
+        in source: String
+    ) -> String? {
+        var cursor = source.index(after: openBracket)
+        var bracketDepth = 1
+        var closeBracket: String.Index?
+
+        while cursor < source.endIndex {
+            let ch = source[cursor]
+            if ch == "\n" { return nil }
+            if ch == "\\" {
+                let next = source.index(after: cursor)
+                cursor = next < source.endIndex ? source.index(after: next) : source.endIndex
+                continue
+            }
+            if ch == "[" {
+                bracketDepth += 1
+            } else if ch == "]" {
+                bracketDepth -= 1
+                if bracketDepth == 0 {
+                    closeBracket = cursor
+                    break
+                }
+            }
+            cursor = source.index(after: cursor)
+        }
+
+        guard let closeBracket else { return nil }
+        let afterClose = source.index(after: closeBracket)
+        guard afterClose < source.endIndex, source[afterClose] == "(" else { return nil }
+
+        var parenDepth = 1
+        var urlCursor = source.index(after: afterClose)
+        while urlCursor < source.endIndex {
+            let ch = source[urlCursor]
+            if ch == "\n" { return nil }
+            if ch == "\\" {
+                let next = source.index(after: urlCursor)
+                urlCursor = next < source.endIndex ? source.index(after: next) : source.endIndex
+                continue
+            }
+            if ch == "(" {
+                parenDepth += 1
+            } else if ch == ")" {
+                parenDepth -= 1
+                if parenDepth == 0 {
+                    return nil
+                }
+            }
+            urlCursor = source.index(after: urlCursor)
+        }
+
+        guard parenDepth > 0 else { return nil }
+        return String(source[source.index(after: openBracket)..<closeBracket])
+    }
+
+    private static func stripIncompleteTrailingSyntax(in source: String) -> String {
+        var result = source
+
+        while !result.isEmpty {
+            if let stripped = stripTrailingIncompleteHeading(in: result) {
+                result = stripped
+                continue
+            }
+
+            let state = scanInlineState(result)
+
+            if state.openBacktickCount > 0, !state.openBacktickHasContent {
+                result.removeLast(min(state.openBacktickCount, result.count))
+                continue
+            }
+
+            guard state.openBacktickCount == 0 else { break }
+
+            // Strip trailing two-backtick opener with no content (e.g. partial ``` fence
+            // or empty `` opener) when not closing an earlier code span.
+            if result.hasSuffix("``") {
+                let start = result.index(result.endIndex, offsetBy: -2)
+                if !isEscaped(at: start, in: result),
+                   start == result.startIndex || result[result.index(before: start)] != "`" {
+                    let prefixState = scanInlineState(String(result[..<start]))
+                    if prefixState.openBacktickCount == 0 {
+                        result.removeLast(2)
+                        continue
+                    }
+                }
+            }
+
+            if let lastChar = result.last {
+                let runCount = trailingUnescapedRunCount(of: lastChar, in: result)
+                if runCount > 0 {
+                    switch lastChar {
+                    case "*":
+                        if state.strongStarOpen, runCount >= 2 {
+                            result.removeLast(2)
+                            continue
+                        }
+                        if state.emStarOpen || state.strongStarOpen {
+                            result.removeLast(1)
+                            continue
+                        }
+                    case "_":
+                        if state.strongUnderOpen, runCount >= 2 {
+                            result.removeLast(2)
+                            continue
+                        }
+                        if state.strongUnderOpen {
+                            result.removeLast(1)
+                            continue
+                        }
+                        if runCount == 1 {
+                            let idx = result.index(before: result.endIndex)
+                            let precededByBoundary = idx == result.startIndex
+                                || result[result.index(before: idx)].isWhitespace
+                            if precededByBoundary {
+                                result.removeLast(1)
+                                continue
+                            }
+                        }
+                    case "~":
+                        if state.strikeOpen, runCount >= 2 {
+                            result.removeLast(2)
+                            continue
+                        }
+                        if state.strikeOpen {
+                            result.removeLast(1)
+                            continue
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            break
+        }
+
+        return result
+    }
+
+    private static func stripTrailingIncompleteHeading(in source: String) -> String? {
+        let lineStart: String.Index
+        let stripFrom: String.Index
+        if let lastNewline = source.lastIndex(of: "\n") {
+            lineStart = source.index(after: lastNewline)
+            stripFrom = lastNewline
+        } else {
+            lineStart = source.startIndex
+            stripFrom = source.startIndex
+        }
+
+        let tail = source[lineStart...]
+        let afterLeadingSpaces = tail.drop(while: { $0 == " " || $0 == "\t" })
+        let hashes = afterLeadingSpaces.prefix(while: { $0 == "#" })
+        guard (1...6).contains(hashes.count) else { return nil }
+        let remainder = afterLeadingSpaces.dropFirst(hashes.count)
+        guard remainder.allSatisfy({ $0 == " " || $0 == "\t" }) else { return nil }
+        return String(source[..<stripFrom])
+    }
+
+    private static func closeOpenInlineSpans(in source: String) -> String {
+        guard !source.isEmpty else { return source }
+        let state = scanInlineState(source)
+        var suffix = ""
+        if state.openBacktickCount > 0 {
+            suffix += String(repeating: "`", count: state.openBacktickCount)
+        }
+        if state.emStarOpen {
+            suffix += "*"
+        }
+        if state.strongStarOpen {
             suffix += "**"
         }
-        if occurrenceCount(of: "__", in: inlineSource).isMultiple(of: 2) == false {
+        if state.strongUnderOpen {
             suffix += "__"
         }
-        if occurrenceCount(of: "~~", in: inlineSource).isMultiple(of: 2) == false {
+        if state.strikeOpen {
             suffix += "~~"
         }
         return source + suffix
     }
 
-    private static func markdownOutsideFences(_ source: String) -> String {
-        var output: [String] = []
-        var openFence: Character?
-        var openFenceCount = 0
+    private static func scanInlineState(_ source: String) -> InlineScanState {
+        var state = InlineScanState()
+        var index = source.startIndex
+        var atLineStart = true
 
-        for line in source.components(separatedBy: "\n") {
-            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-            let marker = trimmed.first.flatMap { character in
-                (character == "`" || character == "~") ? character : nil
+        while index < source.endIndex {
+            let ch = source[index]
+            if state.openBacktickCount == 0, ch == "\\" {
+                let next = source.index(after: index)
+                index = next < source.endIndex ? source.index(after: next) : source.endIndex
+                atLineStart = false
+                continue
             }
-            let markerCount = marker.map { character in
-                trimmed.prefix(while: { $0 == character }).count
-            } ?? 0
-            let isFenceLine = marker != nil && markerCount >= 3
 
-            if openFence == nil {
-                if isFenceLine {
-                    openFence = marker
-                    openFenceCount = markerCount
+            if ch == "`" {
+                let runEnd = source[index...].firstIndex(where: { $0 != "`" }) ?? source.endIndex
+                let runCount = source.distance(from: index, to: runEnd)
+                atLineStart = false
+                if state.openBacktickCount == 0 {
+                    state.openBacktickCount = runCount
+                    state.openBacktickHasContent = false
+                } else if runCount == state.openBacktickCount {
+                    state.openBacktickCount = 0
+                    state.openBacktickHasContent = false
                 } else {
-                    output.append(line)
+                    state.openBacktickHasContent = true
                 }
-            } else if marker == openFence,
-                      markerCount >= openFenceCount,
-                      String(trimmed.dropFirst(markerCount))
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .isEmpty {
-                openFence = nil
-                openFenceCount = 0
+                index = runEnd
+                continue
+            }
+
+            if state.openBacktickCount > 0 {
+                state.openBacktickHasContent = true
+                if ch == "\n" {
+                    atLineStart = true
+                } else if ch != " " && ch != "\t" {
+                    atLineStart = false
+                }
+                index = source.index(after: index)
+                continue
+            }
+
+            if ch == "\n" {
+                atLineStart = true
+                index = source.index(after: index)
+                continue
+            }
+            if atLineStart, ch == " " || ch == "\t" {
+                index = source.index(after: index)
+                continue
+            }
+            if atLineStart, ch == "*" {
+                let next = source.index(after: index)
+                if next < source.endIndex, source[next] == " " || source[next] == "\t" {
+                    // Markdown list bullet, not inline emphasis.
+                    atLineStart = false
+                    index = next
+                    continue
+                }
+            }
+
+            atLineStart = false
+            let next = source.index(after: index)
+            switch ch {
+            case "*":
+                if next < source.endIndex, source[next] == "*" {
+                    state.strongStarOpen.toggle()
+                    index = source.index(after: next)
+                } else {
+                    state.emStarOpen.toggle()
+                    index = next
+                }
+            case "_":
+                if next < source.endIndex, source[next] == "_" {
+                    state.strongUnderOpen.toggle()
+                    index = source.index(after: next)
+                } else {
+                    index = next
+                }
+            case "~":
+                if next < source.endIndex, source[next] == "~" {
+                    state.strikeOpen.toggle()
+                    index = source.index(after: next)
+                } else {
+                    index = next
+                }
+            default:
+                index = next
             }
         }
-        return output.joined(separator: "\n")
+        return state
     }
 
-    private static func occurrenceCount(of marker: String, in source: String) -> Int {
-        guard !marker.isEmpty else { return 0 }
+    private static func trailingUnescapedRunCount(of character: Character, in source: String) -> Int {
+        var cursor = source.endIndex
         var count = 0
-        var searchRange = source.startIndex..<source.endIndex
-        while let range = source.range(of: marker, range: searchRange) {
+        while cursor > source.startIndex {
+            let prev = source.index(before: cursor)
+            guard source[prev] == character else { break }
+            if isEscaped(at: prev, in: source) { break }
             count += 1
-            searchRange = range.upperBound..<source.endIndex
+            cursor = prev
         }
         return count
+    }
+
+    private static func isEscaped(at index: String.Index, in source: String) -> Bool {
+        var slashCount = 0
+        var cursor = index
+        while cursor > source.startIndex {
+            let prev = source.index(before: cursor)
+            guard source[prev] == "\\" else { break }
+            slashCount += 1
+            cursor = prev
+        }
+        return !slashCount.isMultiple(of: 2)
     }
 }
 

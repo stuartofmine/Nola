@@ -1816,9 +1816,10 @@ impl ManagedBrowser {
         let port = allocate_loopback_port()?;
         let (profile_dir, persistent_profile) = if let Some(raw_name) = profile_name {
             let safe = sanitize_profile_name(raw_name)?;
-            let base = std::env::var("HOME")
+            let base = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from)
-                .unwrap_or_else(|_| std::env::temp_dir())
+                .unwrap_or_else(std::env::temp_dir)
                 .join(".nola/browser-profiles")
                 .join(safe);
             fs::create_dir_all(&base)
@@ -3006,25 +3007,30 @@ fn validate_browser_url(raw: &str, network_allowed: bool) -> Result<(), String> 
 }
 
 fn find_chromium_binary() -> Option<String> {
-    #[allow(unused_mut)]
-    let mut candidates: Vec<String> = vec![
-        "google-chrome".into(),
-        "google-chrome-stable".into(),
-        "chromium".into(),
-        "chromium-browser".into(),
-        "microsoft-edge".into(),
-        "brave-browser".into(),
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
-        "/Applications/Chromium.app/Contents/MacOS/Chromium".into(),
-        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser".into(),
-        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge".into(),
-        "/Applications/Arc.app/Contents/MacOS/Arc".into(),
-    ];
+    let mut candidates: Vec<String> = Vec::new();
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        candidates.extend([
+            "google-chrome".into(),
+            "google-chrome-stable".into(),
+            "chromium".into(),
+            "chromium-browser".into(),
+            "microsoft-edge".into(),
+            "brave-browser".into(),
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
+            "/Applications/Chromium.app/Contents/MacOS/Chromium".into(),
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser".into(),
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge".into(),
+            "/Applications/Arc.app/Contents/MacOS/Arc".into(),
+        ]);
+    }
 
     #[cfg(target_os = "windows")]
     {
         candidates.push("chrome.exe".into());
         candidates.push("msedge.exe".into());
+        candidates.push("brave.exe".into());
         for env_key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
             if let Ok(base) = std::env::var(env_key) {
                 let root = PathBuf::from(base);
@@ -3044,6 +3050,14 @@ fn find_chromium_binary() -> Option<String> {
                         .display()
                         .to_string(),
                 );
+                candidates.push(
+                    root.join("BraveSoftware")
+                        .join("Brave-Browser")
+                        .join("Application")
+                        .join("brave.exe")
+                        .display()
+                        .to_string(),
+                );
             }
         }
         candidates.push(r"C:\Program Files\Google\Chrome\Application\chrome.exe".into());
@@ -3052,19 +3066,46 @@ fn find_chromium_binary() -> Option<String> {
         candidates.push(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into());
     }
 
-    let lookup_cmd = if cfg!(target_os = "windows") { "where" } else { "which" };
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+
+    #[cfg(target_os = "windows")]
+    let pathext: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.starts_with('.') {
+                s.to_ascii_lowercase()
+            } else {
+                format!(".{}", s.to_ascii_lowercase())
+            }
+        })
+        .collect();
+
     for candidate in candidates {
         if Path::new(&candidate).is_file() {
             return Some(candidate);
         }
-        if !candidate.contains('/') && !candidate.contains('\\')
-            && Command::new(lookup_cmd)
-                .arg(&candidate)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false)
-        {
-            return Some(candidate);
+        if candidate.contains('/') || candidate.contains('\\') {
+            continue;
+        }
+        for dir in &path_dirs {
+            let direct = dir.join(&candidate);
+            if direct.is_file() {
+                return Some(direct.display().to_string());
+            }
+            #[cfg(target_os = "windows")]
+            if Path::new(&candidate).extension().is_none() {
+                for ext in &pathext {
+                    let with_ext = dir.join(format!("{candidate}{ext}"));
+                    if with_ext.is_file() {
+                        return Some(with_ext.display().to_string());
+                    }
+                }
+            }
         }
     }
     None

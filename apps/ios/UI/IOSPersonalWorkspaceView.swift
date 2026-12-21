@@ -148,10 +148,18 @@ struct IOSInformationView: View {
                                     .foregroundStyle(DesignTokens.contentColor)
                                     .multilineTextAlignment(.leading)
                                 Spacer()
-                                Image(systemName: "chevron.right").font(.caption)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
                             }
                             .padding(16)
-                            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: 18))
+                            .glassSurface(
+                                in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+                                strong: false,
+                                borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+                                borderWidth: 0.7,
+                                interactive: false
+                            )
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("information.hero.attention")
@@ -552,6 +560,7 @@ struct IOSConversationActivityView: View {
     @State private var nextPlan: AppleTodayQueuedInstance?
     @State private var plansLoadedAt: Date?
     @State private var plansError: String?
+    @State private var actionError: String?
     var body: some View {
         let runtime = container.applicationRuntime
         VStack(spacing: 0) {
@@ -603,6 +612,27 @@ struct IOSConversationActivityView: View {
             .padding(.horizontal, pageInset)
             .padding(.top, 6)
         }
+        if let actionError {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                Text(actionError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    self.actionError = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(10)
+            .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, pageInset)
+            .padding(.top, 6)
+        }
         AppleActivityView(horizontalInset: pageInset, load: { query in
             try await Task.detached { try IOSWorkspaceReadFacts.activity(runtime: runtime, query: query) }.value
         }, detail: { entry in
@@ -627,9 +657,15 @@ struct IOSConversationActivityView: View {
                 command = nil
             }
             guard let command else { return }
-            await Task.detached {
-                _ = try? runtime.executeAgentCommand(command)
-            }.value
+            actionError = nil
+            do {
+                _ = try await Task.detached {
+                    try runtime.executeAgentCommand(command)
+                }.value
+            } catch is CancellationError {
+            } catch {
+                actionError = error.localizedDescription
+            }
         })
         }
         .background(DesignTokens.backgroundColor.ignoresSafeArea())

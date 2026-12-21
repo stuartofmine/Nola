@@ -17,10 +17,9 @@ use chrono::Utc;
 use nola_engine::{compact_session_now, load_session_plan, load_session_todos};
 use nola_llm::LlmClient;
 use nola_modules::a2ui::{
-    apply_a2ui_messages, build_nodes_from_spec, catalog_digest, commit_ui_submission,
-    delete_ui_surface, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
-    read_ui_surface_revision, upsert_ui_surface_with_options, UiDraftPreviewInput, UiInteraction,
-    UiSurfaceIdentity, UiSurfaceOwner, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
+    catalog_digest, commit_ui_submission, list_conversation_surfaces, preview_ui_surface,
+    read_ui_surface_changes, read_ui_surface_revision, UiDraftPreviewInput, UiInteraction,
+    UiSurfaceIdentity, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
     MAX_ACTIVE_SURFACES_PER_CONVERSATION,
 };
 use nola_modules::scheduler::{spawn_host_scheduler, SchedulerRouteResolver};
@@ -498,6 +497,9 @@ fn build_daemon_task_projection(
             "title": title_str,
             "expert_id": task.get("expert_id").cloned().unwrap_or(Value::Null),
             "expert_name": task.get("expert_name").or_else(|| task.get("role")).cloned().unwrap_or(Value::Null),
+            "execution_backend": task.get("execution_backend").cloned().unwrap_or(Value::Null),
+            "resolved_model": task.get("resolved_model").or_else(|| task.get("model")).cloned().unwrap_or(Value::Null),
+            "reasoning_effort": task.get("reasoning_effort").cloned().unwrap_or(Value::Null),
             "progress": task.get("progress").cloned().unwrap_or(Value::Null),
             "current_step": current_step,
             "active_tool": task.get("active_tool").cloned().unwrap_or(Value::Null),
@@ -1511,6 +1513,42 @@ pub fn dispatch_command(
             "ok": true,
             "runs": crate::orchestrator::ExternalAgentOrchestrator::global().list_runs_for_conversation(store, args.str_non_empty(&["conversation_id", "conversationId"]))
         })),
+        "orchestration_get" => {
+            let id = args.req_str_non_empty(&["run_id", "runId", "id"], "invalid_params", "missing run_id")?;
+            crate::orchestrator::ExternalAgentOrchestrator::global()
+                .get_run_detail(store, id)
+                .ok_or_else(|| ("orchestration_run_not_found", format!("orchestration run '{id}' not found")))
+        }
+        "orchestration_create" => {
+            let title = args.str_or(&["title"], "External Agent Orchestration").to_string();
+            let conversation_id = args.str_non_empty(&["conversation_id", "conversationId"]).map(ToString::to_string);
+            let merge_policy = crate::orchestrator::MergePolicy::parse(args.str_any(&["merge_policy", "mergePolicy"]));
+            let Some(raw_items) = args.arr_any(&["items", "work_items", "workItems"]) else {
+                return Err(("missing_work_items", "missing work_items".to_string()));
+            };
+            let specs: Vec<crate::orchestrator::WorkItemSpec> = raw_items
+                .iter()
+                .map(|v| serde_json::from_value(v.clone()))
+                .collect::<Result<_, _>>()
+                .map_err(|e| ("invalid_work_items", format!("invalid work items: {e}")))?;
+            let workspace_root = args
+                .str_non_empty(&["workspace_root", "workspaceRoot"])
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let (run, items) = crate::orchestrator::ExternalAgentOrchestrator::global()
+                .create_and_start_run(store, title, conversation_id, workspace_root, merge_policy, specs)
+                .map_err(|e| ("orchestration_error", e))?;
+            Ok(json!({"ok": true, "run": run, "work_items": items}))
+        }
+        "orchestration_followup" => {
+            let work_id = args.req_str_non_empty(&["work_id", "workId", "id"], "invalid_params", "missing work_id")?;
+            let prompt = args.req_str_non_empty(&["prompt", "message"], "missing_prompt", "missing prompt")?;
+            let item = crate::orchestrator::ExternalAgentOrchestrator::global()
+                .send_followup(store, work_id, prompt)
+                .map_err(|e| ("orchestration_error", e))?;
+            Ok(json!({"ok": true, "work_item": item}))
+        }
         "orchestration_cancel" => {
             let id = args.req_str_non_empty(&["run_id", "runId", "id"], "invalid_params", "missing run_id")?;
             crate::orchestrator::ExternalAgentOrchestrator::global().cancel_run(store, id).map_err(|e| ("orchestration_error", e))
@@ -1847,8 +1885,72 @@ pub fn dispatch_command(
             let durable_proj = build_daemon_task_projection(suite, id, id);
             let has_durable_tasks = durable_proj.arr_any(&["order"]).is_some_and(|a| !a.is_empty());
             if let Ok(Some(mut stored)) = store.get_kv(&format!("session_projection:{id}")) {
-                if has_durable_tasks && stored.pointer("/task_projection/tasks").and_then(Value::as_object).is_none_or(|m| m.is_empty()) {
-                    if let Some(obj) = stored.as_object_mut() { obj.insert("task_projection".into(), durable_proj); }
+                if has_durable_tasks
+                    && stored
+                        .pointer("/task_projection/tasks")
+                        .and_then(Value::as_object)
+                        .is_none_or(|m| m.is_empty())
+                {
+                    if let Some(obj) = stored.as_object_mut() {
+                        obj.insert("task_projection".into(), durable_proj);
+                    }
+                } else if let (Some(stored_tp), Some(durable_tasks)) = (
+                    stored.pointer_mut("/task_projection").and_then(Value::as_object_mut),
+                    durable_proj.pointer("/tasks").and_then(Value::as_object),
+                ) {
+                    let mut added_ids: Vec<String> = Vec::new();
+                    if let Some(stored_tasks) = stored_tp.get_mut("tasks").and_then(Value::as_object_mut) {
+                        for (tid, stask) in stored_tasks.iter_mut() {
+                            if let (Some(sobj), Some(dobj)) = (
+                                stask.as_object_mut(),
+                                durable_tasks.get(tid).and_then(Value::as_object),
+                            ) {
+                                for field in ["execution_backend", "resolved_model", "reasoning_effort"] {
+                                    if sobj.get(field).is_none_or(Value::is_null) {
+                                        if let Some(val) = dobj.get(field).filter(|v| !v.is_null()) {
+                                            sobj.insert(field.into(), val.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let durable_order_ids: Vec<&str> = durable_proj
+                            .pointer("/order")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect();
+                        for tid in durable_order_ids {
+                            if !stored_tasks.contains_key(tid) {
+                                if let Some(dtask) = durable_tasks.get(tid) {
+                                    stored_tasks.insert(tid.to_string(), dtask.clone());
+                                    added_ids.push(tid.to_string());
+                                }
+                            }
+                        }
+                        for (tid, dtask) in durable_tasks {
+                            if !stored_tasks.contains_key(tid) {
+                                stored_tasks.insert(tid.clone(), dtask.clone());
+                                added_ids.push(tid.clone());
+                            }
+                        }
+                    }
+                    if !added_ids.is_empty() {
+                        let order_entry = stored_tp
+                            .entry("order".to_string())
+                            .or_insert_with(|| Value::Array(Vec::new()));
+                        if !order_entry.is_array() {
+                            *order_entry = Value::Array(Vec::new());
+                        }
+                        if let Some(order_arr) = order_entry.as_array_mut() {
+                            for tid in added_ids {
+                                if !order_arr.iter().any(|v| v.as_str() == Some(tid.as_str())) {
+                                    order_arr.push(json!(tid));
+                                }
+                            }
+                        }
+                    }
                 }
                 return Ok(stored);
             }
@@ -2530,7 +2632,8 @@ pub fn dispatch_command(
             "catalog_digest": catalog_digest(),
             "max_surfaces_per_conversation": MAX_ACTIVE_SURFACES_PER_CONVERSATION,
             "model_tool": {
-                "name": "render_ui_surface",
+                "name": "intelligent_ui",
+                "mode": "inline_jsx",
                 "enabled": true
             },
             "descriptor": {
@@ -2843,6 +2946,18 @@ pub fn dispatch_command(
             let key = pick_str(&[input, args], &["key"]).ok_or(("invalid_argument", "missing 'key'".into()))?;
             Ok(match load_product_setting_entry(store, key)? {
                 Some((val, val_json, rev, updated_at_ms)) => json!({"key": key, "value_json": val_json, "value": val, "revision": rev, "updated_at_ms": updated_at_ms}),
+                None if key == crate::config::PRODUCT_SETTING_SUBAGENT_ROUTING => {
+                    let cfg = crate::config::load_active_config(store);
+                    let val = crate::config::subagent_routing_setting_value(&cfg.llm);
+                    let val_json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
+                    json!({"key": key, "value_json": val_json, "value": val, "revision": 0, "updated_at_ms": 0})
+                }
+                None if key == crate::config::PRODUCT_SETTING_IMAGE_MODEL => {
+                    let cfg = crate::config::load_active_config(store);
+                    let val = crate::config::image_model_setting_value(&cfg.llm);
+                    let val_json = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
+                    json!({"key": key, "value_json": val_json, "value": val, "revision": 0, "updated_at_ms": 0})
+                }
                 None => Value::Null,
             })
         }
@@ -2857,6 +2972,17 @@ pub fn dispatch_command(
                 return Err(("revision_conflict", format!("product_setting '{key}' revision conflict: expected {exp}, actual {cur_rev}")));
             }
             let next_rev = cur_rev + 1;
+            if key == crate::config::PRODUCT_SETTING_SUBAGENT_ROUTING {
+                let mut cfg = crate::config::load_active_config(store);
+                cfg.llm.default_subagent_model = None;
+                cfg.llm.fast_model = None;
+                cfg.llm.strong_model = None;
+                crate::config::save_applied_config(store, &cfg).map_err(|msg| ("storage_error", msg))?;
+            } else if key == crate::config::PRODUCT_SETTING_IMAGE_MODEL {
+                let mut cfg = crate::config::load_active_config(store);
+                cfg.llm.default_image_model = None;
+                crate::config::save_applied_config(store, &cfg).map_err(|msg| ("storage_error", msg))?;
+            }
             store.set_kv(&format!("product_setting:{key}"), &json!({"__nola_setting": true, "deleted": true, "revision": next_rev, "updated_at_ms": now_ms()})).storage_err()?;
             Ok(json!({"key": key, "deleted": existing.is_some(), "revision": next_rev, "ok": true}))
         }
@@ -2937,31 +3063,6 @@ pub fn dispatch_command(
             let ws_root = crate::turn_context::resolve_session_workspace(store, id, &suite.workspace_root);
             Ok(crate::web_api::build_workspace_review(&host_id, id, &ws_root))
         }
-        "render_ui_surface" => {
-            let conv_id = args.str_non_empty(&["conversation_id"]).unwrap_or("default");
-            let make_owner = |part_id: String| UiSurfaceOwner {
-                authority_id: args.str_non_empty(&["authority_id"]).map(str::to_owned).unwrap_or_else(|| crate::web_api::ensure_source_store_epoch(store)),
-                conversation_id: conv_id.to_string(), participant_id: "assistant".into(), context_id: "conversation".into(),
-                originating_run_id: args.str_non_empty(&["originating_run_id", "run_id"]).map(str::to_owned).unwrap_or_else(new_id),
-                message_id: args.str_non_empty(&["message_id"]).map(str::to_owned).unwrap_or_else(|| format!("ui-{}", now_ms())),
-                part_id,
-            };
-            let a2ui_msgs = args.arr_any(&["messages"]).map(Vec::as_slice).or_else(|| {
-                args.val_any(&["createSurface", "updateComponents", "updateDataModel", "deleteSurface"]).map(|_| std::slice::from_ref(args))
-            });
-            if let Some(msgs) = a2ui_msgs {
-                let snap = apply_a2ui_messages(store, make_owner("part-surface".into()), msgs).map_err(|e| ("ui_surface_error", e))?;
-                return Ok(serde_json::to_value(snap).unwrap_or(Value::Null));
-            }
-            let surface_id = args.req_str_non_empty(&["surface_id"], "invalid_argument", "missing 'surface_id'")?;
-            let (root_id, nodes) = build_nodes_from_spec(args).map_err(|e| ("invalid_ui_spec", e))?;
-            let snap = upsert_ui_surface_with_options(
-                store, make_owner(format!("part-{surface_id}")), surface_id, args.str_or(&["summary"], "Interactive UI Surface"),
-                root_id, nodes, args.get("data_model").cloned().unwrap_or_else(|| json!({})),
-                args.bool_any(&["sendDataModel", "send_data_model"]).unwrap_or(false),
-            ).map_err(|e| ("ui_surface_error", e))?;
-            Ok(serde_json::to_value(snap).unwrap_or(json!({})))
-        }
         "list_ui_surfaces" => {
             let conv_id = args.req_str(&["conversation_id"], "invalid_argument", "missing 'conversation_id'")?;
             Ok(serde_json::to_value(list_conversation_surfaces(store, conv_id)).unwrap_or_else(|_| json!([])))
@@ -2998,11 +3099,6 @@ pub fn dispatch_command(
             });
             if let Some(ref client_dm) = committed.a2ui_client_data_model { out["a2uiClientDataModel"] = client_dm.clone(); }
             Ok(out)
-        }
-        "delete_ui_surface" => {
-            let conv_id = args.req_str(&["conversation_id"], "invalid_argument", "missing 'conversation_id'")?;
-            let surface_id = args.req_str(&["surface_id"], "invalid_argument", "missing 'surface_id'")?;
-            Ok(serde_json::to_value(delete_ui_surface(store, conv_id, surface_id).map_err(|e| ("ui_surface_error", e))?).unwrap_or(Value::Null))
         }
         "module_list" => {
             let kind = args.str_or(&["kind"], "goal");
@@ -6363,6 +6459,9 @@ fn put_product_setting_impl(store: &Store, args: &Value, require_check: bool) ->
             (None, None) => {}
             (Some(exp), Some((_, _, rev, _))) if *rev == exp => {}
             (Some(exp), Some((_, _, rev, _))) => return Err(("revision_conflict", format!("product_setting '{key}' revision conflict: expected {exp}, actual {rev}"))),
+            (Some(0), None)
+                if key == crate::config::PRODUCT_SETTING_SUBAGENT_ROUTING
+                    || key == crate::config::PRODUCT_SETTING_IMAGE_MODEL => {}
             (Some(exp), None) => return Err(("revision_conflict", format!("product_setting '{key}' does not exist (expected revision {exp})"))),
         }
     } else if let Some(exp) = expected_rev {
@@ -6371,7 +6470,7 @@ fn put_product_setting_impl(store: &Store, args: &Value, require_check: bool) ->
             return Err(("revision_conflict", format!("product_setting '{key}' revision conflict: expected {exp}, actual {cur}")));
         }
     }
-    let (val, val_json_str) = if let Some(vj) = input.get("value_json").or_else(|| args.get("value_json")) {
+    let (mut val, mut val_json_str) = if let Some(vj) = input.get("value_json").or_else(|| args.get("value_json")) {
         if let Some(s) = vj.as_str() {
             (serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.to_string())), s.to_string())
         } else {
@@ -6384,6 +6483,29 @@ fn put_product_setting_impl(store: &Store, args: &Value, require_check: bool) ->
     };
     if key == "chat.default_model" {
         parse_chat_default_model_config(&val_json_str).map_err(|msg| ("invalid_argument", msg))?;
+    }
+    if key == crate::config::PRODUCT_SETTING_SUBAGENT_ROUTING {
+        let obj = val.as_object().ok_or((
+            "invalid_argument",
+            "chat.subagent_routing value must be a JSON object".into(),
+        ))?;
+        let mut cfg = crate::config::load_active_config(store);
+        crate::config::apply_subagent_routing_object(obj, &mut cfg.llm);
+        crate::config::save_applied_config(store, &cfg).map_err(|msg| ("storage_error", msg))?;
+        val = crate::config::subagent_routing_setting_value(&cfg.llm);
+        val_json_str = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
+    } else if key == crate::config::PRODUCT_SETTING_IMAGE_MODEL {
+        if !matches!(val, Value::Null | Value::String(_) | Value::Object(_)) {
+            return Err((
+                "invalid_argument",
+                "chat.default_image_model value must be a string, null, or JSON object".into(),
+            ));
+        }
+        let mut cfg = crate::config::load_active_config(store);
+        crate::config::apply_image_model_value(&val, &mut cfg.llm);
+        crate::config::save_applied_config(store, &cfg).map_err(|msg| ("storage_error", msg))?;
+        val = crate::config::image_model_setting_value(&cfg.llm);
+        val_json_str = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
     }
     let next_rev = stored_rev + 1;
     let ts = pick_i64(&[input, args], &["updated_at_ms"]).unwrap_or_else(now_ms);

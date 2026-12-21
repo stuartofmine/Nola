@@ -297,38 +297,61 @@ fn find_windows_program(name: &str) -> Option<std::path::PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn build_unsandboxed_shell_command(shell_cmd: &str, cwd: &Path) -> Command {
+    const PS_UTF8_PRELUDE: &str =
+        "[Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; ";
+
     // Prefer PowerShell 7 (`pwsh.exe`), then Windows PowerShell (`powershell.exe`),
     // then Git Bash (`bash.exe`), and finally fall back to `cmd.exe /C`.
-    if let Some(pwsh) = find_windows_program("pwsh.exe") {
-        let mut cmd = Command::new(pwsh);
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", shell_cmd])
-            .current_dir(cwd);
-        return cmd;
-    }
-    if let Some(ps) = find_windows_program("powershell.exe") {
-        let mut cmd = Command::new(ps);
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", shell_cmd])
-            .current_dir(cwd);
-        return cmd;
-    }
-    for git_bash in [
+    let mut cmd = if let Some(pwsh) = find_windows_program("pwsh.exe") {
+        let wrapped = format!("{PS_UTF8_PRELUDE}{shell_cmd}");
+        let mut c = Command::new(pwsh);
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &wrapped,
+        ]);
+        c
+    } else if let Some(ps) = find_windows_program("powershell.exe") {
+        let wrapped = format!("{PS_UTF8_PRELUDE}{shell_cmd}");
+        let mut c = Command::new(ps);
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &wrapped,
+        ]);
+        c
+    } else if let Some(git_bash) = [
         Path::new(r"C:\Program Files\Git\bin\bash.exe"),
         Path::new(r"C:\Program Files (x86)\Git\bin\bash.exe"),
-    ] {
-        if git_bash.is_file() {
-            let mut cmd = Command::new(git_bash);
-            cmd.args(["-lc", shell_cmd]).current_dir(cwd);
-            return cmd;
-        }
-    }
-    if let Some(bash) = find_windows_program("bash.exe") {
-        let mut cmd = Command::new(bash);
-        cmd.args(["-lc", shell_cmd]).current_dir(cwd);
-        return cmd;
-    }
-    let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
-    let mut cmd = Command::new(comspec);
-    cmd.args(["/C", shell_cmd]).current_dir(cwd);
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    {
+        let mut c = Command::new(git_bash);
+        c.args(["-lc", shell_cmd]);
+        c
+    } else if let Some(bash) = find_windows_program("bash.exe") {
+        let mut c = Command::new(bash);
+        c.args(["-lc", shell_cmd]);
+        c
+    } else {
+        let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
+        let wrapped = format!("chcp 65001>nul & {shell_cmd}");
+        let mut c = Command::new(comspec);
+        c.args(["/C", &wrapped]);
+        c
+    };
+
+    cmd.current_dir(cwd)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8");
+    crate::process_util::configure_process_group(&mut cmd);
     cmd
 }
 

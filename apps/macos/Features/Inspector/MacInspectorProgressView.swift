@@ -60,6 +60,9 @@ nonisolated struct MacInspectorProgressSnapshot: Decodable, Equatable, Sendable 
             let title: String?
             let expert_id: String?
             let expert_name: String?
+            let execution_backend: String?
+            let resolved_model: String?
+            let reasoning_effort: String?
             let progress: Double?
             let lineage: Lineage?
 
@@ -72,6 +75,9 @@ nonisolated struct MacInspectorProgressSnapshot: Decodable, Equatable, Sendable 
                 title: String? = nil,
                 expert_id: String? = nil,
                 expert_name: String? = nil,
+                execution_backend: String? = nil,
+                resolved_model: String? = nil,
+                reasoning_effort: String? = nil,
                 progress: Double? = nil,
                 lineage: Lineage? = nil
             ) {
@@ -83,12 +89,19 @@ nonisolated struct MacInspectorProgressSnapshot: Decodable, Equatable, Sendable 
                 self.title = title
                 self.expert_id = expert_id
                 self.expert_name = expert_name
+                self.execution_backend = execution_backend
+                self.resolved_model = resolved_model
+                self.reasoning_effort = reasoning_effort
                 self.progress = progress
                 self.lineage = lineage
             }
 
             var isActive: Bool {
                 ["running", "in_progress", "executing", "queued", "waiting", "pending"].contains(state.lowercased())
+            }
+
+            var routingPillText: String? {
+                appleTaskRoutingPillText(executionBackend: execution_backend, resolvedModel: resolved_model)
             }
         }
         let order: [String]
@@ -249,6 +262,7 @@ struct MacInspectorProgressView: View {
                 Text("inspector.failed", tableName: "ConversationInspector")
                     .font(.callout).foregroundStyle(.secondary)
                 Button(String(localized: "Retry")) { retry += 1 }
+                    .buttonStyle(MacActionButtonStyle())
               }
               if refresh.loaded {
                   if mode == .combined {
@@ -458,7 +472,6 @@ struct MacInspectorProgressView: View {
                     constraints: constraints.split(separator: "\n").map(String.init)))
             }
             .buttonStyle(.nolaProminent)
-            .tint(MacDesignColor.primaryAction)
             .disabled(controlBusy || model.selectedConversationID == nil || objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityIdentifier("mac-goal-start")
         }
@@ -521,6 +534,7 @@ struct MacInspectorProgressContent: View, Equatable {
     var mainSessionTitle: String = "Nola"
     var mainSessionRunning: Bool = false
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var expandedTaskIDs: Set<String> = []
     @State private var selectedFocusTaskID: String?
 
@@ -870,6 +884,9 @@ struct MacInspectorProgressContent: View, Equatable {
         let title = Self.taskDisplayTitle(task)
         let expertName = task.expert_name?.trimmingCharacters(in: .whitespacesAndNewlines)
         let stepText = task.current_step?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryInk = colorScheme == .dark ? Color.white : Color.primary
+        let secondaryInk = colorScheme == .dark ? Color.white.opacity(0.70) : Color.secondary
+        let badgeInk = colorScheme == .dark ? Color.white.opacity(0.80) : Color.secondary
         return HStack(alignment: .top, spacing: 8) {
             Rectangle()
                 .fill(MacDesignColor.controlOutline)
@@ -885,26 +902,41 @@ struct MacInspectorProgressContent: View, Equatable {
                     HStack(alignment: .center, spacing: 6) {
                         Image(systemName: Self.symbol(task.state))
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(task.isActive ? MacDesignColor.brand : Color.secondary)
+                            .foregroundStyle(task.isActive ? MacDesignColor.brand : secondaryInk)
                         Text(title)
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(primaryInk)
                             .lineLimit(isExpanded ? 4 : 1)
                         Spacer(minLength: 4)
                         status(task.state)
                     }
-                    if let expertName, !expertName.isEmpty, expertName != title {
-                        Text("@\(expertName)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(MacDesignColor.chrome, in: Capsule())
+                    let showsExpertBadge = expertName.map { !$0.isEmpty && $0 != title } ?? false
+                    let routingPill = task.routingPillText
+                    if showsExpertBadge, let expertName, let routingPill {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                subagentMetadataPill("@\(expertName)", ink: badgeInk)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                subagentMetadataPill(routingPill, ink: badgeInk)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                subagentMetadataPill("@\(expertName)", ink: badgeInk)
+                                subagentMetadataPill(routingPill, ink: badgeInk)
+                                    .accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
+                            }
+                        }
+                    } else if showsExpertBadge, let expertName {
+                        subagentMetadataPill("@\(expertName)", ink: badgeInk)
+                    } else if let routingPill {
+                        subagentMetadataPill(routingPill, ink: badgeInk)
+                            .accessibilityIdentifier("mac-inspector-subagent-routing-" + task.id)
                     }
                     if let stepText, !stepText.isEmpty, stepText != title {
                         Text(stepText)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .lineLimit(isExpanded ? 8 : 2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -932,6 +964,21 @@ struct MacInspectorProgressContent: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityIdentifier("mac-inspector-subagent-" + task.id)
         }
+    }
+
+    private func subagentMetadataPill(_ text: String, ink: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(ink)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(MacDesignColor.surfaceRaised, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(MacDesignColor.hairline, lineWidth: 0.5)
+            )
     }
 
     private static func taskDisplayTitle(_ task: MacInspectorProgressSnapshot.Tasks.Item) -> String {
@@ -1001,6 +1048,7 @@ struct MacInspectorProgressContent: View, Equatable {
         return Text(localized == key
             ? String(localized: "inspector.state.unknown", table: "ConversationInspector") + " · " + value
             : localized)
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption)
+            .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.68) : Color.secondary)
     }
 }

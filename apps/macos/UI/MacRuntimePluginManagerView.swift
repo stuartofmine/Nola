@@ -77,9 +77,23 @@ struct MacRuntimePluginManagerView: View {
                     }
                 }
             } else if libraryError == nil {
-                ProgressView().controlSize(.small)
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(String(localized: "Loading…"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 12)
             }
-            if updating && !adding { ProgressView().controlSize(.small) }
+            if updating && !adding {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(String(localized: "Loading…"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 6)
+            }
         }
         .sheet(isPresented: $adding) {
             MacAddPluginSheet(profiles: profiles, source: $source, destination: $destination, updating: updating, failure: failure ?? libraryError, refresh: refresh,
@@ -251,6 +265,7 @@ struct MacAddPluginSheet: View {
                         panel.allowsMultipleSelection = false
                         if panel.runModal() == .OK, let folder = panel.url { source = folder.path }
                     }
+                    .buttonStyle(MacActionButtonStyle())
                 }
             }
 
@@ -301,7 +316,9 @@ struct MacAddPluginSheet: View {
 
             HStack {
                 Spacer()
-                Button(String(localized: "Cancel"), action: cancel).keyboardShortcut(.cancelAction)
+                Button(String(localized: "Cancel"), action: cancel)
+                    .buttonStyle(MacActionButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("workspace.plugins.cancelAdd")
                 Button(updating
                     ? Self.localized(

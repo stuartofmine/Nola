@@ -18,9 +18,11 @@ pub mod code_memory;
 pub mod custom_tools;
 pub mod data_sources;
 pub mod imap_source;
+pub mod intelligent_ui;
 pub mod source_access;
 pub mod goal_worker;
 pub mod goals_sops;
+pub mod im_gateway;
 pub mod local_models_plugins;
 pub mod memory;
 pub mod notifications;
@@ -156,7 +158,6 @@ impl ModulesSuite {
     /// Register all business-module tools as `ToolTier::Deferred` on `ToolRegistry`
     /// so Turn-0 tool schemas stay compact (~12 core tools) while all modules remain callable!
     pub fn register_tools(self: &Arc<Self>, registry: &mut ToolRegistry) {
-        a2ui::register_tools(self, registry);
         skills::register_tools(self, registry);
         memory::register_tools(self, registry);
         code_memory::register_code_memory_tools(registry, Arc::new(self.store.clone()));

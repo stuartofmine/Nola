@@ -1,6 +1,19 @@
 export type Connection = {id: string; display_name: string; base_url: string; protocols: string[]; source: string; source_id: string | null; account_id: string | null; enabled: boolean};
 export type CatalogModel = {model_id: string; display_name: string; protocol: string; context_window: number | null; modalities: string[]; reasoning_levels: string[]; summary_supported?: boolean | null};
-export type ExecutionCapabilities = {toolCalls: boolean; imageInput: boolean; reasoning: boolean; samplingParameters: boolean; samplingRequiresNoReasoning: boolean; chatOutputTokenField: string};
+export type ExecutionCapabilities = {toolCalls: boolean; imageInput: boolean; imageGeneration?: boolean; reasoning: boolean; samplingParameters: boolean; samplingRequiresNoReasoning: boolean; chatOutputTokenField: string};
+export function normalizeExecutionCapabilities(raw: Partial<ExecutionCapabilities> & { image_generation?: boolean } | null | undefined): ExecutionCapabilities | null {
+    if (!raw) return null;
+    const imageGeneration = raw.imageGeneration ?? raw.image_generation ?? false;
+    return {
+        toolCalls: raw.toolCalls ?? true,
+        imageInput: raw.imageInput ?? true,
+        imageGeneration,
+        reasoning: raw.reasoning ?? false,
+        samplingParameters: raw.samplingParameters ?? false,
+        samplingRequiresNoReasoning: raw.samplingRequiresNoReasoning ?? false,
+        chatOutputTokenField: raw.chatOutputTokenField ?? 'auto',
+    };
+}
 export type CapabilityAssessment = {model_id: string; protocol: string; evidence: {text_generation: boolean; credential_binding: string; account_revision: number | null; observed_at_ms: number; requests_sent: number} | null; user_override: ExecutionCapabilities | null};
 export type ConnectionSnapshot = {revision: number; probe_credential_bindings?: Record<string,string>; document: {format_version: number; connection: Connection; catalog: {observed_at_ms: number; models: CatalogModel[]} | null; capability_assessments?: CapabilityAssessment[] | null}};
 export type ConnectionInventory = {connections: ConnectionSnapshot[]; accounts: {revision: number; account: {id: string; display_name: string; source: string; state: string}}[];

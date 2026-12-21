@@ -31,7 +31,11 @@ final class MacNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
               !conversationID.isEmpty else { return }
         UserDefaults.standard.set(conversationID, forKey: Self.pendingConversationKey)
         DispatchQueue.main.async {
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            if let delegate = NolaMacApplicationDelegate.shared {
+                delegate.restoreToForeground(openMainWindowIfNeeded: true)
+            } else {
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
             NotificationCenter.default.post(
                 name: .nolaMacOpenConversation,
                 object: nil,

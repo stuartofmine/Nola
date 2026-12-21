@@ -679,9 +679,26 @@ where
         .name("nola-messaging-worker".into())
         .spawn(move || {
             let mut polls: u64 = 0;
-            let mut messages_processed: u64 = 0;
+            let messages_processed: u64 = 0;
             let mut outbound_sent: u64 = 0;
             let mut last_error: Option<String> = None;
+            let supervisor = crate::im_gateway::ImGatewaySupervisor::new();
+            let route_lock = Arc::new(std::sync::Mutex::new(route_provider));
+            let route_fn: Arc<dyn Fn() -> Option<ModelRouteConfig> + Send + Sync> = {
+                let rl = Arc::clone(&route_lock);
+                Arc::new(move || rl.lock().ok().and_then(|f| f()))
+            };
+            let caller_fn: Arc<dyn Fn() -> Arc<dyn ModelCaller> + Send + Sync> = {
+                let llm = Arc::new(
+                    LlmClient::new(120)
+                        .unwrap_or_else(|_| LlmClient::new(60).expect("init LlmClient")),
+                );
+                Arc::new(move || {
+                    Arc::new(MessagingLlmCaller {
+                        client: Arc::clone(&llm),
+                    })
+                })
+            };
 
             while !shutdown.load(Ordering::Relaxed) {
                 polls = polls.saturating_add(1);
@@ -714,104 +731,19 @@ where
                         last_error = Some(e);
                     }
 
-                    // 2. Poll Telegram `getUpdates` for enabled telegram channels with a bot token
-                    let channels: Vec<MessagingChannel> = store
-                        .list_module_records(KIND_MESSAGING)
-                        .unwrap_or_default();
-                    for ch in channels {
-                        if shutdown.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if !ch.enabled || !ch.kind.eq_ignore_ascii_case("telegram") {
-                            continue;
-                        }
-                        let Some(bot_token) = resolve_channel_secret(&store, vault.as_ref(), &ch.id)
-                        else {
-                            continue;
-                        };
-                        let offset_key = format!("telegram_offset:{}", ch.id);
-                        let next_offset = store
-                            .get_kv(&offset_key)
-                            .ok()
-                            .flatten()
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(0);
-                        let poll_url = format!(
-                            "https://api.telegram.org/bot{bot_token}/getUpdates?offset={next_offset}&timeout=0&limit=10"
-                        );
-                        let resp = reqwest::blocking::Client::builder()
-                            .timeout(Duration::from_secs(10))
-                            .redirect(reqwest::redirect::Policy::none())
-                            .build()
-                            .and_then(|c| c.get(&poll_url).send());
-                        match resp {
-                            Ok(r) if r.status().is_success() => {
-                                if let Ok(body) = r.json::<Value>() {
-                                    if let Some(updates) =
-                                        body.get("result").and_then(|v| v.as_array())
-                                    {
-                                        let mut max_id = next_offset;
-                                        for upd in updates {
-                                            let uid = upd
-                                                .get("update_id")
-                                                .and_then(|v| v.as_i64());
-                                            // Advance offset past non-text updates (stickers, photos,
-                                            // reactions, membership events) so polling never wedges.
-                                            if parse_inbound_webhook_payload(&ch.kind, upd).is_err()
-                                            {
-                                                if let Some(uid) = uid {
-                                                    max_id = max_id.max(uid + 1);
-                                                }
-                                                continue;
-                                            }
-                                            let Some(route) = route_provider() else {
-                                                break;
-                                            };
-                                            match handle_inbound_webhook_turn_with_secret(
-                                                &store,
-                                                route,
-                                                &workspace_root,
-                                                &ch.id,
-                                                upd,
-                                                Some(bot_token.as_str()),
-                                            ) {
-                                                Ok(_) => {
-                                                    if let Some(uid) = uid {
-                                                        max_id = max_id.max(uid + 1);
-                                                    }
-                                                    messages_processed =
-                                                        messages_processed.saturating_add(1);
-                                                }
-                                                Err(e) => {
-                                                    last_error = Some(redact_telegram_token(
-                                                        &e,
-                                                        Some(&bot_token),
-                                                    ));
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        if max_id > next_offset {
-                                            let _ = store.set_kv(&offset_key, &json!(max_id));
-                                        }
-                                    }
-                                }
-                            }
-                            Ok(r) => {
-                                last_error = Some(format!(
-                                    "telegram poll HTTP {} for '{}'",
-                                    r.status(),
-                                    ch.id
-                                ));
-                            }
-                            Err(e) => {
-                                last_error = Some(redact_telegram_token(
-                                    &e.to_string(),
-                                    Some(&bot_token),
-                                ));
-                            }
-                        }
-                    }
+                    // 2. Reconcile dedicated long-poll / WebSocket threads for Telegram,
+                    //    Feishu/Lark, and WeChat iLink channels.
+                    let rf = Arc::clone(&route_fn);
+                    supervisor.reconcile(
+                        &store,
+                        vault.clone(),
+                        &workspace_root,
+                        Arc::new(move || rf()),
+                        Arc::clone(&caller_fn),
+                        &shutdown,
+                    );
+                } else {
+                    supervisor.stop_all();
                 }
 
                 // Update worker heartbeat/stats in KV
@@ -834,6 +766,7 @@ where
                 // Sleep poll_secs in 100ms slices for fast shutdown
                 for _ in 0..(poll_secs * 10) {
                     if shutdown.load(Ordering::Relaxed) {
+                        supervisor.stop_all();
                         if let Some(obj) = cfg.as_object_mut() {
                             obj.insert("running".into(), json!(false));
                             obj.insert("last_heartbeat_ms".into(), json!(now_ms()));
@@ -844,6 +777,7 @@ where
                     std::thread::sleep(Duration::from_millis(100));
                 }
             }
+            supervisor.stop_all();
         })
         .expect("spawn nola-messaging-worker thread")
 }

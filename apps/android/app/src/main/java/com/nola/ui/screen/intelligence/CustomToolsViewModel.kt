@@ -36,12 +36,29 @@ data class CustomToolsUiState(
     val statusMessage: String? = null,
 )
 
+internal object CustomToolsSwrCache {
+    @Volatile
+    var snapshot: CustomToolsUiState? = null
+
+    fun store(state: CustomToolsUiState) {
+        snapshot = state.copy(
+            isLoading = false,
+            hasLoaded = true,
+            isBusy = false,
+            isTesting = false,
+            testResult = null,
+            errorMessage = null,
+            statusMessage = null,
+        )
+    }
+}
+
 @HiltViewModel
 class CustomToolsViewModel @Inject constructor(
     private val repository: CustomToolsRepository,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(CustomToolsUiState())
+    private val _uiState = MutableStateFlow(CustomToolsSwrCache.snapshot ?: CustomToolsUiState())
     val uiState = _uiState.asStateFlow()
 
     init {
@@ -63,6 +80,7 @@ class CustomToolsViewModel @Inject constructor(
                         hasLoaded = true,
                     )
                 }
+                CustomToolsSwrCache.store(_uiState.value)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {

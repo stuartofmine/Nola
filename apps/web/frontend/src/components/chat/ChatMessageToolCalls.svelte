@@ -5,6 +5,7 @@
     import { copyTextToClipboard } from '../../lib/clipboard';
     import {
         computeExecutionElapsedMs,
+        formatCompletedStageSummary,
         formatConcreteToolTitle,
         formatElapsedDuration,
         groupToolCallsByStage,
@@ -21,6 +22,8 @@
         stage = null,
         startedAtMs = null,
         updatedAtMs = null,
+        embedded = false,
+        hasReasoningAbove = false,
     }: {
         toolCalls: V2ToolCall[];
         isLive?: boolean;
@@ -28,15 +31,20 @@
         stage?: string | null;
         startedAtMs?: number | null;
         updatedAtMs?: number | null;
+        embedded?: boolean;
+        hasReasoningAbove?: boolean;
     } = $props();
 
     const runningTools = $derived(toolCalls.filter(tc => tc.status === 'running'));
     const activeLive = $derived(isLive || runningTools.length > 0);
     const activeStage = $derived(resolveActiveStage(toolCalls, stage, hasContent));
     const stageGroups = $derived(groupToolCallsByStage(toolCalls));
+    const completedSummary = $derived(
+        formatCompletedStageSummary(toolCalls, (key, params) => t($locale, key, params)) || t($locale, 'chatPage.execProcess'),
+    );
     let nowMs = $state(Date.now());
     $effect(() => {
-        if (!activeLive) return;
+        if (embedded || !activeLive) return;
         nowMs = Date.now();
         const intervalId = setInterval(() => {
             nowMs = Date.now();
@@ -107,34 +115,8 @@
     });
 </script>
 
-<div class="tool-history" data-live={activeLive ? 'true' : 'false'} data-open={expanded ? 'true' : 'false'}>
-    <button
-        type="button"
-        class="tool-history-heading"
-        aria-expanded={expanded}
-        onclick={() => { expanded = !expanded; }}
-    >
-        {#if activeLive}
-            <span class="exec-live-dot" aria-hidden="true"></span>
-            <span class="exec-narrative">{liveHeading}</span>
-            {#if elapsedText}
-                <span class="exec-meta">· {elapsedText}</span>
-            {/if}
-            {#if activeTarget}
-                <span class="exec-target-pill" title={activeTarget}>{activeTarget}</span>
-            {/if}
-        {:else}
-            <span class="exec-title">{t($locale, 'chatPage.execProcess')}</span>
-            {#if elapsedText}
-                <span class="exec-meta">· {elapsedText}</span>
-            {/if}
-        {/if}
-        <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M4 6l4 4 4-4" />
-        </svg>
-    </button>
-    <div class="tool-calls-collapse" data-open={expanded ? 'true' : 'false'}>
-    <div class="tool-calls">
+{#snippet toolCallsTimeline()}
+    <div class="tool-calls" class:embedded class:with-reasoning-gap={embedded && hasReasoningAbove}>
         {#each stageGroups as group (group.id)}
             {#if group.stage === 'compacting'}
                 <div class="tool-compaction-group" data-stage="compacting">
@@ -237,8 +219,42 @@
             {/if}
         {/each}
     </div>
+{/snippet}
+
+{#if embedded}
+    {@render toolCallsTimeline()}
+{:else}
+<div class="tool-history" data-live={activeLive ? 'true' : 'false'} data-open={expanded ? 'true' : 'false'}>
+    <button
+        type="button"
+        class="tool-history-heading"
+        aria-expanded={expanded}
+        onclick={() => { expanded = !expanded; }}
+    >
+        {#if activeLive}
+            <span class="exec-live-dot" aria-hidden="true"></span>
+            <span class="exec-narrative">{liveHeading}</span>
+            {#if elapsedText}
+                <span class="exec-meta">· {elapsedText}</span>
+            {/if}
+            {#if activeTarget}
+                <span class="exec-target-pill" title={activeTarget}>{activeTarget}</span>
+            {/if}
+        {:else}
+            <span class="exec-title">{completedSummary}</span>
+            {#if elapsedText}
+                <span class="exec-meta">· {elapsedText}</span>
+            {/if}
+        {/if}
+        <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 6l4 4 4-4" />
+        </svg>
+    </button>
+    <div class="tool-calls-collapse" data-open={expanded ? 'true' : 'false'} inert={!expanded}>
+        {@render toolCallsTimeline()}
     </div>
 </div>
+{/if}
 
 <style>
     .tool-history-heading {
@@ -388,6 +404,12 @@
         flex-direction: column;
         gap: 0;
         padding-block: 2px 6px;
+    }
+    .tool-calls.embedded {
+        padding-block: 2px 4px;
+    }
+    .tool-calls.embedded.with-reasoning-gap {
+        margin-top: 8px;
     }
     .tool-stage-group {
         display: flex;

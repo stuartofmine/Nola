@@ -1,6 +1,6 @@
 <script module lang="ts">
     import { MediaQuery } from 'svelte/reactivity';
-    const narrow = new MediaQuery('(max-width: 600px)');
+    const reducedMotionQuery = new MediaQuery('(prefers-reduced-motion: reduce)');
 </script>
 
 <script lang="ts">
@@ -49,39 +49,74 @@
         wasStreaming = streaming;
     });
     const cache = new StreamingMarkdownCache();
-    const initialSnapshot = untrack(() => (streaming && initialText ? cache.update(initialText) : null));
+    const initialSnapshot = untrack(() => (streaming && initialText ? cache.update(initialText, true) : null));
     let previousStableLen = initialSnapshot ? initialSnapshot.stableTextLength : 0;
     let previousTail = initialSnapshot ? initialSnapshot.tailText : '';
     let previousPrefixResets = cache.prefixResets;
     let visiblePrefix = $state(previousStableLen + previousTail.length);
-    const snapshot = $derived(cache.update(source));
+    let prevStreaming = untrack(() => streaming);
+    let lastNonStreamingSource = untrack(() => source);
+    let settling = $state(false);
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    const snapshot = $derived(cache.update(source, streaming));
     $effect.pre(() => {
-        if (!streaming) {
+        const currentSource = source;
+        if (streaming) {
+            clearTimeout(settleTimer);
+            settleTimer = undefined;
+            settling = false;
+            prevStreaming = true;
+            lastNonStreamingSource = currentSource;
+            const nextStableLen = snapshot.stableTextLength;
+            const nextTail = snapshot.tailText;
+            const nextTotalLen = nextStableLen + nextTail.length;
+            const prevTotalLen = previousStableLen + previousTail.length;
+            const resets = cache.prefixResets;
+            if (resets === previousPrefixResets) {
+                if (nextStableLen === previousStableLen && nextTail.startsWith(previousTail)) {
+                    visiblePrefix = prevTotalLen;
+                } else if (nextStableLen > previousStableLen) {
+                    visiblePrefix = Math.min(prevTotalLen, nextTotalLen);
+                } else {
+                    visiblePrefix = nextTotalLen;
+                }
+            } else {
+                visiblePrefix = nextTotalLen;
+            }
+            previousStableLen = nextStableLen;
+            previousTail = nextTail;
+            previousPrefixResets = resets;
+            return;
+        }
+        if (prevStreaming) {
+            prevStreaming = false;
+            lastNonStreamingSource = currentSource;
+            if (!reducedMotionQuery.current && previousStableLen + previousTail.length > 0) {
+                settling = true;
+                clearTimeout(settleTimer);
+                settleTimer = setTimeout(() => {
+                    settleTimer = undefined;
+                    settling = false;
+                    previousStableLen = 0;
+                    previousTail = '';
+                    previousPrefixResets = cache.prefixResets;
+                    visiblePrefix = 0;
+                }, 160);
+                return;
+            }
+        }
+        if (settling && currentSource !== lastNonStreamingSource) {
+            clearTimeout(settleTimer);
+            settleTimer = undefined;
+            settling = false;
+        }
+        lastNonStreamingSource = currentSource;
+        if (!settling) {
             previousStableLen = 0;
             previousTail = '';
             previousPrefixResets = cache.prefixResets;
             visiblePrefix = 0;
-            return;
         }
-        const nextStableLen = snapshot.stableTextLength;
-        const nextTail = snapshot.tailText;
-        const nextTotalLen = nextStableLen + nextTail.length;
-        const prevTotalLen = previousStableLen + previousTail.length;
-        const resets = cache.prefixResets;
-        if (resets === previousPrefixResets) {
-            if (nextStableLen === previousStableLen && nextTail.startsWith(previousTail)) {
-                visiblePrefix = prevTotalLen;
-            } else if (nextStableLen > previousStableLen) {
-                visiblePrefix = Math.min(prevTotalLen, nextTotalLen);
-            } else {
-                visiblePrefix = nextTotalLen;
-            }
-        } else {
-            visiblePrefix = nextTotalLen;
-        }
-        previousStableLen = nextStableLen;
-        previousTail = nextTail;
-        previousPrefixResets = resets;
     });
     function prefix(node: object, length: number) {
         return Math.max(0, Math.min(length, visiblePrefix - snapshot.offsetOf(node)));
@@ -95,7 +130,7 @@
         if (untrack(() => streaming)) return;
         copyGeneration++; clearTimeout(copyTimer); copyNotice = ''; copiedBlockKey = null;
     });
-    onDestroy(() => { copyGeneration++; clearTimeout(copyTimer); });
+    onDestroy(() => { copyGeneration++; clearTimeout(copyTimer); clearTimeout(settleTimer); });
     function blockKey(node: MarkdownBlock, scope: string, index: number): string {
         return snapshot.blockIdOf(node) ?? `${scope}:${index}`;
     }
@@ -138,8 +173,8 @@
 
 {#snippet inlines(nodes: InlineNode[], live: boolean)}
     {#each nodes as node}
-        {#if node.kind === 'text'}{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}
-        {:else if node.kind === 'code'}<code>{#if live}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}</code>
+        {#if node.kind === 'text'}{#if live}<StreamingText text={node.text} streaming={streaming} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}
+        {:else if node.kind === 'code'}<code>{#if live}<StreamingText text={node.text} streaming={streaming} visiblePrefix={prefix(node, node.text.length)} />{:else}{node.text}{/if}</code>
         {:else if node.kind === 'math'}<span class="math-inline">{@html renderMathExpression(node.text)}</span>
         {:else if node.kind === 'strong'}<strong>{@render inlines(node.children, live)}</strong>
         {:else if node.kind === 'em'}<em>{@render inlines(node.children, live)}</em>
@@ -161,11 +196,13 @@
 {#snippet renderBlocks(nodes: readonly MarkdownBlock[], live: boolean, scope: string, stableCount = 0)}
     {#each nodes as node, blockIndex (blockKey(node, scope, blockIndex))}
         {@const bKey = blockKey(node, scope, blockIndex)}
-        {@const blockLive = live && blockIndex >= stableCount}
-        {#if node.kind === 'paragraph'}<p data-script={proseScript(node.children)}>{@render inlines(node.children, blockLive)}</p>
-        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`} data-script={proseScript(node.children)}>{@render inlines(node.children, blockLive)}</svelte:element>
+        {@const isTail = blockIndex >= stableCount}
+        {@const blockLive = live && streaming && isTail}
+        {@const inlineLive = (live || settling) && isTail}
+        {#if node.kind === 'paragraph'}<p data-script={proseScript(node.children)}>{@render inlines(node.children, inlineLive)}</p>
+        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`} data-script={proseScript(node.children)}>{@render inlines(node.children, inlineLive)}</svelte:element>
         {:else if node.kind === 'hr'}<hr />
-        {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, blockLive, `${bKey}.q`)}</blockquote>
+        {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, inlineLive, `${bKey}.q`, inlineLive ? 0 : node.children.length)}</blockquote>
         {:else if node.kind === 'code'}
             {#if node.language?.toLowerCase() === 'mermaid' && !blockLive}
                 <MermaidDiagram source={node.text} />
@@ -173,7 +210,7 @@
                 <SvgDiagram source={node.text} />
             {:else}
             {@const key = codeBlockKey(node, scope, blockIndex)}
-            {@const wrapped = wrapOverrides[key] ?? narrow.current}
+            {@const wrapped = wrapOverrides[key] ?? false}
             <div class="code-block">
                 <div class="code-header">
                     <span>{node.language || t($locale, 'shell.markdown.code')}</span>
@@ -183,7 +220,19 @@
                             <path d="M3 5h18M3 11h14a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M3 18h4" />
                         </svg>
                     </button>
-                    <button type="button" onclick={() => copy(node.text, key)}>{t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button>
+                    <button type="button" class="code-copy-btn" onclick={() => copy(node.text, key)}>
+                        {#if copiedBlockKey === key}
+                            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M20 6 9 17l-5-5" />
+                            </svg>
+                        {:else}
+                            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="9" y="9" width="13" height="13" rx="2" />
+                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                            </svg>
+                        {/if}
+                        <span>{t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')}</span>
+                    </button>
                 </div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll code.) -->
                 <pre class:wrapped tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.code')}><code>{#if blockLive}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{@html highlightCode(node.text, node.language)}{/if}</code></pre>
@@ -195,7 +244,7 @@
             <svelte:element this={node.ordered ? 'ol' : 'ul'} start={node.ordered ? node.start : undefined}>
                 {#each node.items as item, itemIndex}<li class:task={item.checked !== undefined}>
                     {#if item.checked !== undefined}<input type="checkbox" checked={item.checked} disabled aria-label={t($locale, item.checked ? 'shell.markdown.completed' : 'shell.markdown.incomplete')} />{/if}
-                    <div>{@render renderBlocks(item.children, blockLive, `${bKey}.l${itemIndex}`)}</div>
+                    <div>{@render renderBlocks(item.children, inlineLive, `${bKey}.l${itemIndex}`, inlineLive ? 0 : item.children.length)}</div>
                 </li>{/each}
             </svelte:element>
         {:else if node.kind === 'table'}
@@ -210,8 +259,8 @@
                 </div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll wide tables.) -->
                 <div class="table-scroll" tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.table')}><table>
-                    <thead><tr>{#each node.header as cell, index}<th scope="col" style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, blockLive)}</th>{/each}</tr></thead>
-                    <tbody>{#each node.rows as row}<tr>{#each row as cell, index}<td style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, blockLive)}</td>{/each}</tr>{/each}</tbody>
+                    <thead><tr>{#each node.header as cell, index}<th scope="col" style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, inlineLive)}</th>{/each}</tr></thead>
+                    <tbody>{#each node.rows as row}<tr>{#each row as cell, index}<td style:text-align={node.align[index] ?? 'left'}>{@render inlines(cell, inlineLive)}</td>{/each}</tr>{/each}</tbody>
                 </table></div>
             </div>
         {/if}
@@ -266,68 +315,110 @@
     .markdown.prose :global(p:not(.copy-notice)) { font-size: 0.96875rem; line-height: 1.65; }
     .markdown > :global(:first-child) { margin-top: 0; }
     .markdown > :global(:last-child) { margin-bottom: 0; }
-    .markdown :global(p) { margin: 12px 0; }
+    .markdown :global(p) { margin: 14px 0; }
     .markdown :global(h1), .markdown :global(h2), .markdown :global(h3), .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { font-weight: 650; line-height: 1.35; margin: 1.2em 0 .5em; }
     .markdown :global(h1) { font-size: 1.5em; } .markdown :global(h2) { font-size: 1.3em; } .markdown :global(h3) { font-size: 1.15em; }
-    .markdown :global(a) { color: var(--info); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--info) 55%, transparent); text-underline-offset: 3px; }
-    .markdown :global(a:hover), .markdown :global(a:focus-visible) { text-decoration-color: currentColor; }
+    .markdown :global(a) { color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 38%, transparent); text-underline-offset: 2px; }
+    .markdown :global(a:hover), .markdown :global(a:focus-visible) { text-decoration-color: var(--accent); }
     .markdown :global(a.markdown-image-link) { display: inline-block; max-width: 100%; text-decoration: none; }
     .markdown :global(img.markdown-image) { display: block; max-width: 100%; max-height: 480px; width: auto; height: auto; border-radius: 10px; border: 1px solid var(--border); margin: 6px 0; object-fit: contain; }
     .markdown :global(ul), .markdown :global(ol) { padding-inline-start: 1.65em; margin: .65em 0; }
     .markdown :global(li) { margin: .3em 0; padding-inline-start: .15em; }
     .markdown :global(li > div > p:first-child) { margin-top: 0; } .markdown :global(li > div > p:last-child) { margin-bottom: 0; }
     li.task { list-style: none; display: flex; align-items: baseline; gap: .55em; } .task input { width: auto; margin: 0; }
-    blockquote { margin: 12px 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--outline); color: var(--muted); }
-    .markdown :global(code) { font-family: var(--font-code); font-size: .9em; background: var(--canvas); border: 1px solid var(--border); border-radius: 4px; padding: .12em .35em; }
-    .code-block { margin: 1em 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-    .code-header { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 4px 8px 4px 12px; background: var(--canvas); border-bottom: 1px solid var(--border); font-size: .85em; color: var(--muted); }
-    .code-header span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    blockquote {
+        position: relative;
+        margin: 14px 0;
+        padding: 10px 14px 10px 17px;
+        border-radius: 8px;
+        border: none;
+        background: color-mix(in srgb, var(--content) 3%, transparent);
+        color: var(--muted);
+    }
+    blockquote::before {
+        content: '';
+        position: absolute;
+        left: 4px;
+        top: 6px;
+        bottom: 6px;
+        width: 3px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--info) 78%, transparent);
+    }
+    blockquote > :global(:first-child) { margin-top: 0; }
+    blockquote > :global(:last-child) { margin-bottom: 0; }
+    .markdown :global(code) { font-family: var(--font-code); font-size: .9em; background: color-mix(in srgb, var(--content) 6%, transparent); border: none; border-radius: 5px; padding: .12em .38em; }
+    .code-block { margin: 1em 0; border: 1px solid color-mix(in srgb, var(--content) 10%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--content) 3.5%, transparent); overflow: hidden; contain: layout style paint; }
+    .code-header { display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 36px; padding: 4px 12px; background: color-mix(in srgb, var(--content) 4%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--content) 8%, transparent); font-size: .85em; color: var(--muted); }
+    .code-header > span {
+        margin-inline-end: auto;
+        max-width: 60%;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-size: 10.5px;
+        font-weight: 600;
+        line-height: 1.2;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        padding: 2.5px 7px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--content) 6%, transparent);
+        color: var(--muted);
+    }
     .code-header button { display: grid; place-items: center; background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); padding: 3px 8px; min-width: 44px; }
+    .code-header button.code-copy-btn { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; }
     .code-header button[aria-pressed="true"] { color: var(--content); background: var(--composer-pill-hover-bg); }
-    .markdown pre.wrapped, .markdown pre.wrapped code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
     .code-header button, .table-header button, .table-modal-head button { min-height: max(32px, var(--control-hit-size, 32px)); }
-    pre { margin: 0; padding: 12px; overflow: auto; max-height: 480px; white-space: pre; line-height: 1.5; tab-size: 4; background: var(--surface); }
-    .markdown pre code { padding: 0; background: none; border: 0; border-radius: 0; }
+    pre { margin: 0; padding: 12px; overflow-x: auto; overflow-y: auto; max-height: 480px; white-space: pre; word-break: normal; overflow-wrap: normal; line-height: 1.5; tab-size: 4; background: transparent; }
+    .markdown pre code { padding: 0; background: none; border: 0; border-radius: 0; white-space: pre; word-break: normal; overflow-wrap: normal; }
+    .markdown pre.wrapped, .markdown pre.wrapped code { white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; }
     .markdown {
-        --tok-kw: #9a2b7c;
-        --tok-str: #146c37;
-        --tok-num: #9a4d00;
-        --tok-cmt: #63636e;
-        --tok-type: #0e5a8a;
-        --tok-attr: #6f42c1;
-        --tok-tag: #1d4ed8;
-        --tok-meta: #8a4b08;
-        --tok-key: #0f5a78;
-        --tok-var: #b43a1c;
+        --tok-kw: #9B2393;
+        --tok-str: #C41A16;
+        --tok-num: #1C00CF;
+        --tok-cmt: #248A3D;
+        --tok-type: #3F6E74;
+        --tok-attr: #643820;
+        --tok-tag: #9B2393;
+        --tok-meta: #643820;
+        --tok-key: #5856D6;
+        --tok-var: #326D74;
         --tok-add: var(--success);
         --tok-del: var(--danger);
         --tok-hunk: var(--info);
     }
     @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance="light"])) .code-block {
+            background: color-mix(in srgb, var(--content) 6%, transparent);
+        }
         :global(:root:not([data-appearance="light"])) .markdown {
-            --tok-kw: #d896ff;
-            --tok-str: #7ee787;
-            --tok-num: #f0b85a;
-            --tok-cmt: #8b8b96;
-            --tok-type: #79c0ff;
-            --tok-attr: #d2a8ff;
-            --tok-tag: #7ee787;
-            --tok-meta: #ffa657;
-            --tok-key: #79c0ff;
-            --tok-var: #ffa198;
+            --tok-kw: #BF5AF2;
+            --tok-str: #FF6961;
+            --tok-num: #409CFF;
+            --tok-cmt: #30D158;
+            --tok-type: #5DD8FF;
+            --tok-attr: #D0A8FF;
+            --tok-tag: #BF5AF2;
+            --tok-meta: #FD8F3F;
+            --tok-key: #9EF1DD;
+            --tok-var: #67B7A4;
         }
     }
+    :global(:root[data-appearance="dark"]) .code-block {
+        background: color-mix(in srgb, var(--content) 6%, transparent);
+    }
     :global(:root[data-appearance="dark"]) .markdown {
-        --tok-kw: #d896ff;
-        --tok-str: #7ee787;
-        --tok-num: #f0b85a;
-        --tok-cmt: #8b8b96;
-        --tok-type: #79c0ff;
-        --tok-attr: #d2a8ff;
-        --tok-tag: #7ee787;
-        --tok-meta: #ffa657;
-        --tok-key: #79c0ff;
-        --tok-var: #ffa198;
+        --tok-kw: #BF5AF2;
+        --tok-str: #FF6961;
+        --tok-num: #409CFF;
+        --tok-cmt: #30D158;
+        --tok-type: #5DD8FF;
+        --tok-attr: #D0A8FF;
+        --tok-tag: #BF5AF2;
+        --tok-meta: #FD8F3F;
+        --tok-key: #9EF1DD;
+        --tok-var: #67B7A4;
     }
     .markdown :global(.tok-kw) { color: var(--tok-kw); }
     .markdown :global(.tok-str) { color: var(--tok-str); }
@@ -339,8 +430,8 @@
     .markdown :global(.tok-meta) { color: var(--tok-meta); }
     .markdown :global(.tok-key) { color: var(--tok-key); }
     .markdown :global(.tok-var) { color: var(--tok-var); }
-    .markdown :global(.tok-add) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-add) 14%, transparent); color: var(--tok-add); }
-    .markdown :global(.tok-del) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-del) 14%, transparent); color: var(--tok-del); }
+    .markdown :global(.tok-add) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-add) 11%, transparent); color: var(--tok-add); }
+    .markdown :global(.tok-del) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-del) 11%, transparent); color: var(--tok-del); }
     .markdown :global(.tok-hunk) { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--tok-hunk) 12%, transparent); color: var(--tok-hunk); font-weight: 600; }
     .markdown :global(.math-inline) {
         display: inline-block;
@@ -447,6 +538,7 @@
         border: 1px solid var(--hairline);
         border-radius: 14px;
         overflow: hidden;
+        contain: layout style paint;
         background: var(--surface);
         box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
     }

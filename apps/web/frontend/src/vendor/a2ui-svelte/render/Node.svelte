@@ -18,6 +18,13 @@
     import Slider from '../catalog/basic/Slider.svelte';
     import DateTimeInput from '../catalog/basic/DateTimeInput.svelte';
     import Icon from '../catalog/basic/Icon.svelte';
+    import Table from '../catalog/basic/Table.svelte';
+    import Chart from '../catalog/basic/Chart.svelte';
+    import Metric from '../catalog/basic/Metric.svelte';
+    import Badge from '../catalog/basic/Badge.svelte';
+    import Progress from '../catalog/basic/Progress.svelte';
+    import Accordion from '../catalog/basic/Accordion.svelte';
+    import Callout from '../catalog/basic/Callout.svelte';
     let { id }: { id: string } = $props();
     // Native DOM identity is per mount; Core instance IDs may intentionally
     // recur in a read-only history beside the live Surface.
@@ -26,7 +33,8 @@
     const presentationOnly = inheritedPresentationOnly();
     const node = $derived(context.snapshot().nodes[id]);
     const components = { Text, Row, Column, List, Card, Tabs, Modal, Divider, Button,
-        TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Icon };
+        TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Icon,
+        Table, Chart, Metric, Badge, Progress, Accordion, Callout };
     const Component = $derived(node ? components[node.component as keyof typeof components] : undefined);
     const slots = $derived.by(() => {
         const result: Record<string, SlotContent> = {};

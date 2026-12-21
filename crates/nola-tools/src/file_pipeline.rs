@@ -308,17 +308,53 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
+/// Canonicalize `path` and, on Windows, strip the `\\?\` verbatim prefix for
+/// standard drive-letter paths shorter than 260 characters (and convert
+/// `\\?\UNC\host\share` -> `\\host\share`).
+pub fn canonicalize_clean(path: &Path) -> io::Result<PathBuf> {
+    let canon = fs::canonicalize(path)?;
+    Ok(strip_windows_verbatim_prefix(canon))
+}
+
+#[cfg(windows)]
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(s) = path.to_str() else {
+        return path;
+    };
+    if let Some(unc_rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc_rest}"));
+    }
+    if let Some(drive_rest) = s.strip_prefix(r"\\?\") {
+        let bytes = drive_rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+            && drive_rest.len() < 260
+        {
+            return PathBuf::from(drive_rest);
+        }
+    }
+    path
+}
+
+#[cfg(not(windows))]
+#[inline]
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    path
+}
+
 /// Canonicalize the nearest existing ancestor + remaining tail so symlink escape checks
 /// work even for not-yet-created files OR paths containing `..` after a symlink!
 pub fn canonicalize_nearest_ancestor(path: &Path) -> PathBuf {
-    if let Ok(existing) = fs::canonicalize(path) {
+    if let Ok(existing) = canonicalize_clean(path) {
         return existing;
     }
     let normalized = normalize_lexically(path);
     let mut ancestor = normalized.as_path();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        if let Ok(real) = fs::canonicalize(ancestor) {
+        if let Ok(real) = canonicalize_clean(ancestor) {
             let mut full = real;
             for seg in tail.into_iter().rev() {
                 full.push(seg);
@@ -380,9 +416,30 @@ pub fn ensure_regular_file(path: &Path) -> Result<fs::Metadata, String> {
 /// Returns true iff `target` (after resolving symlinks on its nearest existing ancestor)
 /// resides inside `workspace_root`.
 pub fn path_within_workspace(workspace_root: &Path, target: &Path) -> bool {
-    let root = fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    let root = canonicalize_clean(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
     let resolved = canonicalize_nearest_ancestor(target);
-    resolved.starts_with(&root)
+    #[cfg(windows)]
+    {
+        let mut root_comps = root.components();
+        let mut resolved_comps = resolved.components();
+        loop {
+            match (root_comps.next(), resolved_comps.next()) {
+                (None, _) => return true,
+                (Some(_), None) => return false,
+                (Some(rc), Some(tc)) => {
+                    let r_str = rc.as_os_str().to_string_lossy();
+                    let t_str = tc.as_os_str().to_string_lossy();
+                    if !r_str.eq_ignore_ascii_case(&t_str) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        resolved.starts_with(&root)
+    }
 }
 
 #[derive(Debug)]

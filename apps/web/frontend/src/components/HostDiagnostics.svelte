@@ -52,10 +52,10 @@
         finally { if (!disposed) loading = false; }
     }
     async function copy() {
-        if (!snapshot || failed || loading) return;
+        if (!snapshot || failed || (loading && !snapshot)) return;
         const captured = snapshot;
         const ok = await copyTextToClipboard(hostDiagnosticReport(captured));
-        if (!disposed && snapshot === captured && !failed && !loading) {
+        if (!disposed && snapshot === captured && !failed) {
             copyNotice = ok ? 'shell.login.copied' : 'diagnostics.copyFailed';
         }
     }
@@ -87,7 +87,7 @@
             <dt>{t($locale, 'diagnostics.protocol')}</dt><dd>{snapshot.permissionProtocolVersion}</dd>
         </dl>
         <div class="actions">
-            <button type="button" disabled={loading || failed} onclick={copy}>{t($locale, 'diagnostics.copy')}</button>
+            <button type="button" disabled={(loading && !snapshot) || failed} onclick={copy}>{t($locale, 'diagnostics.copy')}</button>
             {#if canOpenLogs}<button type="button" onclick={openLogs}>{t($locale, 'diagnostics.openLogs')}</button>{/if}
         </div>
     {:else if canOpenLogs}

@@ -241,6 +241,18 @@ fn signal_graceful_shutdown(pid: u32) -> bool {
     }
 }
 
+fn graceful_wait_budget(signaled: bool, had_stdin: bool, grace: Duration) -> Duration {
+    // In a Windows GUI subsystem process with no attached console,
+    // GenerateConsoleCtrlEvent returns 0, but `nola web --json` shuts down
+    // cleanly on stdin EOF. Wait the full graceful budget whenever either a
+    // console/TERM signal succeeded or we closed a piped stdin handle.
+    if signaled || had_stdin {
+        grace
+    } else {
+        Duration::ZERO
+    }
+}
+
 fn stop_child_gracefully(child: &mut Child, stdin: &mut Option<ChildStdin>, grace: Duration) {
     // Closing the stdin pipe first signals EOF to cooperative children.
     let had_stdin = stdin.take().is_some();
@@ -248,17 +260,7 @@ fn stop_child_gracefully(child: &mut Child, stdin: &mut Option<ChildStdin>, grac
         return;
     }
     let signaled = signal_graceful_shutdown(child.id());
-    // In a Windows GUI subsystem process with no attached console,
-    // GenerateConsoleCtrlEvent returns 0. Only wait the full graceful timeout
-    // when a console/TERM signal actually succeeded; otherwise bound the wait
-    // to a short stdin-EOF window (or terminate immediately if no stdin pipe).
-    let wait_budget = if signaled {
-        grace
-    } else if had_stdin {
-        grace.min(Duration::from_millis(300))
-    } else {
-        Duration::ZERO
-    };
+    let wait_budget = graceful_wait_budget(signaled, had_stdin, grace);
     if !wait_budget.is_zero() {
         let deadline = Instant::now() + wait_budget;
         loop {
@@ -353,13 +355,7 @@ impl Host {
         let had_stdin = self.stdin.take().is_some();
         if !self.exited.load(Ordering::Acquire) {
             let signaled = signal_graceful_shutdown(self.pid);
-            let wait_budget = if signaled {
-                GRACEFUL_STOP_TIMEOUT
-            } else if had_stdin {
-                GRACEFUL_STOP_TIMEOUT.min(Duration::from_millis(300))
-            } else {
-                Duration::ZERO
-            };
+            let wait_budget = graceful_wait_budget(signaled, had_stdin, GRACEFUL_STOP_TIMEOUT);
             if !wait_budget.is_zero() {
                 let (lock, cvar) = &*self.exit_notify;
                 if let Ok(guard) = lock.lock() {

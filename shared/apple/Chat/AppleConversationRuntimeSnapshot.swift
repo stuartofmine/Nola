@@ -11,6 +11,11 @@ nonisolated enum AppleConversationPhase: String, Codable, Equatable, Sendable {
     case waitingInteraction = "waiting_interaction"
     case cancelling
     case failed
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .idle
+    }
 }
 
 nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
@@ -273,6 +278,7 @@ nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Send
         case isError = "is_error"
         case stage
         case target
+        case title
         case summary
         case startedAtMs = "started_at_ms"
         case finishedAtMs = "finished_at_ms"
@@ -319,6 +325,7 @@ nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Send
         self.isError = try c.decodeIfPresent(Bool.self, forKey: .isError)
         self.stage = try c.decodeIfPresent(String.self, forKey: .stage)
         self.target = try c.decodeIfPresent(String.self, forKey: .target)
+            ?? (try c.decodeIfPresent(String.self, forKey: .title))
         self.summary = try c.decodeIfPresent(String.self, forKey: .summary)
         self.startedAtMs = try c.decodeIfPresent(Int64.self, forKey: .startedAtMs)
         self.finishedAtMs = try c.decodeIfPresent(Int64.self, forKey: .finishedAtMs)
@@ -386,6 +393,10 @@ nonisolated struct AppleLiveTurnUsage: Codable, Equatable, Sendable {
 nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
     let runID: String
     let model: String
+    let executionBackend: String?
+    let resolvedModel: String?
+    let reasoningEffort: String?
+    let replyAttribution: AppleReplyAttribution?
     let text: String
     let reasoning: String
     let stage: String?
@@ -403,6 +414,10 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case runID = "run_id"
         case model
+        case executionBackend = "execution_backend"
+        case resolvedModel = "resolved_model"
+        case reasoningEffort = "reasoning_effort"
+        case replyAttribution = "reply_attribution"
         case text
         case reasoning
         case stage
@@ -421,6 +436,10 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
     init(
         runID: String,
         model: String,
+        executionBackend: String? = nil,
+        resolvedModel: String? = nil,
+        reasoningEffort: String? = nil,
+        replyAttribution: AppleReplyAttribution? = nil,
         text: String,
         reasoning: String,
         stage: String? = nil,
@@ -437,6 +456,10 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
     ) {
         self.runID = runID
         self.model = model
+        self.executionBackend = executionBackend
+        self.resolvedModel = resolvedModel
+        self.reasoningEffort = reasoningEffort
+        self.replyAttribution = replyAttribution
         self.text = text
         self.reasoning = reasoning
         self.stage = stage
@@ -456,6 +479,10 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.runID = try c.decode(String.self, forKey: .runID)
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        self.executionBackend = try c.decodeIfPresent(String.self, forKey: .executionBackend)
+        self.resolvedModel = try c.decodeIfPresent(String.self, forKey: .resolvedModel)
+        self.reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort)
+        self.replyAttribution = try c.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
         self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         self.reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning) ?? ""
         self.stage = try c.decodeIfPresent(String.self, forKey: .stage)
@@ -485,7 +512,14 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
     public let childSessionId: String?
     public let worktreePath: String?
     public let branch: String?
+    public let executionBackend: String?
+    public let resolvedModel: String?
+    public let reasoningEffort: String?
     public let updatedAtMs: Int64
+
+    public var routingPillText: String? {
+        appleTaskRoutingPillText(executionBackend: executionBackend, resolvedModel: resolvedModel)
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -500,6 +534,9 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
         case childSessionId = "child_session_id"
         case worktreePath = "worktree_path"
         case branch
+        case executionBackend = "execution_backend"
+        case resolvedModel = "resolved_model"
+        case reasoningEffort = "reasoning_effort"
         case updatedAtMs = "updated_at_ms"
     }
 
@@ -516,6 +553,9 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
         childSessionId: String? = nil,
         worktreePath: String? = nil,
         branch: String? = nil,
+        executionBackend: String? = nil,
+        resolvedModel: String? = nil,
+        reasoningEffort: String? = nil,
         updatedAtMs: Int64 = 0
     ) {
         self.id = id
@@ -530,6 +570,9 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
         self.childSessionId = childSessionId
         self.worktreePath = worktreePath
         self.branch = branch
+        self.executionBackend = executionBackend
+        self.resolvedModel = resolvedModel
+        self.reasoningEffort = reasoningEffort
         self.updatedAtMs = updatedAtMs
     }
 
@@ -547,6 +590,9 @@ nonisolated public struct AppleBackgroundTaskSummary: Codable, Equatable, Identi
         self.childSessionId = try c.decodeIfPresent(String.self, forKey: .childSessionId)
         self.worktreePath = try c.decodeIfPresent(String.self, forKey: .worktreePath)
         self.branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        self.executionBackend = try c.decodeIfPresent(String.self, forKey: .executionBackend)
+        self.resolvedModel = try c.decodeIfPresent(String.self, forKey: .resolvedModel)
+        self.reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort)
         self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
 }
@@ -588,6 +634,7 @@ nonisolated struct AppleConversationQueueResponse: Decodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case item
         case queuedMessages = "queued_messages"
+        case cancelledActive = "cancelled_active"
         case cancelledActiveRun = "cancelled_active_run"
     }
 
@@ -595,7 +642,9 @@ nonisolated struct AppleConversationQueueResponse: Decodable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.item = try c.decodeIfPresent(AppleQueuedMessageItem.self, forKey: .item)
         self.queuedMessages = try c.decodeIfPresent([AppleQueuedMessageItem].self, forKey: .queuedMessages) ?? []
-        self.cancelledActiveRun = try c.decodeIfPresent(Bool.self, forKey: .cancelledActiveRun) ?? false
+        self.cancelledActiveRun = try c.decodeIfPresent(Bool.self, forKey: .cancelledActive)
+            ?? (try c.decodeIfPresent(Bool.self, forKey: .cancelledActiveRun))
+            ?? false
     }
 }
 
@@ -746,6 +795,13 @@ nonisolated struct AppleHostTaskListItem: Decodable, Equatable, Sendable {
     let summary: String?
     let parent_task_id: String?
     let child_session_id: String?
+    let execution_backend: String?
+    let resolved_model: String?
+    let reasoning_effort: String?
+
+    var routingPillText: String? {
+        appleTaskRoutingPillText(executionBackend: execution_backend, resolvedModel: resolved_model)
+    }
 
     static func decode(_ object: [String: Any], conversationID: String) throws -> [Self]? {
         guard let rows = object["tasks"] as? [Any] else { return nil }

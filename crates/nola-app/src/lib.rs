@@ -10,6 +10,7 @@ pub mod core_llm_bridge;
 pub mod daemon;
 mod execution_backends;
 pub mod ffi;
+pub mod image_gen_tool;
 pub(crate) mod json_args;
 pub mod lan_discovery;
 pub mod model_catalog;
@@ -61,8 +62,9 @@ pub fn shared_conversation_runtime() -> std::sync::Arc<nola_engine::Conversation
 
 /// Build a `SubagentToolFactory` that equips every spawned child subagent/expert with
 /// built-in tools, workspace-scoped `ModulesSuite` tools (memory, skills, goals, data sources,
-/// rooms, etc.), and already-discovered MCP tools — intentionally omitting subagent-spawning
-/// tools (`spawn_agent` / `delegate_expert`) to prevent recursive delegation loops.
+/// rooms, etc.), and already-discovered MCP tools. Cluster tools (`agent_message`,
+/// `cluster_blackboard`) and depth-bounded nested spawning (`spawn_agent`, `task_control`)
+/// are attached per-child by `SubagentManager` according to each child's `cluster_id` and `depth`.
 pub(crate) fn build_subagent_tool_factory(
     suite: &std::sync::Arc<nola_modules::ModulesSuite>,
     mcp_tools: Vec<std::sync::Arc<dyn nola_tools::ToolHandler>>,
@@ -78,9 +80,9 @@ pub(crate) fn build_subagent_tool_factory(
             user_home.clone(),
         ));
         let mut reg = child_suite.tool_registry();
-        // Background subagents do not own the user's interactive UI surface.
-        reg.unregister("render_ui_surface");
-        reg.unregister("delete_ui_surface");
+        // Ensure cluster tools are always registered fresh with the child's own cluster_id & task_id.
+        reg.unregister("agent_message");
+        reg.unregister("cluster_blackboard");
         for tool in shared_mcp_tools.iter() {
             reg.register(std::sync::Arc::clone(tool));
         }

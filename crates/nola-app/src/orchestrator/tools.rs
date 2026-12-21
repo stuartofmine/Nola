@@ -7,10 +7,13 @@ use std::sync::Arc;
 
 use nola_store::Store;
 use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
-use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
+use nola_types::{CapabilityDomain, ModelTier, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 use serde_json::{json, Value};
 
-use super::{ExternalAgentOrchestrator, MergePolicy, WorkItemSpec, WorkRoleKind, WorkspaceMode};
+use super::{
+    parse_reasoning_effort_strict, ExternalAgentOrchestrator, MergePolicy, WorkItemSpec,
+    WorkRoleKind, WorkspaceMode,
+};
 
 pub fn register_orchestration_tools(registry: &mut ToolRegistry, store: Store) {
     registry.register(Arc::new(DispatchExternalWorkTool { store: store.clone() }));
@@ -35,6 +38,8 @@ impl ToolHandler for DispatchExternalWorkTool {
                     "properties": {
                         "title": { "type": "string", "description": "Short goal title for this orchestration run." },
                         "merge_policy": { "type": "string", "enum": ["cautious", "allow_all"], "description": "cautious (default) leaves verified branches ready_to_merge for review; allow_all auto-merges clean verified branches." },
+                        "isolation": { "type": "string", "enum": ["auto", "worktree", "cow", "layerfs"], "description": "Default workspace isolation backend for worktree items: auto, worktree, cow (APFS/Btrfs reflink), or layerfs." },
+                        "max_concurrency": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Optional max concurrent workers per backend for this run (default 16, max 64)." },
                         "items": {
                             "type": "array",
                             "description": "Ordered list of work items (can mix experts, subagents, Nola built-in models, and external CLI agents in one DAG).",
@@ -48,7 +53,10 @@ impl ToolHandler for DispatchExternalWorkTool {
                                     "expert_id": { "type": "string", "description": "Optional saved ExpertPeer ID; inherits its prompt, backend, isolation mode, and verify_cmd." },
                                     "backend": { "type": "string", "enum": ["auto", "nola", "codex", "claude_code", "antigravity", "opencode", "dsh"] },
                                     "model": { "type": "string" },
+                                    "model_tier": { "type": "string", "enum": ["inherit", "fast", "balanced", "strong"], "description": "Optional semantic model tier for Nola native workers (inherit, fast, balanced, strong)." },
+                                    "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "Optional reasoning effort level for this work item." },
                                     "workspace_mode": { "type": "string", "enum": ["worktree", "inherit"] },
+                                    "isolation": { "type": "string", "enum": ["auto", "worktree", "cow", "layerfs"], "description": "Optional per-item workspace isolation backend override." },
                                     "owned_paths": { "type": "array", "items": { "type": "string" } },
                                     "depends_on": { "type": "array", "items": { "type": "string" } },
                                     "verify_cmd": { "type": "string" }
@@ -71,6 +79,10 @@ impl ToolHandler for DispatchExternalWorkTool {
             .unwrap_or("External Agent Run")
             .to_string();
         let merge_policy = MergePolicy::parse(args.str_any(&["merge_policy"]));
+        let default_isolation = args.str_any(&["isolation"]).map(ToString::to_string);
+        let max_concurrency = args
+            .u64_any(&["max_concurrency"])
+            .map(|n| (n as usize).clamp(1, 64));
         let Some(raw_items) = args.arr_any(&["items"]) else {
             return ToolExecutionResult::err_structured(
                 "invalid_arguments",
@@ -89,6 +101,24 @@ impl ToolHandler for DispatchExternalWorkTool {
             };
             let backend = item.str_any(&["backend"])
                 .unwrap_or("auto");
+            let model_tier = match item.str_non_empty(&["model_tier"]) {
+                Some(raw) => match ModelTier::parse_strict(raw) {
+                    Ok(tier) => Some(tier.as_str().to_string()),
+                    Err(err) => {
+                        return ToolExecutionResult::err_structured("invalid_arguments", &err, None);
+                    }
+                },
+                None => None,
+            };
+            let reasoning_effort = match item.str_non_empty(&["reasoning_effort"]) {
+                Some(raw) => match parse_reasoning_effort_strict(raw) {
+                    Ok(eff) => Some(eff),
+                    Err(err) => {
+                        return ToolExecutionResult::err_structured("invalid_arguments", &err, None);
+                    }
+                },
+                None => None,
+            };
             specs.push(WorkItemSpec {
                 id: item.str_any(&["id"]).map(ToString::to_string),
                 title: item.str_any(&["title"])
@@ -100,8 +130,14 @@ impl ToolHandler for DispatchExternalWorkTool {
                 expert_id: item.str_any(&["expert_id"])
                     .map(ToString::to_string),
                 model: item.str_any(&["model"]).map(ToString::to_string),
+                model_tier,
+                reasoning_effort,
                 workspace_mode: item.str_any(&["workspace_mode"])
                     .map(|m| WorkspaceMode::parse(Some(m))),
+                isolation: item
+                    .str_any(&["isolation"])
+                    .map(ToString::to_string)
+                    .or_else(|| default_isolation.clone()),
                 owned_paths: item.arr_any(&["owned_paths"])
                     .map(|a| {
                         a.iter()
@@ -120,13 +156,14 @@ impl ToolHandler for DispatchExternalWorkTool {
                     .map(ToString::to_string),
             });
         }
-        match ExternalAgentOrchestrator::global().create_and_start_run(
+        match ExternalAgentOrchestrator::global().create_and_start_run_with_options(
             &self.store,
             title,
             Some(ctx.session_id.clone()),
             ctx.workspace_root.clone(),
             merge_policy,
             specs,
+            max_concurrency,
         ) {
             Ok((run, items)) => ToolExecutionResult::ok_structured(
                 json!({ "run": run, "work_items": items }),
@@ -162,13 +199,18 @@ impl ToolHandler for AwaitExternalWorkTool {
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let Some(run_id) = args.str_any(&["run_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing run_id", None);
         };
         let timeout_secs = args.u64_any(&["timeout_secs"])
             .unwrap_or(120);
-        match ExternalAgentOrchestrator::global().await_run(&self.store, run_id, timeout_secs) {
+        match ExternalAgentOrchestrator::global().await_run(
+            &self.store,
+            run_id,
+            timeout_secs,
+            ctx.cancel.as_deref(),
+        ) {
             Ok(detail) => ToolExecutionResult::ok_structured(detail, "Retrieved orchestration run status"),
             Err(e) => ToolExecutionResult::err_structured("orchestration_await_failed", &e, None),
         }

@@ -104,6 +104,9 @@ data class AgentCoreTaskHandle(
     val durability: AgentCoreTaskDurability = AgentCoreTaskDurability(),
     val title: String? = null,
     val expertName: String? = null,
+    val executionBackend: String? = null,
+    val resolvedModel: String? = null,
+    val reasoningEffort: String? = null,
 ) {
     val displayTitle: String?
         get() = title?.takeIf { it.isNotBlank() }
@@ -302,6 +305,9 @@ private fun JsonObject.toAgentCoreTaskHandle(defaultOwnerSessionId: String = "")
     val topTitle = stringValue("title")?.takeIf { it.isNotBlank() }
         ?: lineage.title?.takeIf { it.isNotBlank() }
     val expertName = (stringValue("expert_name") ?: stringValue("role"))?.takeIf { it.isNotBlank() }
+    val executionBackend = (stringValue("execution_backend") ?: stringValue("executionBackend"))?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedModel = (stringValue("resolved_model") ?: stringValue("resolvedModel") ?: stringValue("model"))?.trim()?.takeIf { it.isNotEmpty() }
+    val reasoningEffort = (stringValue("reasoning_effort") ?: stringValue("reasoningEffort"))?.trim()?.takeIf { it.isNotEmpty() }
     return AgentCoreTaskHandle(
         id = id,
         ownerSessionId = ownerSessionId,
@@ -318,6 +324,9 @@ private fun JsonObject.toAgentCoreTaskHandle(defaultOwnerSessionId: String = "")
             ?: AgentCoreTaskDurability(),
         title = topTitle,
         expertName = expertName,
+        executionBackend = executionBackend,
+        resolvedModel = resolvedModel,
+        reasoningEffort = reasoningEffort,
     ).takeIf { it.hasValidResultShape }
 }
 

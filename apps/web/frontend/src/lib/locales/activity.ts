@@ -55,6 +55,11 @@ const entries: Record<string, Translations> = {
     "shell.readingFontSystem": ["跟随系统（默认）", "System (Default)", "System (Standard)", "Sistema (predeterminado)", "Système (par défaut)", "システム（デフォルト）", "Системный (по умолчанию)", "跟隨系統（預設）", "시스템(기본값)"],
     "shell.readingFontSerif": ["衬线体", "Serif", "Serifen", "Serif", "Serif", "明朝・セリフ", "С засечками", "襯線體", "세리프"],
     "shell.readingFontMono": ["等宽字体", "Monospace", "Monospace", "Monoespaciada", "Chasse fixe", "等幅", "Моноширинный", "等寬字體", "고정폭"],
+    "shell.fontSize": ["字体大小", "Font size", "Schriftgröße", "Tamaño de fuente", "Taille de police", "文字サイズ", "Размер шрифта", "字體大小", "글꼴 크기"],
+    "shell.fontSizeSmall": ["紧凑（90%）", "Compact (90%)", "Kompakt (90 %)", "Compacto (90 %)", "Compacte (90 %)", "コンパクト（90%）", "Компактный (90%)", "緊湊（90%）", "작게 (90%)"],
+    "shell.fontSizeStandard": ["标准（100%）", "Standard (100%)", "Standard (100 %)", "Estándar (100 %)", "Standard (100 %)", "標準（100%）", "Стандартный (100%)", "標準（100%）", "표준 (100%)"],
+    "shell.fontSizeLarge": ["较大（112%）", "Large (112%)", "Groß (112 %)", "Grande (112 %)", "Grande (112 %)", "大きめ（112%）", "Крупный (112%)", "較大（112%）", "크게 (112%)"],
+    "shell.fontSizeXLarge": ["特大（125%）", "Extra Large (125%)", "Sehr groß (125 %)", "Muy grande (125 %)", "Très grande (125 %)", "特大（125%）", "Очень крупный (125%)", "特大（125%）", "아주 크게 (125%)"],
 
     'activity.sourceScope': ['任务记录：{source}', 'Task history: {source}', 'Aufgabenverlauf: {source}', 'Historial de la tarea: {source}', 'Historique de la tâche : {source}', 'タスク履歴：{source}', 'История задачи: {source}', '任務紀錄：{source}', '작업 기록: {source}'],
     'activity.allSources': ['全部任务记录', 'All task history', 'Gesamter Aufgabenverlauf', 'Historial de todas las tareas', 'Historique de toutes les tâches', 'すべてのタスク履歴', 'История всех задач', '全部任務紀錄', '모든 작업 기록'],

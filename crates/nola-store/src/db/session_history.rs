@@ -162,26 +162,122 @@ type Revision = (i64, i64);
 pub(super) type TranscriptIndexes =
     std::collections::VecDeque<(String, Revision, std::sync::Arc<TranscriptIndex>)>;
 
+fn digest_revision_words(words: &[i64]) -> (i64, i64) {
+    let mut bytes = Vec::with_capacity(words.len() * 8);
+    for &w in words {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    let hex = nola_types::sha256_hex(&bytes);
+    let hi = u64::from_str_radix(&hex[0..16], 16).unwrap_or(0) as i64;
+    let lo = u64::from_str_radix(&hex[16..32], 16).unwrap_or(0) as i64;
+    (hi, lo)
+}
+
 impl Store {
-    // total_changes covers this connection, data_version covers other writers,
-    // including rewinds that reuse a sequence and changes to paired input records.
+    /// Snapshot-consistent revision stamp over transcript tables (`event_watermarks`, `events`,
+    /// and paired-input `kv` ledgers) executed on the WAL reader pool with zero write-lock
+    /// contention. Unrelated KV mutations do not invalidate this stamp.
     pub fn transcript_revision(&self) -> Result<(i64, i64), StoreError> {
-        self.with_conn(|conn| {
-            Ok(conn.query_row("SELECT total_changes(), data_version FROM pragma_data_version",
-                [], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
+                    COALESCE((SELECT COUNT(*) FROM event_watermarks), 0),
+                    COALESCE((SELECT SUM(max_seq) FROM event_watermarks), 0),
+                    COALESCE((SELECT SUM(min_retained_seq) FROM event_watermarks), 0),
+                    COALESCE((SELECT MAX(rowid) FROM events), 0),
+                    COALESCE((SELECT COUNT(*) FROM kv
+                              WHERE (key >= 'remote_sub_' AND key < 'remote_sub`')
+                                 OR (key >= 'msg_admission:' AND key < 'msg_admission;')
+                                 OR (key >= 'conversation_tombstone:' AND key < 'conversation_tombstone;')), 0),
+                    COALESCE((SELECT MAX(updated_at_ms) FROM kv
+                              WHERE (key >= 'remote_sub_' AND key < 'remote_sub`')
+                                 OR (key >= 'msg_admission:' AND key < 'msg_admission;')
+                                 OR (key >= 'conversation_tombstone:' AND key < 'conversation_tombstone;')), 0)",
+            )?;
+            let words: [i64; 6] = stmt.query_row([], |row| {
+                Ok([
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ])
+            })?;
+            Ok(digest_revision_words(&words))
+        })
+    }
+
+    /// Per-scope snapshot-consistent revision stamp executed on the WAL reader pool.
+    /// Captures `event_watermarks`, `events` (`COUNT`, `MAX(seq)`, `MAX(created_at_ms)`),
+    /// and paired-input / tombstone / admission `kv` metadata strictly for `scope` so writes
+    /// to unrelated conversations or KV keys never thrash this scope's `TranscriptIndex`.
+    pub fn transcript_scope_revision(&self, scope: &str) -> Result<(i64, i64), StoreError> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
+                    COALESCE((SELECT min_retained_seq FROM event_watermarks WHERE scope = ?1), 0),
+                    COALESCE((SELECT max_seq FROM event_watermarks WHERE scope = ?1), 0),
+                    COALESCE((SELECT COUNT(*) FROM events WHERE scope = ?1), 0),
+                    COALESCE((SELECT MAX(seq) FROM events WHERE scope = ?1), 0),
+                    COALESCE((SELECT MAX(created_at_ms) FROM events WHERE scope = ?1), 0),
+                    COALESCE((SELECT COUNT(*) FROM kv
+                              WHERE (key >= ?2 AND key < ?3)
+                                 OR (key >= ?4 AND key < ?5)
+                                 OR (key >= ?6 AND key < ?7)
+                                 OR (key >= ?8 AND key < ?9)
+                                 OR key = ?10), 0),
+                    COALESCE((SELECT MAX(updated_at_ms) FROM kv
+                              WHERE (key >= ?2 AND key < ?3)
+                                 OR (key >= ?4 AND key < ?5)
+                                 OR (key >= ?6 AND key < ?7)
+                                 OR (key >= ?8 AND key < ?9)
+                                 OR key = ?10), 0)",
+            )?;
+            let words: [i64; 7] = stmt.query_row(
+                params![
+                    scope,
+                    format!("remote_sub_req:{scope}:"),
+                    format!("remote_sub_req:{scope};"),
+                    format!("remote_sub_receipt:{scope}:"),
+                    format!("remote_sub_receipt:{scope};"),
+                    format!("remote_sub_req_digest:{scope}:"),
+                    format!("remote_sub_req_digest:{scope};"),
+                    format!("msg_admission:{scope}:"),
+                    format!("msg_admission:{scope};"),
+                    format!("conversation_tombstone:{scope}"),
+                ],
+                |row| {
+                    Ok([
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ])
+                },
+            )?;
+            Ok(digest_revision_words(&words))
         })
     }
 
     pub fn transcript_index(&self, scope: &str, revision: (i64, i64)) -> Option<std::sync::Arc<TranscriptIndex>> {
-        let cache = self.transcript_indexes.lock().ok()?;
-        cache.iter().find(|(id, stamp, _)| id == scope && *stamp == revision)
-            .map(|(_, _, index)| index.clone())
+        let mut cache = self.transcript_indexes.lock().ok()?;
+        let pos = cache
+            .iter()
+            .position(|(id, stamp, _)| id == scope && *stamp == revision)?;
+        let entry = cache.remove(pos)?;
+        let index = entry.2.clone();
+        cache.push_front(entry);
+        Some(index)
     }
 
     pub fn remember_transcript(&self, scope: &str, revision: (i64, i64), index: TranscriptIndex) {
         if index.turns.len() > 50_000 { return; }
         if let Ok(mut cache) = self.transcript_indexes.lock() {
-            cache.retain(|(id, stamp, _)| id != scope && *stamp == revision);
+            cache.retain(|(id, _, _)| id != scope);
             cache.truncate(255);
             cache.push_front((scope.to_owned(), revision, std::sync::Arc::new(index)));
         }
@@ -189,7 +285,7 @@ impl Store {
 
     /// Only events used by the message projection. Raw event APIs remain unfiltered.
     pub fn transcript_events(&self, scope: &str, first: i64, last: i64) -> Result<Vec<super::StoredEvent>, StoreError> {
-        self.with_conn(|conn| super::query_events(conn,
+        self.with_read_conn(|conn| super::query_events(conn,
             "SELECT scope, seq, kind, payload_json, created_at_ms FROM events
              WHERE scope=?1 AND seq BETWEEN ?2 AND ?3
                AND kind IN ('user_message','chat_user','assistant_message','chat_assistant',
@@ -199,7 +295,7 @@ impl Store {
 
 
     pub fn recovered_paired_inputs(&self, scope: &str) -> Result<Vec<(i64, Value)>, StoreError> {
-        self.with_conn(|conn| recovered_paired_inputs(conn, scope))
+        self.with_read_conn(|conn| recovered_paired_inputs(conn, scope))
     }
 
     /// Event scope for the canonical projection of a conversation.

@@ -94,6 +94,7 @@ pub struct DataSourcePrivacyItem {
 pub struct DataBoundaryPolicy {
     pub pii_redaction_mode: PiiRedactionMode,
     pub auto_recall_memory_default: bool,
+    pub memory_host_allowed: bool,
     pub retrieval_default: Value,
     pub connection_trust_tiers: BTreeMap<String, DataTrustTier>,
     pub connections: Vec<ConnectionBoundaryItem>,
@@ -106,6 +107,7 @@ pub struct ToolPolicySection {
     pub enable_local_dev_tools: bool,
     pub domain_policies: ToolDomainPolicies,
     pub default_workspace_dir: String,
+    pub is_scratch_workspace: bool,
     pub allowed_dirs: Vec<String>,
     pub shared_root_dirs: Vec<String>,
 }
@@ -525,11 +527,18 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
         }
     }
 
+    let memory_host_allowed = settings
+        .bool_any(&["memory_host_allowed", "memoryHostAllowed"])
+        .unwrap_or(true);
+    let is_scratch_workspace = default_workspace_dir.trim().is_empty()
+        || crate::web_api::is_scratch_workspace_path(std::path::Path::new(&default_workspace_dir));
+
     SecurityPolicySnapshot {
         schema_version: SECURITY_POLICY_SCHEMA_VERSION,
         data_boundary: DataBoundaryPolicy {
             pii_redaction_mode: persisted.pii_redaction_mode,
             auto_recall_memory_default,
+            memory_host_allowed,
             retrieval_default,
             connection_trust_tiers: persisted.connection_trust_tiers,
             connections,
@@ -540,6 +549,7 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
             enable_local_dev_tools,
             domain_policies: persisted.domain_policies,
             default_workspace_dir,
+            is_scratch_workspace,
             allowed_dirs,
             shared_root_dirs,
         },

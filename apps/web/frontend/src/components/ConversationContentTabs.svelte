@@ -7,6 +7,7 @@
     type PrimarySectionMeta = {
         icon: 'models' | 'puzzle' | 'automation' | 'brain' | 'settings';
         labelKey: string;
+        subtitleKey?: string;
     };
 
     function primarySectionForPath(path: string): PrimarySectionMeta | null {
@@ -17,16 +18,16 @@
             // Keep raw path when URL parsing fails.
         }
         if (pathname === '/models' || pathname.startsWith('/models/')) {
-            return { icon: 'models', labelKey: 'shell.nav.models' };
+            return { icon: 'models', labelKey: 'shell.nav.models', subtitleKey: 'models.subtitle' };
         }
         if (pathname === '/capabilities' || pathname === '/experts') {
-            return { icon: 'puzzle', labelKey: 'shell.quickNav.expertsSkills' };
+            return { icon: 'puzzle', labelKey: 'shell.quickNav.expertsSkills', subtitleKey: 'capability.subtitle' };
         }
         if (pathname === '/automations' || pathname === '/scheduled-actions') {
-            return { icon: 'automation', labelKey: 'shell.nav.automation' };
+            return { icon: 'automation', labelKey: 'shell.nav.automation', subtitleKey: 'automation.subtitle' };
         }
         if (pathname === '/data-sources') {
-            return { icon: 'brain', labelKey: 'shell.quickNav.memoryData' };
+            return { icon: 'brain', labelKey: 'shell.quickNav.memoryData', subtitleKey: 'data_sources.header.subtitle' };
         }
         if (pathname === '/settings') {
             return { icon: 'settings', labelKey: 'shell.settings' };
@@ -121,9 +122,16 @@
     {#if activePrimarySection}
         <div class="section-header-title" id={contentTabDomId('tab', ownerKey, activeDomKey)}>
             <PrototypeIcon name={activePrimarySection.icon} size={18} />
-            <h1 class="section-title-text" title={t($locale, activePrimarySection.labelKey)}>
-                {t($locale, activePrimarySection.labelKey)}
-            </h1>
+            <div class="section-title-copy">
+                <h1 class="section-title-text" title={t($locale, activePrimarySection.labelKey)}>
+                    {t($locale, activePrimarySection.labelKey)}
+                </h1>
+                {#if activePrimarySection.subtitleKey}
+                    <p class="section-subtitle-text" title={t($locale, activePrimarySection.subtitleKey)}>
+                        {t($locale, activePrimarySection.subtitleKey)}
+                    </p>
+                {/if}
+            </div>
         </div>
     {:else if isConversationSelected && renameTarget && conversationId === renameTarget.id && canRename}
         <form class="title-rename" onsubmit={event => { event.preventDefault(); void commitRename(); }}>
@@ -254,13 +262,21 @@
     .section-header-title {
         display: inline-flex;
         align-items: center;
-        gap: 9px;
+        gap: 10px;
         min-width: 0;
+        max-width: 100%;
         color: var(--content);
     }
     .section-header-title :global(svg) {
         flex: none;
         color: var(--muted);
+    }
+    .section-title-copy {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 1px;
+        min-width: 0;
     }
     .section-title-text {
         margin: 0;
@@ -268,11 +284,27 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 16px;
+        font-size: 15px;
         font-weight: 600;
         letter-spacing: -0.015em;
-        line-height: 1.25;
+        line-height: 1.2;
         color: var(--content);
+    }
+    .section-subtitle-text {
+        margin: 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 11.5px;
+        font-weight: 400;
+        line-height: 1.25;
+        color: var(--muted);
+    }
+    @media (max-width: 600px) {
+        .section-subtitle-text {
+            display: none;
+        }
     }
     .back-to-chat-btn {
         flex: none;

@@ -3005,3 +3005,25 @@
 "settings.about.platform" = "プラットフォーム";
 "settings.about.me" = "制作者について";
 "settings.about.created_by" = "Gao によって制作されました。";
+
+
+"model.subagent_routing.title" = "サブエージェントと階層ルーティング";
+"model.subagent_routing.subtitle" = "サブエージェントや高速・高性能ティアに専用モデルを割り当てます。自動のままにすると現在の会話モデルを継承します。";
+"model.subagent_routing.default_subagent" = "デフォルトのサブエージェントモデル";
+"model.subagent_routing.fast_model" = "高速モデル";
+"model.subagent_routing.strong_model" = "高性能モデル";
+"model.subagent_routing.default_subagent_hint" = "モデルやティアが明示されない場合、アドホックサブエージェントが使用します。";
+"model.subagent_routing.fast_model_hint" = "軽量な高速ティアのサブエージェントタスクに使用します。";
+"model.subagent_routing.strong_model_hint" = "複雑な推論や検証を行う高性能ティアのタスクに使用します。";
+"model.subagent_routing.auto_inherit" = "自動（現在の会話モデルを継承）";
+"model.subagent_routing.custom_value_format" = "%@（カスタム）";
+"model.subagent_routing.configured_count_format" = "%d件設定済み";
+"model.subagent_routing.load_failed" = "サブエージェントルーティング設定を読み込めませんでした。";
+"model.subagent_routing.save_failed" = "サブエージェントルーティング設定を保存できませんでした。";
+"model.subagent_routing.retry" = "再試行";
+"task.detail.execution_route" = "実行ルート";
+"task.detail.reasoning_effort" = "推論強度";
+"settings.navigation.about" = "このアプリについて";
+"a2ui.table.search" = "行を絞り込み…";
+"a2ui.table.empty" = "一致する行がありません";
+"a2ui.chart.total" = "合計";

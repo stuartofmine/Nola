@@ -247,6 +247,7 @@ fn build_hook_command(command: &str, workspace_root: &Path) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    nola_tools::process_util::configure_process_group(&mut cmd);
     cmd
 }
 
@@ -261,13 +262,7 @@ fn terminate_hook_child(child: &mut Child) {
 
 #[cfg(windows)]
 fn terminate_hook_child(child: &mut Child) {
-    let pid = child.id().to_string();
-    let _ = Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &pid])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    nola_tools::process_util::kill_windows_process_tree(child.id());
     let _ = child.kill();
 }
 

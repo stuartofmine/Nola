@@ -25,6 +25,23 @@ nonisolated struct AppleRoomParticipant: Codable, Identifiable, Equatable, Senda
     }
 }
 
+nonisolated extension AppleRoomParticipant {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        agentID = try c.decode(String.self, forKey: .agentID)
+        #if os(iOS)
+        agentRevision = try c.decodeIfPresent(Int64.self, forKey: .agentRevision)
+        #else
+        agentRevision = (try? c.decodeIfPresent(Int64.self, forKey: .agentRevision)) ?? 0
+        #endif
+        displayName = try c.decode(String.self, forKey: .displayName)
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        contextConversationID = try c.decode(String.self, forKey: .contextConversationID)
+        active = try c.decode(Bool.self, forKey: .active)
+    }
+}
+
 nonisolated struct AppleAgentRoom: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let title: String

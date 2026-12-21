@@ -37,8 +37,10 @@ struct ChatSmoothStreamingMarkdownView: View {
                     let blockSource = block.isMutableTail
                         ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
                         : block.markdown
-                    ChatMarkdownView(content: blockSource, isMutableTail: block.isMutableTail)
-                        .environment(\.appleStreamingRevealMode, block.isMutableTail ? .appendOnly : .inactive)
+                    if !blockSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ChatMarkdownView(content: blockSource, isMutableTail: block.isMutableTail)
+                            .environment(\.appleStreamingRevealMode, block.isMutableTail ? .appendOnly : .inactive)
+                    }
                 }
             }
             if showsActivity && current.isStreaming {
@@ -137,25 +139,7 @@ struct ChatMarkdownView: View {
     var isMutableTail = false
 
     private var blocks: [ChatMarkdownRenderedBlock] {
-        let parsed = ChatMarkdownBlockCache.shared.blocks(for: content)
-        guard parsed.count > 1 else { return parsed }
-        var result: [ChatMarkdownRenderedBlock] = []
-        var paragraphs: [String] = []
-        var firstID = ""
-        func flush() {
-            guard !paragraphs.isEmpty else { return }
-            result.append(ChatMarkdownRenderedBlock(id: firstID, block: .paragraph(paragraphs.joined(separator: "\n"))))
-            paragraphs.removeAll(keepingCapacity: true)
-        }
-        for item in parsed {
-            if case .paragraph(let text) = item.block {
-                if paragraphs.isEmpty { firstID = item.id }
-                paragraphs.append(text)
-            }
-            else { flush(); result.append(item) }
-        }
-        flush()
-        return result
+        ChatMarkdownBlockCache.shared.blocks(for: content)
     }
 
     var body: some View {
@@ -169,9 +153,18 @@ struct ChatMarkdownView: View {
     }
 
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
 
     private var readingFontDesign: Font.Design {
         (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign
+    }
+
+    private var fontScale: CGFloat {
+        (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
+    }
+
+    private func scaledFont(for style: UIFont.TextStyle, weight: Font.Weight = .regular) -> Font {
+        .system(size: UIFont.preferredFont(forTextStyle: style).pointSize * fontScale, weight: weight, design: readingFontDesign)
     }
 
     @ViewBuilder
@@ -189,7 +182,7 @@ struct ChatMarkdownView: View {
                 .accessibilityIdentifier("chat.assistant.markdown.heading.\(level)")
         case .paragraph(let text):
             ChatMarkdownInlineText(text)
-                .font(.system(.body, design: readingFontDesign))
+                .font(scaledFont(for: .body))
                 .foregroundColor(.primary)
                 .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 5))
         case .unorderedList(let items):
@@ -205,11 +198,11 @@ struct ChatMarkdownView: View {
                 ForEach(items.indices, id: \.self) { index in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(items[index].number).")
-                            .font(.system(.body, design: readingFontDesign, weight: .semibold))
+                            .font(scaledFont(for: .body, weight: .semibold))
                             .foregroundColor(.secondary)
                             .monospacedDigit()
                         ChatMarkdownInlineText(items[index].text)
-                            .font(.system(.body, design: readingFontDesign))
+                            .font(scaledFont(for: .body))
                             .foregroundColor(.primary)
                             .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 5))
                     }
@@ -223,7 +216,7 @@ struct ChatMarkdownView: View {
                     .fill(DesignTokens.primaryColor.opacity(0.55))
                     .frame(width: 3)
                 ChatMarkdownInlineText(text)
-                    .font(.system(.callout, design: readingFontDesign))
+                    .font(scaledFont(for: .callout))
                     .foregroundColor(.secondary)
                     .lineSpacing(4.5)
             }
@@ -253,13 +246,13 @@ struct ChatMarkdownView: View {
     private func headingFont(_ level: Int) -> Font {
         switch level {
         case 1:
-            return .system(.title3, design: readingFontDesign, weight: .bold)
+            return scaledFont(for: .title3, weight: .bold)
         case 2:
-            return .system(.headline, design: readingFontDesign, weight: .bold)
+            return scaledFont(for: .headline, weight: .bold)
         case 3:
-            return .system(.subheadline, design: readingFontDesign, weight: .bold)
+            return scaledFont(for: .subheadline, weight: .bold)
         default:
-            return .system(.callout, design: readingFontDesign, weight: .semibold)
+            return scaledFont(for: .callout, weight: .semibold)
         }
     }
 }
@@ -385,25 +378,30 @@ struct ChatMarkdownListItem {
 private struct ChatMarkdownListItemView: View {
     let item: ChatMarkdownListItem
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
 
     private var readingFontDesign: Font.Design {
         (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign
+    }
+
+    private var scaledBodySize: CGFloat {
+        UIFont.preferredFont(forTextStyle: .body).pointSize * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
     }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if let taskState = item.taskState {
                 Image(systemName: taskState == .checked ? "checkmark.square.fill" : "square")
-                    .font(.system(.body, design: readingFontDesign, weight: .semibold))
+                    .font(.system(size: scaledBodySize, weight: .semibold, design: readingFontDesign))
                     .foregroundColor(taskState == .checked ? DesignTokens.primaryColor : .secondary)
                     .accessibilityHidden(true)
             } else {
                 Text("•")
-                    .font(.system(.body, design: readingFontDesign, weight: .semibold))
+                    .font(.system(size: scaledBodySize, weight: .semibold, design: readingFontDesign))
                     .foregroundColor(.secondary)
             }
             ChatMarkdownInlineText(item.text)
-                .font(.system(.body, design: readingFontDesign))
+                .font(.system(size: scaledBodySize, design: readingFontDesign))
                 .foregroundColor(.primary)
                 .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 5))
         }
@@ -418,6 +416,11 @@ private struct ChatMarkdownListItemView: View {
 private struct ChatMarkdownCodeBlock: View {
     let language: String?
     let text: String
+    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
+
+    private var fontScale: CGFloat {
+        (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
+    }
 
     var body: some View {
         AppleMarkdownCodeBlockView(
@@ -429,7 +432,7 @@ private struct ChatMarkdownCodeBlock: View {
             onCopySuccess: { NolaHaptics.success() }
         ) {
             SelectableMessageText(value: AttributedString(text))
-                .font(.system(size: 13.5, design: .monospaced))
+                .font(.system(size: 13.5 * fontScale, design: .monospaced))
                 .lineSpacing(4.5)
                 .foregroundColor(.primary)
                 .fixedSize(horizontal: true, vertical: false)
@@ -977,6 +980,60 @@ enum ChatMarkdownBlockParser {
 }
 
 
+private final class SelectableMessageTextCacheEntry: NSObject {
+    let value: AttributedString
+    let attributed: NSAttributedString
+    let naturalWidth: CGFloat
+
+    init(value: AttributedString, attributed: NSAttributedString, naturalWidth: CGFloat) {
+        self.value = value
+        self.attributed = attributed
+        self.naturalWidth = naturalWidth
+    }
+}
+
+private enum SelectableMessageTextCache {
+    private static let attributedCache: NSCache<NSString, SelectableMessageTextCacheEntry> = {
+        let cache = NSCache<NSString, SelectableMessageTextCacheEntry>()
+        cache.countLimit = 512
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    private static let sizeCache: NSCache<NSString, NSValue> = {
+        let cache = NSCache<NSString, NSValue>()
+        cache.countLimit = 1024
+        return cache
+    }()
+
+    static func attributed(for key: String, matching value: AttributedString) -> SelectableMessageTextCacheEntry? {
+        guard let hit = attributedCache.object(forKey: key as NSString), hit.value == value else {
+            return nil
+        }
+        return hit
+    }
+
+    static func storeAttributed(
+        _ attributed: NSAttributedString,
+        value: AttributedString,
+        naturalWidth: CGFloat,
+        for key: String
+    ) {
+        let entry = SelectableMessageTextCacheEntry(value: value, attributed: attributed, naturalWidth: naturalWidth)
+        attributedCache.setObject(entry, forKey: key as NSString, cost: max(128, attributed.length * 4))
+    }
+
+    static func size(for key: String, proposedWidth: CGFloat?) -> CGSize? {
+        let widthTag = proposedWidth.map { String(Int($0.rounded())) } ?? "nil"
+        return sizeCache.object(forKey: "\(key)|w=\(widthTag)" as NSString)?.cgSizeValue
+    }
+
+    static func storeSize(_ size: CGSize, for key: String, proposedWidth: CGFloat?) {
+        let widthTag = proposedWidth.map { String(Int($0.rounded())) } ?? "nil"
+        sizeCache.setObject(NSValue(cgSize: size), forKey: "\(key)|w=\(widthTag)" as NSString)
+    }
+}
+
 /// Native selection handles within the transcript, without a message preview.
 struct SelectableMessageText: UIViewRepresentable {
     let value: AttributedString
@@ -995,6 +1052,32 @@ struct SelectableMessageText: UIViewRepresentable {
         // Keep the unanimated source separate so a final state update never
         // replaces the text just because its last glyphs are still fading in.
         var source: NSAttributedString?
+        var currentCacheKey: String?
+        var cachedNaturalWidth: CGFloat?
+        private var lastMeasuredKey: String?
+        private var lastMeasuredProposedWidth: CGFloat?
+        private var lastMeasuredSize: CGSize?
+
+        func cachedSize(for key: String, proposedWidth: CGFloat?) -> CGSize? {
+            if lastMeasuredKey == key, lastMeasuredProposedWidth == proposedWidth, let lastMeasuredSize {
+                return lastMeasuredSize
+            }
+            if let shared = SelectableMessageTextCache.size(for: key, proposedWidth: proposedWidth) {
+                lastMeasuredKey = key
+                lastMeasuredProposedWidth = proposedWidth
+                lastMeasuredSize = shared
+                return shared
+            }
+            return nil
+        }
+
+        func storeCachedSize(_ size: CGSize, for key: String, proposedWidth: CGFloat?) {
+            lastMeasuredKey = key
+            lastMeasuredProposedWidth = proposedWidth
+            lastMeasuredSize = size
+            SelectableMessageTextCache.storeSize(size, for: key, proposedWidth: proposedWidth)
+        }
+
         func updateInk(in view: UITextView, mode: AppleStreamingRevealMode, changed: Bool) {
             guard mode != .inactive else {
                 if reveal != nil { stop(in: view) }
@@ -1033,6 +1116,10 @@ struct SelectableMessageText: UIViewRepresentable {
         func replace(_ output: NSAttributedString, in view: UITextView) {
             paintedRange = nil
             source = output
+            cachedNaturalWidth = nil
+            lastMeasuredKey = nil
+            lastMeasuredProposedWidth = nil
+            lastMeasuredSize = nil
             view.attributedText = output
         }
 
@@ -1085,7 +1172,9 @@ struct SelectableMessageText: UIViewRepresentable {
             let spacing: CGFloat
             let userBubble: Bool
             let readingFontRaw: String
+            let fontScaleRaw: String
             let isDark: Bool
+            let dynamicTypeSize: DynamicTypeSize
         }
         private var lastRenderSignature: RenderSignature?
 
@@ -1095,7 +1184,9 @@ struct SelectableMessageText: UIViewRepresentable {
             spacing: CGFloat,
             userBubble: Bool,
             readingFontRaw: String,
-            isDark: Bool
+            fontScaleRaw: String,
+            isDark: Bool,
+            dynamicTypeSize: DynamicTypeSize
         ) -> Bool {
             lastRenderSignature == RenderSignature(
                 value: value,
@@ -1103,7 +1194,9 @@ struct SelectableMessageText: UIViewRepresentable {
                 spacing: spacing,
                 userBubble: userBubble,
                 readingFontRaw: readingFontRaw,
-                isDark: isDark
+                fontScaleRaw: fontScaleRaw,
+                isDark: isDark,
+                dynamicTypeSize: dynamicTypeSize
             )
         }
 
@@ -1113,7 +1206,9 @@ struct SelectableMessageText: UIViewRepresentable {
             spacing: CGFloat,
             userBubble: Bool,
             readingFontRaw: String,
-            isDark: Bool
+            fontScaleRaw: String,
+            isDark: Bool,
+            dynamicTypeSize: DynamicTypeSize
         ) {
             lastRenderSignature = RenderSignature(
                 value: value,
@@ -1121,7 +1216,9 @@ struct SelectableMessageText: UIViewRepresentable {
                 spacing: spacing,
                 userBubble: userBubble,
                 readingFontRaw: readingFontRaw,
-                isDark: isDark
+                fontScaleRaw: fontScaleRaw,
+                isDark: isDark,
+                dynamicTypeSize: dynamicTypeSize
             )
         }
 
@@ -1156,8 +1253,12 @@ struct SelectableMessageText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.open = openURL
-        let readingFontRaw = AppleReadingFontPreference.current.rawValue
+        let readingFontPref = AppleReadingFontPreference.current
+        let fontScalePref = AppleFontScalePreference.current
+        let readingFontRaw = readingFontPref.rawValue
+        let fontScaleRaw = fontScalePref.rawValue
         let isDark = context.environment.colorScheme == .dark
+        let dynamicTypeSize = context.environment.dynamicTypeSize
         let effectiveReveal: AppleStreamingRevealMode = reduceMotion ? .inactive : revealMode
         if context.coordinator.matchesLastRender(
             value: value,
@@ -1165,62 +1266,84 @@ struct SelectableMessageText: UIViewRepresentable {
             spacing: spacing,
             userBubble: userBubble,
             readingFontRaw: readingFontRaw,
-            isDark: isDark
+            fontScaleRaw: fontScaleRaw,
+            isDark: isDark,
+            dynamicTypeSize: dynamicTypeSize
         ) {
             context.coordinator.updateInk(in: view, mode: effectiveReveal, changed: false)
             return
         }
-        let output = NSMutableAttributedString(attributedString: NSAttributedString(value))
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = spacing
-        output.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: output.length))
+
+        let cacheKey = "\(value.characters.count):\(value.hashValue)|f=\(String(describing: font))|s=\(Int((spacing * 10).rounded()))|u=\(userBubble)|rf=\(readingFontRaw)|fs=\(fontScaleRaw)|d=\(isDark)|dt=\(dynamicTypeSize)"
         let color = userBubble ? UIColor(DesignTokens.userBubbleForegroundColor) : UIColor.label
-        var offset = 0
-        for run in value.runs {
-            let length = String(value[run.range].characters).utf16.count
-            let range = NSRange(location: offset, length: length)
-            offset += length
-            var face = run.swiftUI.font ?? font ?? .body
-            let intent = run.inlinePresentationIntent ?? []
-            if intent.contains(.code) { face = face.monospaced() }
-            if intent.contains(.stronglyEmphasized) { face = face.bold() }
-            if intent.contains(.emphasized) { face = face.italic() }
-            if run.link != nil {
-                if AppleInlineReferenceStyle.safeWebURL(run.link) != nil {
-                    output.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
-                } else {
-                    output.removeAttribute(.link, range: range)
+        let output: NSAttributedString
+        let naturalWidth: CGFloat
+
+        if let cached = SelectableMessageTextCache.attributed(for: cacheKey, matching: value) {
+            output = cached.attributed
+            naturalWidth = cached.naturalWidth
+        } else {
+            let mutable = NSMutableAttributedString(attributedString: NSAttributedString(value))
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = spacing
+            mutable.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: mutable.length))
+            let baseBodyFont = UIFont.preferredFont(forTextStyle: .body)
+            let readingFontDesign = readingFontPref.uiFontDesign
+            let fontScaleMultiplier = fontScalePref.multiplier
+            var offset = 0
+            for run in value.runs {
+                let length = String(value[run.range].characters).utf16.count
+                let range = NSRange(location: offset, length: length)
+                offset += length
+                var face = run.swiftUI.font ?? font ?? .body
+                let intent = run.inlinePresentationIntent ?? []
+                if intent.contains(.code) { face = face.monospaced() }
+                if intent.contains(.stronglyEmphasized) { face = face.bold() }
+                if intent.contains(.emphasized) { face = face.italic() }
+                if run.link != nil {
+                    if AppleInlineReferenceStyle.safeWebURL(run.link) != nil {
+                        mutable.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+                    } else {
+                        mutable.removeAttribute(.link, range: range)
+                    }
                 }
+                if intent.contains(.strikethrough) {
+                    mutable.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+                }
+                let resolved: UIFont
+                if #available(iOS 26, *) {
+                    resolved = face.resolve(in: context.environment.fontResolutionContext).ctFont as UIFont
+                } else {
+                    let design: UIFontDescriptor.SystemDesign = intent.contains(.code) ? .monospaced : readingFontDesign
+                    var descriptor = baseBodyFont.fontDescriptor.withDesign(design) ?? baseBodyFont.fontDescriptor
+                    var traits = descriptor.symbolicTraits
+                    if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
+                    if intent.contains(.emphasized) { traits.insert(.traitItalic) }
+                    descriptor = descriptor.withSymbolicTraits(traits) ?? descriptor
+                    resolved = UIFont(descriptor: descriptor, size: baseBodyFont.pointSize * fontScaleMultiplier)
+                }
+                mutable.addAttribute(.font, value: resolved, range: range)
+                mutable.addAttribute(.foregroundColor, value: run.swiftUI.foregroundColor.map { UIColor($0) } ?? color, range: range)
             }
-            if intent.contains(.strikethrough) {
-                output.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
-            }
-            let resolved: UIFont
-            if #available(iOS 26, *) {
-                resolved = face.resolve(in: context.environment.fontResolutionContext).ctFont as UIFont
-            } else {
-                let base = UIFont.preferredFont(forTextStyle: .body)
-                let design: UIFontDescriptor.SystemDesign = intent.contains(.code) ? .monospaced : AppleReadingFontPreference.current.uiFontDesign
-                var descriptor = base.fontDescriptor.withDesign(design) ?? base.fontDescriptor
-                var traits = descriptor.symbolicTraits
-                if intent.contains(.stronglyEmphasized) { traits.insert(.traitBold) }
-                if intent.contains(.emphasized) { traits.insert(.traitItalic) }
-                descriptor = descriptor.withSymbolicTraits(traits) ?? descriptor
-                resolved = UIFont(descriptor: descriptor, size: 0)
-            }
-            output.addAttribute(.font, value: resolved, range: range)
-            output.addAttribute(.foregroundColor, value: run.swiftUI.foregroundColor.map { UIColor($0) } ?? color, range: range)
+            output = mutable
+            naturalWidth = ceil(mutable.size().width)
+            SelectableMessageTextCache.storeAttributed(output, value: value, naturalWidth: naturalWidth, for: cacheKey)
         }
+
         // Replacing attributedText while the user drags a handle clears the selection.
         let changed = context.coordinator.source?.isEqual(to: output) != true
         if changed { context.coordinator.replace(output, in: view) }
+        context.coordinator.currentCacheKey = cacheKey
+        context.coordinator.cachedNaturalWidth = naturalWidth
         context.coordinator.recordLastRender(
             value: value,
             font: font,
             spacing: spacing,
             userBubble: userBubble,
             readingFontRaw: readingFontRaw,
-            isDark: isDark
+            fontScaleRaw: fontScaleRaw,
+            isDark: isDark,
+            dynamicTypeSize: dynamicTypeSize
         )
         context.coordinator.updateInk(in: view, mode: effectiveReveal, changed: changed)
         if userBubble {
@@ -1230,9 +1353,19 @@ struct SelectableMessageText: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        let natural = ceil(uiView.attributedText.size().width)
+        let key = context.coordinator.currentCacheKey
+        let proposedWidth = proposal.width.map { max(1, ceil($0)) }
+        if let key, let cached = context.coordinator.cachedSize(for: key, proposedWidth: proposedWidth) {
+            return cached
+        }
+        let natural = context.coordinator.cachedNaturalWidth ?? ceil(uiView.attributedText.size().width)
+        context.coordinator.cachedNaturalWidth = natural
         let width = max(1, min(proposal.width ?? natural, natural))
         let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: ceil(size.height))
+        let result = CGSize(width: width, height: ceil(size.height))
+        if let key {
+            context.coordinator.storeCachedSize(result, for: key, proposedWidth: proposedWidth)
+        }
+        return result
     }
 }

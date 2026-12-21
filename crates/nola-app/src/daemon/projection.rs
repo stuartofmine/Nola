@@ -152,10 +152,7 @@ pub(super) fn dispatch_projection_snapshot(
         store.list_sessions(200)
     }
     .storage_err()?;
-    let conversations: Vec<Value> = sessions
-        .iter()
-        .map(|s| crate::web_api::session_to_conversation_json(store, s))
-        .collect();
+    let conversations: Vec<Value> = crate::web_api::sessions_to_conversation_json(store, &sessions);
     let records: Vec<Value> = sessions
         .iter()
         .zip(conversations.iter())
@@ -165,6 +162,10 @@ pub(super) fn dispatch_projection_snapshot(
                 .max(1);
             let msg_count = c.i64_any(&["messageCount", "message_count"])
                 .unwrap_or(0);
+            let preview = c
+                .str_any(&["preview", "lastMessagePreview", "last_message_preview"])
+                .map(|raw| nola_types::strip_markdown_preview(raw, 160))
+                .unwrap_or_default();
             json!({
                 "entity_type": "conversation_summary",
                 "entity_id": s.id,
@@ -172,6 +173,9 @@ pub(super) fn dispatch_projection_snapshot(
                 "payload": {
                     "id": s.id,
                     "title": s.title,
+                    "preview": preview,
+                    "workspace_display_name": c.get("workspace_display_name").cloned().unwrap_or(Value::Null),
+                    "is_auto_archived": c.get("is_auto_archived").cloned().unwrap_or(json!(false)),
                     "revision": rev as i64,
                     "message_count": msg_count,
                     "created_at_ms": s.created_at_ms,

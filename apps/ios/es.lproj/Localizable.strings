@@ -3017,3 +3017,25 @@
 "settings.about.platform" = "Plataforma";
 "settings.about.me" = "Sobre mí";
 "settings.about.created_by" = "Creado por Gao.";
+
+
+"model.subagent_routing.title" = "Subagentes y enrutamiento por niveles";
+"model.subagent_routing.subtitle" = "Asigna modelos dedicados a los subagentes y a los niveles rápido y potente. Déjalo en Automático para heredar el modelo de la conversación actual.";
+"model.subagent_routing.default_subagent" = "Modelo de subagente predeterminado";
+"model.subagent_routing.fast_model" = "Modelo rápido";
+"model.subagent_routing.strong_model" = "Modelo potente";
+"model.subagent_routing.default_subagent_hint" = "Usado por subagentes ad hoc cuando no se especifica un modelo o nivel explícito.";
+"model.subagent_routing.fast_model_hint" = "Usado para tareas ligeras de nivel rápido.";
+"model.subagent_routing.strong_model_hint" = "Usado para tareas complejas de razonamiento y verificación de nivel avanzado.";
+"model.subagent_routing.auto_inherit" = "Automático (Heredar modelo de la conversación actual)";
+"model.subagent_routing.custom_value_format" = "%@ (Personalizado)";
+"model.subagent_routing.configured_count_format" = "%d configurados";
+"model.subagent_routing.load_failed" = "No se pudo cargar la configuración de enrutamiento de subagentes.";
+"model.subagent_routing.save_failed" = "No se pudo guardar la configuración de enrutamiento de subagentes.";
+"model.subagent_routing.retry" = "Reintentar";
+"task.detail.execution_route" = "Ruta de ejecución";
+"task.detail.reasoning_effort" = "Esfuerzo de razonamiento";
+"settings.navigation.about" = "Acerca de";
+"a2ui.table.search" = "Filtrar filas…";
+"a2ui.table.empty" = "No hay filas coincidentes";
+"a2ui.chart.total" = "Total";

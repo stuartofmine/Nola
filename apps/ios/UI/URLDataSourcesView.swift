@@ -418,14 +418,14 @@ struct AddURLDataSourceSheet: View {
                     ForEach(IMAPProviderPreset.all) { preset in
                         let isSelected = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == preset.host.lowercased()
                         let foregroundColor: Color = isSelected
-                            ? (colorScheme == .dark ? Color.black : Color.white)
-                            : (colorScheme == .dark ? Color.white.opacity(0.88) : Color.black.opacity(0.82))
+                            ? DesignTokens.choiceSelectedForegroundColor
+                            : DesignTokens.contentColor
                         let backgroundColor: Color = isSelected
-                            ? (colorScheme == .dark ? Color.white : Color(red: 0x11 / 255.0, green: 0x11 / 255.0, blue: 0x13 / 255.0))
-                            : (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06))
+                            ? DesignTokens.choiceSelectedFillColor
+                            : DesignTokens.choiceFillColor
                         let borderColor: Color = isSelected
-                            ? Color.clear
-                            : (colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10))
+                            ? DesignTokens.choiceSelectedBorderColor(for: colorScheme)
+                            : DesignTokens.borderColor
 
                         Button {
                             applyIMAPProviderPreset(preset)

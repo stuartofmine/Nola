@@ -3,18 +3,33 @@ import SwiftUI
 import UniformTypeIdentifiers
 import SafariServices
 
+@MainActor
+private enum IOSPersonalIntelligenceCache {
+    static var snapshot: [String: AgentCoreJSONValue] = [:]
+    static var canonicalMemories: [IOSCanonicalMemoryRecord] = []
+    static var contextProfile: ChatMemoryProfile = .empty
+}
+
 struct PersonalIntelligenceDashboardView: View {
     var showsCloseButton = false
     var embedded = false
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var container: ServiceContainer
-    @State private var snapshot: [String: AgentCoreJSONValue] = [:]
-    @State private var canonicalMemories: [IOSCanonicalMemoryRecord] = []
-    @State private var contextProfile: ChatMemoryProfile = .empty
+    @State private var snapshot: [String: AgentCoreJSONValue]
+    @State private var canonicalMemories: [IOSCanonicalMemoryRecord]
+    @State private var contextProfile: ChatMemoryProfile
     @State private var selectedFilter: MemoryFilter = .all
     @State private var visibleMemoryCount = 24
     @State private var showClearConfirmation = false
     @State private var loadError: String?
+
+    init(showsCloseButton: Bool = false, embedded: Bool = false) {
+        self.showsCloseButton = showsCloseButton
+        self.embedded = embedded
+        _snapshot = State(initialValue: IOSPersonalIntelligenceCache.snapshot)
+        _canonicalMemories = State(initialValue: IOSPersonalIntelligenceCache.canonicalMemories)
+        _contextProfile = State(initialValue: IOSPersonalIntelligenceCache.contextProfile)
+    }
 
     private let accent = DesignTokens.primaryColor
     private let secondaryAccent = DesignTokens.primaryColor
@@ -620,18 +635,23 @@ struct PersonalIntelligenceDashboardView: View {
     }
 
     private func reload() {
-        contextProfile = container.chatMemoryProfileStore.loadProfile()
+        let loadedProfile = container.chatMemoryProfileStore.loadProfile()
+        contextProfile = loadedProfile
+        IOSPersonalIntelligenceCache.contextProfile = loadedProfile
         if let updated = container.applicationRuntime.intelligenceSnapshot(),
            updated["active_memories"]?.jsonArray != nil {
             snapshot = updated
+            IOSPersonalIntelligenceCache.snapshot = updated
             loadError = nil
             return
         }
         var loadedCanonical = false
         do {
-            canonicalMemories = try container.applicationRuntime
+            let loadedMemories = try container.applicationRuntime
                 .listMemories()
                 .filter { $0.deletedAtMs == nil }
+            canonicalMemories = loadedMemories
+            IOSPersonalIntelligenceCache.canonicalMemories = loadedMemories
             loadedCanonical = true
         } catch {
             // Fall through to check intelligence snapshot as well before reporting error.
@@ -641,6 +661,7 @@ struct PersonalIntelligenceDashboardView: View {
             // Facts can change wrapping and section heights. Interpolating the
             // entire snapshot makes glyphs travel between unrelated line layouts.
             snapshot = updated
+            IOSPersonalIntelligenceCache.snapshot = updated
         } else if loadedCanonical {
             loadError = nil
         } else {
@@ -1887,24 +1908,25 @@ private struct GitHubSkillInstallSheet: View {
                             Button {
                                 Task { await performInstall(source: item.repo, skillPath: nil, trackingKey: item.repo) }
                             } label: {
-                                if installingTarget == item.repo {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                        .tint(DesignTokens.onActionColor)
-                                } else if installedRepos.contains(item.repo) {
-                                    Label(
-                                        piText("personal.capabilities.github.installed_badge", "Installed"),
-                                        systemImage: "checkmark"
-                                    )
-                                    .font(.caption.weight(.semibold))
-                                } else {
-                                    Text(piText("personal.capabilities.github.install_action", "Install"))
+                                Group {
+                                    if installingTarget == item.repo {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                            .tint(DesignTokens.choiceSelectedForegroundColor)
+                                    } else if installedRepos.contains(item.repo) {
+                                        Label(
+                                            piText("personal.capabilities.github.installed_badge", "Installed"),
+                                            systemImage: "checkmark"
+                                        )
                                         .font(.caption.weight(.semibold))
+                                    } else {
+                                        Text(piText("personal.capabilities.github.install_action", "Install"))
+                                            .font(.caption.weight(.semibold))
+                                    }
                                 }
+                                .padding(.horizontal, 12)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .foregroundStyle(DesignTokens.onActionColor)
-                            .controlSize(.small)
+                            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
                             .disabled(!hasPairedHost || isInstalling)
                             .accessibilityIdentifier("intelligence.capabilities.github.install.\(item.repo)")
                         }

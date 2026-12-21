@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.nola.core.NolaJson
 import com.nola.data.local.AndroidApplicationRuntime
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,9 +50,24 @@ data class CoreNotificationPrefs(
 data class NotificationCenterUiState(
     val prefs: CoreNotificationPrefs = CoreNotificationPrefs(),
     val isLoading: Boolean = true,
+    val hasLoaded: Boolean = false,
     val isSaving: Boolean = false,
     val hasError: Boolean = false,
 )
+
+internal object NotificationCenterSwrCache {
+    @Volatile
+    var snapshot: NotificationCenterUiState? = null
+
+    fun store(state: NotificationCenterUiState) {
+        snapshot = state.copy(
+            isLoading = false,
+            hasLoaded = true,
+            isSaving = false,
+            hasError = false,
+        )
+    }
+}
 
 @HiltViewModel
 class NotificationCenterViewModel @Inject constructor(
@@ -59,8 +75,9 @@ class NotificationCenterViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val json = NolaJson.Default
-    private val _uiState = MutableStateFlow(NotificationCenterUiState())
+    private val _uiState = MutableStateFlow(NotificationCenterSwrCache.snapshot ?: NotificationCenterUiState())
     val uiState: StateFlow<NotificationCenterUiState> = _uiState.asStateFlow()
+    private var patchGeneration = 0L
 
     init {
         loadPreferences()
@@ -68,7 +85,7 @@ class NotificationCenterViewModel @Inject constructor(
 
     fun loadPreferences() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, hasError = false) }
+            _uiState.update { it.copy(isLoading = !it.hasLoaded, hasError = false) }
             try {
                 val res = withContext(Dispatchers.IO) {
                     runtime.executeQuery(buildJsonObject { put("type", "notifications_preferences_get") })
@@ -79,7 +96,10 @@ class NotificationCenterViewModel @Inject constructor(
                 } else {
                     CoreNotificationPrefs()
                 }
-                _uiState.update { it.copy(prefs = decoded, isLoading = false, hasError = false) }
+                _uiState.update { it.copy(prefs = decoded, isLoading = false, hasLoaded = true, hasError = false) }
+                NotificationCenterSwrCache.store(_uiState.value)
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (_: Exception) {
                 _uiState.update { it.copy(isLoading = false, hasError = true) }
             }
@@ -87,6 +107,7 @@ class NotificationCenterViewModel @Inject constructor(
     }
 
     fun patchPreferences(patch: JsonObject) {
+        val generation = ++patchGeneration
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, hasError = false) }
             try {
@@ -98,15 +119,21 @@ class NotificationCenterViewModel @Inject constructor(
                         }
                     )
                 }
+                if (generation != patchGeneration) return@launch
                 val prefsEl = res.jsonObject["preferences"]
                 val decoded = if (prefsEl != null) {
                     json.decodeFromJsonElement<CoreNotificationPrefs>(prefsEl)
                 } else {
                     _uiState.value.prefs
                 }
-                _uiState.update { it.copy(prefs = decoded, isSaving = false, hasError = false) }
+                _uiState.update { it.copy(prefs = decoded, isSaving = false, hasLoaded = true, hasError = false) }
+                NotificationCenterSwrCache.store(_uiState.value)
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (_: Exception) {
-                _uiState.update { it.copy(isSaving = false, hasError = true) }
+                if (generation == patchGeneration) {
+                    _uiState.update { it.copy(isSaving = false, hasError = true) }
+                }
             }
         }
     }

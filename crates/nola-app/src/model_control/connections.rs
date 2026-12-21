@@ -21,6 +21,32 @@ pub(crate) fn normalize_catalog_model_entry(raw: &Value, default_protocol: &str)
         raw.arr_any(keys).map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
             .map(|items| json!(items)).unwrap_or_else(|| json!(fallback))
     };
+    let explicit_exec = raw.val_any(&["execution_capabilities", "executionCapabilities"]);
+    let raw_out_mods = raw.arr_any(&["output_modalities", "outputModalities"]);
+    let inferred_img_gen = crate::model_catalog::is_image_generation_model_id(id);
+    let image_gen = explicit_exec
+        .and_then(|v| v.bool_any(&["imageGeneration", "image_generation"]))
+        .or_else(|| raw.bool_any(&["imageGeneration", "image_generation"]))
+        .or_else(|| {
+            raw_out_mods.map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .any(|s| s.eq_ignore_ascii_case("image"))
+            })
+        })
+        .unwrap_or(inferred_img_gen);
+    let output_modalities = raw_out_mods
+        .filter(|arr| !arr.is_empty())
+        .map(|items| json!(items.iter().filter_map(Value::as_str).collect::<Vec<_>>()))
+        .unwrap_or_else(|| if image_gen { json!(["text", "image"]) } else { json!(["text"]) });
+    let exec_caps = match explicit_exec.cloned() {
+        Some(Value::Object(mut map)) => {
+            map.entry("imageGeneration").or_insert_with(|| json!(image_gen));
+            map.entry("image_generation").or_insert_with(|| json!(image_gen));
+            Value::Object(map)
+        }
+        other => other.unwrap_or(Value::Null),
+    };
     Some(json!({
         "model_id": id,
         "display_name": raw.str_non_empty(&["display_name", "displayName", "name"]).unwrap_or(id),
@@ -28,9 +54,12 @@ pub(crate) fn normalize_catalog_model_entry(raw: &Value, default_protocol: &str)
         "context_window": raw.u64_any(&["context_window", "contextWindow"]),
         "output_limit": raw.u64_any(&["output_limit", "outputLimit", "max_output_tokens"]),
         "modalities": strings(&["modalities"], &["text"]),
+        "output_modalities": output_modalities,
+        "image_generation": image_gen,
+        "imageGeneration": image_gen,
         "reasoning_levels": strings(&["reasoning_levels", "reasoningLevels"], &[]),
         "summary_supported": raw.bool_any(&["summary_supported", "summarySupported"]),
-        "execution_capabilities": raw.val_any(&["execution_capabilities", "executionCapabilities"]),
+        "execution_capabilities": exec_caps,
     }))
 }
 
@@ -114,6 +143,9 @@ pub(crate) fn config_connection_to_canonical_record(
             "model_id":model.id, "display_name":display, "protocol":canonical_proto,
             "context_window":model.context_window, "output_limit":model.max_output_tokens,
             "modalities":if caps.image_input { json!(["text", "image"]) } else { json!(["text"]) },
+            "output_modalities":if caps.image_generation { json!(["text", "image"]) } else { json!(["text"]) },
+            "image_generation":caps.image_generation,
+            "imageGeneration":caps.image_generation,
             "reasoning_levels":caps.supported_reasoning_levels,
             "summary_supported":caps.supports_reasoning_summary, "execution_capabilities":null,
         })

@@ -106,6 +106,7 @@ struct MacLocalModelManagerView: View {
                                 showsCompactDetail = false
                             } label: {
                                 Label(String(localized: "Local Models", table: "ModelCenter"), systemImage: "chevron.left")
+                                    .foregroundStyle(Color("NolaTextPrimary"))
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("local-model-back")
@@ -336,6 +337,7 @@ struct MacLocalModelManagerView: View {
                 showsDownloadSettings.toggle()
             } label: {
                 Label(String(localized: "Download and storage settings", table: "ModelCenter"), systemImage: "gearshape")
+                    .foregroundStyle(Color("NolaTextPrimary"))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)

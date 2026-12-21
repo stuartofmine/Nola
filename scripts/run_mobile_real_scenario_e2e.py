@@ -655,7 +655,7 @@ def main() -> int:
         assert mobile_token, f"Expected live nola web to create {token_path}"
         print(f"==> Live `nola web` Host ready at {base_url} (model={model_id}, mobile_token_len={len(mobile_token)})")
 
-        # Register and select the strict-vision connection via real `/api/model-connections` API
+        # Register and select the strict-vision connection + imageGeneration capability override via real `/api/model-connections` API
         for body in (
             {
                 "id": "e2e_conn",
@@ -670,6 +670,15 @@ def main() -> int:
                 "enabled_model_ids": [model_id],
                 "selected_model_id": model_id,
             },
+            {
+                "type": "set_connection_capability_override",
+                "connection_id": "e2e_conn",
+                "model_id": model_id,
+                "protocol": "openai_chat",
+                "capabilities": {
+                    "imageGeneration": True,
+                },
+            },
         ):
             conn_req = urllib.request.Request(
                 f"{base_url}/api/model-connections",
@@ -677,12 +686,38 @@ def main() -> int:
                 headers={
                     "Content-Type": "application/json",
                     "Origin": base_url,
+                    "Authorization": f"Bearer {mobile_token}",
                 },
                 method="POST",
             )
             with urllib.request.urlopen(conn_req, timeout=5) as resp:
-                assert resp.status == 200, f"model-connections failed: {resp.status}"
+                assert resp.status in (200, 201), f"model-connections failed: {resp.status}"
                 _ = resp.read()
+
+        # Seed a real Stdio MCP server (url: null, protocolVersion: 2025-03-26) so mobile DTO decoders
+        # exercise non-empty Stdio MCP entries with null endpoints against the live Host.
+        mcp_req = urllib.request.Request(
+            f"{base_url}/api/mcp",
+            data=json.dumps({
+                "id": "e2e_stdio_mcp",
+                "name": "E2E Stdio Echo",
+                "transport": "stdio",
+                "command": "echo",
+                "args": ["nola-e2e"],
+                "url": None,
+                "protocolVersion": "2025-03-26",
+                "enabled": True,
+            }).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Origin": base_url,
+                "Authorization": f"Bearer {mobile_token}",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(mcp_req, timeout=5) as resp:
+            assert resp.status in (200, 201), f"mcp seeding failed: {resp.status}"
+            _ = resp.read()
 
         e2e_env = os.environ.copy()
         e2e_env["NOLA_REAL_E2E_HOST_URL"] = base_url

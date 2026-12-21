@@ -86,6 +86,7 @@
             {@const isActive = activePluginId === page.id}
             {@const duplicate = pages.some(other => other.id !== page.id && localizedPluginPageTitle(other, $locale) === title)}
             <a
+                class="plugin-nav-item"
                 href={path}
                 aria-current={isActive ? 'page' : undefined}
                 title={page.package ? `${title} (${page.package})` : title}
@@ -114,7 +115,9 @@
                 aria-expanded={expanded}
                 onclick={() => (expanded = !expanded)}
             >
-                <PrototypeIcon name="more" size={15} />
+                <svg class="overflow-chevron" class:expanded width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 6l4 4 4-4" />
+                </svg>
                 <span>
                     {expanded
                         ? t($locale, 'plugin.showLessPlugins')
@@ -130,67 +133,87 @@
         display: grid;
         gap: 2px;
         flex: none;
-        padding-bottom: 8px;
-        margin-bottom: 2px;
-        border-bottom: 1px solid var(--hairline);
+        padding: 4px;
+        margin: 6px 0 4px;
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--surface-subtle, var(--panel)) 50%, transparent);
+        border-bottom: 0;
     }
     .plugin-pages-slot.compact {
         justify-items: center;
         gap: 4px;
     }
-    a,
+    .plugin-nav-item,
     .plugin-overflow-toggle {
         position: relative;
         display: flex;
         align-items: center;
         gap: 9px;
-        min-height: 34px;
-        padding: 0 11px;
         border: 1px solid transparent;
         border-radius: 10px;
-        background: transparent;
         color: var(--content);
         text-decoration: none;
-        font-size: 13.5px;
-        font-weight: 400;
         cursor: pointer;
         text-align: left;
-        transition: background-color 140ms ease, color 140ms ease;
+        transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .plugin-nav-item {
+        min-height: 34px;
+        padding: 0 11px;
+        background: transparent;
+        font-size: 13.5px;
+        font-weight: 400;
     }
     .plugin-overflow-toggle {
+        min-height: 28px;
+        padding: 0 11px;
+        background: color-mix(in srgb, var(--surface-subtle, var(--panel)) 60%, transparent);
         color: var(--muted);
-        font-size: 12.5px;
+        font-size: 12px;
+        font-weight: 500;
     }
-    a :global(svg),
+    .overflow-chevron {
+        flex: none;
+        transition: transform 140ms ease, color 140ms ease;
+    }
+    .overflow-chevron.expanded {
+        transform: rotate(180deg);
+    }
+    .plugin-nav-item :global(svg) {
+        color: var(--content);
+        transition: color 140ms ease;
+    }
     .plugin-overflow-toggle :global(svg) {
         color: var(--muted);
         transition: color 140ms ease;
     }
-    a:hover :global(svg),
-    a[aria-current='page'] :global(svg),
     .plugin-overflow-toggle:hover :global(svg) {
         color: var(--content);
     }
-    .plugin-pages-slot.compact a {
+    .plugin-nav-item[aria-current='page'] :global(svg),
+    .plugin-nav-item[aria-current='page']:hover :global(svg) {
+        color: var(--accent, var(--primary));
+    }
+    .plugin-pages-slot.compact .plugin-nav-item {
         justify-content: center;
         width: 34px;
         height: 34px;
         padding: 0;
         border-radius: 10px;
     }
-    a[aria-current='page'],
-    a[aria-current='page']:hover {
-        background: var(--accent-subtle);
+    .plugin-nav-item[aria-current='page'],
+    .plugin-nav-item[aria-current='page']:hover {
+        background: var(--sidebar-active-bg);
         border-color: transparent;
         color: var(--content);
-        font-weight: 600;
+        font-weight: 575;
     }
-    a:hover:not([aria-current='page']),
+    .plugin-nav-item:hover:not([aria-current='page']),
     .plugin-overflow-toggle:hover {
-        background: var(--composer-pill-hover-bg);
+        background: var(--sidebar-hover-bg);
         color: var(--content);
     }
-    a:focus-visible,
+    .plugin-nav-item:focus-visible,
     .plugin-overflow-toggle:focus-visible {
         outline: 2px solid var(--primary, var(--accent));
         outline-offset: -2px;
@@ -217,12 +240,11 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        font-size: 11px;
+        font-size: 10.5px;
         font-weight: 600;
         line-height: 1;
-        background: var(--accent-subtle);
+        background: var(--surface-subtle, var(--accent-subtle));
         color: var(--content);
-        border: 1px solid var(--hairline);
     }
     .plugin-badge-dot {
         position: absolute;

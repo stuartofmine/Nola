@@ -415,14 +415,49 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     public struct HostMCPServer: Decodable, Equatable {
-        private struct CatalogEntry: Decodable, Equatable {}
+        private struct CatalogEntry: Decodable, Equatable {
+            let label: String?
+            private enum CodingKeys: String, CodingKey {
+                case name, uri, uriTemplate, uri_template, id, title
+            }
+            init(from decoder: Decoder) throws {
+                if let single = try? decoder.singleValueContainer(),
+                   let raw = try? single.decode(String.self) {
+                    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    label = trimmed.isEmpty ? nil : trimmed
+                    return
+                }
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                label = decodeFirstNonBlankString(c, .name, .uri, .uriTemplate, .uri_template, .id, .title)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         public let name, serverID, endpoint: String
         public let description, availability, protocolVersion: String?
         public let enabled: Bool?
         public let tools, resources, resourceTemplates, prompts: [String]
         private enum CodingKeys: String, CodingKey {
             case name, displayName = "display_name", serverID = "server_id", endpoint, url, description, enabled
-            case availability, protocolVersion = "protocol_version", tools, resources, resourceTemplates = "resource_templates", prompts
+            case availability
+            case protocolVersion = "protocol_version", protocolVersionCamel = "protocolVersion"
+            case tools, resources
+            case resourceTemplates = "resource_templates", resourceTemplatesCamel = "resourceTemplates"
+            case prompts
+        }
+        private static func decodeCatalogNames(_ c: KeyedDecodingContainer<CodingKeys>, keys: CodingKeys...) -> [String] {
+            for key in keys {
+                guard c.contains(key) else { continue }
+                if let map = try? c.decode([String: CatalogEntry].self, forKey: key) {
+                    return map.keys.sorted()
+                }
+                let entries = decodeLossyArray(CatalogEntry.self, from: c, forKey: key)
+                let names = entries.compactMap(\.label)
+                if !names.isEmpty { return names }
+                if let strings = decodeLossyStringArray(c, key), !strings.isEmpty {
+                    return strings
+                }
+            }
+            return []
         }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -431,11 +466,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             serverID = decodeString(c, .serverID) ?? name
             endpoint = decodeFirstNonBlankString(c, .endpoint, .url) ?? ""
             description = decodeString(c, .description); enabled = decodeBoolish(c, .enabled)
-            availability = decodeString(c, .availability); protocolVersion = decodeString(c, .protocolVersion)
-            tools = (try? c.decode([String: CatalogEntry].self, forKey: .tools)).map { $0.keys.sorted() } ?? []
-            resources = (try? c.decode([String: CatalogEntry].self, forKey: .resources)).map { $0.keys.sorted() } ?? []
-            resourceTemplates = (try? c.decode([String: CatalogEntry].self, forKey: .resourceTemplates)).map { $0.keys.sorted() } ?? []
-            prompts = (try? c.decode([String: CatalogEntry].self, forKey: .prompts)).map { $0.keys.sorted() } ?? []
+            availability = decodeString(c, .availability)
+            protocolVersion = decodeFirstNonBlankString(c, .protocolVersion, .protocolVersionCamel)
+            tools = Self.decodeCatalogNames(c, keys: .tools)
+            resources = Self.decodeCatalogNames(c, keys: .resources)
+            resourceTemplates = Self.decodeCatalogNames(c, keys: .resourceTemplates, .resourceTemplatesCamel)
+            prompts = Self.decodeCatalogNames(c, keys: .prompts)
         }
     }
 
@@ -483,11 +519,19 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 public let connection_id, kind, state: String
                 public let display_name, account_id, last_received_at: String?
                 public let enabled: Bool
-                private enum CodingKeys: String, CodingKey { case connection_id, kind, display_name, account_id, enabled, state, last_received_at }
+                private enum CodingKeys: String, CodingKey { case connection_id, id, kind, display_name, name, account_id, enabled, state, last_received_at }
                 public init(from decoder: Decoder) throws {
                     let c = try decoder.container(keyedBy: CodingKeys.self)
-                    connection_id = try c.decode(String.self, forKey: .connection_id); kind = try c.decode(String.self, forKey: .kind)
-                    display_name = try? c.decodeIfPresent(String.self, forKey: .display_name); account_id = try? c.decodeIfPresent(String.self, forKey: .account_id)
+                    if let cid = try c.decodeIfPresent(String.self, forKey: .connection_id), !cid.isEmpty {
+                        connection_id = cid
+                    } else {
+                        connection_id = try c.decode(String.self, forKey: .id)
+                    }
+                    kind = try c.decode(String.self, forKey: .kind)
+                    let rawDisplayName = (try? c.decodeIfPresent(String.self, forKey: .display_name)) ?? nil
+                    let rawName = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
+                    display_name = (rawDisplayName?.isEmpty == false ? rawDisplayName : nil) ?? (rawName?.isEmpty == false ? rawName : nil)
+                    account_id = try? c.decodeIfPresent(String.self, forKey: .account_id)
                     enabled = decodeBoolish(c, .enabled) ?? false; state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "awaiting_verification"
                     last_received_at = try? c.decodeIfPresent(String.self, forKey: .last_received_at)
                 }
@@ -528,8 +572,12 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 let available = try? c.decodeIfPresent(Bool.self, forKey: .available); self.available = available
                 availability = (try? c.decodeIfPresent(String.self, forKey: .availability)) ?? (available == true ? "available" : "unavailable")
                 executable_path = try? c.decodeIfPresent(String.self, forKey: .executable_path); version = try? c.decodeIfPresent(String.self, forKey: .version)
-                diagnostic = try? c.decodeIfPresent(String.self, forKey: .diagnostic); installCommands = try? c.decodeIfPresent([String].self, forKey: .installCommands)
-                models = try? c.decodeIfPresent([Model].self, forKey: .models); default_model_id = try? c.decodeIfPresent(String.self, forKey: .default_model_id)
+                diagnostic = try? c.decodeIfPresent(String.self, forKey: .diagnostic)
+                let decodedInstallCommands = AppleLossyDecoding.installCommands(c, .installCommands)
+                installCommands = decodedInstallCommands.isEmpty ? nil : decodedInstallCommands
+                let decodedModels = AppleLossyDecoding.array(Model.self, from: c, forKey: .models)
+                models = decodedModels.isEmpty ? nil : decodedModels
+                default_model_id = try? c.decodeIfPresent(String.self, forKey: .default_model_id)
                 default_reasoning_effort = try? c.decodeIfPresent(String.self, forKey: .default_reasoning_effort)
                 capabilities = (try? c.decodeIfPresent(Capabilities.self, forKey: .capabilities)) ?? Capabilities()
                 usageQuota = try? c.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)

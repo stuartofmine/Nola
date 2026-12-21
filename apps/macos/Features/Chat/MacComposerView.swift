@@ -78,11 +78,16 @@ final class MacAttachmentPasteTextView: NSTextView {
     }
 
     private var appliedReadingFont: AppleReadingFontPreference?
+    private var appliedFontScale: CGFloat?
 
-    func configureComposerTypography(preference: AppleReadingFontPreference = .current) {
-        let inputFont = preference.nsFont(size: 16)
-        let fontChanged = appliedReadingFont != preference || font != inputFont
+    func configureComposerTypography(
+        preference: AppleReadingFontPreference = .current,
+        fontScale: CGFloat = AppleFontScalePreference.current.multiplier
+    ) {
+        let inputFont = preference.nsFont(size: 16 * fontScale)
+        let fontChanged = appliedReadingFont != preference || appliedFontScale != fontScale || font != inputFont
         appliedReadingFont = preference
+        appliedFontScale = fontScale
         font = inputFont
         textColor = resolvedTextColor
         let naturalLineHeight = Self.lineHeightLayoutManager.defaultLineHeight(for: inputFont)
@@ -334,9 +339,14 @@ struct MacComposerTextEditor: NSViewRepresentable {
     @Environment(\.macComposerEditorPlaceholder) private var environmentPlaceholder
     @Environment(\.macComposerEditorMaxHeight) private var environmentMaxHeight
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
 
     private var readingFont: AppleReadingFontPreference {
         AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system
+    }
+
+    private var fontScale: CGFloat {
+        (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
     }
 
     private var resolvedPlaceholder: String {
@@ -407,7 +417,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
         )
         textView.placeholder = resolvedPlaceholder
         let isDark = isDarkOverride ?? (context.environment.colorScheme == .dark)
-        textView.configureComposerTypography(preference: readingFont)
+        textView.configureComposerTypography(preference: readingFont, fontScale: fontScale)
         textView.applyComposerColors(isDark: isDark)
         textView.string = text
         textView.applyComposerColors(isDark: isDark)
@@ -430,7 +440,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? MacAttachmentPasteTextView else { return }
         let isDark = isDarkOverride ?? (context.environment.colorScheme == .dark)
-        textView.configureComposerTypography(preference: readingFont)
+        textView.configureComposerTypography(preference: readingFont, fontScale: fontScale)
         textView.applyComposerColors(isDark: isDark)
         context.coordinator.parent = self
         if context.coordinator.conversationID != conversationID {
@@ -674,12 +684,14 @@ struct MacComposerTextEditor: NSViewRepresentable {
 
 private struct MacCircularComposerButtonStyle: ButtonStyle {
     var baseFill: Color = Color.primary.opacity(0.055)
+    var isLightFill: Bool? = nil
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         MacCircularComposerButtonBody(
             label: configuration.label,
             baseFill: baseFill,
+            isLightFill: isLightFill,
             isPressed: configuration.isPressed,
             isEnabled: isEnabled
         )
@@ -689,9 +701,19 @@ private struct MacCircularComposerButtonStyle: ButtonStyle {
 private struct MacCircularComposerButtonBody<Label: View>: View {
     let label: Label
     let baseFill: Color
+    let isLightFill: Bool?
     let isPressed: Bool
     let isEnabled: Bool
     @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var overlayTint: Color {
+        let lightFill = isLightFill ?? (colorScheme != .dark)
+        if lightFill {
+            return Color.black.opacity(isPressed ? 0.18 : 0.10)
+        }
+        return Color.white.opacity(isPressed ? 0.14 : 0.08)
+    }
 
     var body: some View {
         label
@@ -700,10 +722,8 @@ private struct MacCircularComposerButtonBody<Label: View>: View {
                 Circle()
                     .fill(baseFill)
                     .overlay {
-                        if isEnabled && isPressed {
-                            Circle().fill(Color.primary.opacity(0.12))
-                        } else if isEnabled && isHovering {
-                            Circle().fill(Color.primary.opacity(0.06))
+                        if isEnabled && (isPressed || isHovering) {
+                            Circle().fill(overlayTint)
                         }
                     }
             }
@@ -902,6 +922,7 @@ struct MacComposerView: View {
                     Button(String(localized: "Refresh", table: "Chat")) {
                         actions.perform(.reloadPermissionConfiguration(conversationID: state.conversationID))
                     }
+                    .buttonStyle(MacActionButtonStyle())
                     .controlSize(.small)
                     .accessibilityIdentifier("mac-composer-permission-refresh")
                     Spacer(minLength: 0)
@@ -1325,7 +1346,8 @@ struct MacComposerView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(MacCircularComposerButtonStyle(
-                baseFill: colorScheme == .dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.06)
+                baseFill: colorScheme == .dark ? Color.white.opacity(0.08) : Color.primary.opacity(0.06),
+                isLightFill: colorScheme != .dark
             ))
             .help(String(localized: "Attach Files"))
             .accessibilityLabel(String(localized: "Attach Files"))
@@ -1386,7 +1408,10 @@ struct MacComposerView: View {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(MacDesignColor.onPrimaryAction)
                 }
-                .buttonStyle(MacCircularComposerButtonStyle(baseFill: MacDesignColor.primaryAction))
+                .buttonStyle(MacCircularComposerButtonStyle(
+                    baseFill: MacDesignColor.primaryAction,
+                    isLightFill: colorScheme == .dark
+                ))
                 .transition(.scale(scale: 0.85).combined(with: .opacity))
                 .help(AppleQueueCopy.queueSend)
                 .accessibilityLabel(AppleQueueCopy.queueSend)
@@ -1407,7 +1432,10 @@ struct MacComposerView: View {
                     .font(.system(size: showsStopAction ? 11.5 : 13, weight: .bold))
                     .foregroundStyle(buttonForeground)
             }
-            .buttonStyle(MacCircularComposerButtonStyle(baseFill: buttonFill))
+            .buttonStyle(MacCircularComposerButtonStyle(
+                baseFill: buttonFill,
+                isLightFill: showsStopAction ? false : (isActiveSend ? (colorScheme == .dark) : (colorScheme != .dark))
+            ))
             .disabled(Self.isPrimaryButtonDisabled(
                 draft: state.draft,
                 isVisiblyRunning: state.isVisiblyRunning,

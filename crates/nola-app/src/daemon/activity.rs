@@ -17,29 +17,7 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
     let clean_summary = |raw: &str, max_chars: usize| -> String {
-        let mut out = String::new();
-        let mut last_space = false;
-        let mut count = 0;
-        for ch in raw.chars() {
-            if ch == '#' || ch == '*' || ch == '`' || ch == '>' {
-                continue;
-            }
-            if ch.is_whitespace() {
-                if !last_space && !out.is_empty() {
-                    out.push(' ');
-                    count += 1;
-                    last_space = true;
-                }
-            } else {
-                out.push(ch);
-                count += 1;
-                last_space = false;
-            }
-            if count >= max_chars {
-                break;
-            }
-        }
-        out.trim().to_string()
+        nola_types::strip_markdown_preview(raw, max_chars.min(180))
     };
     let matches_query = |title: &str, summary: &str, extra: &str| -> bool {
         match query_filter {
@@ -304,6 +282,18 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                 false, 0, 0, created_ms, updated_ms,
             );
             item["progress_text"] = json!(progress_text);
+            item["execution_backend"] = t
+                .str_non_empty(&["execution_backend", "backend"])
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null);
+            item["resolved_model"] = t
+                .str_non_empty(&["resolved_model", "model"])
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null);
+            item["reasoning_effort"] = t
+                .str_non_empty(&["reasoning_effort"])
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null);
             if detail == Some(task_id.as_str()) { item["result_text"] = json!(t.str_or(&["result","output","error","summary"],summary_raw)); }
             entries.push(item);
         }
@@ -469,6 +459,18 @@ fn collect(store: &Store, suite: &ModulesSuite, args: &Value, detail: Option<&st
                 );
                 item["work_id"] = json!(wid);
                 item["backend"] = json!(backend);
+                item["execution_backend"] = wi
+                    .str_non_empty(&["execution_backend", "backend"])
+                    .map(|s| json!(s))
+                    .unwrap_or_else(|| json!(backend));
+                item["resolved_model"] = wi
+                    .str_non_empty(&["resolved_model", "model"])
+                    .map(|s| json!(s))
+                    .unwrap_or(Value::Null);
+                item["reasoning_effort"] = wi
+                    .str_non_empty(&["reasoning_effort"])
+                    .map(|s| json!(s))
+                    .unwrap_or(Value::Null);
                 item["tier"] = json!(tier);
                 if let Some(b) = branch {
                     item["branch"] = json!(b);

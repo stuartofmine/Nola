@@ -9,11 +9,13 @@
 		value?: unknown;
 	}
 
+	type OptionItem = Option | string | number;
+
 	interface Props {
 		bindings: Record<string, Binding>;
-        value?: unknown;
+		value?: unknown;
 		validation: ValidationResult;
-		options?: Option[];
+		options?: OptionItem[];
 		label?: string;
 		variant?: 'multipleSelection' | 'mutuallyExclusive';
 		displayStyle?: 'checkbox' | 'chips';
@@ -26,49 +28,68 @@
 
 	let {
 		bindings,
-        value: projectedValue,
+		value: projectedValue,
 		validation,
 		options = [],
 		label = '',
 		variant = 'mutuallyExclusive',
-		displayStyle = 'checkbox',
 		filterable = false,
 		disabled = false,
 		weight,
-		ariaLabel,
-		a2ui
+		ariaLabel
 	}: Props = $props();
 
-	// Radios need a shared name to form one group for arrow-key navigation.
-	const group = $derived(`a2ui-choice-${a2ui?.id ?? 'anon'}`);
-
 	const binding = $derived(bindings.value);
+	const rawValue = $derived(binding ? binding.value : projectedValue);
 
-	// The wire format stores an array even in single-select mode.
+	// Support both scalar string ("12天") and array (["12天"]) values.
 	const selected = $derived.by(() => {
-		const raw = (binding ? binding.value : projectedValue);
+		const raw = rawValue;
 		if (Array.isArray(raw)) return raw;
-		return raw === null || raw === undefined ? [] : [raw];
+		return raw === null || raw === undefined || raw === '' ? [] : [raw];
 	});
+
+	function optionValue(opt: OptionItem): unknown {
+		return typeof opt === 'object' && opt !== null ? opt.value : opt;
+	}
+
+	function optionLabel(opt: OptionItem): string {
+		if (typeof opt === 'object' && opt !== null) {
+			return opt.label ?? String(opt.value ?? '');
+		}
+		return String(opt);
+	}
+
+	function valuesMatch(a: unknown, b: unknown): boolean {
+		if (a === b) return true;
+		if (a === null || a === undefined || b === null || b === undefined) return false;
+		return String(a) === String(b);
+	}
+
+	function isSelected(value: unknown): boolean {
+		return selected.some((item) => valuesMatch(item, value));
+	}
 
 	let filter = $state('');
 	const visible = $derived(
 		filterable && filter.trim() !== ''
 			? options.filter((o) =>
-					String(o.label ?? o.value ?? '')
-						.toLowerCase()
-						.includes(filter.toLowerCase())
+					optionLabel(o).toLowerCase().includes(filter.toLowerCase())
 				)
 			: options
 	);
 
 	function toggle(value: unknown) {
 		if (variant === 'mutuallyExclusive') {
-			binding?.set([value]);
+			if (typeof rawValue === 'string') {
+				binding?.set(value === null || value === undefined ? '' : String(value));
+			} else {
+				binding?.set([value]);
+			}
 			return;
 		}
-		const next = selected.includes(value)
-			? selected.filter((v) => v !== value)
+		const next = isSelected(value)
+			? selected.filter((v) => !valuesMatch(v, value))
 			: [...selected, value];
 		binding?.set(next);
 	}
@@ -87,29 +108,19 @@
 		/>
 	{/if}
 
-	<div class="options" class:chips={displayStyle === 'chips'}>
-		{#each visible as option, i (option.value ?? i)}
-			{#if displayStyle === 'chips'}
-				<button
-					type="button"
-					class="chip"
-					class:selected={selected.includes(option.value)}
-					aria-pressed={selected.includes(option.value)}
-					onclick={() => toggle(option.value)}
-				>
-					{option.label ?? String(option.value ?? '')}
-				</button>
-			{:else}
-				<label class="option">
-					<input
-						type={variant === 'mutuallyExclusive' ? 'radio' : 'checkbox'}
-						name={variant === 'mutuallyExclusive' ? group : undefined}
-						checked={selected.includes(option.value)}
-						onchange={() => toggle(option.value)}
-					/>
-					<span>{option.label ?? String(option.value ?? '')}</span>
-				</label>
-			{/if}
+	<div class="options">
+		{#each visible as option, i (optionValue(option) ?? i)}
+			{@const optVal = optionValue(option)}
+			{@const active = isSelected(optVal)}
+			<button
+				type="button"
+				class="chip"
+				class:selected={active}
+				aria-pressed={active}
+				onclick={() => toggle(optVal)}
+			>
+				{optionLabel(option)}
+			</button>
 		{/each}
 	</div>
 
@@ -125,7 +136,8 @@
 	}
 	legend {
 		padding: 0;
-		font-size: 0.8125rem;
+		font-size: 0.78125rem;
+		line-height: 1.45;
 		color: var(--a2ui-color-text-muted);
 	}
 	.filter {
@@ -141,42 +153,38 @@
 	}
 	.options {
 		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
-		margin-top: 0.25rem;
-	}
-	.options.chips {
-		flex-direction: row;
 		flex-wrap: wrap;
-		gap: 0.375rem;
-	}
-	.option {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.5rem;
-		cursor: pointer;
-	}
-	.option input {
-		accent-color: var(--a2ui-color-primary);
+		gap: 8px;
+		margin-top: 0.375rem;
 	}
 	.chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
 		font: inherit;
+		font-size: 0.84375rem;
+		line-height: 1.4;
 		color: var(--a2ui-color-text);
-		background: var(--a2ui-color-surface);
-		border: 1px solid var(--a2ui-color-border);
+		background: var(--a2ui-card-bg, var(--a2ui-color-surface));
+		border: 1px solid var(--a2ui-hairline-strong, var(--a2ui-color-border));
 		border-radius: 999px;
-		padding: 0.25rem 0.75rem;
+		padding: 6px 12px;
 		cursor: pointer;
+		transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 	}
 	.chip:hover:not(:disabled) {
-		border-color: var(--outline, var(--a2ui-color-primary));
-		background: var(--control-hover-bg, var(--a2ui-color-surface-raised));
+		border-color: var(--a2ui-accent, var(--a2ui-color-primary));
+		background: var(--a2ui-subtle-bg, var(--a2ui-color-surface-raised));
 	}
 	.chip.selected,
 	.chip.selected:hover:not(:disabled) {
-		background: var(--a2ui-color-accent, var(--a2ui-color-primary));
-		border-color: var(--a2ui-color-accent, var(--a2ui-color-primary));
-		color: var(--a2ui-color-on-primary);
+		background: var(--a2ui-accent-soft, rgba(79, 107, 237, 0.14));
+		border-color: var(--a2ui-accent, var(--a2ui-color-primary));
+		color: var(--a2ui-accent, var(--a2ui-color-primary));
 		font-weight: 550;
+	}
+	.chip:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
 	}
 </style>

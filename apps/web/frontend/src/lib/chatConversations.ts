@@ -7,6 +7,7 @@ export interface ChatConversation {
     lastUserMessageAt?: string;
     selectedModelSource: string; selectedModelId: string; executionBackend: string;
     workspaceRoot?: string;
+    preview?: string;
     revision: number; configurationRevision: number;
 }
 export function workspaceDisplayName(workspaceRoot: string | undefined, defaultLabel: string): string {
@@ -61,7 +62,14 @@ export function parseChatConversation(value: unknown): ChatConversation {
     } else if (typeof object.last_user_message_at_ms === 'number' && Number.isFinite(object.last_user_message_at_ms)) {
         lastUserMessageAt = new Date(object.last_user_message_at_ms).toISOString();
     }
-    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
+    const rawPreview = typeof object.preview === 'string'
+        ? object.preview.trim()
+        : typeof object.lastMessagePreview === 'string'
+          ? object.lastMessagePreview.trim()
+          : typeof object.last_message_preview === 'string'
+            ? object.last_message_preview.trim()
+            : '';
+    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
         revision: object.revision as number, configurationRevision: object.configurationRevision as number };
 }
 export function conversationPinRequest(configuration: unknown, expectedPinned: boolean): { expectedRevision: number; isPinned: boolean } {

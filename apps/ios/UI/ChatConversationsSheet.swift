@@ -173,6 +173,88 @@ nonisolated enum IOSConversationOrganizationStore {
     static let archivedKey = "nola.ios.archivedConversations"
     static let groupByWorkspaceKey = "nola.ios.groupConversationsByWorkspace"
     static let autoArchiveDaysKey = "nola.ios.conversationAutoArchiveDays"
+    static let coreGroupByWorkspaceKey = "conversations.group_by_workspace"
+    static let coreAutoArchiveDaysKey = "conversations.auto_archive_days"
+
+    private struct WrappedSetting<Value: Codable>: Codable {
+        let schemaVersion: Int
+        let value: Value
+    }
+
+    static func decodeCoreValue<Value: Codable>(_ type: Value.Type, from rawJSON: String) -> Value? {
+        let trimmed = rawJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "null", let data = trimmed.data(using: .utf8) else {
+            return nil
+        }
+        let decoder = JSONDecoder()
+        if let wrapped = try? decoder.decode(WrappedSetting<Value>.self, from: data),
+           wrapped.schemaVersion == 1 {
+            return wrapped.value
+        }
+        return try? decoder.decode(Value.self, from: data)
+    }
+
+    @discardableResult
+    static func syncFromCore(
+        runtime: IOSApplicationRuntime,
+        defaults: UserDefaults = .standard
+    ) -> (groupByWorkspace: Bool?, autoArchiveDays: Int?) {
+        var coreGroup: Bool?
+        var coreDays: Int?
+        if let setting = try? runtime.productSetting(key: coreGroupByWorkspaceKey),
+           let value = decodeCoreValue(Bool.self, from: setting.valueJSON) {
+            coreGroup = value
+            if defaults.object(forKey: groupByWorkspaceKey) == nil
+                || defaults.bool(forKey: groupByWorkspaceKey) != value {
+                defaults.set(value, forKey: groupByWorkspaceKey)
+            }
+        }
+        if let setting = try? runtime.productSetting(key: coreAutoArchiveDaysKey),
+           let rawValue = decodeCoreValue(Int.self, from: setting.valueJSON) {
+            let clamped = min(max(rawValue, 0), 365)
+            coreDays = clamped
+            if defaults.object(forKey: autoArchiveDaysKey) == nil
+                || defaults.integer(forKey: autoArchiveDaysKey) != clamped {
+                defaults.set(clamped, forKey: autoArchiveDaysKey)
+            }
+        }
+        return (coreGroup, coreDays)
+    }
+
+    static func persistGroupByWorkspace(
+        _ enabled: Bool,
+        runtime: IOSApplicationRuntime,
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(enabled, forKey: groupByWorkspaceKey)
+        if let existing = try? runtime.productSetting(key: coreGroupByWorkspaceKey),
+           decodeCoreValue(Bool.self, from: existing.valueJSON) == enabled {
+            return
+        }
+        _ = try? runtime.putProductSetting(
+            key: coreGroupByWorkspaceKey,
+            valueJSON: enabled ? "true" : "false",
+            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
+        )
+    }
+
+    static func persistAutoArchiveDays(
+        _ days: Int,
+        runtime: IOSApplicationRuntime,
+        defaults: UserDefaults = .standard
+    ) {
+        let clamped = min(max(days, 0), 365)
+        defaults.set(clamped, forKey: autoArchiveDaysKey)
+        if let existing = try? runtime.productSetting(key: coreAutoArchiveDaysKey),
+           decodeCoreValue(Int.self, from: existing.valueJSON) == clamped {
+            return
+        }
+        _ = try? runtime.putProductSetting(
+            key: coreAutoArchiveDaysKey,
+            valueJSON: String(clamped),
+            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
+        )
+    }
 
     static func normalizedKey(for id: UUID) -> String {
         id.uuidString.lowercased()
@@ -196,8 +278,14 @@ nonisolated enum IOSConversationOrganizationStore {
         return last.isEmpty ? clean : last
     }
 
-    static func isAutoArchived(_ row: IOSConversationDirectoryEntry, autoArchiveDays: Int, now: Date = Date()) -> Bool {
+    static func isAutoArchived(
+        _ row: IOSConversationDirectoryEntry,
+        autoArchiveDays: Int,
+        activeConversationID: UUID? = nil,
+        now: Date = Date()
+    ) -> Bool {
         guard autoArchiveDays > 0, !row.isPinned else { return false }
+        if let activeConversationID, row.id == activeConversationID { return false }
         let ref = row.lastUserMessageAt ?? row.lastActiveAt
         return now.timeIntervalSince(ref) >= TimeInterval(autoArchiveDays) * 86_400
     }
@@ -348,6 +436,7 @@ struct ChatConversationsList: View {
     private func sections() -> (pinned: [IOSConversationDirectoryEntry], regular: [IOSConversationDirectoryEntry], workspaceGroups: [IOSWorkspaceGroup], archived: [IOSConversationDirectoryEntry]) {
         let term = query
         let now = Date()
+        let activeConversationID = container.chatManager.currentConversationId
         var pinned = [IOSConversationDirectoryEntry]()
         var regular = [IOSConversationDirectoryEntry]()
         var archived = [IOSConversationDirectoryEntry]()
@@ -356,7 +445,12 @@ struct ChatConversationsList: View {
             guard term.isEmpty || title(row).localizedStandardContains(term) || previews[row.id]?.matches(term) == true || (row.workspaceRoot?.localizedStandardContains(term) == true) else { continue }
             if isPinned(row) { pinned.append(row) }
             else if archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: row.id))
-                || IOSConversationOrganizationStore.isAutoArchived(row, autoArchiveDays: autoArchiveDays, now: now) {
+                || IOSConversationOrganizationStore.isAutoArchived(
+                    row,
+                    autoArchiveDays: autoArchiveDays,
+                    activeConversationID: activeConversationID,
+                    now: now
+                ) {
                 archived.append(row)
             } else {
                 regular.append(row)
@@ -587,7 +681,19 @@ struct ChatConversationsList: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(horizontalSizeClass == .compact ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .task { await refresh(automatic: true) }
+        .task {
+            let runtime = container.applicationRuntime
+            let synced = await Task.detached {
+                IOSConversationOrganizationStore.syncFromCore(runtime: runtime)
+            }.value
+            if let coreGroup = synced.groupByWorkspace, groupByWorkspace != coreGroup {
+                groupByWorkspace = coreGroup
+            }
+            if let coreDays = synced.autoArchiveDays, autoArchiveDays != coreDays {
+                autoArchiveDays = coreDays
+            }
+            await refresh(automatic: true)
+        }
         .onChange(of: scenePhase) { oldPhase, _ in
             guard oldPhase == .background, conversations.contains(where: { $0.hostBaseURL != nil }) else { return }
             Task { await refresh(automatic: true) }

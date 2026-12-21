@@ -17,7 +17,8 @@ use serde_json::{json, Value};
 
 use crate::file_pipeline::{path_within_workspace, resolve_path};
 use crate::process_util::{
-    configure_process_group, drain_pipe_bounded, finish_pipe_readers, kill_process_group,
+    configure_process_group, drain_pipe_bounded, finish_pipe_readers, hide_console_window,
+    kill_process_group,
 };
 use crate::{ToolContext, ToolHandler};
 
@@ -783,6 +784,7 @@ fn git_command(ctx: &ToolContext) -> Command {
 
 fn git_command_in(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
+    hide_console_window(&mut cmd);
     cmd.args([
         "-c",
         "core.fsmonitor=false",

@@ -8,6 +8,14 @@
 //
 import SwiftUI
 
+@MainActor
+private enum IOSModelsViewCache {
+    static var models: [ModelInfo] = []
+    static var selectedModel: ModelInfo? = nil
+    static var hostAgentSettings: WebAgentProvider.HostAgentSettings? = nil
+    static var chatGPTStatus: IOSChatGPTPlanStatus? = nil
+}
+
 struct ModelsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var sourceTab = 0
@@ -25,8 +33,8 @@ struct ModelsView: View {
     private var hostIsConnecting: Bool { hostVerificationTask != nil }
     @State private var confirmsDiscard = false
     private var hasDraft: Bool { apiDraft.hasChanges || hostHasDraft }
-    @State private var models: [ModelInfo] = []
-    @State private var selectedModel: ModelInfo? = nil
+    @State private var models: [ModelInfo]
+    @State private var selectedModel: ModelInfo?
     @State private var modelsReloadGeneration = 0
     @State private var detailTarget: ModelInfo? = nil
     @State private var parameterTarget: ModelInfo? = nil
@@ -46,6 +54,14 @@ struct ModelsView: View {
     @State private var isOpeningHostManagement = false
     @State private var hostSheetInitialTab: IOSHostWorkspacePickerSheet.Tab? = nil
     @State private var activeHostModelOverride: String? = nil
+
+    init(ownsNavigationStack: Bool = true, onConfigured: ((ModelInfo) -> Void)? = nil) {
+        self.ownsNavigationStack = ownsNavigationStack
+        self.onConfigured = onConfigured
+        _models = State(initialValue: IOSModelsViewCache.models)
+        _selectedModel = State(initialValue: IOSModelsViewCache.selectedModel)
+        _hostAgentSettings = State(initialValue: IOSModelsViewCache.hostAgentSettings)
+    }
 
     private var localModels: [ModelInfo] {
         models.filter(\.isLocal).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -115,6 +131,7 @@ struct ModelsView: View {
                         onPairingForgotten: { forgottenURL in
                             IOSPairedHostRoster.removeHost(forBaseURL: forgottenURL, forgetCredentials: false)
                             hostAgentSettings = nil
+                            IOSModelsViewCache.hostAgentSettings = nil
                             hostPairingRevision += 1
                             NolaTailcatTransport.unregister(baseURL: forgottenURL)
                             NolaTailcatTransport.unregisterTransient(origin: forgottenURL)
@@ -136,6 +153,7 @@ struct ModelsView: View {
                                 container.configurationModel = nil
                                 ModelSelectionManager.clearSelectedModel()
                                 selectedModel = nil
+                                IOSModelsViewCache.selectedModel = nil
                                 container.reconfigureIfPossible(selectedModel: nil)
                             } else if !matchingModels.isEmpty {
                                 container.reconfigureIfPossible(selectedModel: nil)
@@ -158,6 +176,7 @@ struct ModelsView: View {
                                 pinnedCertificateSHA256: profile.tlsCertificateSHA256
                             )
                             hostAgentSettings = nil
+                            IOSModelsViewCache.hostAgentSettings = nil
                             hostPairingRevision += 1
                             select(switchedModel)
                             reloadModels()
@@ -167,6 +186,7 @@ struct ModelsView: View {
                         }
                     ) { configured, _ in
                         hostAgentSettings = nil
+                        IOSModelsViewCache.hostAgentSettings = nil
                         hostPairingRevision += 1
                         select(configured)
                         reloadModels()
@@ -305,6 +325,10 @@ struct ModelsView: View {
                 if let messaging = hostAgentSettings?.messaging {
                     hostMessagingCard(messaging)
                 }
+                IOSSubagentRoutingSection(
+                    runtime: container.applicationRuntime,
+                    models: models
+                )
                 if !models.isEmpty {
                     DisclosureGroup(isExpanded: $showsConfiguredModels) {
                 modelListSection(title: NSLocalizedString("model.center.local_models", value: "Local models", comment: "Local models section"), items: localModels)
@@ -321,6 +345,7 @@ struct ModelsView: View {
             .navigationTitle(L10n.modelsTitle)
             .onReceive(container.chatManager.$selectedModelInfo) { info in
                 selectedModel = info
+                IOSModelsViewCache.selectedModel = info
             }
             .onReceive(container.modelDownloader.$downloadedModels) { _ in
                 reloadModels()
@@ -479,6 +504,7 @@ struct ModelsView: View {
         guard let model = hostModels.first,
               let connection = model.pairedHostConnection else {
             hostAgentSettings = nil
+            IOSModelsViewCache.hostAgentSettings = nil
             return
         }
         let start = CFAbsoluteTimeGetCurrent()
@@ -493,6 +519,7 @@ struct ModelsView: View {
             guard !Task.isCancelled else { return }
             guard settings.host_identity?.id == connection.hostID else {
                 hostAgentSettings = nil
+                IOSModelsViewCache.hostAgentSettings = nil
                 statusIsError = true
                 statusMessage = NSLocalizedString(
                     "model.host.identity_changed",
@@ -502,6 +529,7 @@ struct ModelsView: View {
                 return
             }
             hostAgentSettings = settings
+            IOSModelsViewCache.hostAgentSettings = settings
             IOSPairedHostRoster.updateMetadata(
                 hostID: connection.hostID,
                 baseURLString: connection.baseURL.absoluteString,
@@ -526,6 +554,7 @@ struct ModelsView: View {
         } catch {
             guard !Task.isCancelled else { return }
             hostAgentSettings = nil
+            IOSModelsViewCache.hostAgentSettings = nil
             let transport = IOSPairedHostRoster.transportLabel(for: connection.baseURL)
             IOSPairedHostRoster.updateMetadata(
                 hostID: connection.hostID,
@@ -874,7 +903,10 @@ struct ModelsView: View {
         }.value
         guard generation == modelsReloadGeneration else { return }
         models = loaded.0
-        selectedModel = container.chatManager.getCurrentModel() ?? loaded.1
+        let resolvedSelected = container.chatManager.getCurrentModel() ?? loaded.1
+        selectedModel = resolvedSelected
+        IOSModelsViewCache.models = loaded.0
+        IOSModelsViewCache.selectedModel = resolvedSelected
     }
 
     private func resolveLocalModel(_ model: ModelInfo) -> LMModel? {
@@ -914,6 +946,7 @@ struct ModelsView: View {
         }
         container.chatManager.selectModel(model, persistAsDefault: false)
         selectedModel = model
+        IOSModelsViewCache.selectedModel = model
         onConfigured?(model)
         statusIsError = false
         statusMessage = model.isLocal
@@ -1575,7 +1608,7 @@ struct WebHostConfigurationView: View {
                         }
                         .labelStyle(.titleAndIcon)
                         .controlSize(.large)
-                        .tint(colorScheme == .dark ? Color(red: 0.22, green: 0.48, blue: 0.98) : DesignTokens.primaryColor)
+                        .tint(DesignTokens.infoColor)
                         .frame(minHeight: 44)
                         .disabled(isConnecting)
                         .accessibilityLabel(Text("model.web_host.paste_setup"))
@@ -2330,7 +2363,22 @@ private struct IOSChatGPTAccountCard: View {
     @State private var errorMessage: String?
     @State private var pollTask: Task<Void, Never>?
 
-    private let brandGreen = Color(red: 0.06, green: 0.64, blue: 0.50)
+    init(
+        runtime: IOSApplicationRuntime,
+        selectedModelID: String?,
+        onSelectModel: @escaping (ModelInfo) -> Void
+    ) {
+        self.runtime = runtime
+        self.selectedModelID = selectedModelID
+        self.onSelectModel = onSelectModel
+        _status = State(initialValue: IOSModelsViewCache.chatGPTStatus)
+    }
+
+    private var brandGreen: Color {
+        colorScheme == .dark
+            ? Color(red: 0.06, green: 0.64, blue: 0.50)
+            : Color(red: 0.04, green: 0.46, blue: 0.35)
+    }
 
     var body: some View {
         NolaCard {
@@ -2489,6 +2537,7 @@ private struct IOSChatGPTAccountCard: View {
         }.value
         if let fetched {
             status = fetched
+            IOSModelsViewCache.chatGPTStatus = fetched
             if fetched.state == "pending" {
                 beginPolling()
             }
@@ -2506,6 +2555,7 @@ private struct IOSChatGPTAccountCard: View {
                     try rt.chatgptPlanAction(action)
                 }.value
                 status = next
+                IOSModelsViewCache.chatGPTStatus = next
                 isBusy = false
                 if let onSuccess { await onSuccess(next) }
             } catch {
@@ -2538,6 +2588,7 @@ private struct IOSChatGPTAccountCard: View {
                 }.value
                 guard let latest else { continue }
                 status = latest
+                IOSModelsViewCache.chatGPTStatus = latest
                 if latest.state != "pending" {
                     if let err = latest.error, !err.isEmpty { errorMessage = err }
                     return
@@ -2554,7 +2605,10 @@ private struct IOSChatGPTAccountCard: View {
             let next = await Task.detached(priority: .userInitiated) {
                 try? rt.chatgptPlanAction("cancel", attemptId: attemptId)
             }.value
-            if let next { status = next }
+            if let next {
+                status = next
+                IOSModelsViewCache.chatGPTStatus = next
+            }
         }
     }
 

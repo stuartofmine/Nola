@@ -85,6 +85,12 @@ import com.nola.domain.model.Conversation
 import com.nola.domain.model.ConversationTitlePresentationPolicy
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaEmptyState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -93,6 +99,32 @@ internal object AndroidConversationOrganizationPrefs {
     private const val PREFS_NAME = "nola_conversation_org_prefs"
     private const val KEY_GROUP_BY_WORKSPACE = "group_by_workspace"
     private const val KEY_AUTO_ARCHIVE_DAYS = "auto_archive_days"
+    const val CORE_KEY_GROUP_BY_WORKSPACE = "conversations.group_by_workspace"
+    const val CORE_KEY_AUTO_ARCHIVE_DAYS = "conversations.auto_archive_days"
+
+    private fun runtimeOrNull(context: android.content.Context): com.nola.data.local.AndroidApplicationRuntime? =
+        runCatching {
+            dagger.hilt.android.EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                HistoricalPartRuntimeEntryPoint::class.java,
+            ).applicationRuntime()
+        }.getOrNull()
+
+    private fun parseBooleanSetting(rawJson: String): Boolean? = runCatching {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return null
+        val element = com.nola.core.NolaJson.Default.parseToJsonElement(trimmed)
+        val inner = (element as? JsonObject)?.get("value") ?: element
+        (inner as? JsonPrimitive)?.booleanOrNull
+    }.getOrNull()
+
+    private fun parseIntSetting(rawJson: String): Int? = runCatching {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return null
+        val element = com.nola.core.NolaJson.Default.parseToJsonElement(trimmed)
+        val inner = (element as? JsonObject)?.get("value") ?: element
+        (inner as? JsonPrimitive)?.intOrNull
+    }.getOrNull()
 
     fun isGroupByWorkspace(context: android.content.Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
@@ -110,6 +142,67 @@ internal object AndroidConversationOrganizationPrefs {
     fun setAutoArchiveDays(context: android.content.Context, days: Int) {
         context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
             .edit().putInt(KEY_AUTO_ARCHIVE_DAYS, days.coerceIn(0, 365)).apply()
+    }
+
+    suspend fun syncFromCore(context: android.content.Context): Pair<Boolean, Int> =
+        withContext(Dispatchers.IO) {
+            val runtime = runtimeOrNull(context)
+            var group = isGroupByWorkspace(context)
+            var days = autoArchiveDays(context)
+            if (runtime != null) {
+                runCatching {
+                    runtime.productSetting(CORE_KEY_GROUP_BY_WORKSPACE)
+                        ?.let { parseBooleanSetting(it.valueJson) }
+                }.getOrNull()?.let { coreGroup ->
+                    group = coreGroup
+                    setGroupByWorkspace(context, coreGroup)
+                }
+                runCatching {
+                    runtime.productSetting(CORE_KEY_AUTO_ARCHIVE_DAYS)
+                        ?.let { parseIntSetting(it.valueJson) }
+                }.getOrNull()?.let { coreDays ->
+                    days = coreDays.coerceIn(0, 365)
+                    setAutoArchiveDays(context, days)
+                }
+            }
+            group to days
+        }
+
+    suspend fun persistGroupByWorkspaceToCore(context: android.content.Context, enabled: Boolean) {
+        setGroupByWorkspace(context, enabled)
+        withContext(Dispatchers.IO) {
+            val runtime = runtimeOrNull(context) ?: return@withContext
+            runCatching {
+                val existing = runtime.productSetting(CORE_KEY_GROUP_BY_WORKSPACE)
+                    ?.let { parseBooleanSetting(it.valueJson) }
+                if (existing != enabled) {
+                    runtime.putProductSetting(
+                        key = CORE_KEY_GROUP_BY_WORKSPACE,
+                        valueJson = if (enabled) "true" else "false",
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun persistAutoArchiveDaysToCore(context: android.content.Context, days: Int) {
+        val clamped = days.coerceIn(0, 365)
+        setAutoArchiveDays(context, clamped)
+        withContext(Dispatchers.IO) {
+            val runtime = runtimeOrNull(context) ?: return@withContext
+            runCatching {
+                val existing = runtime.productSetting(CORE_KEY_AUTO_ARCHIVE_DAYS)
+                    ?.let { parseIntSetting(it.valueJson) }
+                if (existing != clamped) {
+                    runtime.putProductSetting(
+                        key = CORE_KEY_AUTO_ARCHIVE_DAYS,
+                        valueJson = clamped.toString(),
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                }
+            }
+        }
     }
 
     fun workspaceDisplayName(workspaceRoot: String?, defaultLabel: String): String {
@@ -206,6 +299,11 @@ fun ConversationListScreen(
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    LaunchedEffect(context) {
+        val (coreGroup, coreDays) = AndroidConversationOrganizationPrefs.syncFromCore(context)
+        groupByWorkspace = coreGroup
+        autoArchiveDays = coreDays
     }
     var collapsedWorkspaces by remember { mutableStateOf<Set<String>>(emptySet()) }
     val defaultWorkspaceLabel = stringResource(R.string.conversations_default_workspace)

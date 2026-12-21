@@ -149,9 +149,10 @@ internal fun dataWorkspacePageTitle(page: Int): Int = when (page) {
 }
 
 @Composable
-fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, onBack: (() -> Unit)? = null,
+internal fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, onBack: (() -> Unit)? = null,
     onOpenConversation: (String) -> Unit = {}, showSwitcher: Boolean = true,
-    backToInformation: Boolean = false) {
+    backToInformation: Boolean = false,
+    activityViewModel: com.nola.ui.screen.activity.ActivityViewModel? = null) {
     var page by rememberSaveable(initialPage) { mutableIntStateOf(initialPage) }
 
     Column(
@@ -194,7 +195,18 @@ fun DataWorkspaceScreen(onCreateInChat: () -> Unit = {}, initialPage: Int = 0, o
                     showHeaderTitle = showHeaderTitle,
                 )
                 2 -> com.nola.ui.screen.scheduled.ScheduledActionsScreen(onBack = onBack, onCreateInChat = onCreateInChat, onOpenConversation = onOpenConversation)
-                3 -> com.nola.ui.screen.activity.ActivityScreen(onOpenConversation = onOpenConversation, showHeaderTitle = showHeaderTitle)
+                3 -> if (activityViewModel != null) {
+                    com.nola.ui.screen.activity.ActivityScreen(
+                        onOpenConversation = onOpenConversation,
+                        showHeaderTitle = showHeaderTitle,
+                        viewModel = activityViewModel,
+                    )
+                } else {
+                    com.nola.ui.screen.activity.ActivityScreen(
+                        onOpenConversation = onOpenConversation,
+                        showHeaderTitle = showHeaderTitle,
+                    )
+                }
                 4 -> ConversationKnowledgeScreen(onOpenConversation = onOpenConversation, onBack = onBack)
                 else -> DataSourcesScreen(showHeaderTitle = showHeaderTitle)
             }

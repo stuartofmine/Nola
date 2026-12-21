@@ -14,9 +14,6 @@ use nola_engine::{
     PlanningState, SubagentManager, UserInputCallback,
 };
 use nola_mcp::McpManager;
-use nola_modules::a2ui::{
-    register_scoped_tools_with_turn as register_a2ui_tools,
-};
 use nola_modules::ModulesSuite;
 use nola_store::Store;
 use nola_tools::{
@@ -388,6 +385,9 @@ pub(super) fn handle_sse_chat_turn(
             }
         }
     };
+    if !is_external_turn {
+        crate::config::ensure_fresh_route_credentials(&store, &mut route);
+    }
     let sse_route_model = route.model.clone();
     let effort_override = body.str_any(&["reasoningEffort", "reasoning_effort"])
         .or_else(|| conv_meta.str_any(&["reasoningEffort", "reasoning_effort"]));
@@ -557,6 +557,21 @@ pub(super) fn handle_sse_chat_turn(
                 room_run_id,
                 route.model.clone(),
                 Arc::clone(&cancel),
+            );
+            let room_backend = turn_execution_backend
+                .clone()
+                .unwrap_or_else(|| "nola".to_string());
+            let room_attr = nola_types::ReplyAttribution::resolve(
+                None,
+                None,
+                turn_execution_backend.as_deref(),
+                (!route.model.is_empty()).then_some(route.model.as_str()),
+            );
+            runtime_room.set_turn_routing(
+                &conv_id_room,
+                Some(room_backend),
+                turn_reasoning_effort.clone(),
+                Some(room_attr),
             );
             let room_res = dispatch_selected_experts_parallel(
                 &suite_for_room,
@@ -820,6 +835,26 @@ pub(super) fn handle_sse_chat_turn(
             route.model.clone(),
             Arc::clone(&cancel),
         );
+        let initial_execution_backend = turn_execution_backend
+            .clone()
+            .unwrap_or_else(|| "nola".to_string());
+        let initial_attribution_model: Option<&str> = if is_external_turn {
+            turn_execution_model.as_deref()
+        } else {
+            (!sse_route_model.is_empty()).then_some(sse_route_model.as_str())
+        };
+        let initial_reply_attribution = nola_types::ReplyAttribution::resolve(
+            None,
+            None,
+            turn_execution_backend.as_deref(),
+            initial_attribution_model,
+        );
+        runtime.set_turn_routing(
+            &conv_id_c,
+            Some(initial_execution_backend),
+            turn_reasoning_effort.clone(),
+            Some(initial_reply_attribution),
+        );
 
         // Build per-turn caller with configured fallback routes + live SSE retry/429 notifications.
         let tx_retry = Mutex::new(tx.clone());
@@ -899,16 +934,7 @@ pub(super) fn handle_sse_chat_turn(
         let discovered_mcp_tools = crate::tool_catalog::register_mcp(
             &suite, &mut registry, &mcp_manager, Some(&cancel),
         );
-        // Override A2UI tools with conversation + store-epoch scoped authority and turn identity!
         let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
-        register_a2ui_tools(
-            &suite,
-            &mut registry,
-            &ui_authority_id,
-            &conversation_id,
-            Some(&runtime_run_id),
-            Some(&turn_assistant_msg_id),
-        );
         // Register any client-declared hybrid device tools so model calls emit full SSE
         // `device_tool_request` and suspend until `POST /api/chat/conversations/{id}/device-tool`.
         for (spec, capability) in hybrid_device_tools {
@@ -958,7 +984,32 @@ pub(super) fn handle_sse_chat_turn(
         );
         subagents.set_source_delivery_check(Some(crate::check_source_delivery));
         register_subagent_tools(&subagents, &mut registry);
+        let cluster_bus = subagents.cluster_bus();
+        let cluster_blackboard = subagents.cluster_blackboard();
+        struct SubagentParentGuard {
+            mgr: Arc<SubagentManager>,
+            conversation_id: String,
+        }
+        impl Drop for SubagentParentGuard {
+            fn drop(&mut self) {
+                self.mgr.clear_parent_for(&self.conversation_id);
+            }
+        }
+        let _subagent_parent_guard = SubagentParentGuard {
+            mgr: Arc::clone(&subagents),
+            conversation_id: conversation_id.clone(),
+        };
         drop(subagents);
+        registry.register(Arc::new(
+            crate::image_gen_tool::ImageGenerationTool::new(Arc::new(store.clone())),
+        ));
+        nola_engine::register_cluster_tools(
+            cluster_bus,
+            cluster_blackboard,
+            "",
+            conversation_id.clone(),
+            &mut registry,
+        );
         let planning = Arc::new(PlanningState::default());
         planning.set_user_input_callback(Some(user_input_cb));
         register_planning_tools(store.clone(), &planning, &mut registry);
@@ -1017,44 +1068,145 @@ pub(super) fn handle_sse_chat_turn(
             inbox: Some(inbox),
         };
 
-        let mut ui_tool_args: std::collections::HashMap<String, Value> =
-            std::collections::HashMap::new();
-        let on_sse_event = |ev: AgentEvent| {
+        let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
+            authority_id: ui_authority_id.clone(),
+            conversation_id: conv_id_c.clone(),
+            participant_id: "assistant".into(),
+            context_id: "conversation".into(),
+            originating_run_id: runtime_run_id.clone(),
+            message_id: turn_assistant_msg_id.clone(),
+            part_id: String::new(),
+        };
+        let ui_surface_prefix = format!(
+            "ui_{}",
+            runtime_run_id
+                .trim_start_matches("run-")
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(12)
+                .collect::<String>()
+        );
+        let mut ui_compiler =
+            nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(
+                ui_surface_prefix.clone(),
+            );
+        let mut visible_text_acc = String::new();
+        let mut committed_visible_text_len: usize = 0;
+        let mut turn_image_attachments: Vec<Value> = Vec::new();
+        let emit_streaming_ui_output =
+            |out: nola_modules::intelligent_ui::StreamingUiOutput,
+             visible_text_acc: &mut String,
+             paired_turn: &mut Option<PairedTurnJournal>| {
+                if !out.visible_text_delta.is_empty() {
+                    visible_text_acc.push_str(&out.visible_text_delta);
+                    let filtered_ev = AgentEvent::TextDelta {
+                        delta: out.visible_text_delta,
+                    };
+                    runtime.apply_event(&conv_id_c, &filtered_ev);
+                    if let Some(ref mut pt) = paired_turn {
+                        for j_frame in pt.on_agent_event(&store_persist, &filtered_ev) {
+                            let _ =
+                                tx.send(encode_sse_frame(&j_frame, crypto_for_stream.as_deref()));
+                        }
+                    }
+                    if let Some(frame_bytes) = super::auth::encode_sse_serializable(
+                        &filtered_ev,
+                        crypto_for_stream.as_deref(),
+                    ) {
+                        let _ = tx.send(frame_bytes);
+                    }
+                }
+                for update in out.updates {
+                    let result = if update.is_delete {
+                        nola_modules::a2ui::delete_ui_surface(
+                            &store_persist,
+                            &conv_id_c,
+                            &update.surface_id,
+                        )
+                    } else {
+                        nola_modules::a2ui::render_ui_surface_for_owner(
+                            &store_persist,
+                            ui_owner.clone(),
+                            &update.spec,
+                        )
+                    };
+                    if let Ok(Some(snapshot)) = result {
+                        if let Ok(val) = serde_json::to_value(&snapshot) {
+                            runtime.record_ui_surface(&conv_id_c, val.clone());
+                            if let Some(ref mut pt) = paired_turn {
+                                for j_frame in pt.publish_ui_surface(&store_persist, &snapshot) {
+                                    let _ = tx.send(encode_sse_frame(
+                                        &j_frame,
+                                        crypto_for_stream.as_deref(),
+                                    ));
+                                }
+                            }
+                            let ui_frame = json!({ "type": "ui_surface", "snapshot": val });
+                            let _ =
+                                tx.send(encode_sse_frame(&ui_frame, crypto_for_stream.as_deref()));
+                        }
+                    }
+                }
+            };
+        let on_sse_event = |mut ev: AgentEvent| {
+            match &ev {
+                AgentEvent::StreamReset => {
+                    ui_compiler =
+                        nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(
+                            ui_surface_prefix.clone(),
+                        );
+                    visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
+                }
+                AgentEvent::TextDelta { delta } => {
+                    let out = ui_compiler.push_delta(delta);
+                    emit_streaming_ui_output(out, &mut visible_text_acc, &mut paired_turn);
+                    return;
+                }
+                AgentEvent::ToolStarted { .. } => {
+                    let tail = ui_compiler.finish();
+                    emit_streaming_ui_output(tail, &mut visible_text_acc, &mut paired_turn);
+                    committed_visible_text_len = visible_text_acc.len();
+                }
+                AgentEvent::TurnCompleted { final_text, .. } => {
+                    if visible_text_acc.is_empty()
+                        && ui_compiler.surface_count() == 0
+                        && ui_compiler.active_surface_id().is_none()
+                        && !final_text.is_empty()
+                    {
+                        let pushed = ui_compiler.push_delta(final_text);
+                        emit_streaming_ui_output(pushed, &mut visible_text_acc, &mut paired_turn);
+                    }
+                    let tail = ui_compiler.finish();
+                    emit_streaming_ui_output(tail, &mut visible_text_acc, &mut paired_turn);
+                }
+                _ => {}
+            }
+            if let AgentEvent::TurnCompleted { final_text, .. } = &mut ev {
+                if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
+                    *final_text = visible_text_acc.clone();
+                }
+            }
             runtime.apply_event(&conv_id_c, &ev);
             if let Some(ref mut pt) = paired_turn {
                 for j_frame in pt.on_agent_event(&store_persist, &ev) {
                     let _ = tx.send(encode_sse_frame(&j_frame, crypto_for_stream.as_deref()));
                 }
             }
-            if let AgentEvent::ToolStarted {
-                call_id,
-                name,
-                arguments,
+            if let AgentEvent::ToolFinished {
+                is_error,
+                effects,
                 ..
             } = &ev
             {
-                if name == "render_ui_surface" || name == "delete_ui_surface" {
-                    ui_tool_args.insert(call_id.clone(), arguments.clone());
+                if !is_error {
+                    collect_image_effect_attachments(&conv_id_c, effects, &mut turn_image_attachments);
                 }
             }
-            if let AgentEvent::ToolFinished {
-                call_id,
-                name,
-                is_error,
-                ..
-            } = &ev
-            {
-                if !is_error && (name == "render_ui_surface" || name == "delete_ui_surface") {
-                    let tool_args = ui_tool_args.remove(call_id);
-                    for snap in crate::turn_context::resolve_updated_a2ui_surfaces(
-                        &store_persist, &conv_id_c, &runtime_run_id, tool_args.as_ref(),
-                    ) {
-                        if let Ok(val) = serde_json::to_value(&snap) {
-                            runtime.record_ui_surface(&conv_id_c, val.clone());
-                            let ui_frame = json!({ "type": "ui_surface", "snapshot": val });
-                            let _ = tx.send(encode_sse_frame(&ui_frame, crypto_for_stream.as_deref()));
-                        }
-                    }
+            if matches!(ev, AgentEvent::TurnCompleted { .. }) && !turn_image_attachments.is_empty() {
+                if let Ok(mut val) = serde_json::to_value(&ev) {
+                    val["attachments"] = json!(turn_image_attachments);
+                    let _ = tx.send(encode_sse_frame(&val, crypto_for_stream.as_deref()));
+                    return;
                 }
             }
             if let Some(frame_bytes) = super::auth::encode_sse_serializable(&ev, crypto_for_stream.as_deref()) {
@@ -1093,6 +1245,9 @@ pub(super) fn handle_sse_chat_turn(
         } else {
             engine.run_with_media(&ctx, &prompt, user_media, run_cfg, on_sse_event)
         };
+        // Flush any buffered trailing prose or unclosed inline `nola-ui` fence before finalizing.
+        let tail = ui_compiler.finish();
+        emit_streaming_ui_output(tail, &mut visible_text_acc, &mut paired_turn);
         let effective_attribution_model: Option<&str> = if is_external_turn {
             external_reported_model.as_deref()
         } else {
@@ -1110,17 +1265,26 @@ pub(super) fn handle_sse_chat_turn(
         let _commit_guard = crate::runtime_state::conversation_commit_guard();
         match run_res {
             Ok(res) => {
+                let clean_final_text = if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
+                    visible_text_acc.clone()
+                } else {
+                    res.final_text.clone()
+                };
                 let artifact = runtime.finish_turn_ok(
                     &conv_id_c,
-                    &res.final_text,
+                    &clean_final_text,
                     res.usage.clone(),
                     res.cancelled,
                 );
-                let final_content = artifact
-                    .as_ref()
-                    .map(|a| a.text.clone())
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| res.final_text.clone());
+                let final_content = if ui_compiler.surface_count() > 0 {
+                    clean_final_text
+                } else {
+                    artifact
+                        .as_ref()
+                        .map(|a| a.text.clone())
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(clean_final_text)
+                };
                 let reasoning = artifact
                     .as_ref()
                     .map(|a| a.reasoning.clone())
@@ -1173,6 +1337,9 @@ pub(super) fn handle_sse_chat_turn(
                 if turn_reply_attribution.kind != nola_types::ReplyAttributionKind::Nola {
                     ok_payload["reply_attribution"] = json!(turn_reply_attribution);
                 }
+                if !turn_image_attachments.is_empty() {
+                    ok_payload["attachments"] = json!(turn_image_attachments);
+                }
                 let _ = store_persist.append_event(
                     &conv_id_c,
                     "chat_assistant",
@@ -1219,6 +1386,7 @@ pub(super) fn handle_sse_chat_turn(
                 if !partial_text.trim().is_empty()
                     || !partial_reasoning.trim().is_empty()
                     || !partial_tools.is_empty()
+                    || !turn_image_attachments.is_empty()
                 {
                     let mut err_payload = json!({
                         "content": partial_text,
@@ -1237,6 +1405,9 @@ pub(super) fn handle_sse_chat_turn(
                     }
                     if turn_reply_attribution.kind != nola_types::ReplyAttributionKind::Nola {
                         err_payload["reply_attribution"] = json!(turn_reply_attribution);
+                    }
+                    if !turn_image_attachments.is_empty() {
+                        err_payload["attachments"] = json!(turn_image_attachments);
                     }
                     let _ = store_persist.append_event(
                         &conv_id_c,
@@ -1295,5 +1466,75 @@ pub(super) fn handle_sse_chat_turn(
         None,
     );
     let _ = req.respond(resp);
+}
+
+fn image_mime_for_path(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn collect_image_effect_attachments(
+    conv_id: &str,
+    effects: &[nola_types::ResourceEffect],
+    out: &mut Vec<Value>,
+) {
+    for effect in effects {
+        if !matches!(
+            effect.operation,
+            nola_types::ResourceOperation::Create | nola_types::ResourceOperation::Edit
+        ) {
+            continue;
+        }
+        let Some(raw_path) = effect.uri.strip_prefix("file://") else {
+            continue;
+        };
+        let path = std::path::Path::new(raw_path);
+        let Some(mime) = image_mime_for_path(path) else {
+            continue;
+        };
+        let artifact_id = match &effect.transition {
+            nola_types::VersionTransition::Created {
+                after: nola_types::ContentVersion::Sha256(h),
+            }
+            | nola_types::VersionTransition::Modified {
+                after: nola_types::ContentVersion::Sha256(h),
+                ..
+            } if !h.trim().is_empty() => h.clone(),
+            _ => nola_types::new_id(),
+        };
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        let url = format!(
+            "/api/chat/conversations/{}/artifacts/{}",
+            super::paired::percent_encode_path_segment(conv_id),
+            super::paired::percent_encode_path_segment(&artifact_id)
+        );
+        let entry = json!({
+            "id": artifact_id,
+            "name": name,
+            "mimeType": mime,
+            "mime_type": mime,
+            "uri": effect.uri,
+            "url": url,
+        });
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|item| item.get("uri").and_then(Value::as_str) == Some(effect.uri.as_str()))
+        {
+            *existing = entry;
+        } else {
+            out.push(entry);
+        }
+    }
 }
 

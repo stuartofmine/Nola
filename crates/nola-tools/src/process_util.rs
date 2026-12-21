@@ -10,16 +10,54 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-/// Place the spawned child in its own process group (`setpgid(0, 0)`) on Unix so
-/// the entire process tree can be terminated atomically.
-pub(crate) fn configure_process_group(cmd: &mut Command) {
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+/// Prevent a spawned background command from flashing a visible Windows console window.
+pub fn hide_console_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// Place the spawned child in its own process group (`setpgid(0, 0)` on Unix;
+/// `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` on Windows) so the entire
+/// process tree can be terminated atomically without flashing a console window.
+pub fn configure_process_group(cmd: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = cmd;
+}
+
+/// Terminate an entire Windows child process tree via `taskkill /T /F /PID <pid>`
+/// without flashing a console window so grandchild processes are never orphaned.
+#[cfg(windows)]
+pub fn kill_windows_process_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    let mut tk = Command::new("taskkill");
+    tk.args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    hide_console_window(&mut tk);
+    let _ = tk.status();
 }
 
 #[cfg(unix)]
@@ -47,7 +85,7 @@ pub(crate) fn child_exited_without_reap(child: &Child) -> bool {
 /// Terminate a process-group leader and all descendants with `SIGTERM` followed by
 /// `SIGKILL` after `grace`, keeping the leader unreaped until `SIGKILL` is sent so
 /// the PGID cannot be recycled while grandchildren are still alive.
-pub(crate) fn kill_process_group(child: &mut Child, grace: Duration) {
+pub fn kill_process_group(child: &mut Child, grace: Duration) {
     #[cfg(unix)]
     {
         let pgid = child.id() as libc::pid_t;
@@ -67,7 +105,12 @@ pub(crate) fn kill_process_group(child: &mut Child, grace: Duration) {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let _ = grace;
+        kill_windows_process_tree(child.id());
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = grace;
     let _ = child.kill();
     let _ = child.wait();

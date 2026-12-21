@@ -341,7 +341,7 @@
     }
     .danger-outline {
         background: var(--danger-bg);
-        color: var(--danger);
+        color: var(--danger-button-text, var(--danger));
         border: 1px solid var(--danger-border);
     }
     .danger-outline:hover:not(:disabled) {

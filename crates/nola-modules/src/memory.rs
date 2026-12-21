@@ -1091,8 +1091,9 @@ impl ToolHandler for CodeMemorySummaryTool {
         let run_git = |git_args: &[&str]| {
             let git_bin = crate::local_models_plugins::find_binary_on_path("git")
                 .unwrap_or_else(|| std::path::PathBuf::from("git"));
-            Command::new(&git_bin)
-                .args(git_args)
+            let mut cmd = Command::new(&git_bin);
+            crate::local_models_plugins::hide_console_window(&mut cmd);
+            cmd.args(git_args)
                 .current_dir(root)
                 .output()
                 .ok()

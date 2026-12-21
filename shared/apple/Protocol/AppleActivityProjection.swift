@@ -58,11 +58,21 @@ nonisolated struct AppleActivityEntry: Decodable, Identifiable, Hashable, Sendab
     let work_id: String?
     let branch: String?
     let backend: String?
+    let execution_backend: String?
+    let resolved_model: String?
+    let reasoning_effort: String?
     let notification_id: String?
     let count: Int?
     let tier: String?
     let actions: [AppleActivityAction]?
     var date: Date { Date(timeIntervalSince1970: Double(created_at_ms) / 1000) }
+
+    var routingPillText: String? {
+        appleTaskRoutingPillText(
+            executionBackend: execution_backend ?? backend,
+            resolvedModel: resolved_model
+        )
+    }
 
     var displaySummary: String {
         let candidate = (summary ?? progress_text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -470,6 +470,26 @@ pub(crate) fn context_usage_with_preloaded(
     preloaded_session: Option<&nola_types::Session>,
     history_tokens: impl FnOnce() -> u64,
 ) -> Value {
+    context_usage_with_preloaded_state(
+        store,
+        conv_id,
+        rev,
+        preloaded_cfg,
+        preloaded_session,
+        None,
+        history_tokens,
+    )
+}
+
+pub(crate) fn context_usage_with_preloaded_state(
+    store: &Store,
+    conv_id: &str,
+    rev: i64,
+    preloaded_cfg: Option<&crate::config::AppliedConfig>,
+    preloaded_session: Option<&nola_types::Session>,
+    preloaded_session_state: Option<Option<&Value>>,
+    history_tokens: impl FnOnce() -> u64,
+) -> Value {
     let mut cfg = preloaded_cfg
         .cloned()
         .unwrap_or_else(|| crate::config::load_active_config(store));
@@ -489,7 +509,19 @@ pub(crate) fn context_usage_with_preloaded(
         }
     }
     let route = crate::config::resolve_model_route(&cfg).ok();
-    let state = store.get_kv(&format!("session_state:{conv_id}")).ok().flatten().unwrap_or(Value::Null);
+    let owned_state;
+    let state: &Value = match preloaded_session_state {
+        Some(Some(s)) => s,
+        Some(None) => &Value::Null,
+        None => {
+            owned_state = store
+                .get_kv(&format!("session_state:{conv_id}"))
+                .ok()
+                .flatten()
+                .unwrap_or(Value::Null);
+            &owned_state
+        }
+    };
     let usage: nola_types::TokenUsage = serde_json::from_value(state["usage"].clone()).unwrap_or_default();
     let budget = nola_engine::loop_runner::session_budget(
         store, route.as_ref(), state["effective_context_window"].as_u64().map(|w| w as usize),
@@ -683,7 +715,7 @@ fn projection_response(
                         .as_ref()
                         .and_then(|r| r.i64_any(&["created_at_ms"]))
                         .unwrap_or(sess.updated_at_ms);
-                    placeholder = Some(json!({
+                    let mut ph = json!({
                         "id": amid,
                         "message_id": amid,
                         "role": "assistant",
@@ -693,7 +725,33 @@ fn projection_response(
                         "revision": 1,
                         "created_at_ms": created,
                         "parts": []
-                    }));
+                    });
+                    if let Some(lt) = crate::shared_conversation_runtime()
+                        .snapshot(&sess.id)
+                        .live_turn
+                    {
+                        let model_id = lt
+                            .resolved_model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| {
+                                let m = lt.model.trim();
+                                (!m.is_empty()).then_some(m)
+                            });
+                        if let Some(m) = model_id {
+                            ph["model_id"] = json!(m);
+                        }
+                        if let Some(ref backend) = lt.execution_backend {
+                            if !backend.trim().is_empty() {
+                                ph["execution_backend"] = json!(backend);
+                            }
+                        }
+                        if let Some(ref attr) = lt.reply_attribution {
+                            ph["reply_attribution"] = json!(attr);
+                        }
+                    }
+                    placeholder = Some(ph);
                 }
             }
             ar
@@ -791,6 +849,9 @@ fn projection_response(
                                 .unwrap_or_else(|| json!({}));
                             let display_title =
                                 nola_engine::runtime::format_tool_activity_title(name, &arguments);
+                            let tool_meta = nola_types::tool_presentation_meta(name);
+                            let execution_stage =
+                                nola_types::classify_tool_execution_stage(name, &arguments);
                             parts.push(json!({
                                 "kind": "tool",
                                 "part_id": format!("tool:{call_id}"),
@@ -800,6 +861,9 @@ fn projection_response(
                                 "capability_id": name,
                                 "title": display_title,
                                 "summary": summary,
+                                "display_category": tool_meta.display_category,
+                                "is_plumbing": tool_meta.is_plumbing,
+                                "execution_stage": execution_stage,
                                 "origin": {"kind": "core"},
                                 "permission": Value::Null,
                                 "state": if is_error { "failed" } else { "completed" },

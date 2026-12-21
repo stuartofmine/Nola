@@ -45,11 +45,12 @@
     import HostDiagnostics from '../components/HostDiagnostics.svelte';
     import ProviderSettings from '../components/ProviderSettings.svelte';
     import NotificationSettings from '../components/NotificationSettings.svelte';
-    import { readWebPreferences, writeWebPreferences, type SendShortcutMode } from '../lib/webPreferences';
+    import { readWebPreferences, writeWebPreferences, type FontScale, type SendShortcutMode } from '../lib/webPreferences';
     import type { V2ReasoningEffort } from '../lib/v2Chat';
     const BASE_AUTO_COMPACT_OPTIONS = [50, 60, 70, 75, 80, 85, 90, 92] as const;
     const BASE_AUTO_ARCHIVE_OPTIONS = [0, 3, 7, 14, 30, 90] as const;
     let webPrefs = $state(readWebPreferences());
+    let generalPrefError = $state('');
     let agentPrefError = $state('');
     let hooksError = $state('');
     const autoCompactOptions = $derived(
@@ -218,20 +219,24 @@
                 agentPrefError = errorMessage(cause) || t($locale, 'models.reloadFailed');
             });
         } else if (key === 'conversationAutoArchiveDays' && typeof value === 'number') {
+            generalPrefError = '';
             void api('/api/settings/conversations', {
                 method: 'PATCH',
                 body: JSON.stringify({ autoArchiveDays: value }),
-            }).catch(() => {
+            }).catch((cause) => {
                 if (disposed) return;
                 webPrefs = writeWebPreferences({ conversationAutoArchiveDays: previous as number });
+                generalPrefError = errorMessage(cause) || t($locale, 'models.reloadFailed');
             });
         } else if (key === 'groupConversationsByWorkspace' && typeof value === 'boolean') {
+            generalPrefError = '';
             void api('/api/settings/conversations', {
                 method: 'PATCH',
                 body: JSON.stringify({ groupByWorkspace: value }),
-            }).catch(() => {
+            }).catch((cause) => {
                 if (disposed) return;
                 webPrefs = writeWebPreferences({ groupConversationsByWorkspace: previous as boolean });
+                generalPrefError = errorMessage(cause) || t($locale, 'models.reloadFailed');
             });
         }
     }
@@ -246,12 +251,12 @@
         : 'Web';
     const categoryIcons = {
         general: 'settings', providers: 'models', agent: 'person', hooks: 'link',
-        permissions: 'shield', connections: 'host', diagnostics: 'execution', about: 'info',
+        permissions: 'shield', messaging: 'chat', connections: 'host', diagnostics: 'execution', about: 'info',
     } as const satisfies Record<Category, string>;
     const settingsGroups: ReadonlyArray<{ id: string; titleKey: string; items: readonly Category[]; pinnedBottom?: boolean }> = [
         { id: 'application', titleKey: 'settings.category.general', items: ['general'] },
         { id: 'intelligence', titleKey: 'shell.nav.models', items: ['providers', 'agent', 'hooks'] },
-        { id: 'workspace', titleKey: 'settings.group.workspace', items: ['permissions', 'connections'] },
+        { id: 'workspace', titleKey: 'settings.group.workspace', items: ['permissions', 'messaging', 'connections'] },
         { id: 'system', titleKey: 'settings.group.system', items: ['diagnostics', 'about'], pinnedBottom: true },
     ];
     let selected = $state<Category>('general');
@@ -453,6 +458,12 @@
     <label>{t($locale, 'shell.uiFont')}<select bind:value={$uiFont}>
         <option value="system">{t($locale, 'shell.readingFontSystem')}</option><option value="serif">{t($locale, 'shell.readingFontSerif')}</option><option value="mono">{t($locale, 'shell.readingFontMono')}</option>
     </select></label>
+    <label>{t($locale, 'shell.fontSize')}<select value={webPrefs.fontScale} onchange={e => updateWebPref('fontScale', e.currentTarget.value as FontScale)}>
+        <option value="small">{t($locale, 'shell.fontSizeSmall')}</option>
+        <option value="standard">{t($locale, 'shell.fontSizeStandard')}</option>
+        <option value="large">{t($locale, 'shell.fontSizeLarge')}</option>
+        <option value="xlarge">{t($locale, 'shell.fontSizeXLarge')}</option>
+    </select></label>
     <label>{t($locale, 'settings.sendShortcut')}<select value={webPrefs.sendShortcut} onchange={e => updateWebPref('sendShortcut', e.currentTarget.value as SendShortcutMode)}>
         <option value="enter">{t($locale, 'settings.sendShortcutEnter')}</option>
         <option value="mod_enter">{t($locale, 'settings.sendShortcutModEnter')}</option>
@@ -465,7 +476,8 @@
         {#each autoArchiveOptions as days (days)}
             <option value={String(days)}>{days === 0 ? t($locale, 'settings.conversations.autoArchiveOff') : t($locale, 'settings.conversations.autoArchiveDays', { days })}</option>
         {/each}
-    </select></label></section>
+    </select></label>
+    {#if generalPrefError}<p role="alert" class="error">{generalPrefError}</p>{/if}</section>
     <div id="settings-notifications"><NotificationSettings /></div>
     <div id="settings-updates"><SoftwareUpdateSettings /></div>
     <DesktopSettings />
@@ -504,7 +516,7 @@
                         {/each}
                     </select>
                 </label>
-                {#if hooksError}<p role="alert" class="error">{hooksError}</p>{/if}
+                {#if agentPrefError}<p role="alert" class="error">{agentPrefError}</p>{/if}
             </section>
             <section class="card permissions-redirect-card">
                 <h2>{t($locale, 'settings.agentPermissionsLink.title')}</h2>
@@ -586,6 +598,9 @@
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-permissions" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-permissions"} hidden={selected !== 'permissions'}>
         {#if visited.has('permissions')}<PermissionsAndDataSettings />{/if}
     </div>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-messaging" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-messaging"} hidden={selected !== 'messaging'}>
+        {#if visited.has('messaging')}<div id="messaging-settings"><MessagingSettings /></div>{/if}
+    </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-providers" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-providers"} hidden={selected !== 'providers'}>
         {#if visited.has('providers')}<ProviderSettings />{/if}
     </div>
@@ -605,12 +620,11 @@
             {/if}
         {/if}
     </section>
-        {#if visited.has('connections')}<div id="messaging-settings"><MessagingSettings /></div>{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-diagnostics" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-diagnostics"} hidden={selected !== 'diagnostics'}>
         {#if visited.has('diagnostics')}<HostDiagnostics />{/if}
     </div>
-    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
+    <div role={narrow ? "region" : "tabpanel"} id="settings-panel-about" class="about-panel" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-about"} hidden={selected !== 'about'}>
         <section class="card preferences-card about-card">
             <dl class="about-dl">
                 <dt>{t($locale, 'settings.about.github')}</dt>
@@ -635,13 +649,22 @@
 </div>
 </div>
 <style>
-    .settings-container { container-type: inline-size; container-name: settings; min-width: 0; }
+    .settings-container { container-type: inline-size; container-name: settings; min-width: 0; min-height: 100%; display: flex; flex-direction: column; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .settings-layout.hosted-in-workspace { padding-top: 16px; }
     .section-title { display: flex; align-items: center; gap: 9px; margin-bottom: 14px; }
     .settings-panels { width: 100%; max-width: 780px; justify-self: center; }
-    .settings-panels .preferences-card { gap: 0; padding: 4px 18px; }
-    .preferences-card :global(label + label) { border-top: 1px solid var(--hairline); }
+    .settings-panels .preferences-card { gap: 0; padding: 4px 0; border-radius: 14px; border-color: var(--hairline); }
+    .settings-panels .preferences-card:has(> h2) { padding: 16px 20px; gap: 4px; }
+    .settings-panels .preferences-card:has(> h2) > :global(label) { padding-inline: 0; }
+    .settings-panels .preferences-card > h2 { margin-bottom: 8px; }
+    .preferences-card > :global(* + label),
+    .preferences-card > :global(label + label) { border-top: 1px solid var(--hairline); }
+    .settings-panels :global(.card) { border-radius: 14px; border-color: var(--hairline); }
+    :global(:root[data-appearance='dark']) .settings-panels :global(.card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .settings-panels :global(.card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
+    }
     @container settings (min-width: 721px) {
         .settings-layout .settings-sidebar {
             padding-right: 14px;
@@ -649,47 +672,60 @@
             min-height: min(480px, 75vh);
         }
     }
-    .preferences-card :global(label){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;min-height:52px;padding-block:6px}
-    .preferences-card :global(label.preference-switch-row){padding-inline:0}
-    .preferences-card :global(select){width:min(260px,100%);min-width:min(160px,100%);min-height:38px}
+    .preferences-card > :global(label){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;min-height:44px;padding:10px 16px;border-radius:0}
+    .preferences-card > :global(label.preference-switch-row){border-radius:0}
+    .preferences-card > :global(label select){appearance:none;-webkit-appearance:none;background-color:transparent;border:1px solid transparent;border-radius:7px;width:auto;min-width:0;max-width:260px;min-height:30px;padding:5px 26px 5px 10px;background-position:right 8px center;text-align:right;text-align-last:right;color:var(--content);font-size:0.84rem;cursor:pointer;box-shadow:none}
+    .preferences-card > :global(label select:not(:disabled):hover){background-color:color-mix(in srgb, var(--content) 5%, transparent);border-color:transparent}
+    .preferences-card > :global(label select:focus-visible),
+    .preferences-card > :global(label select:focus){border-color:var(--hairline);background-color:color-mix(in srgb, var(--content) 7%, transparent);outline:none;box-shadow:none}
+    #settings-notifications :global(.card) { padding: 18px 20px; gap: 12px; }
+    #settings-notifications :global(label:not(.num-field)) { min-height: 44px; padding-block: 4px; border-top: 1px solid var(--hairline); }
+    #settings-notifications :global(.actions) { justify-content: flex-start; gap: 10px; padding-top: 4px; }
+    #settings-notifications :global(.core-policy) { gap: 4px; padding-top: 14px; border-top: 1px solid var(--hairline); }
+    #settings-notifications :global(.core-policy .rate-grid) { margin-top: 8px; gap: 12px; }
+    #settings-notifications :global(select),
+    #settings-notifications :global(input[type='number']) { border-radius: 10px; min-height: 36px; }
     .hooks-toolbar{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0}
     .hooks-list{list-style:none;margin:4px 0 8px;padding:0;display:grid;gap:6px}
-    .hook-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px;background:var(--surface-subtle,transparent)}
+    .hook-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--hairline);border-radius:10px;background:color-mix(in srgb,var(--content) 4%,transparent)}
     .hook-item-main{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
     .hook-badge{font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:var(--accent-subtle);color:var(--content)}
     .hook-matcher,.hook-cmd{font-family:var(--font-code,monospace);font-size:12px;word-break:break-all}
-    .danger-link{border:0;background:transparent;color:var(--danger,#d93025);font-size:12.5px;padding:4px 6px;cursor:pointer}
-    .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-top:8px;display:grid;gap:4px}
-    .hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
+    .danger-link{border:0;border-radius:6px;background:transparent;color:var(--danger-button-text, var(--danger));font-size:12.5px;padding:4px 8px;cursor:pointer;transition:background-color var(--motion-fast) ease}
+    .danger-link:hover:not(:disabled){background:var(--danger-hover-bg, var(--danger-bg))}
+    .hook-add-form{border-top:1px solid var(--hairline);margin-top:8px;padding-top:12px;display:grid;gap:10px}
+    .hook-add-form label:not(.preference-switch-row){display:grid;gap:6px}
+    .hook-add-form label.preference-switch-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;min-height:44px;padding-block:4px}
+    .hook-add-form select,.hook-add-form input[type='text']{width:min(340px,100%);min-height:36px}
     .about-card,.about-me-card{padding:16px 18px !important}
     .about-dl{margin:0;display:grid;grid-template-columns:minmax(110px,auto) minmax(0,1fr);gap:12px 20px;align-items:center}
     .about-dl dt{color:var(--muted);font-size:13.5px}
     .about-dl dd{margin:0;font-size:14px;word-break:break-all}
-    .about-dl a{color:var(--accent);text-decoration:none}
-    .about-dl a:hover{text-decoration:underline}
+    .about-dl a{color:var(--accent);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--accent) 42%,transparent);text-underline-offset:3px}
+    .about-dl a:hover{text-decoration-color:var(--accent)}
     .about-creator{margin:8px 0 2px;font-size:14.5px;color:var(--content)}
-    .about-poem{margin-top:20px;padding:8px 4px 12px;text-align:center;color:var(--muted);opacity:0.72;font-size:13px;line-height:1.9;letter-spacing:0.02em}
+    .about-poem{margin-top:auto;padding:32px 4px 8px;background:transparent;text-align:center;color:var(--muted);opacity:0.88;font-size:13px;line-height:1.9;letter-spacing:0.02em}
     .about-poem p{margin:0}
-    @media (pointer: coarse) { .preferences-card :global(select) { min-height: 44px; } }
+    @media (pointer: coarse), (max-width: 760px) { .preferences-card :global(select), .danger-link { min-height: 44px; } }
     .settings-layout.overview{display:block}
     .settings-sidebar[hidden]{display:none}
-    .settings-layout{display:grid;grid-template-columns:212px minmax(0,1fr);gap:28px;align-items:start}
+    .settings-layout{display:grid;grid-template-columns:212px minmax(0,1fr);gap:28px;align-items:start;flex:1 1 auto}
     .settings-sidebar{position:sticky;top:20px;min-width:0}
     .settings-sidebar [role=tablist]{display:flex;flex-direction:column;gap:14px;min-height:min(480px, 72vh)}
-    .settings-group{display:flex;flex-direction:column;gap:3px}
+    .settings-group{display:flex;flex-direction:column;gap:2px}
     .settings-group.pinned-bottom{margin-top:auto;padding-top:12px;border-top:1px solid var(--hairline)}
-    .settings-group-label{font-size:11.5px;font-weight:600;color:var(--muted);padding:0 11px 3px;letter-spacing:0.01em;user-select:none}
-    .settings-sidebar button{display:flex;align-items:center;gap:9px;border-color:transparent;background:transparent;box-shadow:none;color:var(--muted);border-radius:10px;min-height:34px;text-align:start;white-space:nowrap;padding:6px 11px;font-size:13.5px;font-weight:500;transition:background-color 140ms ease,color 140ms ease}
+    .settings-group-label{font-size:11px;font-weight:600;color:var(--ink-muted, var(--muted));padding:0 11px 4px;letter-spacing:0.04em;opacity:0.85;user-select:none}
+    .settings-sidebar button{display:flex;align-items:center;gap:9px;border:0;background:transparent;box-shadow:none;color:var(--muted);border-radius:9px;min-height:34px;text-align:start;white-space:nowrap;padding:6px 11px;font-size:13.5px;font-weight:500;transition:background-color 140ms ease,color 140ms ease}
     .settings-sidebar button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .settings-sidebar button :global(svg){color:var(--muted);transition:color 140ms ease}
-    .settings-sidebar button:hover:not(:disabled){background:var(--composer-pill-hover-bg);border-color:transparent;color:var(--content)}
+    .settings-sidebar button:hover:not(:disabled){background:var(--composer-pill-hover-bg);border:0;color:var(--content)}
     .settings-sidebar button:hover:not(:disabled) :global(svg),
     .settings-sidebar button[aria-selected=true] :global(svg){color:var(--content)}
-    .settings-sidebar button[aria-selected=true]{background:var(--accent-subtle);color:var(--content);border-color:transparent;box-shadow:none;font-weight:600;border-radius:10px}
-    .settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:16px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
+    .settings-sidebar button[aria-selected=true]{background:var(--accent-subtle);color:var(--content);border:0;box-shadow:none;font-weight:600;border-radius:9px}
+    .settings-panels{min-width:0;align-self:stretch;display:flex;flex-direction:column}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:16px}.settings-panels > div.about-panel:not([hidden]){display:flex;flex-direction:column;flex:1 1 auto;gap:16px;min-height:calc(100dvh - 120px)}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
     .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
     .settings-overview-groups { display: grid; gap: 16px; }
-    .settings-overview { display: grid; gap: 0; background: var(--surface); border-radius: 18px; overflow: hidden; }
+    .settings-overview { display: grid; gap: 0; background: var(--surface); border: 1px solid var(--hairline); border-radius: 18px; overflow: hidden; }
     .settings-overview a { display: flex; align-items: center; position: relative; gap: 14px; padding: 14px; min-height: 56px; border: 0; outline-offset: -3px; border-radius: 0; transition: background-color var(--motion-fast) ease; }
     .settings-overview a + a::before { content: ''; position: absolute; inset: 0 0 auto 48px; height: 1px; background: var(--border); }
     .settings-overview a > span:not(.settings-chevron) { flex: 1; min-width: 0; display: grid; gap: 4px; }
@@ -701,7 +737,7 @@
     @container settings (max-width: 720px) {
         .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
         .settings-sidebar { position: static; }
-        .settings-sidebar [role=tablist] { display: flex; flex-direction: row; min-height: 0; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 4px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
+        .settings-sidebar [role=tablist] { display: flex; flex-direction: row; min-height: 0; overflow-x: auto; scrollbar-width: thin; gap: 4px; padding: 3px; scroll-padding-inline: 4px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 10px; }
         .settings-group, .settings-group.pinned-bottom { display: contents; margin-top: 0; padding-top: 0; border-top: 0; }
         .settings-group-label { display: none; }
         .settings-sidebar button { flex: 0 0 auto; text-align: center; padding: 8px 12px; white-space: nowrap; }
@@ -716,6 +752,17 @@
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; }
     dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
     .host-session > dl, .host-session > p { margin-block: 0; }
+    @media (max-width: 480px) {
+        .about-dl,
+        .host-session dl {
+            grid-template-columns: minmax(0, 1fr);
+            gap: 4px 0;
+        }
+        .about-dl dd + dt,
+        .host-session dl dd + dt {
+            margin-top: 8px;
+        }
+    }
     #agent-access, #messaging-settings, #host-session { scroll-margin-top: 20px; }
     .settings-panels :global([data-workspace-id="agent-access"]), .settings-panels :global([data-workspace-id="messaging-settings"]), .settings-panels :global([data-workspace-id="host-session"]) { scroll-margin-top: 20px; }
     .settings-panels .section-title { margin-block: 2px 0; }

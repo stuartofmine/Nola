@@ -43,9 +43,32 @@ internal class UiDraftState {
 }
 
 internal object UiDraftSession {
-    private val entries = mutableMapOf<UiSurfaceIdentity, UiDraftState>()
-    fun forSurface(identity: UiSurfaceIdentity): UiDraftState = entries.getOrPut(identity) { UiDraftState() }
+    private const val MAX_ENTRIES = 64
+    private val entries = LinkedHashMap<UiSurfaceIdentity, UiDraftState>(16, 0.75f, true)
+
+    @Synchronized
+    fun forSurface(identity: UiSurfaceIdentity): UiDraftState {
+        entries[identity]?.let { return it }
+        val created = UiDraftState()
+        entries[identity] = created
+        evictIfNeeded(identity)
+        return created
+    }
+
+    @Synchronized
     fun releaseIfEmpty(identity: UiSurfaceIdentity, state: UiDraftState) {
-        if (state.drafts.isEmpty() && state.unresolved.value == null && entries[identity] === state) entries.remove(identity)
+        if (state.drafts.isEmpty() && state.unresolved.value == null && entries[identity] === state) {
+            entries.remove(identity)
+        }
+    }
+
+    private fun evictIfNeeded(protectedKey: UiSurfaceIdentity) {
+        val iterator = entries.entries.iterator()
+        while (entries.size > MAX_ENTRIES && iterator.hasNext()) {
+            val eldest = iterator.next()
+            if (eldest.key != protectedKey) {
+                iterator.remove()
+            }
+        }
     }
 }

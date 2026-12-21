@@ -298,12 +298,16 @@ struct MacConversationModelSettingsView: View {
                     invalidNumericFields = []
                     validationError = nil
                 }
+                .buttonStyle(MacActionButtonStyle())
                 Spacer()
                 Button(String(localized: "Cancel")) {
                     if hasUnsavedChanges { showsDiscardConfirmation = true }
                     else { dismiss() }
-                }.keyboardShortcut(.cancelAction)
+                }
+                .buttonStyle(MacActionButtonStyle())
+                .keyboardShortcut(.cancelAction)
                 Button(String(localized: "Save"), action: saveSettings)
+                    .buttonStyle(.nolaProminent)
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!invalidNumericFields.isEmpty || isSaving)
             }

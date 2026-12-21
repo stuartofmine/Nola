@@ -14,46 +14,48 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::OnceLock;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use nola_store::Store;
-use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
-use nola_types::{
-    new_id, now_ms, sha256_hex, CapabilityDomain, ToolExecutionResult, ToolSpec, ToolTier,
-};
+use nola_types::{new_id, now_ms, sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::tool_helpers::{deferred_spec, err_tool, ok_json, tool_spec, Args};
-use crate::ModulesSuite;
+use crate::tool_helpers::Args;
 
 pub const KIND_UI_SURFACE: &str = "ui_surface";
 pub const DEFAULT_CATALOG_ID: &str = "nola.a2ui.basic.v1";
 
-pub const MAX_ACTIVE_SURFACES_PER_CONVERSATION: usize = 8;
+pub const MAX_ACTIVE_SURFACES_PER_CONVERSATION: usize = 32;
 pub const MAX_NODES_PER_SURFACE: usize = 1_000;
 pub const MAX_SURFACE_PAYLOAD_BYTES: usize = 1024 * 1024;
 pub const MAX_SUMMARY_BYTES: usize = 4_096;
 pub const MAX_INTERACTION_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_COMPONENT_DEPTH: usize = 32;
 pub const MAX_EVAL_OPS: usize = 10_000;
+const MAX_FORMAT_STRING_BYTES: usize = 64 * 1024;
 const MAX_STORED_REVISIONS: usize = 20;
 
 const INTERNAL_TEMPLATE_PROP: &str = "__a2ui_template";
 const INTERNAL_CHECKS_PROP: &str = "__a2ui_checks";
 const INTERNAL_ACTION_EVENT_PROP: &str = "__a2ui_action_event";
 
-const SUPPORTED_COMPONENTS: &[&str] = &[
+pub const SUPPORTED_COMPONENTS: &[&str] = &[
     "Text", "Row", "Column", "List", "Card", "Tabs", "Modal", "Divider",
     "Button", "TextField", "CheckBox", "ChoicePicker", "Slider", "DateTimeInput", "Icon",
+    "Table", "Chart", "Metric", "Badge", "Progress", "Accordion", "Callout",
 ];
 
 pub const SUPPORTED_PURE_FUNCTIONS: &[&str] = &[
     "required", "regex", "length", "numeric", "email", "and", "or", "not",
     "formatString", "formatNumber", "formatCurrency", "formatDate", "pluralize",
+    "add", "sub", "mul", "div", "round", "floor", "ceil", "abs", "min", "max", "clamp", "percent",
+    "sum", "avg", "count",
+    "eq", "ne", "gt", "gte", "lt", "lte", "if", "concat",
 ];
 
 const A2UI_ENVELOPE_OPS: [&str; 4] = [
@@ -254,27 +256,6 @@ pub fn surface_storage_key(conversation_id: &str, surface_id: &str) -> String {
     format!("{conversation_id}::{surface_id}")
 }
 
-/// Extract the target `surface_id` from `render_ui_surface` or `delete_ui_surface` tool arguments
-/// (supports direct `surface_id`, single v0.9.1 envelopes, and `messages` arrays).
-pub fn extract_surface_id_from_args(args: &Value) -> Option<String> {
-    if let Some(sid) = Args(args).str_any_trimmed(&["surface_id", "surfaceId"]) {
-        return Some(sid.to_string());
-    }
-    let from_envelope = |obj: &Value| -> Option<String> {
-        A2UI_ENVELOPE_OPS.iter().find_map(|key| {
-            obj.get(*key)
-                .and_then(|inner| Args(inner).str_any_trimmed(&["surfaceId", "surface_id"]))
-                .map(str::to_string)
-        })
-    };
-    from_envelope(args).or_else(|| {
-        args.get("messages")
-            .and_then(Value::as_array)?
-            .iter()
-            .find_map(from_envelope)
-    })
-}
-
 fn absolute_pointer(scope: &str, path: &str) -> String {
     if path.is_empty() || path == "/" {
         if scope.is_empty() { "/".to_string() } else { scope.to_string() }
@@ -407,6 +388,27 @@ impl<'a> PureEvaluator<'a> {
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
+                if name == "if" {
+                    let cond_raw = raw_args
+                        .get("cond")
+                        .or_else(|| raw_args.get("condition"))
+                        .or_else(|| raw_args.get("a"))
+                        .unwrap_or(&Value::Null);
+                    let cond_val = self.resolve_at(cond_raw, scope, depth + 1)?;
+                    let branch_raw = if is_truthy(&cond_val) {
+                        raw_args
+                            .get("then")
+                            .or_else(|| raw_args.get("b"))
+                            .unwrap_or(&Value::Null)
+                    } else {
+                        raw_args
+                            .get("else")
+                            .or_else(|| raw_args.get("otherwise"))
+                            .or_else(|| raw_args.get("c"))
+                            .unwrap_or(&Value::Null)
+                    };
+                    return self.resolve_at(branch_raw, scope, depth + 1);
+                }
                 let mut resolved_args = Map::new();
                 for (k, v) in &raw_args {
                     resolved_args.insert(k.clone(), self.resolve_at(v, scope, depth + 1)?);
@@ -483,6 +485,11 @@ fn value_to_display_string(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
+        Value::Array(items) if items.iter().all(Value::is_string) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
         other => other.to_string(),
     }
 }
@@ -534,18 +541,106 @@ fn is_value_present(val: &Value) -> bool {
     }
 }
 
-fn req_finite_f64(value: &Value, fn_name: &str) -> Result<f64, String> {
-    let num = value
-        .as_f64()
-        .ok_or_else(|| format!("{fn_name}() requires numeric 'value'"))?;
-    if !num.is_finite() {
-        return Err(format!("{fn_name}() requires finite 'value'"));
+fn format_string_placeholder_regex() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        regex::Regex::new(r"\$\{([^}]+)\}|\{([^}]+)\}").expect("valid placeholder regex")
+    })
+}
+
+fn push_bounded(out: &mut String, piece: &str) -> Result<(), String> {
+    if out.len().saturating_add(piece.len()) > MAX_FORMAT_STRING_BYTES {
+        return Err(format!(
+            "formatString() output exceeds {MAX_FORMAT_STRING_BYTES}-byte limit"
+        ));
     }
-    Ok(num)
+    out.push_str(piece);
+    Ok(())
 }
 
 fn map_str<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| map.get(*k).and_then(Value::as_str))
+}
+
+fn is_truthy(val: &Value) -> bool {
+    match val {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0 && !x.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+fn coerce_f64(val: &Value) -> Option<f64> {
+    match val {
+        Value::Number(n) => n.as_f64().filter(|x| x.is_finite()),
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|x| x.is_finite()),
+        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        _ => None,
+    }
+}
+
+fn num_to_json(num: f64) -> Value {
+    if !num.is_finite() {
+        return json!(0);
+    }
+    if num.fract() == 0.0 && num >= (i64::MIN as f64) && num <= (i64::MAX as f64) {
+        return json!(num as i64);
+    }
+    serde_json::Number::from_f64(num)
+        .map(Value::Number)
+        .unwrap_or_else(|| json!(0))
+}
+
+fn extract_numeric_list(args: &Map<String, Value>, fn_name: &str) -> Result<Vec<f64>, String> {
+    let field = map_str(args, &["field", "key"]);
+    if let Some(arr) = args
+        .get("values")
+        .or_else(|| args.get("items"))
+        .or_else(|| args.get("value").filter(|v| v.is_array()))
+        .and_then(Value::as_array)
+    {
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let target = match (item, field) {
+                (Value::Object(o), Some(f)) => o.get(f).unwrap_or(&Value::Null),
+                _ => item,
+            };
+            if let Some(n) = coerce_f64(target) {
+                out.push(n);
+            }
+        }
+        return Ok(out);
+    }
+    if let (Some(a), Some(b)) = (args.get("a"), args.get("b")) {
+        let na = coerce_f64(a).ok_or_else(|| format!("{fn_name}() requires numeric 'a'"))?;
+        let nb = coerce_f64(b).ok_or_else(|| format!("{fn_name}() requires numeric 'b'"))?;
+        return Ok(vec![na, nb]);
+    }
+    if let Some(v) = args.get("value").and_then(coerce_f64) {
+        return Ok(vec![v]);
+    }
+    Err(format!("{fn_name}() requires numeric 'a'/'b' or 'values' array"))
+}
+
+fn compare_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    if let (Some(na), Some(nb)) = (coerce_f64(a), coerce_f64(b)) {
+        return na.partial_cmp(&nb);
+    }
+    match (a, b) {
+        (Value::String(sa), Value::String(sb)) => Some(sa.cmp(sb)),
+        (Value::Bool(ba), Value::Bool(bb)) => Some(ba.cmp(bb)),
+        _ => None,
+    }
+}
+
+fn values_equal(a: &Value, b: &Value) -> bool {
+    if let (Some(na), Some(nb)) = (a.as_f64(), b.as_f64()) {
+        return (na - nb).abs() < f64::EPSILON;
+    }
+    a == b
 }
 
 fn evaluate_pure_function(
@@ -587,69 +682,87 @@ fn evaluate_pure_function(
             Ok(Value::Bool(min_ok && max_ok))
         }
         "email" => Ok(Value::Bool(value.as_str().is_some_and(is_valid_email))),
-        "and" | "or" => {
+        "and" => {
             let vals = args
                 .get("values")
                 .and_then(Value::as_array)
-                .ok_or_else(|| format!("{name}() requires boolean array 'values'"))?;
-            let bools: Vec<bool> = vals
-                .iter()
-                .map(|item| {
-                    item.as_bool()
-                        .ok_or_else(|| format!("{name}() requires boolean elements in 'values'"))
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(Value::Bool(if name == "and" {
-                bools.into_iter().all(|b| b)
-            } else {
-                bools.into_iter().any(|b| b)
-            }))
+                .ok_or_else(|| "and() requires array 'values'".to_string())?;
+            Ok(Value::Bool(vals.iter().all(is_truthy)))
         }
-        "not" => Ok(Value::Bool(
-            !value
-                .as_bool()
-                .ok_or_else(|| "not() requires boolean 'value'".to_string())?,
-        )),
+        "or" => {
+            let vals = args
+                .get("values")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "or() requires array 'values'".to_string())?;
+            if vals.is_empty() {
+                return Ok(Value::Bool(false));
+            }
+            if vals.iter().all(Value::is_boolean) {
+                return Ok(Value::Bool(vals.iter().any(is_truthy)));
+            }
+            for item in vals {
+                if is_truthy(item) {
+                    return Ok(item.clone());
+                }
+            }
+            Ok(vals.last().cloned().unwrap_or(Value::Bool(false)))
+        }
+        "not" => Ok(Value::Bool(!is_truthy(value))),
         "formatString" => {
             let template = map_str(args, &["template", "value", "format"])
                 .ok_or_else(|| "formatString() requires string 'template' or 'value'".to_string())?;
-            let interp_re = bounded_regex(r"\$\{([^}]+)\}")?;
-            let mut out = String::with_capacity(template.len());
+            let re = format_string_placeholder_regex();
+            let params_obj = args.get("params").and_then(Value::as_object);
+            let values_arr = args.get("values").and_then(Value::as_array);
+            let mut out = String::with_capacity(template.len().min(MAX_FORMAT_STRING_BYTES));
             let mut last_end = 0;
-            for caps in interp_re.captures_iter(template) {
+            for caps in re.captures_iter(template) {
                 let m = caps.get(0).unwrap();
-                out.push_str(&template[last_end..m.start()]);
-                let expr = caps[1].trim();
-                let replacement = if let Some(arg_val) = args.get(expr) {
-                    value_to_display_string(arg_val)
-                } else {
-                    json_pointer_get(data, &absolute_pointer(scope, expr))
-                        .map(value_to_display_string)
-                        .unwrap_or_default()
-                };
-                out.push_str(&replacement);
+                push_bounded(&mut out, &template[last_end..m.start()])?;
+                if let Some(expr_m) = caps.get(1) {
+                    let expr = expr_m.as_str().trim();
+                    let replacement = if let Some(arg_val) = args.get(expr) {
+                        value_to_display_string(arg_val)
+                    } else {
+                        json_pointer_get(data, &absolute_pointer(scope, expr))
+                            .map(value_to_display_string)
+                            .unwrap_or_default()
+                    };
+                    push_bounded(&mut out, &replacement)?;
+                } else if let Some(key_m) = caps.get(2) {
+                    let key = key_m.as_str();
+                    let resolved = params_obj
+                        .and_then(|p| p.get(key))
+                        .or_else(|| {
+                            key.parse::<usize>()
+                                .ok()
+                                .and_then(|idx| values_arr.and_then(|a| a.get(idx)))
+                        })
+                        .or_else(|| {
+                            (!matches!(
+                                key,
+                                "template" | "value" | "format" | "params" | "values"
+                            ))
+                            .then(|| args.get(key))
+                            .flatten()
+                        });
+                    if let Some(val) = resolved {
+                        push_bounded(&mut out, &value_to_display_string(val))?;
+                    } else {
+                        push_bounded(&mut out, m.as_str())?;
+                    }
+                }
                 last_end = m.end();
             }
-            out.push_str(&template[last_end..]);
-            if let Some(params) = args.get("params").and_then(Value::as_object) {
-                for (k, v) in params {
-                    out = out.replace(&format!("{{{k}}}"), &value_to_display_string(v));
-                }
-            }
-            if let Some(vals) = args.get("values").and_then(Value::as_array) {
-                for (idx, v) in vals.iter().enumerate() {
-                    out = out.replace(&format!("{{{idx}}}"), &value_to_display_string(v));
-                }
-            }
-            for (k, v) in args {
-                if !matches!(k.as_str(), "template" | "value" | "format" | "params" | "values") {
-                    out = out.replace(&format!("{{{k}}}"), &value_to_display_string(v));
-                }
-            }
+            push_bounded(&mut out, &template[last_end..])?;
             Ok(Value::String(out))
         }
         "formatNumber" => {
-            let num = req_finite_f64(value, "formatNumber")?;
+            if value.is_null() {
+                return Ok(Value::String("—".to_string()));
+            }
+            let num = coerce_f64(value)
+                .ok_or_else(|| "formatNumber() requires numeric 'value'".to_string())?;
             let decimals = ["decimals", "maximumFractionDigits"]
                 .iter()
                 .find_map(|k| args.get(*k).and_then(Value::as_u64))
@@ -661,7 +774,11 @@ fn evaluate_pure_function(
             Ok(Value::String(format_number_with_grouping(num, decimals, grouping)))
         }
         "formatCurrency" => {
-            let num = req_finite_f64(value, "formatCurrency")?;
+            if value.is_null() {
+                return Ok(Value::String("—".to_string()));
+            }
+            let num = coerce_f64(value)
+                .ok_or_else(|| "formatCurrency() requires numeric 'value'".to_string())?;
             let code = map_str(args, &["currency"]).unwrap_or("USD").trim().to_ascii_uppercase();
             let default_decimals = if matches!(code.as_str(), "JPY" | "KRW") { 0 } else { 2 };
             let decimals = args.get("decimals").and_then(Value::as_u64).map_or(default_decimals, |d| d as usize);
@@ -707,7 +824,12 @@ fn evaluate_pure_function(
                 "short" => dt.format("%Y-%m-%d").to_string(),
                 "medium" => dt.format("%b %d, %Y").to_string(),
                 "long" => dt.format("%B %d, %Y %H:%M UTC").to_string(),
-                custom => dt.format(custom).to_string(),
+                custom => {
+                    let mut out = String::new();
+                    write!(&mut out, "{}", dt.format(custom))
+                        .map_err(|_| format!("formatDate() invalid format string '{custom}'"))?;
+                    out
+                }
             };
             Ok(Value::String(formatted))
         }
@@ -727,6 +849,197 @@ fn evaluate_pure_function(
             };
             let count_str = if count.fract() == 0.0 { format!("{}", count as i64) } else { count.to_string() };
             Ok(Value::String(chosen.replace("{count}", &count_str).replace('#', &count_str)))
+        }
+        "add" => {
+            if let (Some(a), Some(b)) = (args.get("a"), args.get("b")) {
+                if a.is_string() || b.is_string() {
+                    return Ok(Value::String(format!(
+                        "{}{}",
+                        value_to_display_string(a),
+                        value_to_display_string(b)
+                    )));
+                }
+            }
+            if let Some(arr) = args.get("values").and_then(Value::as_array) {
+                if arr.iter().any(Value::is_string) {
+                    let joined: String = arr.iter().map(value_to_display_string).collect();
+                    return Ok(Value::String(joined));
+                }
+            }
+            let nums = extract_numeric_list(args, "add")?;
+            Ok(num_to_json(nums.into_iter().sum()))
+        }
+        "sub" => {
+            let nums = extract_numeric_list(args, "sub")?;
+            let mut iter = nums.into_iter();
+            let first = iter.next().unwrap_or(0.0);
+            Ok(num_to_json(iter.fold(first, |acc, x| acc - x)))
+        }
+        "mul" => {
+            let nums = extract_numeric_list(args, "mul")?;
+            if nums.is_empty() {
+                return Ok(json!(0));
+            }
+            Ok(num_to_json(nums.into_iter().product()))
+        }
+        "div" => {
+            let nums = extract_numeric_list(args, "div")?;
+            let mut iter = nums.into_iter();
+            let first = iter.next().unwrap_or(0.0);
+            let mut acc = first;
+            for denom in iter {
+                if denom == 0.0 || !denom.is_finite() {
+                    return Ok(json!(0));
+                }
+                acc /= denom;
+            }
+            Ok(num_to_json(acc))
+        }
+        "round" => {
+            let raw = args.get("value").or_else(|| args.get("a")).unwrap_or(&Value::Null);
+            let num = coerce_f64(raw).ok_or_else(|| "round() requires numeric 'value'".to_string())?;
+            let decimals = args
+                .get("decimals")
+                .or_else(|| args.get("b"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(12) as i32;
+            let factor = 10_f64.powi(decimals);
+            Ok(num_to_json((num * factor).round() / factor))
+        }
+        "floor" => {
+            let raw = args.get("value").or_else(|| args.get("a")).unwrap_or(&Value::Null);
+            let num = coerce_f64(raw).ok_or_else(|| "floor() requires numeric 'value'".to_string())?;
+            Ok(num_to_json(num.floor()))
+        }
+        "ceil" => {
+            let raw = args.get("value").or_else(|| args.get("a")).unwrap_or(&Value::Null);
+            let num = coerce_f64(raw).ok_or_else(|| "ceil() requires numeric 'value'".to_string())?;
+            Ok(num_to_json(num.ceil()))
+        }
+        "abs" => {
+            let raw = args.get("value").or_else(|| args.get("a")).unwrap_or(&Value::Null);
+            let num = coerce_f64(raw).ok_or_else(|| "abs() requires numeric 'value'".to_string())?;
+            Ok(num_to_json(num.abs()))
+        }
+        "min" => {
+            let nums = extract_numeric_list(args, "min")?;
+            Ok(num_to_json(
+                nums.into_iter().reduce(f64::min).unwrap_or(0.0),
+            ))
+        }
+        "max" => {
+            let nums = extract_numeric_list(args, "max")?;
+            Ok(num_to_json(
+                nums.into_iter().reduce(f64::max).unwrap_or(0.0),
+            ))
+        }
+        "clamp" => {
+            let raw = args.get("value").or_else(|| args.get("a")).unwrap_or(&Value::Null);
+            let num = coerce_f64(raw).ok_or_else(|| "clamp() requires numeric 'value'".to_string())?;
+            let min_v = args
+                .get("min")
+                .or_else(|| args.get("b"))
+                .and_then(coerce_f64)
+                .unwrap_or(f64::NEG_INFINITY);
+            let max_v = args
+                .get("max")
+                .or_else(|| args.get("c"))
+                .and_then(coerce_f64)
+                .unwrap_or(f64::INFINITY);
+            let (lo, hi) = if min_v <= max_v { (min_v, max_v) } else { (max_v, min_v) };
+            Ok(num_to_json(num.clamp(lo, hi)))
+        }
+        "percent" => {
+            let raw_val = args.get("value").or_else(|| args.get("a")).unwrap_or(&Value::Null);
+            let raw_total = args.get("total").or_else(|| args.get("b")).unwrap_or(&Value::Null);
+            let num = coerce_f64(raw_val).ok_or_else(|| "percent() requires numeric 'value'".to_string())?;
+            let total = coerce_f64(raw_total).ok_or_else(|| "percent() requires numeric 'total'".to_string())?;
+            if total == 0.0 || !total.is_finite() {
+                return Ok(json!(0));
+            }
+            Ok(num_to_json((num / total) * 100.0))
+        }
+        "sum" => {
+            let nums = extract_numeric_list(args, "sum")?;
+            Ok(num_to_json(nums.into_iter().sum()))
+        }
+        "avg" => {
+            let nums = extract_numeric_list(args, "avg")?;
+            if nums.is_empty() {
+                return Ok(json!(0));
+            }
+            let total: f64 = nums.iter().sum();
+            Ok(num_to_json(total / (nums.len() as f64)))
+        }
+        "count" => {
+            let target = args
+                .get("values")
+                .or_else(|| args.get("items"))
+                .or_else(|| args.get("value"))
+                .unwrap_or(&Value::Null);
+            let n = match target {
+                Value::Array(a) => a.len(),
+                Value::String(s) => s.chars().count(),
+                Value::Object(o) => o.len(),
+                Value::Null => 0,
+                _ => 1,
+            };
+            Ok(json!(n))
+        }
+        "eq" => {
+            let a = args.get("a").or_else(|| args.get("value")).unwrap_or(&Value::Null);
+            let b = args.get("b").or_else(|| args.get("other")).unwrap_or(&Value::Null);
+            Ok(Value::Bool(values_equal(a, b)))
+        }
+        "ne" => {
+            let a = args.get("a").or_else(|| args.get("value")).unwrap_or(&Value::Null);
+            let b = args.get("b").or_else(|| args.get("other")).unwrap_or(&Value::Null);
+            Ok(Value::Bool(!values_equal(a, b)))
+        }
+        "gt" | "gte" | "lt" | "lte" => {
+            let a = args.get("a").or_else(|| args.get("value")).unwrap_or(&Value::Null);
+            let b = args.get("b").or_else(|| args.get("other")).unwrap_or(&Value::Null);
+            let ord = compare_values(a, b);
+            let res = match (name, ord) {
+                ("gt", Some(std::cmp::Ordering::Greater)) => true,
+                ("gte", Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)) => true,
+                ("lt", Some(std::cmp::Ordering::Less)) => true,
+                ("lte", Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) => true,
+                _ => false,
+            };
+            Ok(Value::Bool(res))
+        }
+        "if" => {
+            let cond = args
+                .get("cond")
+                .or_else(|| args.get("condition"))
+                .or_else(|| args.get("a"))
+                .unwrap_or(&Value::Null);
+            if is_truthy(cond) {
+                Ok(args.get("then").or_else(|| args.get("b")).cloned().unwrap_or(Value::Null))
+            } else {
+                Ok(args
+                    .get("else")
+                    .or_else(|| args.get("otherwise"))
+                    .or_else(|| args.get("c"))
+                    .cloned()
+                    .unwrap_or(Value::Null))
+            }
+        }
+        "concat" => {
+            let sep = map_str(args, &["separator", "sep"]).unwrap_or("");
+            if let Some(arr) = args.get("values").and_then(Value::as_array) {
+                let parts: Vec<String> = arr.iter().map(value_to_display_string).collect();
+                return Ok(Value::String(parts.join(sep)));
+            }
+            let a = args.get("a").map(value_to_display_string).unwrap_or_default();
+            let b = args.get("b").map(value_to_display_string).unwrap_or_default();
+            if sep.is_empty() {
+                Ok(Value::String(format!("{a}{b}")))
+            } else {
+                Ok(Value::String(format!("{a}{sep}{b}")))
+            }
         }
         _ => Err(format!("unsupported pure function '{name}'")),
     }
@@ -764,13 +1077,26 @@ fn project_single_node(
     projected.props.remove(INTERNAL_TEMPLATE_PROP);
     projected.props.remove(INTERNAL_ACTION_EVENT_PROP);
 
-    // Resolve dynamic expressions / path bindings in props
+    // Resolve dynamic expressions / path bindings in props with per-node Error Boundary safety
+    let mut eval_errors: Vec<String> = Vec::new();
     let prop_keys: Vec<String> = projected.props.keys().cloned().collect();
     for key in prop_keys {
         if let Some(raw_val) = projected.props.get(&key).cloned() {
             if is_dynamic_expr(&raw_val) {
-                let resolved = evaluator.resolve(&raw_val, scope)?;
-                projected.props.insert(key, resolved);
+                match evaluator.resolve(&raw_val, scope) {
+                    Ok(resolved) => {
+                        projected.props.insert(key, resolved);
+                    }
+                    Err(err) => {
+                        if is_fatal_eval_error(&err) {
+                            return Err(err);
+                        }
+                        eval_errors.push(format!("prop '{key}': {err}"));
+                        projected
+                            .props
+                            .insert(key.clone(), safe_default_for_prop(&projected.component, &key));
+                    }
+                }
             }
         }
     }
@@ -796,8 +1122,60 @@ fn project_single_node(
     }
     projected.bindings = abs_bindings;
 
+    // Post-resolution component normalization & prop sanitization
+    sanitize_props_uris(&mut projected.props);
+    if projected.component == "Text" {
+        normalize_text_variant_props(&mut projected.props);
+    }
+    if projected.component == "Badge" && !projected.props.contains_key("tone") {
+        if let Some(c) = projected.props.remove("color") {
+            projected.props.insert("tone".into(), c);
+        }
+    }
+    if projected.component == "Chart" {
+        normalize_chart_series_props(&mut projected.props);
+    }
+    if projected.component == "Progress" {
+        let safe_max = match projected.props.get("max").and_then(coerce_f64) {
+            Some(m) if m.is_finite() && m > 0.0 => m.max(1.0),
+            _ => 100.0,
+        };
+        projected.props.insert("max".into(), num_to_json(safe_max));
+        if let Some(raw_v) = projected.props.get("value") {
+            let safe_v = coerce_f64(raw_v).filter(|v| v.is_finite()).unwrap_or(0.0);
+            projected.props.insert("value".into(), num_to_json(safe_v));
+        }
+    }
+    if projected.component == "Table" {
+        if !projected.props.get("rows").is_some_and(Value::is_array) {
+            projected.props.insert("rows".into(), Value::Array(Vec::new()));
+        }
+        let needs_cols = match projected.props.get("columns") {
+            Some(Value::Array(a)) => a.is_empty(),
+            _ => true,
+        };
+        if needs_cols {
+            if let Some(first_row) = projected
+                .props
+                .get("rows")
+                .and_then(Value::as_array)
+                .and_then(|r| r.first())
+                .and_then(Value::as_object)
+            {
+                let inferred: Vec<Value> = first_row
+                    .keys()
+                    .map(|k| json!({ "key": k, "label": k }))
+                    .collect();
+                if !inferred.is_empty() {
+                    projected.props.insert("columns".into(), Value::Array(inferred));
+                }
+            }
+        }
+    }
+
     // Built-in prop-based validation
     let mut errors = validate_node(&projected)?;
+    errors.extend(eval_errors);
 
     // CheckRule validation arrays (forgiving against model mistakes like omitted `message`
     // or mistakenly putting ChoicePicker string options into `checks`)
@@ -826,8 +1204,18 @@ fn project_single_node(
                         Some(CheckRule { condition, message })
                     });
                     if let Some(rule) = rule {
-                        if evaluator.resolve(&rule.condition, scope)?.as_bool() != Some(true) {
-                            errors.push(rule.message);
+                        match evaluator.resolve(&rule.condition, scope) {
+                            Ok(val) => {
+                                if val.as_bool() != Some(true) {
+                                    errors.push(rule.message);
+                                }
+                            }
+                            Err(err) => {
+                                if is_fatal_eval_error(&err) {
+                                    return Err(err);
+                                }
+                                errors.push(format!("check: {err}"));
+                            }
                         }
                     }
                 }
@@ -843,6 +1231,70 @@ fn project_single_node(
     }
 
     Ok(projected)
+}
+
+fn is_dangerous_uri(raw: &str) -> bool {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_ascii_control() && !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    cleaned.starts_with("javascript:")
+        || cleaned.starts_with("vbscript:")
+        || cleaned.starts_with("data:text/html")
+}
+
+fn is_url_like_prop_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "url" | "href" | "src" | "link" | "uri" | "image" | "iconurl" | "icon_url"
+            | "avatar" | "actionurl" | "action_url" | "redirect"
+    )
+}
+
+fn sanitize_value_uris(val: &mut Value) {
+    match val {
+        Value::Object(map) => sanitize_props_uris(map),
+        Value::Array(arr) => {
+            for item in arr {
+                sanitize_value_uris(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sanitize_props_uris(props: &mut Map<String, Value>) {
+    for (k, v) in props.iter_mut() {
+        if is_url_like_prop_key(k) {
+            if let Value::String(s) = v {
+                if is_dangerous_uri(s) {
+                    s.clear();
+                }
+            }
+        }
+        sanitize_value_uris(v);
+    }
+}
+
+fn is_fatal_eval_error(err: &str) -> bool {
+    err.contains("operation budget") || err.contains("max depth")
+}
+
+fn safe_default_for_prop(component: &str, key: &str) -> Value {
+    match key {
+        "rows" | "columns" | "series" | "options" | "tab_titles" => Value::Array(Vec::new()),
+        "sortable" | "searchable" | "compact" | "showLegend" | "showPercent"
+        | "defaultExpanded" | "disabled" | "required" | "filterable" => Value::Bool(false),
+        "max" if component == "Progress" => json!(100),
+        "value" if matches!(component, "Progress" | "Slider") => json!(0),
+        "min" | "max" | "step" | "steps" => json!(0),
+        "text" | "label" | "title" | "subtitle" | "caption" | "delta" | "unit" => {
+            Value::String(String::new())
+        }
+        "value" if component == "Metric" => Value::String("—".to_string()),
+        _ => Value::Null,
+    }
 }
 
 fn is_dynamic_expr(val: &Value) -> bool {
@@ -874,18 +1326,27 @@ fn validate_node(node: &UiNodeSnapshot) -> Result<Vec<String>, String> {
         }
         if node.component == "TextField" {
             if let Some(pattern) = node.props.get("validationRegexp").and_then(Value::as_str) {
-                if !bounded_regex(pattern)?.is_match(s) {
-                    errors.push(format!("{label} does not match required format"));
+                match bounded_regex(pattern) {
+                    Ok(re) => {
+                        if !re.is_match(s) {
+                            errors.push(format!("{label} does not match required format"));
+                        }
+                    }
+                    Err(e) => {
+                        errors.push(format!("{label}: {e}"));
+                    }
                 }
             }
         }
     }
-    if let Some(num) = val.and_then(Value::as_f64) {
-        if let Some(min_v) = node.props.get("min").and_then(Value::as_f64) {
-            if num < min_v { errors.push(format!("{label} must be at least {min_v}")); }
-        }
-        if let Some(max_v) = node.props.get("max").and_then(Value::as_f64) {
-            if num > max_v { errors.push(format!("{label} must be at most {max_v}")); }
+    if is_value_input_component(&node.component) {
+        if let Some(num) = val.and_then(Value::as_f64) {
+            if let Some(min_v) = node.props.get("min").and_then(Value::as_f64) {
+                if num < min_v { errors.push(format!("{label} must be at least {min_v}")); }
+            }
+            if let Some(max_v) = node.props.get("max").and_then(Value::as_f64) {
+                if num > max_v { errors.push(format!("{label} must be at most {max_v}")); }
+            }
         }
     }
     Ok(errors)
@@ -1150,7 +1611,24 @@ fn apply_edits_to_model(
             .get(binding)
             .ok_or_else(|| format!("node '{instance_id}' has no binding '{binding}'"))?;
         match value {
-            Some(v) => json_pointer_set(data_model, pointer, v.clone()),
+            Some(v) => {
+                let effective = if node.component == "ChoicePicker"
+                    && binding == "value"
+                    && node.props.get("variant").and_then(Value::as_str)
+                        != Some("multipleSelection")
+                    && json_pointer_get(data_model, pointer).is_some_and(Value::is_string)
+                {
+                    match v {
+                        Value::Array(items) if items.len() == 1 && items[0].is_string() => {
+                            items[0].clone()
+                        }
+                        _ => v.clone(),
+                    }
+                } else {
+                    v.clone()
+                };
+                json_pointer_set(data_model, pointer, effective);
+            }
             None => json_pointer_delete(data_model, pointer),
         }
     }
@@ -1213,7 +1691,8 @@ fn normalize_component_name(raw: &str) -> String {
             "Column".to_string()
         }
         "hstack" | "flex" | "row" => "Row".to_string(),
-        "heading" | "title" | "label" | "paragraph" | "markdown" | "text" => "Text".to_string(),
+        "heading" | "title" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        | "label" | "paragraph" | "markdown" | "text" => "Text".to_string(),
         "btn" | "submit" | "button" => "Button".to_string(),
         "card" | "panel" | "section" => "Card".to_string(),
         "divider" | "separator" | "hr" => "Divider".to_string(),
@@ -1221,6 +1700,14 @@ fn normalize_component_name(raw: &str) -> String {
         "tabs" => "Tabs".to_string(),
         "modal" | "dialog" => "Modal".to_string(),
         "icon" => "Icon".to_string(),
+        "table" | "datatable" | "data_table" => "Table".to_string(),
+        "chart" | "graph" | "barchart" | "bar_chart" | "linechart" | "line_chart"
+        | "piechart" | "pie_chart" | "donutchart" | "donut_chart" => "Chart".to_string(),
+        "metric" | "kpi" | "stat" | "statcard" | "stat_card" => "Metric".to_string(),
+        "badge" | "tag" | "pill" | "chip" => "Badge".to_string(),
+        "progress" | "progressbar" | "progress_bar" => "Progress".to_string(),
+        "accordion" | "collapsible" | "disclosure" | "details" => "Accordion".to_string(),
+        "callout" | "alert" | "banner" | "notice" => "Callout".to_string(),
         _ => trimmed.to_string(),
     }
 }
@@ -1267,13 +1754,141 @@ fn strip_value_input_actions(
     }
 }
 
+pub(crate) fn normalize_component_name_pub(raw: &str) -> String {
+    normalize_component_name(raw)
+}
+
 const KNOWN_COMPONENT_PROPS: &[&str] = &[
     "text", "label", "placeholder", "variant", "value", "options", "required",
     "minLength", "maxLength", "min", "max", "step", "steps", "axis",
     "displayStyle", "filterable", "name", "ariaLabel", "weight", "disabled",
     "tab_titles", "enableDate", "enableTime", "direction", "justify", "align",
+    "gap", "message", "prompt", "payload",
     "validationRegexp",
+    // Intelligent UI primitives: Table, Chart, Metric, Badge, Progress, Accordion, Callout
+    "columns", "rows", "sortable", "searchable", "compact", "caption",
+    "chartType", "title", "series", "labels", "values", "xKey", "yKey", "unit", "showLegend",
+    "delta", "trend", "tone", "showPercent", "subtitle", "defaultExpanded",
 ];
+
+fn normalize_chart_series_props(props: &mut Map<String, Value>) {
+    let x_key = props
+        .get("xKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let y_key = props
+        .get("yKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if let Some(Value::Array(raw_series)) = props.get("series").cloned() {
+        if !raw_series.is_empty() {
+            let normalized: Vec<Value> = raw_series
+                .into_iter()
+                .map(|item| match item {
+                    Value::Object(mut o) => {
+                        if (o.len() == 1 && o.contains_key("path")) || o.contains_key("call") {
+                            return Value::Object(o);
+                        }
+                        let has_label = o.get("label").is_some_and(|v| match v {
+                            Value::String(s) => !s.trim().is_empty(),
+                            Value::Null => false,
+                            _ => true,
+                        });
+                        if !has_label {
+                            let mut label_keys: Vec<&str> = Vec::with_capacity(6);
+                            if let Some(ref xk) = x_key {
+                                label_keys.push(xk.as_str());
+                            }
+                            label_keys.extend_from_slice(&["name", "title", "category", "x", "key"]);
+                            for k in label_keys {
+                                if let Some(v) = o.get(k) {
+                                    match v {
+                                        Value::Null => continue,
+                                        Value::String(s) if s.trim().is_empty() => continue,
+                                        Value::String(s) => {
+                                            o.insert("label".into(), Value::String(s.clone()));
+                                            break;
+                                        }
+                                        other if is_dynamic_expr(other) => {
+                                            o.insert("label".into(), other.clone());
+                                            break;
+                                        }
+                                        Value::Number(_) | Value::Bool(_) => {
+                                            o.insert("label".into(), Value::String(v.to_string()));
+                                            break;
+                                        }
+                                        _ => continue,
+                                    }
+                                }
+                            }
+                        }
+                        let has_value = o.get("value").is_some_and(|v| !v.is_null());
+                        if !has_value {
+                            let mut value_keys: Vec<&str> = Vec::with_capacity(4);
+                            if let Some(ref yk) = y_key {
+                                value_keys.push(yk.as_str());
+                            }
+                            value_keys.extend_from_slice(&["y", "count", "amount"]);
+                            for k in value_keys {
+                                if let Some(v) = o.get(k) {
+                                    if !v.is_null() {
+                                        o.insert("value".into(), v.clone());
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Value::Object(o)
+                    }
+                    other => other,
+                })
+                .collect();
+            props.insert("series".into(), Value::Array(normalized));
+            return;
+        }
+    }
+    let Some(values) = props.get("values").and_then(Value::as_array) else {
+        return;
+    };
+    if values.is_empty() {
+        return;
+    }
+    let labels = props.get("labels").and_then(Value::as_array);
+    let mut series = Vec::with_capacity(values.len());
+    for (idx, val) in values.iter().enumerate() {
+        let label = labels
+            .and_then(|ls| ls.get(idx))
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("#{}", idx + 1));
+        series.push(json!({ "label": label, "value": val.clone() }));
+    }
+    if !series.is_empty() {
+        props.insert("series".into(), Value::Array(series));
+    }
+}
+
+fn normalize_text_variant_props(props: &mut Map<String, Value>) {
+    if let Some(v) = props.get("variant").and_then(Value::as_str) {
+        let mapped = match v.trim().to_ascii_lowercase().as_str() {
+            "title" => Some("h3"),
+            "subtitle" => Some("h5"),
+            "heading" => Some("h2"),
+            _ => None,
+        };
+        if let Some(norm) = mapped {
+            props.insert("variant".into(), Value::String(norm.to_string()));
+        }
+    }
+}
 
 fn validate_supported_component(component: &str) -> Result<(), String> {
     if !SUPPORTED_COMPONENTS.contains(&component) {
@@ -1284,12 +1899,79 @@ fn validate_supported_component(component: &str) -> Result<(), String> {
 
 fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNodeSnapshot, String> {
     let id = map_str(obj, &["instance_id", "id"]).filter(|s| !s.trim().is_empty()).map(str::to_string).unwrap_or_else(|| format!("node_{idx}"));
-    let component = normalize_component_name(map_str(obj, &["component", "type"]).unwrap_or("Text"));
+    let raw_component = map_str(obj, &["component", "type"]).unwrap_or("Text");
+    let raw_lc = raw_component.trim().to_ascii_lowercase();
+    let component = normalize_component_name(raw_component);
     validate_supported_component(&component)?;
     let mut props = obj.get("props").and_then(Value::as_object).cloned().unwrap_or_default();
     for key in KNOWN_COMPONENT_PROPS {
         if !props.contains_key(*key) {
             if let Some(val) = obj.get(*key) { props.insert((*key).into(), val.clone()); }
+        }
+    }
+    // Preserve semantic defaults from component aliases
+    match raw_lc.as_str() {
+        "barchart" | "bar_chart" => { props.entry("chartType").or_insert_with(|| json!("bar")); }
+        "linechart" | "line_chart" => { props.entry("chartType").or_insert_with(|| json!("line")); }
+        "piechart" | "pie_chart" => { props.entry("chartType").or_insert_with(|| json!("pie")); }
+        "donutchart" | "donut_chart" => { props.entry("chartType").or_insert_with(|| json!("donut")); }
+        "heading" | "title" => { props.entry("variant").or_insert_with(|| json!("h2")); }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            props.entry("variant").or_insert_with(|| json!(raw_lc));
+        }
+        "textarea" => { props.entry("variant").or_insert_with(|| json!("longText")); }
+        _ => {}
+    }
+    // Normalize common LLM prop aliases
+    if component == "Chart" {
+        if !props.contains_key("chartType") {
+            if let Some(t) = props.remove("type").or_else(|| {
+                obj.contains_key("component")
+                    .then(|| obj.get("type").cloned())
+                    .flatten()
+            }) {
+                props.insert("chartType".into(), t);
+            }
+        }
+        if !props.contains_key("series") {
+            if let Some(s) = props.remove("data").or_else(|| props.remove("points"))
+                .or_else(|| obj.get("data").or_else(|| obj.get("points")).cloned())
+            {
+                props.insert("series".into(), s);
+            }
+        }
+        normalize_chart_series_props(&mut props);
+    }
+    if component == "Badge" && !props.contains_key("tone") {
+        if let Some(c) = props.remove("color").or_else(|| obj.get("color").cloned()) {
+            props.insert("tone".into(), c);
+        }
+    }
+    if component == "Text" {
+        normalize_text_variant_props(&mut props);
+    }
+    if component == "Table" && !props.contains_key("rows") {
+        if let Some(r) = props.remove("data").or_else(|| props.remove("items"))
+            .or_else(|| obj.get("data").or_else(|| obj.get("items")).cloned())
+        {
+            props.insert("rows".into(), r);
+        }
+    }
+    if component == "ChoicePicker" && !props.contains_key("options") {
+        if let Some(o) = props.remove("items").or_else(|| obj.get("items").cloned()) {
+            props.insert("options".into(), o);
+        }
+    }
+    if component == "CheckBox" && !props.contains_key("value") {
+        if let Some(c) = props.remove("checked").or_else(|| obj.get("checked").cloned()) {
+            props.insert("value".into(), c);
+        }
+    }
+    if component == "Accordion" && !props.contains_key("title") {
+        if let Some(t) = props.remove("label").or_else(|| props.remove("summary"))
+            .or_else(|| obj.get("label").or_else(|| obj.get("summary")).cloned())
+        {
+            props.insert("title".into(), t);
         }
     }
     if let Some(checks) = obj.get("checks").or_else(|| props.get("checks")).cloned().filter(Value::is_array) {
@@ -1323,6 +2005,38 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
     }
     if component == "DateTimeInput" && !props.contains_key("enableDate") && !props.contains_key("enableTime") {
         props.insert("enableDate".into(), Value::Bool(true));
+    }
+    if component == "Progress" && !props.contains_key("max") {
+        props.insert("max".into(), json!(100));
+    }
+    if component == "Chart" && !props.contains_key("chartType") {
+        props.insert("chartType".into(), json!("bar"));
+    }
+    if component == "Table" {
+        if let Some(Value::Array(raw_cols)) = props.get("columns").cloned() {
+            let normalized_cols: Vec<Value> = raw_cols
+                .into_iter()
+                .filter_map(|item| match item {
+                    Value::String(s) if !s.trim().is_empty() => {
+                        Some(json!({ "key": s, "label": s }))
+                    }
+                    Value::Object(mut o) => {
+                        let key = map_str(&o, &["key", "field", "id", "label"])
+                            .map(str::to_string)?;
+                        let label = map_str(&o, &["label", "title", "header"])
+                            .map(str::to_string)
+                            .unwrap_or_else(|| key.clone());
+                        o.insert("key".into(), Value::String(key));
+                        o.insert("label".into(), Value::String(label));
+                        Some(Value::Object(o))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !normalized_cols.is_empty() {
+                props.insert("columns".into(), Value::Array(normalized_cols));
+            }
+        }
     }
 
     let mut slots = BTreeMap::new();
@@ -1381,8 +2095,15 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             if let Some(s) = ptr.as_str() { bindings.insert(b_name.clone(), s.to_string()); }
         }
     }
-    if let Some(bind_path) = take_prop(obj, &mut props, "bind").as_ref().and_then(Value::as_str) {
-        bindings.entry("value".into()).or_insert_with(|| bind_path.to_string());
+    if let Some(bind_val) = take_prop(obj, &mut props, "bind") {
+        if let Some(bind_path) = bind_val.as_str().or_else(|| {
+            bind_val
+                .as_object()
+                .and_then(|o| o.get("path"))
+                .and_then(Value::as_str)
+        }) {
+            bindings.entry("value".into()).or_insert_with(|| bind_path.to_string());
+        }
     }
     if let Some(path) = props.get("value").and_then(Value::as_object).filter(|o| o.len() == 1).and_then(|o| o.get("path").and_then(Value::as_str)) {
         bindings.entry("value".into()).or_insert_with(|| path.to_string());
@@ -1399,7 +2120,10 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         }
     }
     let action_id_val = take_prop(obj, &mut props, "action_id");
-    let action_val = take_prop(obj, &mut props, "action");
+    let action_val = take_prop(obj, &mut props, "action")
+        .or_else(|| take_prop(obj, &mut props, "onClick"))
+        .or_else(|| take_prop(obj, &mut props, "onPress"))
+        .or_else(|| take_prop(obj, &mut props, "onSubmit"));
     if let Some(action_id) = action_id_val.as_ref().or(action_val.as_ref()).and_then(Value::as_str) {
         actions.entry("action".into()).or_insert(UiActionRef { instance_id: id.clone(), action_id: action_id.to_string() });
     } else if let Some(action_obj) = action_val.as_ref().and_then(Value::as_object) {
@@ -1588,10 +2312,26 @@ pub fn upsert_ui_surface_with_options(
         }
     }
 
-    let (generation, revision, mut revisions, mut live_revisions) = match existing {
-        Some(prev) if prev.current.phase == "deleted" => (prev.current.identity.generation.saturating_add(1), 1, BTreeMap::new(), BTreeMap::new()),
-        Some(prev) => (prev.current.identity.generation, prev.current.revision + 1, prev.revisions, prev.live_revisions),
-        None => (1, 1, BTreeMap::new(), BTreeMap::new()),
+    let (generation, revision, mut revisions, mut live_revisions, same_run_update) = match existing {
+        Some(prev) if prev.current.phase == "deleted" => (
+            prev.current.identity.generation.saturating_add(1),
+            1,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            false,
+        ),
+        Some(prev) => {
+            let same_run = !owner.originating_run_id.is_empty()
+                && prev.current.identity.owner.originating_run_id == owner.originating_run_id;
+            (
+                prev.current.identity.generation,
+                prev.current.revision + 1,
+                prev.revisions,
+                prev.live_revisions,
+                same_run,
+            )
+        }
+        None => (1, 1, BTreeMap::new(), BTreeMap::new(), false),
     };
 
     auto_bind_unbound_input_nodes(&mut raw_nodes, &mut data_model);
@@ -1605,6 +2345,25 @@ pub fn upsert_ui_surface_with_options(
     let payload_size = serde_json::to_vec(&json!({ "snapshot": &snapshot, "data_model": &data_model })).map_or(0, |v| v.len());
     if payload_size > MAX_SURFACE_PAYLOAD_BYTES {
         return Err(format!("UI surface serialized payload exceeds {} byte budget ({} bytes)", MAX_SURFACE_PAYLOAD_BYTES, payload_size));
+    }
+
+    if same_run_update {
+        revisions.retain(|_, s| s.identity.owner.originating_run_id != owner.originating_run_id);
+        live_revisions.retain(|_, s| s.identity.owner.originating_run_id != owner.originating_run_id);
+        while revisions.len() > 1 {
+            if let Some(oldest) = revisions.keys().next().copied() {
+                revisions.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        while live_revisions.len() > 1 {
+            if let Some(oldest) = live_revisions.keys().next().copied() {
+                live_revisions.remove(&oldest);
+            } else {
+                break;
+            }
+        }
     }
 
     push_revision(&mut revisions, &mut live_revisions, revision, &snapshot);
@@ -1806,7 +2565,17 @@ pub fn commit_ui_submission(
     }
 
     let (projected_root, projected_nodes) = project_surface_nodes(stored.source_root(), stored.source_nodes(), &next_model, false)?;
-    let all_errors: Vec<String> = projected_nodes.values().flat_map(|n| n.validation_errors.iter().cloned()).collect();
+    let source_nodes = stored.source_nodes();
+    let all_errors: Vec<String> = projected_nodes
+        .values()
+        .filter(|n| {
+            is_value_input_component(&n.component)
+                || source_nodes
+                    .get(&n.component_id)
+                    .is_some_and(|src| src.props.contains_key(INTERNAL_CHECKS_PROP))
+        })
+        .flat_map(|n| n.validation_errors.iter().cloned())
+        .collect();
     if !all_errors.is_empty() && interaction.action.is_some() {
         return Err(format!("validation failed: {}", all_errors.join("; ")));
     }
@@ -1837,6 +2606,24 @@ pub fn commit_ui_submission(
 
     let submission_text = interaction.action.as_ref().map(|action| {
         let nodes = &stored.current.nodes;
+        fn non_empty_str(v: &Value) -> Option<&str> {
+            v.as_str().map(str::trim).filter(|s| !s.is_empty())
+        }
+        if let Some(custom_msg) = nodes.get(&action.instance_id).and_then(|node| {
+            node.props
+                .get("message")
+                .and_then(non_empty_str)
+                .or_else(|| node.props.get("prompt").and_then(non_empty_str))
+                .or_else(|| {
+                    node.props.get("payload").and_then(|p| {
+                        p.get("text")
+                            .and_then(non_empty_str)
+                            .or_else(|| p.get("message").and_then(non_empty_str))
+                    })
+                })
+        }) {
+            return custom_msg.to_owned();
+        }
         let caption = nodes[&action.instance_id].slots.get("child").into_iter().flatten()
             .filter_map(|id| nodes.get(id)?.props.get("text")?.as_str()).next().unwrap_or(&action.action_id);
         let mut lines = vec![caption.to_owned()];
@@ -1896,224 +2683,43 @@ pub fn delete_ui_surface(store: &Store, conversation_id: &str, surface_id: &str)
     Ok(Some(stored.current))
 }
 
-/// Register A2UI tools on a `ToolRegistry`.
-pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
-    register_scoped_tools(suite, registry, "local-host", "default");
-}
-
-/// Register A2UI tools bound to a specific conversation + host identity (used by WebHost / Desktop).
-pub fn register_scoped_tools(
-    suite: &Arc<ModulesSuite>,
-    registry: &mut ToolRegistry,
-    authority_id: &str,
-    conversation_id: &str,
-) {
-    register_scoped_tools_with_turn(suite, registry, authority_id, conversation_id, None, None);
-}
-
-/// Register A2UI tools bound to a specific conversation, authority, and active turn identity.
-pub fn register_scoped_tools_with_turn(
-    suite: &Arc<ModulesSuite>,
-    registry: &mut ToolRegistry,
-    authority_id: &str,
-    conversation_id: &str,
-    originating_run_id: Option<&str>,
-    message_id: Option<&str>,
-) {
-    registry.register(Arc::new(RenderUiSurfaceTool {
-        suite: Arc::clone(suite),
-        authority_id: authority_id.to_string(),
-        conversation_id: conversation_id.to_string(),
-        originating_run_id: originating_run_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-        message_id: message_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-    }));
-    registry.register(Arc::new(DeleteUiSurfaceTool {
-        suite: Arc::clone(suite),
-        conversation_id: conversation_id.to_string(),
-    }));
-}
-
-pub struct RenderUiSurfaceTool {
-    suite: Arc<ModulesSuite>,
-    authority_id: String,
-    conversation_id: String,
-    originating_run_id: Option<String>,
-    message_id: Option<String>,
-}
-
-fn effective_conversation_id(bound_id: &str, ctx_session_id: &str) -> String {
-    let bound = bound_id.trim();
-    if !bound.is_empty() && bound != "default" {
-        return bound.to_string();
+/// Render or update an A2UI surface directly from a compiled JSON spec
+/// (`surface_id`, `summary`, `root_id`, `components`, `data_model`, or v0.9.1 `messages` envelopes).
+pub fn render_ui_surface_for_owner(
+    store: &Store,
+    mut owner: UiSurfaceOwner,
+    args: &Value,
+) -> Result<Option<UiSnapshot>, String> {
+    if let Some(msgs) = args.get("messages").and_then(Value::as_array) {
+        return apply_a2ui_messages(store, owner, msgs);
     }
-    let session = ctx_session_id.trim();
-    if !session.is_empty() {
-        return session.to_string();
+    if A2UI_ENVELOPE_OPS.iter().any(|op| args.get(*op).is_some()) {
+        return apply_a2ui_messages(store, owner, std::slice::from_ref(args));
     }
-    if !bound.is_empty() {
-        bound.to_string()
-    } else {
-        "default".to_string()
-    }
-}
-
-impl ToolHandler for RenderUiSurfaceTool {
-    fn spec(&self) -> ToolSpec {
-        tool_spec(
-            "render_ui_surface",
-            "Render or update a native interactive A2UI card directly inside the chat (auto-allowed, instant inline UI). Proactively prefer this over plain-text questionnaires or static lists whenever the user benefits from interactive controls: multi-field forms, trip/schedule/budget planners, preference/parameter selectors (ChoicePicker, Slider, CheckBox, DateTimeInput, TextField), tabbed comparisons (Tabs), interactive checklists, quizzes, or decision/action cards (Card + Button). Use `request_user_input` only for a single blocking mid-task question. Let the card present its fields and defaults once. After a form action, fulfil the selected action using the submitted values; leave empty dates unspecified. Example: {\"sendDataModel\":true,\"surface_id\":\"trip_prefs\",\"summary\":\"Trip Preferences\",\"root_id\":\"card\",\"components\":[{\"id\":\"card\",\"component\":\"Card\",\"child\":\"col\"},{\"id\":\"col\",\"component\":\"Column\",\"children\":[\"title\",\"dest\",\"days\",\"style\",\"go\"]},{\"id\":\"title\",\"component\":\"Text\",\"variant\":\"h3\",\"text\":\"Plan your trip\"},{\"id\":\"dest\",\"component\":\"TextField\",\"label\":\"Destination\",\"bind\":\"/destination\"},{\"id\":\"days\",\"component\":\"Slider\",\"label\":\"Days\",\"min\":1,\"max\":14,\"step\":1,\"bind\":\"/days\"},{\"id\":\"style\",\"component\":\"ChoicePicker\",\"label\":\"Pace\",\"options\":[\"Relaxed\",\"Balanced\",\"Packed\"],\"bind\":\"/pace\"},{\"id\":\"go\",\"component\":\"Button\",\"variant\":\"primary\",\"child\":\"go_lbl\",\"action_id\":\"plan_trip\"},{\"id\":\"go_lbl\",\"component\":\"Text\",\"text\":\"Generate Plan\"}],\"data_model\":{\"destination\":\"\",\"days\":5,\"pace\":\"Balanced\"}}.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "surface_id": { "type": "string", "description": "Stable identifier for this UI surface (e.g. 'trip_prefs')" },
-                    "summary": { "type": "string", "description": "Short human-readable title/summary of the surface" },
-                    "root_id": { "type": "string", "description": "ID of the root component (typically a Card or Column)" },
-                    "sendDataModel": { "type": "boolean", "description": "Include authoritative a2uiClientDataModel in committed action payloads" },
-                    "components": {
-                        "type": "array",
-                        "description": "Flat list of A2UI Basic Catalog components (Card, Column, Row, Text, Button, TextField, CheckBox, ChoicePicker, Slider, DateTimeInput, Tabs, Modal, List, Divider, Icon)",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "id": { "type": "string" },
-                                "component": { "type": "string" },
-                                "props": { "type": "object" },
-                                "children": {},
-                                "child": { "type": "string" },
-                                "bind": { "type": "string" },
-                                "checks": { "type": "array", "description": "Optional validation rules [{condition, message}] (NOT checkbox options; use 'options' on ChoicePicker)" },
-                                "action_id": { "type": "string" },
-                                "text": { "type": "string" },
-                                "label": { "type": "string" },
-                                "variant": { "type": "string", "description": "ChoicePicker defaults to single selection. Use multipleSelection for multi-select preferences." },
-                                "placeholder": { "type": "string" },
-                                "options": { "type": "array" },
-                                "min": { "type": "number" },
-                                "max": { "type": "number" },
-                                "step": { "type": "number" },
-                                "tabs": { "type": "array" },
-                                "trigger": { "type": "string" },
-                                "content": { "type": "string" },
-                                "disabled": { "type": "boolean" }
-                            },
-                            "required": ["id", "component"],
-                            "additionalProperties": true
-                        }
-                    },
-                    "data_model": { "type": "object", "description": "Initial JSON data model for two-way component bindings" },
-                    "messages": { "type": "array", "description": "Each envelope is keyed by its operation: e.g. {\"updateDataModel\":{\"surfaceId\":\"trip_prefs\",\"path\":\"/days\",\"value\":5}}. Other keys: createSurface, updateComponents, deleteSurface. To answer a submitted form, use the supplied values directly; updates modify the card." }
-                }
-            }),
-            ToolTier::Core,
-            CapabilityDomain::System,
-            false,
-        )
-    }
-
-    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let a = Args(&args);
-        let conversation_id = effective_conversation_id(&self.conversation_id, &ctx.session_id);
-        let mut owner = UiSurfaceOwner {
-            authority_id: self.authority_id.clone(),
-            conversation_id,
-            participant_id: "assistant".into(),
-            context_id: "conversation".into(),
-            originating_run_id: self.originating_run_id.clone().unwrap_or_else(new_id),
-            message_id: self.message_id.clone().unwrap_or_else(|| format!("ui-{}", now_ms())),
-            part_id: format!("part-{}", a.str_or("surface_id", "surface")),
-        };
-
-        let apply_envelope = |msgs: &[Value], verb: &str, del_msg: &str| -> ToolExecutionResult {
-            match apply_a2ui_messages(&self.suite.store, owner.clone(), msgs) {
-                Ok(Some(snapshot)) => ok_json(
-                    json!({"ui_surface": snapshot, "surface_id": snapshot.identity.surface_id, "revision": snapshot.revision}),
-                    format!("Applied {verb} to '{}' (rev {}, {} nodes)", snapshot.identity.surface_id, snapshot.revision, snapshot.nodes.len()),
-                ),
-                Ok(None) => ok_json(json!({"deleted": true}), del_msg),
-                Err(e) => err_tool("ui_surface_error", e),
-            }
-        };
-
-        if let Some(msgs) = args.get("messages").and_then(Value::as_array) {
-            return apply_envelope(msgs, "A2UI messages", "Deleted A2UI surface via message envelope");
-        }
-        if A2UI_ENVELOPE_OPS.iter().any(|op| args.get(*op).is_some()) {
-            return apply_envelope(&[args], "A2UI envelope", "Deleted A2UI surface via envelope");
-        }
-
-        let surface_id = a
-            .str_any_trimmed(&["surface_id", "surfaceId", "id"])
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("surface-{}", &new_id()[..8]));
-        owner.part_id = format!("part-{surface_id}");
-        let summary = a.str_or("summary", "Interactive UI Surface");
-        let data_model = args.get("data_model").cloned().unwrap_or_else(|| json!({}));
-        let send_data_model = a.bool_any(&["sendDataModel", "send_data_model"], false);
-        let (root_id, nodes) = match build_nodes_from_spec(&args) {
-            Ok(pair) => pair,
-            Err(e) => return err_tool("invalid_ui_spec", e),
-        };
-        match upsert_ui_surface_with_options(
-            &self.suite.store,
-            owner,
-            &surface_id,
-            summary,
-            root_id,
-            nodes,
-            data_model,
-            send_data_model,
-        ) {
-            Ok(snapshot) => ok_json(
-                json!({"ui_surface": snapshot, "surface_id": surface_id, "revision": snapshot.revision}),
-                format!("Rendered A2UI surface '{}' (rev {}, {} nodes)", surface_id, snapshot.revision, snapshot.nodes.len()),
-            ),
-            Err(e) => err_tool("ui_surface_error", e),
-        }
-    }
-}
-
-pub struct DeleteUiSurfaceTool {
-    suite: Arc<ModulesSuite>,
-    conversation_id: String,
-}
-
-impl ToolHandler for DeleteUiSurfaceTool {
-    fn spec(&self) -> ToolSpec {
-        deferred_spec(
-            "delete_ui_surface",
-            "Remove an existing interactive A2UI surface from the conversation.",
-            json!({
-                "type": "object",
-                "properties": { "surface_id": { "type": "string" } },
-                "required": ["surface_id"]
-            }),
-            CapabilityDomain::System,
-            false,
-        )
-    }
-
-    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let surface_id = match Args(&args).req_str("surface_id") {
-            Ok(id) => id,
-            Err(e) => return e,
-        };
-        let conversation_id = effective_conversation_id(&self.conversation_id, &ctx.session_id);
-        match delete_ui_surface(&self.suite.store, &conversation_id, surface_id) {
-            Ok(Some(snapshot)) => ok_json(
-                json!({"ui_surface": snapshot, "surface_id": surface_id, "deleted": true}),
-                format!("Deleted A2UI surface '{surface_id}'"),
-            ),
-            Ok(None) => ok_json(
-                json!({"deleted": false, "surface_id": surface_id}),
-                format!("UI surface '{surface_id}' did not exist"),
-            ),
-            Err(e) => err_tool("ui_surface_error", e),
-        }
-    }
+    let a = Args(args);
+    let surface_id = a
+        .str_any_trimmed(&["surface_id", "surfaceId", "id"])
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("surface-{}", &new_id()[..8]));
+    owner.part_id = format!("part-{surface_id}");
+    let summary = a.str_or("summary", "Interactive UI Surface");
+    let data_model = args
+        .get("data_model")
+        .or_else(|| args.get("dataModel"))
+        .or_else(|| args.get("data"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let send_data_model = a.bool_any(&["sendDataModel", "send_data_model"], false);
+    let (root_id, nodes) = build_nodes_from_spec(args)?;
+    let snapshot = upsert_ui_surface_with_options(
+        store,
+        owner,
+        &surface_id,
+        summary,
+        root_id,
+        nodes,
+        data_model,
+        send_data_model,
+    )?;
+    Ok(Some(snapshot))
 }

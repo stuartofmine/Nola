@@ -32,6 +32,27 @@ fn version_cache() -> &'static Mutex<HashMap<BinaryStamp, Option<String>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn build_windows_safe_command(bin_path: &Path) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let mut cmd = if let Some((node_exe, script_js)) =
+            nola_modules::local_models_plugins::unwrap_windows_npm_cmd_shim(bin_path)
+        {
+            let mut c = std::process::Command::new(node_exe);
+            c.arg(script_js);
+            c
+        } else {
+            std::process::Command::new(bin_path)
+        };
+        nola_modules::local_models_plugins::hide_console_window(&mut cmd);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new(bin_path)
+    }
+}
+
 fn terminate_child_process_group(pid: u32, child: &mut std::process::Child, wait_for_exit: bool) {
     #[cfg(unix)]
     {
@@ -53,7 +74,9 @@ fn terminate_child_process_group(pid: u32, child: &mut std::process::Child, wait
     }
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
+        let mut kill_cmd = std::process::Command::new("taskkill");
+        nola_modules::local_models_plugins::hide_console_window(&mut kill_cmd);
+        let _ = kill_cmd
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -75,9 +98,9 @@ fn run_command_with_timeout(
     timeout: Duration,
 ) -> Option<String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    let mut cmd = Command::new(bin);
+    let mut cmd = build_windows_safe_command(bin);
     apply_real_user_env(&mut cmd);
     #[cfg(unix)]
     {
@@ -257,6 +280,15 @@ fn resolve_agent_binary(spec: &ExternalAgentSpec) -> Option<PathBuf> {
 /// Canonical execution-backend catalog owned by Rust Core (`nola_types::SUPPORTED_EXTERNAL_AGENTS`)
 /// so all 5 platforms render identical runtime choices without hardcoding backend lists.
 pub fn execution_backend_catalog() -> Vec<Value> {
+    static CATALOG_CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
+    let cache = CATALOG_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((captured_at, cached)) = guard.as_ref() {
+            if captured_at.elapsed() < Duration::from_secs(30) {
+                return cached.clone();
+            }
+        }
+    }
     let mut out = Vec::with_capacity(1 + SUPPORTED_EXTERNAL_AGENTS.len());
     out.push(json!({
         "id": "nola",
@@ -271,6 +303,9 @@ pub fn execution_backend_catalog() -> Vec<Value> {
             "kind": "external_cli",
             "installed": resolve_agent_binary(spec).is_some()
         }));
+    }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((Instant::now(), out.clone()));
     }
     out
 }
@@ -722,7 +757,7 @@ fn binary_stamp(bin: &Path) -> Option<BinaryStamp> {
 }
 
 fn strip_jsonc_comments(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
     let mut in_str = false;
@@ -730,7 +765,7 @@ fn strip_jsonc_comments(raw: &str) -> String {
     while i < bytes.len() {
         let b = bytes[i];
         if in_str {
-            out.push(b as char);
+            out.push(b);
             if escaped {
                 escaped = false;
             } else if b == b'\\' {
@@ -743,7 +778,7 @@ fn strip_jsonc_comments(raw: &str) -> String {
         }
         if b == b'"' {
             in_str = true;
-            out.push('"');
+            out.push(b'"');
             i += 1;
         } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
             i += 2;
@@ -757,11 +792,11 @@ fn strip_jsonc_comments(raw: &str) -> String {
             }
             i = (i + 2).min(bytes.len());
         } else {
-            out.push(b as char);
+            out.push(b);
             i += 1;
         }
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn probe_opencode_models(bin: &Path) -> Vec<String> {
@@ -986,11 +1021,23 @@ fn capitalize_plan(plan: &str) -> String {
     }
 }
 
-fn http_get_json(url: &str, headers: &[(&str, &str)]) -> Result<Value, String> {
+fn shared_http_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(4))
         .build()
         .map_err(|e| format!("http client init failed: {e}"))?;
+    let _ = CLIENT.set(client);
+    CLIENT
+        .get()
+        .ok_or_else(|| "http client init failed".to_string())
+}
+
+fn http_get_json(url: &str, headers: &[(&str, &str)]) -> Result<Value, String> {
+    let client = shared_http_client()?;
     let mut req = client.get(url);
     for (k, v) in headers {
         req = req.header(*k, *v);
@@ -1305,33 +1352,52 @@ fn query_usage_snapshot_cache(
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn query_usage_refresh_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn lookup_query_usage_snapshot(filter_agent: Option<ExternalAgentId>) -> Option<Vec<Value>> {
+    let guard = query_usage_snapshot_cache().lock().ok()?;
+    if let Some((ts, cached)) = guard.get(&filter_agent) {
+        if ts.elapsed() < QUERY_USAGE_SNAPSHOT_TTL {
+            return Some(cached.clone());
+        }
+    }
+    if let Some(target) = filter_agent {
+        if let Some((ts, all_cached)) = guard.get(&None) {
+            if ts.elapsed() < QUERY_USAGE_SNAPSHOT_TTL {
+                let target_id = target.as_str();
+                let matched: Vec<Value> = all_cached
+                    .iter()
+                    .filter(|v| v.get("id").and_then(|id| id.as_str()) == Some(target_id))
+                    .cloned()
+                    .collect();
+                if !matched.is_empty() {
+                    return Some(matched);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn query_usage(backend_id: Option<&str>, force_refresh: bool) -> Vec<Value> {
     let filter_agent = backend_id.and_then(ExternalAgentId::parse);
     if backend_id.is_some() && filter_agent.is_none() {
         return Vec::new();
     }
     if !force_refresh {
-        if let Ok(guard) = query_usage_snapshot_cache().lock() {
-            if let Some((ts, cached)) = guard.get(&filter_agent) {
-                if ts.elapsed() < QUERY_USAGE_SNAPSHOT_TTL {
-                    return cached.clone();
-                }
-            }
-            if let Some(target) = filter_agent {
-                if let Some((ts, all_cached)) = guard.get(&None) {
-                    if ts.elapsed() < QUERY_USAGE_SNAPSHOT_TTL {
-                        let target_id = target.as_str();
-                        let matched: Vec<Value> = all_cached
-                            .iter()
-                            .filter(|v| v.get("id").and_then(|id| id.as_str()) == Some(target_id))
-                            .cloned()
-                            .collect();
-                        if !matched.is_empty() {
-                            return matched;
-                        }
-                    }
-                }
-            }
+        if let Some(cached) = lookup_query_usage_snapshot(filter_agent) {
+            return cached;
+        }
+    }
+    let _refresh_guard = query_usage_refresh_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !force_refresh {
+        if let Some(cached) = lookup_query_usage_snapshot(filter_agent) {
+            return cached;
         }
     }
     let targets: Vec<&ExternalAgentSpec> = SUPPORTED_EXTERNAL_AGENTS
@@ -1383,29 +1449,9 @@ pub(crate) fn inventory(experts_only: bool) -> Vec<Value> {
     inventory_with_usage(experts_only, false)
 }
 
-pub(crate) fn inventory_with_usage(_experts_only: bool, include_usage: bool) -> Vec<Value> {
-    if !include_usage {
-        static INVENTORY_CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
-        let cache = INVENTORY_CACHE.get_or_init(|| Mutex::new(None));
-        if let Ok(guard) = cache.lock() {
-            if let Some((captured_at, cached)) = guard.as_ref() {
-                if captured_at.elapsed() < Duration::from_secs(30) {
-                    return cached.clone();
-                }
-            }
-        }
-        let fresh = compute_inventory_with_usage(false);
-        if let Ok(mut guard) = cache.lock() {
-            *guard = Some((Instant::now(), fresh.clone()));
-        }
-        return fresh;
-    }
-    compute_inventory_with_usage(true)
-}
-
-fn compute_inventory_with_usage(include_usage: bool) -> Vec<Value> {
+fn nola_inventory_entry() -> Value {
     let ver = env!("CARGO_PKG_VERSION");
-    let mut backends = vec![json!({
+    json!({
         "id": "nola",
         "display_name": "Nola",
         "availability": "available",
@@ -1418,7 +1464,97 @@ fn compute_inventory_with_usage(include_usage: bool) -> Vec<Value> {
             "supports_permission_bridge": true, "streams_text": true, "streams_reasoning": true,
             "streams_tools": true, "supports_resume": true, "supports_cancel": true
         }
-    })];
+    })
+}
+
+pub(crate) fn inventory_with_usage(_experts_only: bool, include_usage: bool) -> Vec<Value> {
+    if !include_usage {
+        static INVENTORY_CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
+        let cache = INVENTORY_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((captured_at, cached)) = guard.as_ref() {
+                if captured_at.elapsed() < Duration::from_secs(30) {
+                    return cached.clone();
+                }
+            }
+        }
+        let fresh = compute_inventory_without_usage();
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Instant::now(), fresh.clone()));
+        }
+        return fresh;
+    }
+    let usage_entries = query_usage(None, false);
+    let mut by_id: HashMap<String, Value> = usage_entries
+        .into_iter()
+        .filter_map(|entry| {
+            let id = entry.get("id")?.as_str()?.to_string();
+            Some((id, entry))
+        })
+        .collect();
+    let mut backends = Vec::with_capacity(1 + SUPPORTED_EXTERNAL_AGENTS.len());
+    backends.push(nola_inventory_entry());
+    for spec in SUPPORTED_EXTERNAL_AGENTS {
+        let usage_entry = by_id.remove(spec.canonical_id);
+        let available = usage_entry
+            .as_ref()
+            .and_then(|e| e.get("available"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let version = usage_entry
+            .as_ref()
+            .and_then(|e| e.get("version"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let diagnostic = if available {
+            Value::Null
+        } else {
+            json!(format!("{} binary not found on PATH", spec.binary_name))
+        };
+        let models = usage_entry
+            .as_ref()
+            .and_then(|e| e.get("models"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let default_model_id = usage_entry
+            .as_ref()
+            .and_then(|e| e.get("default_model_id"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let default_reasoning_effort = usage_entry
+            .as_ref()
+            .and_then(|e| e.get("default_reasoning_effort"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let usage_quota = usage_entry
+            .as_ref()
+            .and_then(|e| e.get("usage_quota"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        backends.push(json!({
+            "id": spec.canonical_id,
+            "display_name": spec.display_name,
+            "availability": if available { "available" } else { "not_installed" },
+            "available": available,
+            "version": version,
+            "diagnostic": diagnostic,
+            "install_commands": spec.install_commands(),
+            "models": models,
+            "default_model_id": default_model_id,
+            "default_reasoning_effort": default_reasoning_effort,
+            "capabilities": {
+                "supports_permission_bridge": spec.supports_permission_bridge,
+                "supports_cancel": spec.supports_cancel,
+                "supports_resume": spec.supports_resume
+            },
+            "usage_quota": usage_quota
+        }));
+    }
+    backends
+}
+
+fn compute_inventory_without_usage() -> Vec<Value> {
+    let mut backends = vec![nola_inventory_entry()];
     let external_entries: Vec<Value> = std::thread::scope(|s| {
         let handles: Vec<_> = SUPPORTED_EXTERNAL_AGENTS
             .iter()
@@ -1433,10 +1569,10 @@ fn compute_inventory_with_usage(include_usage: bool) -> Vec<Value> {
                         json!(format!("{} binary not found on PATH", spec.binary_name))
                     };
                     let catalog = catalog_info_for(spec.id, bin.as_deref());
-                    let mut entry = json!({
+                    json!({
                         "id": spec.canonical_id,
                         "display_name": spec.display_name,
-                        "availability": if available { "available" } else { "unavailable" },
+                        "availability": if available { "available" } else { "not_installed" },
                         "available": available,
                         "version": version,
                         "diagnostic": diagnostic,
@@ -1449,12 +1585,7 @@ fn compute_inventory_with_usage(include_usage: bool) -> Vec<Value> {
                             "supports_cancel": spec.supports_cancel,
                             "supports_resume": spec.supports_resume
                         }
-                    });
-                    if include_usage {
-                        entry["usage_quota"] =
-                            cached_usage(spec.id, bin.as_deref(), version.as_deref(), false);
-                    }
-                    entry
+                    })
                 })
             })
             .collect();
@@ -1953,6 +2084,9 @@ pub(crate) fn build_external_agent_args(
         .map(str::trim)
         .filter(|s| {
             !s.is_empty()
+                && s.len() <= 32
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 && !s.eq_ignore_ascii_case("default")
                 && !s.eq_ignore_ascii_case("auto")
                 && !s.eq_ignore_ascii_case("automatic")
@@ -1974,6 +2108,9 @@ pub(crate) fn build_external_agent_args(
             if let Some(effort) = clean_effort {
                 args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
             }
+            if clean_session.is_some_and(|s| s.starts_with('-')) || prompt.starts_with('-') {
+                args.push("--".into());
+            }
             args.extend(clean_session.map(String::from));
             args.push(prompt.into());
         }
@@ -1990,6 +2127,9 @@ pub(crate) fn build_external_agent_args(
             if let Some(sid) = clean_session {
                 args.push("--resume".into());
                 args.push(sid.into());
+            }
+            if prompt.starts_with('-') {
+                args.push("--".into());
             }
             args.push(prompt.into());
         }
@@ -2025,6 +2165,9 @@ pub(crate) fn build_external_agent_args(
                 args.push("--session".into());
                 args.push(sid.into());
             }
+            if prompt.starts_with('-') {
+                args.push("--".into());
+            }
             args.push(prompt.into());
         }
         ExternalAgentId::Dsh => {
@@ -2034,6 +2177,9 @@ pub(crate) fn build_external_agent_args(
             if let Some(sid) = clean_session {
                 args.push("--session-id".into());
                 args.push(sid.into());
+            }
+            if prompt.starts_with('-') {
+                args.push("--".into());
             }
             args.push(prompt.into());
         }
@@ -2055,7 +2201,7 @@ where
     F: FnMut(ExternalAgentStreamEvent),
 {
     use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -2067,7 +2213,7 @@ where
         .ok_or_else(|| format!("External agent binary for '{normalized}' not found on PATH"))?;
 
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
-    let mut cmd = Command::new(&bin_path);
+    let mut cmd = build_windows_safe_command(&bin_path);
     apply_real_user_env(&mut cmd);
     #[cfg(unix)]
     {
@@ -2143,7 +2289,9 @@ where
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
                     if !*guard {
-                        let _ = std::process::Command::new("taskkill")
+                        let mut kill_cmd = std::process::Command::new("taskkill");
+                        nola_modules::local_models_plugins::hide_console_window(&mut kill_cmd);
+                        let _ = kill_cmd
                             .args(["/T", "/F", "/PID", &child_pid.to_string()])
                             .stdin(Stdio::null())
                             .stdout(Stdio::null())
@@ -2219,7 +2367,9 @@ where
             {
                 let guard = reaped.lock().unwrap_or_else(|e| e.into_inner());
                 if !*guard {
-                    let _ = std::process::Command::new("taskkill")
+                    let mut kill_cmd = std::process::Command::new("taskkill");
+                    nola_modules::local_models_plugins::hide_console_window(&mut kill_cmd);
+                    let _ = kill_cmd
                         .args(["/T", "/F", "/PID", &child_pid.to_string()])
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
@@ -2337,10 +2487,225 @@ where
     })
 }
 
-/// Register the Core external execution backend runner into `nola-engine`'s
-/// `expert_executor` hook so `delegate_expert` and room/peer expert calls
-/// execute `claude_code` / `antigravity` / `opencode` / `codex` experts
-/// directly through `run_external_agent_turn`.
+/// Build a compact execution-targets discovery snapshot (strictly bounded well below
+/// the 24 KiB spill budget) for `list_execution_targets`.
+pub fn build_execution_targets_snapshot(store: &nola_store::Store) -> Value {
+    let cfg = crate::config::load_active_config(store);
+    let (disabled_conns, disabled_models) =
+        crate::config::disabled_connections_and_models(store);
+
+    const MAX_NOLA_MODELS: usize = 36;
+    const MAX_EXTERNAL_MODELS: usize = 12;
+
+    let mut nola_models: Vec<Value> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for conn in &cfg.llm.connections {
+        if disabled_conns.contains(&conn.id) {
+            continue;
+        }
+        let wire_proto = conn.model_protocol().as_str();
+        for entry in &conn.models {
+            if nola_models.len() >= MAX_NOLA_MODELS {
+                break;
+            }
+            if disabled_models.contains(&(conn.id.clone(), entry.id.clone())) {
+                continue;
+            }
+            let full_id = format!("{}:{}", conn.id, entry.id);
+            if !seen_ids.insert(full_id.clone()) {
+                continue;
+            }
+            let mut caps = conn.model_capabilities(&entry.id, Some(entry), false);
+            if let Some(ov) = cfg.capability_override(&conn.id, wire_proto, &entry.id) {
+                caps.tool_calls = ov["toolCalls"] == true;
+                caps.reasoning = ov["reasoning"] == true;
+                caps.image_input = ov["imageInput"] == true;
+            }
+            let context_window = crate::model_catalog::resolve_model_context_window(
+                entry.context_window,
+                &conn.endpoint,
+                &entry.id,
+                false,
+            );
+            nola_models.push(json!({
+                "id": full_id,
+                "connection": conn.id,
+                "context_window": context_window,
+                "tool_calls": caps.tool_calls,
+                "reasoning": caps.reasoning,
+                "image_input": caps.image_input,
+            }));
+        }
+        if nola_models.len() >= MAX_NOLA_MODELS {
+            break;
+        }
+    }
+
+    if nola_models.len() < MAX_NOLA_MODELS {
+        for rt in nola_modules::LocalModelProcessManager::global().list_running_models() {
+            if nola_models.len() >= MAX_NOLA_MODELS {
+                break;
+            }
+            let Some(rid) = rt
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let model_name = rt
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(rid);
+            let conn_id = format!("local:{rid}");
+            let legacy_full_id = format!("{conn_id}:{model_name}");
+            if seen_ids.contains(&legacy_full_id) || !seen_ids.insert(conn_id.clone()) {
+                continue;
+            }
+            let caps = crate::model_catalog::infer_model_capabilities(model_name, None);
+            let context_window = rt
+                .get("context_window")
+                .or_else(|| rt.get("contextWindow"))
+                .and_then(Value::as_u64)
+                .map(|v| v as usize)
+                .unwrap_or_else(|| {
+                    crate::model_catalog::resolve_model_context_window(None, "", model_name, false)
+                });
+            nola_models.push(json!({
+                "id": conn_id,
+                "connection": conn_id,
+                "model_name": model_name,
+                "context_window": context_window,
+                "tool_calls": caps.tool_calls,
+                "reasoning": caps.reasoning,
+                "image_input": caps.image_input,
+            }));
+        }
+    }
+
+    let default_model = cfg
+        .llm
+        .default_model
+        .as_ref()
+        .map(|d| format!("{}:{}", d.connection, d.model));
+
+    let external_backends: Vec<Value> = query_usage(None, false)
+        .into_iter()
+        .map(|entry| {
+            let installed = entry
+                .get("available")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let usage = entry.get("usage_quota").unwrap_or(&Value::Null);
+            let usage_available = usage
+                .get("available")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let authenticated = installed && usage_available;
+            let limit_reached = usage
+                .get("limit_reached")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || usage.get("allowed").and_then(Value::as_bool) == Some(false)
+                || usage.get("remaining_percent").and_then(Value::as_u64) == Some(0);
+            let quota_status = if !installed {
+                "not_installed"
+            } else if limit_reached {
+                "exhausted"
+            } else if usage_available {
+                "ok"
+            } else if usage.get("error").and_then(Value::as_str).is_some() {
+                "unavailable"
+            } else {
+                "unknown"
+            };
+            let quota_summary = usage
+                .get("summary")
+                .and_then(Value::as_str)
+                .or_else(|| usage.get("error").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(100).collect::<String>());
+            let models: Vec<String> = entry
+                .get("models")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| {
+                            m.get("id")
+                                .and_then(Value::as_str)
+                                .or_else(|| m.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        })
+                        .take(MAX_EXTERNAL_MODELS)
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({
+                "id": entry.get("id").cloned().unwrap_or(Value::Null),
+                "name": entry.get("display_name").cloned().unwrap_or(Value::Null),
+                "installed": installed,
+                "authenticated": authenticated,
+                "quota_status": quota_status,
+                "quota_summary": quota_summary,
+                "default_model": entry.get("default_model_id").cloned().unwrap_or(Value::Null),
+                "models": models,
+            })
+        })
+        .collect();
+
+    let experts: Vec<Value> = store
+        .list_module_records::<Value>("expert_peer")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(nola_engine::subagents::is_callable_expert_record)
+        .filter_map(|v| {
+            let id = v.get("id").and_then(Value::as_str)?.trim();
+            let name = v.get("name").and_then(Value::as_str)?.trim();
+            if id.is_empty() || name.is_empty() {
+                return None;
+            }
+            let desc = v
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(120).collect::<String>());
+            Some(json!({
+                "id": id,
+                "name": name,
+                "execution_backend": nola_engine::expert_executor::read_expert_backend(&v),
+                "model_override": nola_engine::subagents::expert_model_override(&v),
+                "reasoning_effort": nola_engine::subagents::expert_reasoning_effort(&v),
+                "description": desc,
+            }))
+        })
+        .collect();
+
+    json!({
+        "tiers": ["inherit", "fast", "balanced", "strong"],
+        "nola": {
+            "default_model": default_model,
+            "default_subagent_model": cfg.llm.default_subagent_model,
+            "fast_model": cfg.llm.fast_model,
+            "strong_model": cfg.llm.strong_model,
+            "models": nola_models,
+        },
+        "external_backends": external_backends,
+        "experts": experts,
+    })
+}
+
+/// Register the Core external execution backend runner, tier route resolver, and
+/// execution-targets provider into `nola-engine`'s `expert_executor` hooks so
+/// `spawn_agent`, `delegate_expert`, `list_execution_targets`, and room/peer expert
+/// calls use authoritative Core routing and execute external backends directly
+/// through `run_external_agent_turn`.
 pub(crate) fn ensure_external_expert_runner_registered() {
     use std::sync::{Arc, Once};
     static REGISTER: Once = Once::new();
@@ -2378,6 +2743,12 @@ pub(crate) fn ensure_external_expert_runner_registered() {
                     usage: res.usage,
                 })
             },
+        ));
+        nola_engine::register_tier_route_resolver(Arc::new(
+            crate::config::resolve_subagent_tier_route,
+        ));
+        nola_engine::register_execution_targets_provider(Arc::new(
+            build_execution_targets_snapshot,
         ));
     });
 }

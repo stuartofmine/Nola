@@ -706,6 +706,27 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: data)
     }
 
+    func executionBackendsList(
+        withUsage: Bool = true,
+        queryCancellation: MacApplicationQueryCancellation? = nil
+    ) throws -> [MacRemoteExecutionBackend] {
+        struct ListResponse: Decodable {
+            let backends: [MacRemoteExecutionBackend]
+            private enum CodingKeys: String, CodingKey { case backends }
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.backends = try container.decodeIfPresent([MacRemoteExecutionBackend].self, forKey: .backends) ?? []
+            }
+        }
+        let payload: [String: Any] = [
+            "type": "execution_backends_list",
+            "with_usage": withUsage,
+        ]
+        let commandData = try JSONSerialization.data(withJSONObject: payload)
+        let data = try execute(commandData: commandData, queryCancellation: queryCancellation)
+        return try JSONDecoder().decode(ListResponse.self, from: data).backends
+    }
+
     func executionBackendsUsage(
         backendID: String? = nil,
         refresh: Bool = false,

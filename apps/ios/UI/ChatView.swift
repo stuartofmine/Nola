@@ -5441,13 +5441,17 @@ struct IOSHostWorkspacePickerSheet: View {
                         TextField(NSLocalizedString("chat.host_workspace.custom_path_placeholder", value: "/path/to/workspace", comment: "Custom workspace path placeholder"), text: $customPathDraft)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().font(.subheadline)
                             .accessibilityIdentifier("chat.host_workspace.custom_path_field")
-                        Button(NSLocalizedString("chat.host_workspace.apply", value: "Apply", comment: "Apply custom workspace path")) {
+                        Button {
                             let trimmed = customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !trimmed.isEmpty else { return }
                             Task { await applyWorkspace(trimmed) }
+                        } label: {
+                            Text(NSLocalizedString("chat.host_workspace.apply", value: "Apply", comment: "Apply custom workspace path"))
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
                         }
-                        .buttonStyle(.borderedProminent).foregroundStyle(DesignTokens.onActionColor)
-                        .controlSize(.small).disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
+                        .disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("chat.host_workspace.custom_path_apply")
                     }
                 }
@@ -5616,6 +5620,8 @@ private struct IOSRuntimePickerSheetView: View {
                 }
                 .padding(16)
             }
+            .background(DesignTokens.backgroundColor.ignoresSafeArea())
+            .presentationBackground(DesignTokens.backgroundColor)
             .navigationTitle(String(localized: "chat.execution_unit.choose"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -5630,7 +5636,7 @@ private struct IOSRuntimePickerSheetView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(String(localized: "chat.execution_unit.choose"))
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.secondaryContentColor)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(backends) { backend in
@@ -5667,26 +5673,37 @@ private struct IOSRuntimePickerSheetView: View {
 
     private func modelSection(tone: Color) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "chat.host_workspace.models_section")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            Text(String(localized: "chat.host_workspace.models_section"))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(DesignTokens.secondaryContentColor)
             VStack(spacing: 6) { ForEach(activeModels) { modelRow($0, tone: tone) } }
         }
     }
 
     private func modelRow(_ m: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model, tone: Color) -> some View {
         let selected = selectedExternalModelID == m.id || (selectedExternalModelID.isEmpty && m.id == activeBackend?.default_model_id)
+        let primaryForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+        let secondaryForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
+        let unselectedFill = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.04)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { selectedExternalModelID = m.id }
             onSelectModel(m.id)
         } label: {
             HStack {
-                Text(m.display_name).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(.primary)
+                Text(m.display_name)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(primaryForeground)
                 Spacer()
-                if let ctx = m.context_window, ctx > 0 { Text("\(ctx / 1000)k").font(.caption.monospaced()).foregroundStyle(.secondary) }
+                if let ctx = m.context_window, ctx > 0 {
+                    Text("\(ctx / 1000)k")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(secondaryForeground)
+                }
                 if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(tone) }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(selected ? tone.opacity(0.10) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(selected ? tone.opacity(0.14) : unselectedFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -5694,8 +5711,12 @@ private struct IOSRuntimePickerSheetView: View {
     private func effortSection(efforts: [String], tone: Color) -> some View {
         let defaultEff = activeBackend?.default_reasoning_effort ?? activeModel?.default_reasoning_effort
         let effectiveSelected = selectedReasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+        let unselectedFill = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
         return VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "reasoning.effort.title", table: "Reasoning")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            Text(String(localized: "reasoning.effort.title", table: "Reasoning"))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(DesignTokens.secondaryContentColor)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(efforts, id: \.self) { level in
@@ -5707,11 +5728,11 @@ private struct IOSRuntimePickerSheetView: View {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { selectedReasoningEffort = level }
                             onSelectReasoningEffort(level)
                         } label: {
-                            Text(level.capitalized)
+                            Text(ReasoningEffortPresentation.label(level))
                                 .font(.caption.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? tone : .primary)
+                                .foregroundStyle(isSelected ? tone : primaryForeground)
                                 .padding(.horizontal, 12).padding(.vertical, 7)
-                                .background(isSelected ? tone.opacity(0.14) : Color.primary.opacity(0.05), in: Capsule())
+                                .background(isSelected ? tone.opacity(0.14) : unselectedFill, in: Capsule())
                                 .overlay(Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1))
                         }
                         .buttonStyle(.plain)

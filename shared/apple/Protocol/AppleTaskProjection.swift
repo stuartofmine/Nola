@@ -13,11 +13,21 @@ nonisolated public enum AgentCoreTaskKind: String, Codable, Sendable {
     case tool
     case skill
     case dataRefresh = "data_refresh"
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .tool
+    }
 }
 
 nonisolated public enum AgentCoreTaskState: String, Codable, Sendable {
     case queued, running, waiting, suspended, completed, sealed, failed, cancelled
     case retryWaiting = "retry_waiting"
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .waiting
+    }
 
     public var isActive: Bool { !isTerminal }
     public var isTerminal: Bool {
@@ -106,6 +116,43 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
     public let cancelRequested: Bool
     public let lineage: AgentCoreTaskLineage?
     public let durability: AgentCoreTaskDurability?
+    public let executionBackend: String?
+    public let resolvedModel: String?
+    public let reasoningEffort: String?
+
+    public init(
+        id: String,
+        ownerSessionId: String,
+        ownerTurnId: String,
+        kind: AgentCoreTaskKind,
+        state: AgentCoreTaskState,
+        progress: Double? = nil,
+        currentStep: String? = nil,
+        statusMessage: String? = nil,
+        resultRef: String? = nil,
+        cancelRequested: Bool = false,
+        lineage: AgentCoreTaskLineage? = nil,
+        durability: AgentCoreTaskDurability? = nil,
+        executionBackend: String? = nil,
+        resolvedModel: String? = nil,
+        reasoningEffort: String? = nil
+    ) {
+        self.id = id
+        self.ownerSessionId = ownerSessionId
+        self.ownerTurnId = ownerTurnId
+        self.kind = kind
+        self.state = state
+        self.progress = progress
+        self.currentStep = currentStep
+        self.statusMessage = statusMessage
+        self.resultRef = resultRef
+        self.cancelRequested = cancelRequested
+        self.lineage = lineage
+        self.durability = durability
+        self.executionBackend = executionBackend
+        self.resolvedModel = resolvedModel
+        self.reasoningEffort = reasoningEffort
+    }
 
     enum CodingKeys: String, CodingKey {
         case id, kind, state, progress, lineage, durability
@@ -115,6 +162,32 @@ nonisolated public struct AgentCoreTaskHandle: Codable, Hashable, Identifiable, 
         case statusMessage = "status_message"
         case resultRef = "result_ref"
         case cancelRequested = "cancel_requested"
+        case executionBackend = "execution_backend"
+        case resolvedModel = "resolved_model"
+        case reasoningEffort = "reasoning_effort"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        ownerSessionId = try values.decode(String.self, forKey: .ownerSessionId)
+        ownerTurnId = try values.decode(String.self, forKey: .ownerTurnId)
+        kind = try values.decode(AgentCoreTaskKind.self, forKey: .kind)
+        state = try values.decode(AgentCoreTaskState.self, forKey: .state)
+        progress = try values.decodeIfPresent(Double.self, forKey: .progress)
+        currentStep = try values.decodeIfPresent(String.self, forKey: .currentStep)
+        statusMessage = try values.decodeIfPresent(String.self, forKey: .statusMessage)
+        resultRef = try values.decodeIfPresent(String.self, forKey: .resultRef)
+        cancelRequested = try values.decodeIfPresent(Bool.self, forKey: .cancelRequested) ?? false
+        lineage = try values.decodeIfPresent(AgentCoreTaskLineage.self, forKey: .lineage)
+        durability = try values.decodeIfPresent(AgentCoreTaskDurability.self, forKey: .durability)
+        executionBackend = try values.decodeIfPresent(String.self, forKey: .executionBackend)
+        resolvedModel = try values.decodeIfPresent(String.self, forKey: .resolvedModel)
+        reasoningEffort = try values.decodeIfPresent(String.self, forKey: .reasoningEffort)
+    }
+
+    public var routingPillText: String? {
+        appleTaskRoutingPillText(executionBackend: executionBackend, resolvedModel: resolvedModel)
     }
 
     public var isStallWarning: Bool {

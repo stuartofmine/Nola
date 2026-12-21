@@ -9,6 +9,7 @@ pub mod anthropic;
 pub mod antigravity_acp;
 pub mod client;
 pub mod gemini;
+pub mod image_gen;
 pub mod openai_chat;
 pub mod openai_responses;
 pub mod privacy;
@@ -29,6 +30,7 @@ pub use antigravity_acp::{
     AgyProbeStatus, DEFAULT_AGY_ENDPOINT, DEFAULT_AGY_MODEL,
 };
 pub use client::{is_loopback_url, CallParams, LlmClient, RetryNotice};
+pub use image_gen::{GeneratedImage, ImageGenRequest, ImageGenResponse, ReferenceImage};
 pub use privacy::{
     is_local_or_lan_endpoint, pii_redaction_mode_override, set_pii_redaction_mode_override,
     should_redact_pii, PiiRedactionModeOverride, PrivacyRedactor, RedactionOptions,

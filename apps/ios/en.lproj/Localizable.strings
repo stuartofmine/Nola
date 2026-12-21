@@ -3155,3 +3155,25 @@
 "settings.about.platform" = "Platform";
 "settings.about.me" = "About Me";
 "settings.about.created_by" = "Created by Gao.";
+
+
+"model.subagent_routing.title" = "Subagent & Tiered Routing";
+"model.subagent_routing.subtitle" = "Route subagents and fast/strong tiers to dedicated models. Leave on Auto to inherit the active conversation model.";
+"model.subagent_routing.default_subagent" = "Default Subagent Model";
+"model.subagent_routing.fast_model" = "Fast Model";
+"model.subagent_routing.strong_model" = "Strong Model";
+"model.subagent_routing.default_subagent_hint" = "Used by ad-hoc subagents when no explicit model or tier is specified.";
+"model.subagent_routing.fast_model_hint" = "Used for lightweight, fast-tier subagent tasks.";
+"model.subagent_routing.strong_model_hint" = "Used for complex, strong-tier reasoning and verification tasks.";
+"model.subagent_routing.auto_inherit" = "Auto (Inherit current conversation model)";
+"model.subagent_routing.custom_value_format" = "%@ (Custom)";
+"model.subagent_routing.configured_count_format" = "%d configured";
+"model.subagent_routing.load_failed" = "Could not load subagent routing settings.";
+"model.subagent_routing.save_failed" = "Could not save subagent routing settings.";
+"model.subagent_routing.retry" = "Retry";
+"task.detail.execution_route" = "Execution route";
+"task.detail.reasoning_effort" = "Reasoning effort";
+"settings.navigation.about" = "About";
+"a2ui.table.search" = "Filter rows…";
+"a2ui.table.empty" = "No matching rows";
+"a2ui.chart.total" = "Total";

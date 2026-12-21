@@ -324,13 +324,13 @@ struct MacExtensionsCenterView: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
+            catalogToolbar
+            Divider().opacity(0.55)
             if isLoading && items.isEmpty {
                 MacLoadingState(
                     macExtensionsText("mac.extensions.loading", "Discovering extensions…")
                 )
             } else {
-                catalogToolbar
-                Divider().opacity(0.55)
                 MacExtensionGallery(
                     items: filteredItems,
                     emptyDescription: emptyDescription,
@@ -944,7 +944,9 @@ private struct MacChromeExtensionManagerView: View {
                     Text(macExtensionsText("mac.extensions.chrome.subtitle", "Chrome connects directly to Nola for Mac.")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(macExtensionsText("mac.extensions.action.done", "Done")) { dismiss() }.keyboardShortcut(.defaultAction)
+                Button(macExtensionsText("mac.extensions.action.done", "Done")) { dismiss() }
+                    .buttonStyle(.nolaProminent)
+                    .keyboardShortcut(.defaultAction)
             }
             .padding(22)
 
@@ -1432,10 +1434,12 @@ private struct MacExtensionDetail: View {
                             .buttonStyle(.borderless).disabled(isSaving)
                         }
                         Button(macExtensionsText("mac.extensions.detail.revert", "Revert")) { draft = savedContent }
+                            .buttonStyle(MacActionButtonStyle())
                             .disabled(!hasUnsavedChanges || isSaving)
                         Button { Task { await saveDocument() } } label: {
                             if isSaving { ProgressView().controlSize(.small) } else { Text(macExtensionsText("mac.extensions.detail.save", "Save")) }
                         }
+                        .buttonStyle(.nolaProminent)
                         .keyboardShortcut("s", modifiers: .command).disabled(!hasUnsavedChanges || isSaving)
                     }
                 }
@@ -1722,7 +1726,15 @@ struct MacExpertsAndSkillsCenterView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         MacRuntimePluginManagerView(library: pluginLibrary, libraryError: pluginLibraryError,
                             openPage: onOpenPluginPage, openPairedHost: openPairedPlugins, openingPairedHost: openingPlugins)
-                        if openingPlugins { ProgressView().controlSize(.small) }
+                        if openingPlugins {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(String(localized: "Loading…"))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 6)
+                        }
                         if let pluginError { Text(pluginError).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1895,6 +1907,7 @@ private struct MacMCPServerEditorSheet: View {
                 Button(macExtensionsText("mac.extensions.action.cancel", "Cancel")) {
                     if draft == originalDraft { onCancel() } else { confirmsDiscard = true }
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .accessibilityIdentifier("mac.mcp.editor.cancel").keyboardShortcut(.cancelAction).disabled(isSaving)
                 Button(macExtensionsText("mac.extensions.detail.save", "Save")) { save() }
                     .buttonStyle(.nolaProminent)
@@ -1966,6 +1979,7 @@ private struct MacGitHubSkillInstallSheet: View {
                 Text(macExtensionsText("mac.extensions.github_skill.title", "Install Skill from GitHub")).font(.system(size: 16, weight: .semibold))
                 Spacer()
                 Button(macExtensionsText("mac.extensions.action.close", "Close")) { onClose() }
+                    .buttonStyle(MacActionButtonStyle())
                     .keyboardShortcut(.cancelAction).accessibilityIdentifier("mac.extensions.github_skill.close")
             }
 

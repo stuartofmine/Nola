@@ -479,21 +479,7 @@ pub(super) fn execute_agent_turn(
     if opts.no_tools {
         route.capabilities.tool_calls = false;
     }
-    if route.protocol == nola_types::ModelProtocol::SiwcResponses && route.api_key.trim().is_empty() {
-        if let Ok(vault) = nola_store::Vault::open(default_vault_path(db_path)) {
-            let acct_key = route
-                .connection_id
-                .strip_prefix("siwc-")
-                .map(|id| format!("siwc_access_token:{id}"));
-            let tok = acct_key
-                .as_deref()
-                .and_then(|k| vault.get_secret(k).ok().flatten())
-                .or_else(|| vault.get_secret("siwc_access_token").ok().flatten());
-            if let Some(t) = tok.filter(|s| !s.trim().is_empty()) {
-                route.api_key = t;
-            }
-        }
-    }
+    crate::config::ensure_fresh_route_credentials(store, &mut route);
 
     let mut session_id = overrides
         .as_ref()
@@ -668,30 +654,6 @@ pub(super) fn execute_agent_turn(
     }
 
     let supports_a2ui = opts.host_request_stdin;
-    if !opts.no_tools {
-        if supports_a2ui {
-            let authority_id = crate::web_api::ensure_source_store_epoch(store);
-            let turn_run_id = overrides
-                .as_ref()
-                .and_then(|o| o.submission_id.as_deref());
-            let turn_msg_id = overrides
-                .as_ref()
-                .and_then(|o| o.assistant_message_id.as_deref());
-            register_a2ui_tools(
-                suite,
-                &mut registry,
-                &authority_id,
-                &effective_session_id,
-                turn_run_id,
-                turn_msg_id,
-            );
-        } else {
-            // Headless CLI / plain `--json` runs have no interactive A2UI renderer;
-            // match TUI by stripping `render_ui_surface` / `delete_ui_surface` schemas.
-            registry.unregister("render_ui_surface");
-            registry.unregister("delete_ui_surface");
-        }
-    }
 
     let json_mode = opts.json_mode || opts.host_request_stdin;
     let interactive_tty =
@@ -1014,6 +976,21 @@ pub(super) fn execute_agent_turn(
             active_toolsets.clone(),
         )));
         register_subagent_tools(&subagents, &mut registry);
+        let mut img_tool =
+            crate::image_gen_tool::ImageGenerationTool::new(Arc::new(store.clone()));
+        if let Some(dir) = db_path.parent() {
+            img_tool = img_tool.with_store_dir(dir.to_path_buf());
+        }
+        registry.register(Arc::new(img_tool));
+        let cluster_bus = subagents.cluster_bus();
+        let cluster_blackboard = subagents.cluster_blackboard();
+        nola_engine::register_cluster_tools(
+            cluster_bus,
+            cluster_blackboard,
+            "",
+            effective_session_id.clone(),
+            &mut registry,
+        );
     }
 
     let mut ctx = ToolContext::new(workspace);
@@ -1313,12 +1290,34 @@ pub(super) fn execute_agent_turn(
             emit_line(&frame);
             seq
         };
-        // The runtime owns partial output, retries and tool completion. Keep only
-        // the extra CLI presentation rows and arguments needed for surface lookup.
+        // The runtime owns partial output, retries and tool completion.
         let mut compactions = Vec::new();
         let mut tool_count = 0;
-        let mut surface_arguments = std::collections::HashMap::new();
         let mut recorded_surfaces: Vec<Value> = Vec::new();
+        let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
+            authority_id: crate::web_api::ensure_source_store_epoch(store),
+            conversation_id: conv_id.clone(),
+            participant_id: "assistant".into(),
+            context_id: "conversation".into(),
+            originating_run_id: run_id.clone(),
+            message_id: assistant_msg_id.clone(),
+            part_id: String::new(),
+        };
+        let ui_surface_prefix = format!(
+            "ui_{}",
+            run_id
+                .trim_start_matches("run-")
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(12)
+                .collect::<String>()
+        );
+        let mut ui_compiler =
+            nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(
+                ui_surface_prefix.clone(),
+            );
+        let mut visible_text_acc = String::new();
+        let mut committed_visible_text_len: usize = 0;
         let run_state = json!({
             "conversation_id": conv_id,
             "run_id": run_id,
@@ -1366,7 +1365,119 @@ pub(super) fn execute_agent_turn(
             run_cfg.route.model.clone(),
             Arc::clone(&cancel),
         );
-        let on_event = |ev: AgentEvent| {
+        let emit_streaming_ui_output =
+            |out: nola_modules::intelligent_ui::StreamingUiOutput,
+             visible_text_acc: &mut String,
+             journal_pub: &mut crate::daemon::live_journal::LiveJournalPublisher,
+             recorded_surfaces: &mut Vec<Value>| {
+                if !out.visible_text_delta.is_empty() {
+                    visible_text_acc.push_str(&out.visible_text_delta);
+                    let filtered = AgentEvent::TextDelta {
+                        delta: out.visible_text_delta.clone(),
+                    };
+                    host_runtime.apply_event(&conv_id, &filtered);
+                    for j_frame in journal_pub.on_agent_event(store, &filtered) {
+                        emit_line(&j_frame);
+                    }
+                    emit_line(&json!({
+                        "type": "text_delta",
+                        "delta": out.visible_text_delta,
+                        "session_id": conv_id
+                    }));
+                }
+                for update in out.updates {
+                    let result = if update.is_delete {
+                        nola_modules::a2ui::delete_ui_surface(store, &conv_id, &update.surface_id)
+                    } else {
+                        nola_modules::a2ui::render_ui_surface_for_owner(
+                            store,
+                            ui_owner.clone(),
+                            &update.spec,
+                        )
+                    };
+                    if let Ok(Some(snap)) = result {
+                        if let Ok(val) = serde_json::to_value(&snap) {
+                            host_runtime.record_ui_surface(&conv_id, val.clone());
+                            for j_frame in journal_pub.publish_ui_surface(store, &snap) {
+                                emit_line(&j_frame);
+                            }
+                            let sid = snap.identity.surface_id.as_str();
+                            if let Some(existing) = recorded_surfaces.iter_mut().find(|s| {
+                                s.pointer("/identity/surface_id").and_then(Value::as_str)
+                                    == Some(sid)
+                            }) {
+                                *existing = val.clone();
+                            } else {
+                                recorded_surfaces.push(val.clone());
+                            }
+                            emit_line(&json!({
+                                "type": "ui_surface",
+                                "session_id": conv_id,
+                                "snapshot": val
+                            }));
+                        }
+                    }
+                }
+            };
+        let on_event = |mut ev: AgentEvent| {
+            match &ev {
+                AgentEvent::StreamReset => {
+                    ui_compiler =
+                        nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(
+                            ui_surface_prefix.clone(),
+                        );
+                    visible_text_acc
+                        .truncate(committed_visible_text_len.min(visible_text_acc.len()));
+                }
+                AgentEvent::TextDelta { delta } => {
+                    let out = ui_compiler.push_delta(delta);
+                    emit_streaming_ui_output(
+                        out,
+                        &mut visible_text_acc,
+                        &mut journal_pub,
+                        &mut recorded_surfaces,
+                    );
+                    return;
+                }
+                AgentEvent::ToolStarted { .. } => {
+                    let tail = ui_compiler.finish();
+                    emit_streaming_ui_output(
+                        tail,
+                        &mut visible_text_acc,
+                        &mut journal_pub,
+                        &mut recorded_surfaces,
+                    );
+                    committed_visible_text_len = visible_text_acc.len();
+                }
+                AgentEvent::TurnCompleted { final_text, .. } => {
+                    if visible_text_acc.is_empty()
+                        && ui_compiler.surface_count() == 0
+                        && ui_compiler.active_surface_id().is_none()
+                        && !final_text.is_empty()
+                    {
+                        let pushed = ui_compiler.push_delta(final_text);
+                        emit_streaming_ui_output(
+                            pushed,
+                            &mut visible_text_acc,
+                            &mut journal_pub,
+                            &mut recorded_surfaces,
+                        );
+                    }
+                    let tail = ui_compiler.finish();
+                    emit_streaming_ui_output(
+                        tail,
+                        &mut visible_text_acc,
+                        &mut journal_pub,
+                        &mut recorded_surfaces,
+                    );
+                }
+                _ => {}
+            }
+            if let AgentEvent::TurnCompleted { final_text, .. } = &mut ev {
+                if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
+                    *final_text = visible_text_acc.clone();
+                }
+            }
             host_runtime.apply_event(&conv_id, &ev);
             for j_frame in journal_pub.on_agent_event(store, &ev) {
                 emit_line(&j_frame);
@@ -1384,15 +1495,6 @@ pub(super) fn execute_agent_turn(
                         "session_id": conv_id
                     }));
                 }
-                AgentEvent::TextDelta { ref delta } => {
-                    if !delta.is_empty() {
-                        emit_line(&json!({
-                            "type": "text_delta",
-                            "delta": delta,
-                            "session_id": conv_id
-                        }));
-                    }
-                }
                 AgentEvent::ReasoningDelta { ref delta } => {
                     if !delta.is_empty() {
                         emit_line(&json!({
@@ -1405,13 +1507,9 @@ pub(super) fn execute_agent_turn(
                 AgentEvent::ToolStarted {
                     ref call_id,
                     ref name,
-                    ref arguments,
                     ..
                 } => {
                     tool_count += 1;
-                    if matches!(name.as_str(), "render_ui_surface" | "delete_ui_surface") {
-                        surface_arguments.insert(call_id.clone(), arguments.clone());
-                    }
                     emit_trace(
                         "tool.started",
                         "running",
@@ -1429,25 +1527,6 @@ pub(super) fn execute_agent_turn(
                     ref summary,
                     ..
                 } => {
-                    if !is_error && (name == "render_ui_surface" || name == "delete_ui_surface") {
-                        let tool_args = surface_arguments.remove(call_id);
-                        if let Some(snap) = crate::turn_context::resolve_updated_a2ui_surfaces(
-                            store, &conv_id, &run_id, tool_args.as_ref(),
-                        ).into_iter().last() {
-                            if let Ok(val) = serde_json::to_value(&snap) {
-                                host_runtime.record_ui_surface(&conv_id, val.clone());
-                                let sid = snap.identity.surface_id.as_str();
-                                if let Some(existing) = recorded_surfaces.iter_mut().find(|s| {
-                                    s.pointer("/identity/surface_id").and_then(Value::as_str) == Some(sid)
-                                }) {
-                                    *existing = val.clone();
-                                } else {
-                                    recorded_surfaces.push(val.clone());
-                                }
-                                emit_line(&json!({"type": "ui_surface", "session_id": conv_id, "snapshot": val}));
-                            }
-                        }
-                    }
                     emit_trace(
                         "tool.completed",
                         if is_error { "failed" } else { "completed" },
@@ -1556,6 +1635,19 @@ pub(super) fn execute_agent_turn(
         };
         match run_res {
             Ok(res) => {
+                let tail = ui_compiler.finish();
+                emit_streaming_ui_output(
+                    tail,
+                    &mut visible_text_acc,
+                    &mut journal_pub,
+                    &mut recorded_surfaces,
+                );
+                let effective_final_text =
+                    if ui_compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
+                        visible_text_acc.as_str()
+                    } else {
+                        res.final_text.as_str()
+                    };
                 let was_cancelled = res.cancelled || cancel.load(Ordering::Relaxed);
                 let incomplete = res.stop_reason.is_some();
                 let terminal_status = if was_cancelled {
@@ -1566,7 +1658,7 @@ pub(super) fn execute_agent_turn(
                     "completed"
                 };
                 let Some(artifact) = host_runtime.finish_turn_ok(
-                    &conv_id, &res.final_text, res.usage.clone(), was_cancelled,
+                    &conv_id, effective_final_text, res.usage.clone(), was_cancelled,
                 ) else { return Ok(1) };
                 let (final_text, acc_reasoning, recorded_tools) = transcript(artifact);
                 let finished_journal = journal_pub.finish_parts(
@@ -1725,27 +1817,6 @@ pub(super) fn execute_agent_turn(
                     println!("{line}");
                     let _ = io::stdout().flush();
                 }
-                if let AgentEvent::ToolFinished {
-                    ref name, is_error, ..
-                } = ev
-                {
-                    if !is_error && (name == "render_ui_surface" || name == "delete_ui_surface") {
-                        let frames = collect_a2ui_surface_frames(
-                            store,
-                            &effective_session_id,
-                            &live_session_id,
-                        );
-                        if !frames.is_empty() {
-                            let _g = out_lock_ev.lock().unwrap();
-                            for frame in frames {
-                                if let Ok(line) = serde_json::to_string(&frame) {
-                                    println!("{line}");
-                                }
-                            }
-                            let _ = io::stdout().flush();
-                        }
-                    }
-                }
             } else {
                 match ev {
                     AgentEvent::TextDelta { delta } => {
@@ -1840,33 +1911,6 @@ fn write_turn_output_file(out_path: &Path, text: &str) -> Result<(), String> {
     }
     fs::write(out_path, text)
         .map_err(|e| format!("failed to write --output '{}': {e}", out_path.display()))
-}
-
-pub(super) fn collect_a2ui_surface_frames(
-    store: &Store,
-    primary_session: &str,
-    fallback_session: &str,
-) -> Vec<Value> {
-    let mut target_session = primary_session;
-    let mut surfaces = nola_modules::a2ui::list_conversation_surfaces(store, primary_session);
-    if surfaces.is_empty() && !fallback_session.is_empty() && fallback_session != primary_session {
-        let alt = nola_modules::a2ui::list_conversation_surfaces(store, fallback_session);
-        if !alt.is_empty() {
-            target_session = fallback_session;
-            surfaces = alt;
-        }
-    }
-    let mut frames = Vec::new();
-    for snap in surfaces {
-        if let Ok(snap_val) = serde_json::to_value(&snap) {
-            frames.push(json!({
-                "type": "ui_surface",
-                "session_id": target_session,
-                "snapshot": snap_val
-            }));
-        }
-    }
-    frames
 }
 
 pub(super) fn append_expert_and_host_context_blocks(

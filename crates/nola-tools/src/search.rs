@@ -441,7 +441,9 @@ impl ToolHandler for WorkspaceStatusTool {
     }
 
     fn execute(&self, ctx: &ToolContext, _args: Value) -> ToolExecutionResult {
-        let git_status = Command::new("git")
+        let mut git_cmd = Command::new("git");
+        crate::process_util::hide_console_window(&mut git_cmd);
+        let git_status = git_cmd
             .args(["status", "--short", "--branch"])
             .current_dir(&ctx.workspace_root)
             .output()

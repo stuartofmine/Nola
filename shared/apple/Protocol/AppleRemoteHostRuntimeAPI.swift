@@ -136,9 +136,28 @@ private nonisolated struct AppleLossyDecodedArray<Element: Decodable>: Decodable
     }
 }
 
+private nonisolated struct AppleInstallCommandItem: Decodable {
+    let command: String
+    private enum CodingKeys: String, CodingKey { case command }
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let text = try? single.decode(String.self) {
+            self.command = text
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.command = try container.decode(String.self, forKey: .command)
+    }
+}
+
 nonisolated enum AppleLossyDecoding {
     static func array<Element: Decodable, Key: CodingKey>(_ type: Element.Type, from container: KeyedDecodingContainer<Key>, forKey key: Key) -> [Element] {
         (try? container.decode(AppleLossyDecodedArray<Element>.self, forKey: key).elements) ?? []
+    }
+    static func installCommands<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ key: Key) -> [String] {
+        array(AppleInstallCommandItem.self, from: container, forKey: key)
+            .map { $0.command.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
     static func stringArray<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ key: Key) -> [String]? {
         let values = array(String.self, from: container, forKey: key).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }

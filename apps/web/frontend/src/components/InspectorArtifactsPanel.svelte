@@ -422,4 +422,9 @@
         color: var(--danger);
         font-size: 12px;
     }
+    @media (pointer: coarse), (max-width: 760px) {
+        .art-btn {
+            min-height: 44px;
+        }
+    }
 </style>

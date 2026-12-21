@@ -68,7 +68,7 @@ private struct ToolEditor<Fields: View>: View {
                 HStack {
                     Text(title).font(.headline)
                     Spacer()
-                    cancel.keyboardShortcut(.cancelAction)
+                    cancel.buttonStyle(MacActionButtonStyle()).keyboardShortcut(.cancelAction)
                 }
                 .padding(16)
                 Divider()
@@ -442,6 +442,7 @@ struct AppleTestCustomToolSheet: View {
                 }
                 Spacer()
                 Button(toolsText("tools.action.close", "Close")) { dismiss() }
+                    .buttonStyle(MacActionButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }
 

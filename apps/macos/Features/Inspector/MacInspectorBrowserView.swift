@@ -85,6 +85,7 @@ struct MacInspectorBrowserView: View {
                         } label: {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                                 .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .semibold))
+                                .foregroundStyle(Color("NolaTextPrimary"))
                                 .frame(width: 28, height: 28)
                                 .background(MacDesignColor.panel, in: Circle())
                                 .overlay(Circle().strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
@@ -356,6 +357,7 @@ private struct MacExpandedManagedBrowserView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .semibold))
+                        .foregroundStyle(Color("NolaTextPrimary"))
                         .frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)

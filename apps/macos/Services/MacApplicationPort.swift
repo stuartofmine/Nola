@@ -118,15 +118,16 @@ nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Senda
 
 nonisolated struct MacPluginPageDocument: Codable, Identifiable, Equatable, Sendable {
     let id, pluginId, title, renderMode: String; let html, url: String?; let dshCliAvailable: Bool?
+    let a2ui: MacCanonicalJSONValue?
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, html, url
+        case id, title, html, url, a2ui
         case pluginId = "plugin_id", renderMode = "render_mode", dshCliAvailable = "dsh_cli_available"
     }
 
-    init(id: String, pluginId: String = "", title: String = "", renderMode: String = "html", html: String? = nil, url: String? = nil, dshCliAvailable: Bool? = nil) {
+    init(id: String, pluginId: String = "", title: String = "", renderMode: String = "html", html: String? = nil, url: String? = nil, dshCliAvailable: Bool? = nil, a2ui: MacCanonicalJSONValue? = nil) {
         self.id = id; self.pluginId = pluginId; self.title = title; self.renderMode = renderMode
-        self.html = html; self.url = url; self.dshCliAvailable = dshCliAvailable
+        self.html = html; self.url = url; self.dshCliAvailable = dshCliAvailable; self.a2ui = a2ui
     }
 
     init(from decoder: Decoder) throws {
@@ -138,6 +139,7 @@ nonisolated struct MacPluginPageDocument: Codable, Identifiable, Equatable, Send
         html = try c.decodeIfPresent(String.self, forKey: .html)
         url = try c.decodeIfPresent(String.self, forKey: .url)
         dshCliAvailable = try c.decodeIfPresent(Bool.self, forKey: .dshCliAvailable)
+        a2ui = try? c.decodeIfPresent(MacCanonicalJSONValue.self, forKey: .a2ui)
     }
 }
 
@@ -1111,6 +1113,12 @@ nonisolated final class MacApplicationPort:
         patch: AppleConversationControlPatch
     ) throws -> AppleConversationRuntimeSnapshot {
         try serviceClient.patchConversationControlState(conversationID: conversationID, patch: patch)
+    }
+
+    func executionBackendsList(
+        withUsage: Bool = true
+    ) throws -> [MacRemoteExecutionBackend] {
+        try serviceClient.executionBackendsList(withUsage: withUsage)
     }
 
     func executionBackendsUsage(

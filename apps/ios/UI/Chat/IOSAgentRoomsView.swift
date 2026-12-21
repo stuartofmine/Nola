@@ -1218,6 +1218,7 @@ struct IOSAgentRoomTimeline: View {
                     } label: {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(DesignTokens.contentColor)
                             .frame(width: 44, height: 44)
                             .background(.regularMaterial, in: Circle())
                     }

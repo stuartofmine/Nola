@@ -85,10 +85,22 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             let key = format!("{}:{mid}", crate::model_catalog::wire_protocol(protocol));
             if !keys.insert(key.clone()) { continue; }
             row["protocol"] = json!(protocol);
-            if raw.get("modalities").is_none_or(Value::is_null) || raw.get("reasoning_levels").is_none_or(Value::is_null) {
-                let caps = infer_model_capabilities(&mid, None);
-                if raw.get("modalities").is_none_or(Value::is_null) && caps.image_input { row["modalities"] = json!(["text","image"]); }
-                if raw.get("reasoning_levels").is_none_or(Value::is_null) { row["reasoning_levels"] = json!(caps.supported_reasoning_levels); }
+            let caps = infer_model_capabilities(&mid, None);
+            if raw.get("modalities").is_none_or(Value::is_null) && caps.image_input {
+                row["modalities"] = json!(["text", "image"]);
+            }
+            if raw.get("reasoning_levels").is_none_or(Value::is_null) {
+                row["reasoning_levels"] = json!(caps.supported_reasoning_levels);
+            }
+            let image_gen = row.bool_any(&["image_generation", "imageGeneration"]).unwrap_or(caps.image_generation);
+            row["image_generation"] = json!(image_gen);
+            row["imageGeneration"] = json!(image_gen);
+            if raw.get("output_modalities").is_none_or(Value::is_null) {
+                row["output_modalities"] = if image_gen { json!(["text", "image"]) } else { json!(["text"]) };
+            }
+            if let Some(exec_obj) = row.get_mut("execution_capabilities").and_then(Value::as_object_mut) {
+                exec_obj.entry("imageGeneration").or_insert_with(|| json!(image_gen));
+                exec_obj.entry("image_generation").or_insert_with(|| json!(image_gen));
             }
             let enabled = saved.as_ref().map_or(primary, |set| set.contains(&key) || set.contains(&mid));
             let selected = enabled && primary && default_sel.is_some_and(|d| d.connection == id && d.model == mid);

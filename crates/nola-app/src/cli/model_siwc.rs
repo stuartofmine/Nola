@@ -144,6 +144,144 @@ fn refresh_siwc_oauth_token(refresh_token: &str) -> Result<Value, String> {
         .map_err(|e| format!("siwc_refresh_invalid_json:{e}"))
 }
 
+fn jwt_is_expired_or_expiring(token: &str, leeway_secs: i64) -> bool {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let mut parts = token.trim().split('.');
+    let (Some(_header), Some(payload_b64), Some(_sig), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Ok(payload_bytes) = URL_SAFE_NO_PAD.decode(payload_b64.trim_end_matches('=')) else {
+        return false;
+    };
+    let Ok(claims) = serde_json::from_slice::<Value>(&payload_bytes) else {
+        return false;
+    };
+    let Some(exp) = claims
+        .get("exp")
+        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
+    else {
+        return false;
+    };
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    exp <= now_secs.saturating_add(leeway_secs)
+}
+
+/// Proactively ensure a SIWC (`siwc_responses`) OAuth access token is present and not
+/// expired (within a 60s leeway). Returns `Some(fresh_token)` when a newer token was loaded
+/// from Vault or refreshed via `refresh_siwc_oauth_token`, or `None` if `current_token` is
+/// already fresh (or refresh could not be performed).
+pub(crate) fn ensure_fresh_siwc_access_token(
+    store: &Store,
+    connection_id: &str,
+    current_token: &str,
+) -> Option<String> {
+    const EXPIRY_LEEWAY_SECS: i64 = 60;
+    let trimmed = current_token.trim();
+    if !trimmed.is_empty() && !jwt_is_expired_or_expiring(trimmed, EXPIRY_LEEWAY_SECS) {
+        return None;
+    }
+
+    static SIWC_REFRESH_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = SIWC_REFRESH_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .ok();
+
+    let vault = crate::config::open_vault_for_store(store).ok()?;
+    let conn_id = connection_id.trim();
+    let account_id = conn_id
+        .strip_prefix("siwc-")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            store
+                .get_kv("siwc_account")
+                .ok()
+                .flatten()
+                .and_then(|v| {
+                    v.str_any(&["account_id", "id"])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                })
+        });
+
+    let conn_secret_key = (!conn_id.is_empty()).then(|| crate::config::vault_secret_key(conn_id));
+    let mut candidate_keys: Vec<String> = Vec::with_capacity(3);
+    if let Some(ref aid) = account_id {
+        candidate_keys.push(format!("siwc_access_token:{aid}"));
+    }
+    candidate_keys.push("siwc_access_token".to_string());
+    if let Some(ref ck) = conn_secret_key {
+        candidate_keys.push(ck.clone());
+    }
+    for key in &candidate_keys {
+        if let Ok(Some(cand)) = vault.get_secret(key) {
+            let cand_trimmed = cand.trim();
+            if !cand_trimmed.is_empty()
+                && !jwt_is_expired_or_expiring(cand_trimmed, EXPIRY_LEEWAY_SECS)
+            {
+                if let Some(ref ck) = conn_secret_key {
+                    if key != ck {
+                        let _ = vault.set_secret(ck, cand_trimmed);
+                    }
+                }
+                return Some(cand_trimmed.to_string());
+            }
+        }
+    }
+
+    let refresh_token = account_id
+        .as_deref()
+        .and_then(|aid| {
+            vault
+                .get_secret(&format!("siwc_refresh_token:{aid}"))
+                .ok()
+                .flatten()
+        })
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            vault
+                .get_secret("siwc_refresh_token")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+        })?;
+
+    let tok_json = refresh_siwc_oauth_token(refresh_token.trim()).ok()?;
+    let new_access = tok_json
+        .str_any(&["access_token"])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+
+    let _ = vault.set_secret("siwc_access_token", &new_access);
+    if let Some(ref aid) = account_id {
+        let _ = vault.set_secret(&format!("siwc_access_token:{aid}"), &new_access);
+    }
+    if let Some(ref ck) = conn_secret_key {
+        let _ = vault.set_secret(ck, &new_access);
+    }
+    if let Some(new_rt) = tok_json
+        .str_any(&["refresh_token"])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = vault.set_secret("siwc_refresh_token", new_rt);
+        if let Some(ref aid) = account_id {
+            let _ = vault.set_secret(&format!("siwc_refresh_token:{aid}"), new_rt);
+        }
+    }
+
+    Some(new_access)
+}
+
 /// Resolve the Codex `client_version` query param, preferring local `~/.codex/models_cache.json`
 /// if present, otherwise falling back to a current Codex CLI version so OpenAI returns the
 /// full modern model catalog (e.g. GPT-6.2/6.1) instead of legacy-only entries.
@@ -1041,6 +1179,10 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                                         access,
                                     );
                                     let _ = vault.set_secret("siwc_access_token", access);
+                                    let _ = vault.set_secret(
+                                        &crate::config::vault_secret_key(&format!("siwc-{account_id}")),
+                                        access,
+                                    );
                                     refreshed_ok = true;
                                 }
                                 if let Some(new_rt) = tok_json.str_any(&["refresh_token"])

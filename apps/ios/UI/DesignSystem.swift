@@ -182,6 +182,7 @@ struct NolaDisclosure<Label: View, Content: View>: View {
             } label: {
                 HStack(spacing: DesignTokens.spacing_sm) {
                     label
+                        .foregroundStyle(DesignTokens.contentColor)
                     Spacer(minLength: DesignTokens.spacing_sm)
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
@@ -241,44 +242,22 @@ struct NolaPrimaryButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = DesignTokens.radius_md
 
-    private var fillColor: Color {
-        if !isEnabled {
-            return colorScheme == .dark ? Color.white.opacity(0.08) : DesignTokens.rowFillColor
-        }
-        if colorScheme == .dark {
-            return Color(red: 44 / 255, green: 44 / 255, blue: 46 / 255)
-        }
-        return DesignTokens.actionColor
-    }
-
-    private var foregroundColor: Color {
-        if !isEnabled {
-            return colorScheme == .dark ? Color.white.opacity(0.36) : DesignTokens.secondaryContentColor
-        }
-        return colorScheme == .dark
-            ? Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255)
-            : DesignTokens.onActionColor
-    }
-
-    private var borderColor: Color {
-        if colorScheme == .dark {
-            return isEnabled ? Color.white.opacity(0.18) : Color.white.opacity(0.06)
-        }
-        return Color.clear
-    }
-
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let palette = AppleButtonTokens.palette(for: colorScheme)
+        let variant = configuration.role == .destructive ? palette.destructive : palette.primary
+        let fill = !isEnabled ? variant.disabledFill : (configuration.isPressed ? variant.pressedFill : variant.fill)
+        let fg = isEnabled ? variant.foreground : variant.disabledForeground
+        let border = isEnabled ? variant.border : variant.disabledBorder
         configuration.label
-            .foregroundStyle(foregroundColor)
+            .foregroundStyle(fg)
             .frame(minWidth: 44, minHeight: 44)
-            .background(fillColor, in: shape)
+            .background(fill, in: shape)
             .overlay(
-                shape.strokeBorder(borderColor, lineWidth: 1)
+                shape.strokeBorder(border, lineWidth: 1)
             )
             .contentShape(shape)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .opacity(configuration.isPressed ? 0.84 : 1)
             .animation(
                 .easeOut(duration: DesignTokens.motionFast),
                 value: configuration.isPressed
@@ -294,30 +273,21 @@ struct NolaSecondaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let isDestructive = configuration.role == .destructive
+        let palette = AppleButtonTokens.palette(for: colorScheme)
+        let variant = configuration.role == .destructive ? palette.destructive : palette.secondary
+        let fill = !isEnabled ? variant.disabledFill : (configuration.isPressed ? variant.pressedFill : variant.fill)
+        let fg = isEnabled ? variant.foreground : variant.disabledForeground
+        let border = isEnabled ? variant.border : variant.disabledBorder
         configuration.label
-            .foregroundStyle(
-                isEnabled
-                    ? (isDestructive ? DesignTokens.dangerColor : DesignTokens.contentColor)
-                    : DesignTokens.secondaryContentColor.opacity(0.6)
-            )
+            .foregroundStyle(fg)
             .padding(.horizontal, horizontalPadding)
             .frame(minWidth: 44, minHeight: 44)
-            .background(
-                configuration.isPressed
-                    ? (colorScheme == .dark ? Color.white.opacity(0.10) : DesignTokens.rowFillColor)
-                    : DesignTokens.choiceFillColor,
-                in: shape
-            )
+            .background(fill, in: shape)
             .overlay(
-                shape.strokeBorder(
-                    isDestructive ? DesignTokens.dangerColor.opacity(0.32) : DesignTokens.borderColor,
-                    lineWidth: 1
-                )
+                shape.strokeBorder(border, lineWidth: 1)
             )
             .contentShape(shape)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.88 : 1) : 0.5)
             .animation(
                 .easeOut(duration: DesignTokens.motionFast),
                 value: configuration.isPressed
@@ -326,11 +296,17 @@ struct NolaSecondaryButtonStyle: ButtonStyle {
 }
 
 struct NolaPressableButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+
     func makeBody(configuration: Configuration) -> some View {
+        let ghost = AppleButtonTokens.palette(for: colorScheme).ghost
         configuration.label
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-            .background(configuration.isPressed ? DesignTokens.rowFillColor : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
+            .background(
+                configuration.isPressed ? ghost.pressedFill : ghost.fill,
+                in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
+            )
             .animation(
                 .easeOut(duration: DesignTokens.motionFast),
                 value: configuration.isPressed
@@ -530,11 +506,18 @@ struct NolaCard<Content: View>: View {
 }
 
 struct NolaPressableStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-            .background(configuration.isPressed ? DesignTokens.rowFillColor : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
+            .background(
+                configuration.isPressed
+                    ? (colorScheme == .dark ? Color.white.opacity(0.09) : DesignTokens.rowFillColor)
+                    : Color.clear,
+                in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
+            )
             .animation(DesignTokens.responsiveAnimation, value: configuration.isPressed)
     }
 }
@@ -705,9 +688,16 @@ struct NolaActionButtonStyle: ButtonStyle {
         configuration.label
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-            .background(NolaSurfaceBackground(fill: configuration.isPressed ? DesignTokens.rowFillColor : DesignTokens.surfaceColor,
-                                              border: DesignTokens.hairlineBorderColor(for: colorScheme),
-                                              cornerRadius: DesignTokens.radius_sm, raised: false))
+            .background(
+                NolaSurfaceBackground(
+                    fill: configuration.isPressed
+                        ? (colorScheme == .dark ? Color.white.opacity(0.09) : DesignTokens.rowFillColor)
+                        : DesignTokens.surfaceColor,
+                    border: DesignTokens.hairlineBorderColor(for: colorScheme),
+                    cornerRadius: DesignTokens.radius_sm,
+                    raised: false
+                )
+            )
             .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.45)
     }
 }
@@ -741,9 +731,11 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
             } label: {
                 HStack(spacing: 8) {
                     configuration.label
+                        .foregroundStyle(DesignTokens.contentColor)
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
                         .rotationEffect(.degrees(configuration.isExpanded ? 180 : 0))
                         .animation(reduceMotion ? nil : (isReasoning ? ReasoningMotion.reveal : DesignTokens.disclosureAnimation),
                                    value: configuration.isExpanded)

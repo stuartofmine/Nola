@@ -180,12 +180,15 @@ struct MacSiwcSignInView: View {
             HStack {
                 if model.flow?.phase == "committed" || (!model.running && model.error != nil) || model.flow?.phase == "cancelled" {
                     Button(String(localized: "Done", table: "ModelCenter")) { model.close(); dismiss() }
+                        .buttonStyle(MacActionButtonStyle())
                         .disabled(model.running)
                 } else {
                     Button(String(localized: "Cancel", table: "ModelCenter")) {
                         if model.flow == nil, !model.running { dismiss() }
                         else { model.cancel() }
-                    }.keyboardShortcut(.cancelAction)
+                    }
+                    .buttonStyle(MacActionButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                     .disabled(model.cancelling || model.flow?.phase == "authorized")
                 }
                 Spacer()
@@ -258,11 +261,13 @@ struct MacSiwcSignInView: View {
     }
     @ViewBuilder private var browserActions: some View {
                 Button(String(localized: "Open browser again", table: "ModelCenter")) { model.openAuthorizationPage() }
+                    .buttonStyle(MacActionButtonStyle())
                 Button(copiedLink ? String(localized: "Link copied", table: "ModelCenter") : String(localized: "Copy sign-in link", table: "ModelCenter")) {
                     guard let raw = model.flow?.authorization_url, MacSiwcAccountBridge.authorizationURL(raw) != nil else { return }
                     NSPasteboard.general.clearContents()
                     copiedLink = NSPasteboard.general.setString(raw, forType: .string)
                 }
+                .buttonStyle(MacActionButtonStyle())
     }
     @ViewBuilder private var primaryAction: some View {
         if model.flow == nil, !model.running, model.error == nil {

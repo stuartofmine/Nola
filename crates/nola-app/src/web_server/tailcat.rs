@@ -85,6 +85,7 @@ pub(super) fn verified_tailcat_command(
     }
     let exec_path = normalize_windows_verbatim(&canonical);
     let mut command = Command::new(exec_path);
+    nola_modules::local_models_plugins::hide_console_window(&mut command);
     command.env_clear();
     #[cfg(not(windows))]
     command.env("PATH", "/usr/bin:/bin");

@@ -567,6 +567,37 @@ class WebHostApiService @Inject constructor(
         return json.decodeFromJsonElement<AgentSettingsResponse>(body).copy(verifiedTransport = verifiedTransport)
     }
 
+    suspend fun getSubagentRoutingConfig(
+        hostBaseUrl: String,
+        token: String,
+        pinnedCertificateSha256: String = "",
+    ): com.nola.data.local.SubagentRoutingConfig {
+        val body = getV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = "models",
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+            client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256),
+        )
+        return com.nola.data.local.SubagentRoutingConfig.fromJsonObject(body["llm"] as? JsonObject)
+    }
+
+    suspend fun saveSubagentRoutingConfig(
+        hostBaseUrl: String,
+        token: String,
+        config: com.nola.data.local.SubagentRoutingConfig,
+        pinnedCertificateSha256: String = "",
+    ): com.nola.data.local.SubagentRoutingConfig {
+        val body = postV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = "models/config",
+            body = config.toJsonObject(),
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+        )
+        return com.nola.data.local.SubagentRoutingConfig.fromJsonObject(body["llm"] as? JsonObject)
+    }
+
     suspend fun submitAgentPermissionDecision(
         hostBaseUrl: String,
         token: String,

@@ -1,0 +1,155 @@
+/* GENERATED FROM shared/design-tokens/tokens.json — DO NOT EDIT BY HAND.
+ * Regenerate via: python3 scripts/generate_design_tokens.py
+ */
+
+:root {
+    --btn-primary-fill: #18181B;
+    --btn-primary-hover-fill: #27272A;
+    --btn-primary-pressed-fill: #09090B;
+    --btn-primary-disabled-fill: rgba(24, 24, 27, 0.08);
+    --btn-primary-border: #18181B;
+    --btn-primary-hover-border: #27272A;
+    --btn-primary-disabled-border: rgba(24, 24, 27, 0.12);
+    --btn-primary-fg: #FFFFFF;
+    --btn-primary-disabled-fg: #565660;
+    --btn-secondary-fill: #FFFFFF;
+    --btn-secondary-hover-fill: #F4F4F6;
+    --btn-secondary-pressed-fill: #E8E8ED;
+    --btn-secondary-disabled-fill: #F6F6F8;
+    --btn-secondary-border: #E5E5EA;
+    --btn-secondary-hover-border: #C7C7CE;
+    --btn-secondary-disabled-border: #E5E5EA;
+    --btn-secondary-fg: #111113;
+    --btn-secondary-disabled-fg: #6E6E78;
+    --btn-destructive-fill: rgba(184, 37, 37, 0.08);
+    --btn-destructive-hover-fill: rgba(184, 37, 37, 0.14);
+    --btn-destructive-pressed-fill: rgba(184, 37, 37, 0.20);
+    --btn-destructive-disabled-fill: rgba(184, 37, 37, 0.04);
+    --btn-destructive-border: rgba(184, 37, 37, 0.26);
+    --btn-destructive-hover-border: rgba(184, 37, 37, 0.42);
+    --btn-destructive-disabled-border: rgba(184, 37, 37, 0.14);
+    --btn-destructive-fg: #B82525;
+    --btn-destructive-disabled-fg: rgba(184, 37, 37, 0.48);
+    --btn-destructive-prominent-fill: #B82525;
+    --btn-destructive-prominent-hover-fill: #9E1F1F;
+    --btn-destructive-prominent-pressed-fill: #861A1A;
+    --btn-destructive-prominent-disabled-fill: rgba(184, 37, 37, 0.24);
+    --btn-destructive-prominent-border: #B82525;
+    --btn-destructive-prominent-hover-border: #9E1F1F;
+    --btn-destructive-prominent-disabled-border: rgba(184, 37, 37, 0.24);
+    --btn-destructive-prominent-fg: #FFFFFF;
+    --btn-destructive-prominent-disabled-fg: rgba(255, 255, 255, 0.72);
+    --btn-ghost-fill: rgba(0, 0, 0, 0);
+    --btn-ghost-hover-fill: rgba(17, 17, 19, 0.06);
+    --btn-ghost-pressed-fill: rgba(17, 17, 19, 0.11);
+    --btn-ghost-fg: #111113;
+    --btn-ghost-disabled-fg: #6E6E78;
+    --btn-choice-fill: #EFEFF2;
+    --btn-choice-selected-fill: #18181B;
+    --btn-choice-border: #E5E5EA;
+    --btn-choice-selected-border: #18181B;
+    --btn-choice-fg: #111113;
+    --btn-choice-selected-fg: #FFFFFF;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-appearance='light']) {
+        --btn-primary-fill: #3F3F47;
+        --btn-primary-hover-fill: #4C4C56;
+        --btn-primary-pressed-fill: #585864;
+        --btn-primary-disabled-fill: rgba(255, 255, 255, 0.06);
+        --btn-primary-border: rgba(255, 255, 255, 0.24);
+        --btn-primary-hover-border: rgba(255, 255, 255, 0.34);
+        --btn-primary-disabled-border: rgba(255, 255, 255, 0.08);
+        --btn-primary-fg: #F5F5F7;
+        --btn-primary-disabled-fg: rgba(255, 255, 255, 0.42);
+        --btn-secondary-fill: rgba(255, 255, 255, 0.06);
+        --btn-secondary-hover-fill: rgba(255, 255, 255, 0.11);
+        --btn-secondary-pressed-fill: rgba(255, 255, 255, 0.16);
+        --btn-secondary-disabled-fill: rgba(255, 255, 255, 0.04);
+        --btn-secondary-border: rgba(255, 255, 255, 0.12);
+        --btn-secondary-hover-border: rgba(255, 255, 255, 0.22);
+        --btn-secondary-disabled-border: rgba(255, 255, 255, 0.08);
+        --btn-secondary-fg: #F5F5F7;
+        --btn-secondary-disabled-fg: rgba(255, 255, 255, 0.48);
+        --btn-destructive-fill: rgba(235, 122, 122, 0.14);
+        --btn-destructive-hover-fill: rgba(235, 122, 122, 0.22);
+        --btn-destructive-pressed-fill: rgba(235, 122, 122, 0.30);
+        --btn-destructive-disabled-fill: rgba(235, 122, 122, 0.06);
+        --btn-destructive-border: rgba(235, 122, 122, 0.32);
+        --btn-destructive-hover-border: rgba(235, 122, 122, 0.48);
+        --btn-destructive-disabled-border: rgba(235, 122, 122, 0.16);
+        --btn-destructive-fg: #FF9494;
+        --btn-destructive-disabled-fg: rgba(255, 148, 148, 0.45);
+        --btn-destructive-prominent-fill: #C93B3F;
+        --btn-destructive-prominent-hover-fill: #D6454A;
+        --btn-destructive-prominent-pressed-fill: #B33236;
+        --btn-destructive-prominent-disabled-fill: rgba(201, 59, 63, 0.28);
+        --btn-destructive-prominent-border: rgba(255, 255, 255, 0.16);
+        --btn-destructive-prominent-hover-border: rgba(255, 255, 255, 0.24);
+        --btn-destructive-prominent-disabled-border: rgba(255, 255, 255, 0.08);
+        --btn-destructive-prominent-fg: #FFFFFF;
+        --btn-destructive-prominent-disabled-fg: rgba(255, 255, 255, 0.55);
+        --btn-ghost-fill: rgba(0, 0, 0, 0);
+        --btn-ghost-hover-fill: rgba(255, 255, 255, 0.09);
+        --btn-ghost-pressed-fill: rgba(255, 255, 255, 0.15);
+        --btn-ghost-fg: #F5F5F7;
+        --btn-ghost-disabled-fg: rgba(255, 255, 255, 0.42);
+        --btn-choice-fill: #1E1E22;
+        --btn-choice-selected-fill: #2C2C32;
+        --btn-choice-border: rgba(255, 255, 255, 0.10);
+        --btn-choice-selected-border: rgba(255, 255, 255, 0.26);
+        --btn-choice-fg: #D4D4DC;
+        --btn-choice-selected-fg: #F5F5F7;
+    }
+}
+
+:root[data-appearance='dark'] {
+    --btn-primary-fill: #3F3F47;
+    --btn-primary-hover-fill: #4C4C56;
+    --btn-primary-pressed-fill: #585864;
+    --btn-primary-disabled-fill: rgba(255, 255, 255, 0.06);
+    --btn-primary-border: rgba(255, 255, 255, 0.24);
+    --btn-primary-hover-border: rgba(255, 255, 255, 0.34);
+    --btn-primary-disabled-border: rgba(255, 255, 255, 0.08);
+    --btn-primary-fg: #F5F5F7;
+    --btn-primary-disabled-fg: rgba(255, 255, 255, 0.42);
+    --btn-secondary-fill: rgba(255, 255, 255, 0.06);
+    --btn-secondary-hover-fill: rgba(255, 255, 255, 0.11);
+    --btn-secondary-pressed-fill: rgba(255, 255, 255, 0.16);
+    --btn-secondary-disabled-fill: rgba(255, 255, 255, 0.04);
+    --btn-secondary-border: rgba(255, 255, 255, 0.12);
+    --btn-secondary-hover-border: rgba(255, 255, 255, 0.22);
+    --btn-secondary-disabled-border: rgba(255, 255, 255, 0.08);
+    --btn-secondary-fg: #F5F5F7;
+    --btn-secondary-disabled-fg: rgba(255, 255, 255, 0.48);
+    --btn-destructive-fill: rgba(235, 122, 122, 0.14);
+    --btn-destructive-hover-fill: rgba(235, 122, 122, 0.22);
+    --btn-destructive-pressed-fill: rgba(235, 122, 122, 0.30);
+    --btn-destructive-disabled-fill: rgba(235, 122, 122, 0.06);
+    --btn-destructive-border: rgba(235, 122, 122, 0.32);
+    --btn-destructive-hover-border: rgba(235, 122, 122, 0.48);
+    --btn-destructive-disabled-border: rgba(235, 122, 122, 0.16);
+    --btn-destructive-fg: #FF9494;
+    --btn-destructive-disabled-fg: rgba(255, 148, 148, 0.45);
+    --btn-destructive-prominent-fill: #C93B3F;
+    --btn-destructive-prominent-hover-fill: #D6454A;
+    --btn-destructive-prominent-pressed-fill: #B33236;
+    --btn-destructive-prominent-disabled-fill: rgba(201, 59, 63, 0.28);
+    --btn-destructive-prominent-border: rgba(255, 255, 255, 0.16);
+    --btn-destructive-prominent-hover-border: rgba(255, 255, 255, 0.24);
+    --btn-destructive-prominent-disabled-border: rgba(255, 255, 255, 0.08);
+    --btn-destructive-prominent-fg: #FFFFFF;
+    --btn-destructive-prominent-disabled-fg: rgba(255, 255, 255, 0.55);
+    --btn-ghost-fill: rgba(0, 0, 0, 0);
+    --btn-ghost-hover-fill: rgba(255, 255, 255, 0.09);
+    --btn-ghost-pressed-fill: rgba(255, 255, 255, 0.15);
+    --btn-ghost-fg: #F5F5F7;
+    --btn-ghost-disabled-fg: rgba(255, 255, 255, 0.42);
+    --btn-choice-fill: #1E1E22;
+    --btn-choice-selected-fill: #2C2C32;
+    --btn-choice-border: rgba(255, 255, 255, 0.10);
+    --btn-choice-selected-border: rgba(255, 255, 255, 0.26);
+    --btn-choice-fg: #D4D4DC;
+    --btn-choice-selected-fg: #F5F5F7;
+}

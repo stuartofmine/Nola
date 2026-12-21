@@ -23,6 +23,18 @@ export type ExecutionStageKind =
 
 export type LiveNarrativeStage = ExecutionStageKind | 'draftingReply';
 
+export type CompletedStageBucket =
+    | 'inspecting'
+    | 'searching'
+    | 'editing'
+    | 'running'
+    | 'testing'
+    | 'browsing'
+    | 'delegating'
+    | 'planning'
+    | 'compacting'
+    | 'other';
+
 export interface ToolCallStageGroup {
     id: string;
     stage: ExecutionStageKind;
@@ -405,4 +417,74 @@ export function formatConcreteToolTitle(tc: V2ToolCall | null | undefined, loc: 
         default:
             return '';
     }
+}
+
+function classifyCompletedBucket(tc: V2ToolCall): CompletedStageBucket {
+    const stage = classifyToolCallStage(tc);
+    switch (stage) {
+        case 'reading':
+        case 'inspectingDevice':
+            return 'inspecting';
+        case 'searching':
+        case 'memory':
+            return 'searching';
+        case 'editing':
+        case 'savingMemory':
+            return 'editing';
+        case 'command':
+        case 'building':
+        case 'git':
+        case 'desktop':
+            return 'running';
+        case 'testing':
+            return 'testing';
+        case 'web':
+            return 'browsing';
+        case 'delegating':
+            return 'delegating';
+        case 'analyzing':
+            return 'planning';
+        case 'compacting':
+            return 'compacting';
+        case 'skill':
+        case 'working':
+        default:
+            return 'other';
+    }
+}
+
+export function formatCompletedStageSummary(
+    toolCalls: readonly V2ToolCall[],
+    tFn: (key: string, params?: Record<string, string | number>) => string,
+): string {
+    if (!toolCalls.length) return '';
+    const order: CompletedStageBucket[] = [];
+    const counts = new Map<CompletedStageBucket, number>();
+    for (const tc of toolCalls) {
+        const bucket = classifyCompletedBucket(tc);
+        const prev = counts.get(bucket);
+        if (prev === undefined) {
+            order.push(bucket);
+            counts.set(bucket, 1);
+        } else {
+            counts.set(bucket, prev + 1);
+        }
+    }
+    const selected = order.slice(0, 3);
+    if (counts.has('compacting') && !selected.includes('compacting')) {
+        selected.push('compacting');
+    }
+    const fragments: string[] = [];
+    for (const bucket of selected) {
+        const count = counts.get(bucket) ?? 0;
+        if (count <= 0) continue;
+        const fragment = bucket === 'compacting'
+            ? tFn('chatPage.execStageDone_compacting')
+            : tFn(`chatPage.execStageDone_${bucket}`, { count });
+        if (fragment) fragments.push(fragment);
+    }
+    if (fragments.length > 0) {
+        return fragments.join(' · ');
+    }
+    return tFn('chatPage.execStageDone_other', { count: toolCalls.length });
 }

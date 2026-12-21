@@ -9,9 +9,10 @@
     import { provideProjection } from './context';
     import Node from './Node.svelte';
     import '../catalog/basic/theme.css';
-    let { snapshot, oninteraction, onrefresh, onpreview = previewUiSurface, readOnly = false }: {
+    let { snapshot, oninteraction, onrefresh, onpreview = previewUiSurface, readOnly = false, streaming = false }: {
         snapshot: UiSnapshot;
         readOnly?: boolean;
+        streaming?: boolean;
         onpreview?: (input: UiDraftPreviewInput, signal?: AbortSignal) => Promise<UiDraftPreview>;
         onrefresh: () => Promise<void>;
         oninteraction: (input: UiInteraction, requestId: string, submittedAtMs: number) => Promise<UiSubmissionOutcome>;
@@ -26,11 +27,18 @@
     let restoreFailed = $state(false);
     let restoreRetry = $state(0);
     let composing = $state(false);
+    let interacting = $state(false);
     let failure = $state('');
     let draftGeneration = $state(1);
     let validatedGeneration = $state(0);
     let previewSnapshot = $state<UiSnapshot | null>(null);
     let previewFailure = $state('');
+    const draftBaseValues = new Map<string, unknown>();
+    function valuesEqual(a: unknown, b: unknown): boolean {
+        if (Object.is(a, b)) return true;
+        if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+        try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
+    }
     const hasDrafts = $derived(Object.keys(drafts).length > 0);
     const staleDraft = $derived(hasDrafts && draftRevision !== snapshot.revision);
     const previewReady = () => !readOnly && snapshot.phase === 'ready' && (!hasDrafts || (
@@ -78,7 +86,7 @@
                     validatedGeneration = 0;
                 }
             }).finally(() => clearTimeout(deadline));
-        }, 150);
+        }, 60);
         return () => { clearTimeout(timer); clearTimeout(deadline); controller.abort(); };
     });
     let unresolved = $state<{ input: UiInteraction; requestId: string; submittedAtMs: number } | null>(restored?.unresolved ?? null);
@@ -112,6 +120,49 @@
         return () => { mounted = false; };
     });
     const active = () => uiIdentityKey(snapshot.identity) === mountedIdentity;
+    // Anti Snap-back: when streaming snapshots advance revision for the same
+    // mountedIdentity while the user is actively interacting (or while drafted
+    // bindings were not overwritten by the incoming snapshot), rebase
+    // draftRevision without wiping in-progress edits or snapping back controls.
+    $effect(() => {
+        const rev = snapshot.revision;
+        const phase = snapshot.phase;
+        const isInteracting = interacting || composing;
+        const currentDrafts = untrack(() => drafts);
+        const currentDraftRev = untrack(() => draftRevision);
+        const isPending = untrack(() => pending);
+        const hasUnresolved = untrack(() => unresolved !== null);
+        if (
+            readOnly ||
+            phase !== 'ready' ||
+            isPending ||
+            hasUnresolved ||
+            uiIdentityKey(snapshot.identity) !== mountedIdentity ||
+            currentDraftRev === null ||
+            currentDraftRev === rev
+        ) {
+            return;
+        }
+        const entries = Object.entries(currentDrafts);
+        if (entries.length === 0) return;
+        const allBindingsPresent = entries.every(([, edit]) =>
+            Object.hasOwn(snapshot.nodes[edit.instance_id]?.bindings ?? {}, edit.binding)
+        );
+        if (!allBindingsPresent) return;
+        const draftedFieldsUnchanged = entries.every(([key, edit]) =>
+            draftBaseValues.has(key) &&
+            valuesEqual(snapshot.nodes[edit.instance_id]?.props[edit.binding], draftBaseValues.get(key))
+        );
+        if (isInteracting || draftedFieldsUnchanged) {
+            for (const [key, edit] of entries) {
+                draftBaseValues.set(key, snapshot.nodes[edit.instance_id]?.props[edit.binding]);
+            }
+            draftRevision = rev;
+            previewFailure = '';
+            validatedGeneration = 0;
+            draftGeneration++;
+        }
+    });
     const disabled = () => readOnly || restoring || pending || unresolved !== null || !active() || snapshot.phase !== 'ready';
     const editKey = (id: string, binding: string) => JSON.stringify([id, binding]);
     provideProjection({
@@ -125,10 +176,14 @@
         },
         edit: (id, binding, value) => {
             if (disabled()) return;
+            const key = editKey(id, binding);
+            if (!draftBaseValues.has(key)) {
+                draftBaseValues.set(key, snapshot.nodes[id]?.props[binding]);
+            }
             draftGeneration++;
             validatedGeneration = 0;
             draftRevision ??= snapshot.revision;
-            drafts = { ...drafts, [editKey(id, binding)]: { type: 'set', instance_id: id, binding, value } };
+            drafts = { ...drafts, [key]: { type: 'set', instance_id: id, binding, value } };
         },
         dispatch: action => { void submit(action); }
     });
@@ -142,6 +197,9 @@
         }
         // The user explicitly confirms the new revision. Keep all values;
         // only Core may decide whether they are valid for this version.
+        for (const [key, edit] of Object.entries(drafts)) {
+            draftBaseValues.set(key, snapshot.nodes[edit.instance_id]?.props[edit.binding]);
+        }
         draftRevision = snapshot.revision;
         previewFailure = '';
         previewSnapshot = null;
@@ -151,6 +209,7 @@
     function discardDrafts() {
         if (pending || unresolved || !active()) return;
         drafts = {};
+        draftBaseValues.clear();
         draftRevision = null;
         failure = '';
         previewFailure = '';
@@ -190,6 +249,7 @@
             if (identity !== uiIdentityKey(snapshot.identity) || !active()) return;
             if (outcome.status === 'committed') {
                 drafts = {};
+                draftBaseValues.clear();
                 draftRevision = null;
                 unresolved = null;
             } else {
@@ -216,8 +276,44 @@
         }
     }
 
+    function trackInteraction(el: HTMLElement) {
+        const start = () => { interacting = true; };
+        const endPointer = () => {
+            if (!el.contains(document.activeElement)) {
+                interacting = false;
+            }
+        };
+        el.addEventListener('pointerdown', start, { passive: true });
+        window.addEventListener('pointerup', endPointer, { passive: true });
+        window.addEventListener('pointercancel', endPointer, { passive: true });
+        return {
+            destroy() {
+                el.removeEventListener('pointerdown', start);
+                window.removeEventListener('pointerup', endPointer);
+                window.removeEventListener('pointercancel', endPointer);
+            }
+        };
+    }
+
 </script>
-<section oncompositionstart={() => composing = true} oncompositionend={() => composing = false} onfocusout={() => composing = false} class="nola-generative-surface" aria-busy={pending || snapshot.phase === 'pending'} data-ui-surface={snapshot.identity.surface_id}>
+<section
+    use:trackInteraction
+    oncompositionstart={() => (composing = true)}
+    oncompositionend={() => (composing = false)}
+    onfocusin={() => (interacting = true)}
+    onfocusout={(e) => {
+        composing = false;
+        const next = e.relatedTarget;
+        if (!(next instanceof globalThis.Node) || !e.currentTarget.contains(next)) {
+            interacting = false;
+        }
+    }}
+    class="nola-generative-surface a2ui-surface"
+    class:a2ui-streaming={streaming || snapshot.phase === 'pending'}
+    class:a2ui-settled={!streaming && !interacting && !composing && !pending && !hasDrafts && snapshot.phase !== 'pending'}
+    aria-busy={pending || snapshot.phase === 'pending'}
+    data-ui-surface={snapshot.identity.surface_id}
+>
     {#if snapshot.phase === 'pending'}
         <p role="status">{t($locale, 'a2ui.pending')}</p>
     {:else if snapshot.phase === 'deleted'}
@@ -244,6 +340,7 @@
 </section>
 <style>
     .nola-generative-surface {
+        contain: layout style paint;
         min-width: 0;
         max-width: 100%;
         --a2ui-control-height: 44px;
@@ -256,6 +353,10 @@
         --a2ui-color-accent: var(--accent);
         --a2ui-color-border: var(--border);
         --a2ui-color-danger: var(--danger);
+    }
+    .nola-generative-surface.a2ui-settled {
+        content-visibility: auto;
+        contain-intrinsic-block-size: auto 240px;
     }
     .nola-generative-surface [role="alert"] {
         margin: 8px 0 0;

@@ -114,10 +114,13 @@ enum class ChatOutputTokenField {
     }
 }
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class ModelExecutionCapabilities(
     val toolCalls: Boolean = true,
     val imageInput: Boolean = true,
+    @kotlinx.serialization.json.JsonNames("image_generation")
+    val imageGeneration: Boolean = false,
     val reasoning: Boolean = false,
     val samplingParameters: Boolean = false,
     val samplingRequiresNoReasoning: Boolean = false,

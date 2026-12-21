@@ -1,3 +1,7 @@
+<script module lang="ts">
+    let cachedGateway: { revision: number; enabled: boolean } = { revision: 0, enabled: false };
+</script>
+
 <script lang="ts">
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -15,7 +19,7 @@
     let inventory = $state<ConnectionInventory>({connections: [], accounts: [], selections: []});
     let busy = $state(false);
     let failed = $state<'connections.failed' | 'connections.loadFailed' | null>(null);
-    let gateway = $state({revision: 0, enabled: false});
+    let gateway = $state({ ...cachedGateway });
     let gatewayToken = $state('');
     let tokenCopied = $state(false);
     let tokenCopyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -69,11 +73,11 @@
         }
         void operation(async () => {
             const value = await api<{revision: number; token?: string}>('/api/model-gateway/access', {method: 'POST', body: JSON.stringify({expected_revision: gateway.revision, revoke})});
-            if (alive) { clearTimeout(tokenCopyTimer); tokenCopyTimer = undefined; gatewayToken = value.token ?? ''; tokenCopied = false; gateway = {revision: value.revision, enabled: !revoke}; }
+            if (alive) { clearTimeout(tokenCopyTimer); tokenCopyTimer = undefined; gatewayToken = value.token ?? ''; tokenCopied = false; gateway = {revision: value.revision, enabled: !revoke}; cachedGateway = { ...gateway }; }
         });
     }
     function readAttempts() { void operation(async () => { inventory = await api<ConnectionInventory>('/api/model-connections'); const value = await api<typeof attempts>('/api/model-gateway/attempts'); if (alive) attempts = value; }); }
-    onMount(() => { void api<typeof gateway>('/api/model-gateway/access').then(value => { if (alive) gateway = value; }).catch(() => { if (alive) failed = 'connections.loadFailed'; }); return () => { alive = false; gatewayToken = ''; clearTimeout(tokenCopyTimer); tokenCopyTimer = undefined;  }; });
+    onMount(() => { void api<typeof gateway>('/api/model-gateway/access').then(value => { if (alive) { gateway = value; cachedGateway = { ...value }; } }).catch(() => { if (alive) failed = 'connections.loadFailed'; }); return () => { alive = false; gatewayToken = ''; clearTimeout(tokenCopyTimer); tokenCopyTimer = undefined;  }; });
 </script>
 
 <ConfirmationDialog bind:this={confirmation} />

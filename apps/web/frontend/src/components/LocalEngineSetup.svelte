@@ -598,8 +598,9 @@
     .setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
     .setup-actions button, .setup-actions a { display: inline-flex; align-items: center; min-height: 34px; font-size: .8125rem; }
     .primary-action { font-weight: 550; }
-    .danger-action { border-color: var(--danger); color: var(--danger); }
-    .danger-text { color: var(--danger); }
+    .danger-action { border-color: var(--danger); color: var(--danger-button-text, var(--danger)); }
+    .danger-action:hover:not(:disabled) { background: var(--danger-hover-bg); }
+    .danger-text { color: var(--danger-button-text, var(--danger)); }
     .text-action { border: 0; background: transparent; padding: 4px 6px; }
     .text-action:hover:enabled { background: var(--hover); }
     .setup-actions a:hover, .setup-actions a:focus-visible { text-decoration: underline; }

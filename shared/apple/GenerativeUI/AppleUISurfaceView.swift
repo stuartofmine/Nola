@@ -302,6 +302,7 @@ private final class AppleUIModalCoordinator {
 /// Mount with `.id(snapshot.identity)`; never use revision as the view identity.
 struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
     let snapshot: AppleUISnapshot<JSON>
+    let isStreaming: Bool
     let preview: ((AppleUIPreviewInput<JSON>) async throws -> AppleUIPreviewResult<JSON>)?
     let submit: (AppleUISubmission<JSON>) async -> AppleUISubmissionOutcome<JSON>
     let accepted: (AppleUIInteractionReceipt<JSON>) -> Void
@@ -312,13 +313,16 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
     @State private var focusedTextFieldIDs: Set<String> = []
     @State private var wasSurfaceComposing = false
     @State private var surfaceCompositionGeneration: UInt64 = 0
+    @Environment(\.appleStreamingRevealMode) private var streamingRevealMode
 
     init(snapshot: AppleUISnapshot<JSON>,
+         isStreaming: Bool = false,
          preview: ((AppleUIPreviewInput<JSON>) async throws -> AppleUIPreviewResult<JSON>)? = nil,
          submit: @escaping (AppleUISubmission<JSON>) async -> AppleUISubmissionOutcome<JSON>,
          pendingSubmission: @escaping () throws -> AppleUISubmission<JSON>? = { nil },
          accepted: @escaping (AppleUIInteractionReceipt<JSON>) -> Void) {
         self.snapshot = snapshot
+        self.isStreaming = isStreaming
         self.preview = preview
         self.submit = submit
         self.accepted = accepted
@@ -329,6 +333,9 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
     @State private var modal: ModalIdentity?
 
     private struct ModalIdentity: Identifiable { let id: String }
+    private var isStreamingActive: Bool {
+        isStreaming || streamingRevealMode == .appendOnly || streamingRevealMode == .newBlock
+    }
     private var disabled: Bool { editing.pending || editing.unresolved != nil || snapshot.phase != .ready }
 
     private struct PreviewKey: Hashable {
@@ -411,7 +418,7 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
             let captured = previewKey
             guard snapshot.phase == .ready, !editing.drafts.isEmpty, editing.unresolved == nil, !editing.pending else { return }
             do {
-                try await Task.sleep(for: .milliseconds(180))
+                try await Task.sleep(for: .milliseconds(60))
                 while isSurfaceTextFocused && appleUIHasMarkedText() { try await Task.sleep(for: .milliseconds(80)) }
                 try Task.checkCancellation()
                 guard let preview else {
@@ -517,7 +524,7 @@ struct AppleUISurfaceView<JSON: JournalJSONValue>: View {
                 Task { await deliver(submission) }
             }, present: { id in
                 if modal == nil, AppleUIModalCoordinator.shared.claim(presentationID) { modal = ModalIdentity(id: id) }
-            }, actionsDisabled: actionsDisabled, onTextFocusChanged: { nodeID, focused in
+            }, actionsDisabled: actionsDisabled, isStreaming: isStreamingActive, onTextFocusChanged: { nodeID, focused in
                 if focused {
                     focusedTextFieldIDs.insert(nodeID)
                     if composition.isComposing { wasSurfaceComposing = true }

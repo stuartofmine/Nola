@@ -27,33 +27,28 @@ nonisolated struct MacModelExecutionCapabilities: Codable, Hashable, Sendable {
     var samplingParameters = false
     var samplingRequiresNoReasoning = false
     var chatOutputTokenField: MacChatOutputTokenField? = nil
+    var imageGeneration: Bool? = nil
     // Read-only route metadata. Encoded separately on the profile source, never
     // inside Domain's execution-capability override document.
     var reasoningSummarySupported: Bool? = nil
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case toolCalls, imageInput, reasoning, samplingParameters
-        case samplingRequiresNoReasoning, chatOutputTokenField
+        case samplingRequiresNoReasoning, chatOutputTokenField, imageGeneration
+    }
+
+    private enum SnakeCodingKeys: String, CodingKey {
+        case imageGeneration = "image_generation"
     }
 }
 
 extension MacModelExecutionCapabilities {
     // Preserve the shared contract's required fields and optional defaults,
     // without turning an absent declaration or explicit JSON null into support.
+    // Unknown forward-compatible capability keys are safely ignored.
     nonisolated init(from decoder: Decoder) throws {
-        struct AnyKey: CodingKey {
-            let stringValue: String
-            let intValue: Int? = nil
-            init?(stringValue: String) { self.stringValue = stringValue }
-            init?(intValue: Int) { return nil }
-        }
-        let keys = try decoder.container(keyedBy: AnyKey.self)
-        let supported = Set(CodingKeys.allCases.map(\.rawValue))
-        guard Set(keys.allKeys.map(\.stringValue)).isSubset(of: supported) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                debugDescription: "Unsupported model execution capability field."))
-        }
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        let snakeValues = try decoder.container(keyedBy: SnakeCodingKeys.self)
         toolCalls = try values.decode(Bool.self, forKey: .toolCalls)
         imageInput = try values.decode(Bool.self, forKey: .imageInput)
         reasoning = try values.decode(Bool.self, forKey: .reasoning)
@@ -63,7 +58,9 @@ extension MacModelExecutionCapabilities {
         // The existing Mac representation omits nil on save and maps it to
         // Domain's auto spelling at the Host request boundary.
         chatOutputTokenField = values.contains(.chatOutputTokenField)
-            ? try values.decode(MacChatOutputTokenField.self, forKey: .chatOutputTokenField) : nil
+            ? try values.decodeIfPresent(MacChatOutputTokenField.self, forKey: .chatOutputTokenField) : nil
+        imageGeneration = try values.decodeIfPresent(Bool.self, forKey: .imageGeneration)
+            ?? (try snakeValues.decodeIfPresent(Bool.self, forKey: .imageGeneration))
         guard !samplingRequiresNoReasoning || (samplingParameters && reasoning) else {
             throw DecodingError.dataCorruptedError(forKey: .samplingRequiresNoReasoning,
                 in: values, debugDescription: "Sampling effort restriction requires sampling and reasoning support.")

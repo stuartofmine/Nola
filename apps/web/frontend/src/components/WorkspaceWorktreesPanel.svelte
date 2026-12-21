@@ -1,3 +1,10 @@
+<script module lang="ts">
+    import type { V2GitWorktree } from '../lib/v2Chat';
+
+    let cachedWorktrees: V2GitWorktree[] = [];
+    let cachedIsRepository: boolean | null = null;
+</script>
+
 <script lang="ts">
     import { onDestroy } from 'svelte';
     import { errorMessage } from '../lib/api';
@@ -9,7 +16,6 @@
         integrateV2WorkspaceWorktree,
         listV2WorkspaceWorktrees,
         removeV2WorkspaceWorktree,
-        type V2GitWorktree,
     } from '../lib/v2Chat';
 
     let {
@@ -22,8 +28,8 @@
         onchanged?: () => void;
     } = $props();
 
-    let worktrees = $state<V2GitWorktree[]>([]);
-    let isRepository = $state<boolean | null>(null);
+    let worktrees = $state<V2GitWorktree[]>(cachedWorktrees);
+    let isRepository = $state<boolean | null>(cachedIsRepository);
     let loading = $state(false);
     let busyId = $state<string | null>(null);
     let creating = $state(false);
@@ -46,6 +52,8 @@
             if (!disposed && !signal.aborted) {
                 worktrees = items.worktrees;
                 isRepository = items.isRepository;
+                cachedWorktrees = items.worktrees;
+                cachedIsRepository = items.isRepository;
             }
         } catch (cause) {
             if (!disposed && !signal.aborted) error = errorMessage(cause);
@@ -342,5 +350,10 @@
         border-radius: 14px;
         color: var(--danger);
         font-size: 12px;
+    }
+    @media (pointer: coarse), (max-width: 760px) {
+        .wt-btn {
+            min-height: 44px;
+        }
     }
 </style>

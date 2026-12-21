@@ -333,7 +333,11 @@ pub(crate) fn apply_store_user_permission_rules(
 /// (`chatKnowledge.ts`) never throws `Missing knowledge document`.
 pub fn load_conversation_knowledge(store: &Store, id: &str) -> Value {
     let raw = store.get_kv(&conversation_knowledge_key(id)).ok().flatten();
-    let obj = raw.as_ref().and_then(|v| v.as_object());
+    format_conversation_knowledge(raw.as_ref())
+}
+
+fn format_conversation_knowledge(raw: Option<&Value>) -> Value {
+    let obj = raw.and_then(|v| v.as_object());
     let key_points = obj
         .and_then(|m| m.get("keyPointsMarkdown"))
         .and_then(|v| v.as_str())
@@ -404,14 +408,50 @@ pub fn session_to_conversation_json_with_config(
     s: &Session,
     preloaded_cfg: Option<&crate::config::AppliedConfig>,
 ) -> Value {
+    session_to_conversation_json_with_preloaded(
+        store,
+        s,
+        preloaded_cfg,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn session_to_conversation_json_with_preloaded(
+    store: &Store,
+    s: &Session,
+    preloaded_cfg: Option<&crate::config::AppliedConfig>,
+    preloaded_default_profile: Option<PermissionProfile>,
+    preloaded_auto_archive_days: Option<u16>,
+    preloaded_meta: Option<Option<&Value>>,
+    preloaded_knowledge: Option<Option<&Value>>,
+    preloaded_session_state: Option<Option<&Value>>,
+    preloaded_last_user_ms: Option<Option<i64>>,
+) -> Value {
     let history = history_summary(store, &s.id);
-    let mut header = session_header_json(store, s);
-    let ctx = crate::daemon::context::context_usage_with_preloaded(
+    let mut header = session_header_json_inner(
+        store,
+        s,
+        preloaded_default_profile,
+        preloaded_auto_archive_days,
+        preloaded_meta,
+        preloaded_knowledge,
+        preloaded_session_state,
+        preloaded_last_user_ms,
+        Some(history.total),
+    );
+    let ctx = crate::daemon::context::context_usage_with_preloaded_state(
         store,
         &s.id,
         1,
         preloaded_cfg,
         Some(s),
+        preloaded_session_state,
         || history.estimated_tokens,
     );
     header["tokenUsage"] = session_usage_with_context(&ctx);
@@ -420,10 +460,43 @@ pub fn session_to_conversation_json_with_config(
 }
 
 pub fn sessions_to_conversation_json(store: &Store, sessions: &[Session]) -> Vec<Value> {
+    if sessions.is_empty() {
+        return Vec::new();
+    }
     let cfg = crate::config::load_active_config(store);
+    let default_profile = global_default_permission_profile(store);
+    let auto_archive_days = store.get_conversation_auto_archive_days();
+    let mut kv_keys = Vec::with_capacity(sessions.len() * 3);
+    let mut scopes = Vec::with_capacity(sessions.len());
+    for s in sessions {
+        kv_keys.push(session_meta_key(&s.id));
+        kv_keys.push(conversation_knowledge_key(&s.id));
+        kv_keys.push(format!("session_state:{}", s.id));
+        scopes.push(s.id.clone());
+    }
+    let kv_map = store.get_kv_batch(&kv_keys).unwrap_or_default();
+    let last_user_map = store
+        .last_user_message_timestamps_batch(&scopes)
+        .unwrap_or_default();
     sessions
         .iter()
-        .map(|s| session_to_conversation_json_with_config(store, s, Some(&cfg)))
+        .map(|s| {
+            let meta = kv_map.get(&session_meta_key(&s.id));
+            let knowledge = kv_map.get(&conversation_knowledge_key(&s.id));
+            let session_state = kv_map.get(&format!("session_state:{}", s.id));
+            let last_user_ms = last_user_map.get(&s.id).copied();
+            session_to_conversation_json_with_preloaded(
+                store,
+                s,
+                Some(&cfg),
+                Some(default_profile),
+                Some(auto_archive_days),
+                Some(meta),
+                Some(knowledge),
+                Some(session_state),
+                Some(last_user_ms),
+            )
+        })
         .collect()
 }
 
@@ -450,7 +523,9 @@ pub(crate) fn history_slice(
     store: &Store, id: &str, bounds: impl Fn(usize) -> (usize, usize),
 ) -> HistorySlice {
     // Child sessions can synthesize assignment and outcome rows outside the log.
-    let revision = (!id.starts_with("sub_")).then(|| store.transcript_revision().ok()).flatten();
+    let revision = (!id.starts_with("sub_"))
+        .then(|| store.transcript_scope_revision(id).ok())
+        .flatten();
     if let Some(stamp) = revision {
         if let Some(index) = store.transcript_index(id, stamp) {
             let (start, end) = bounds(index.message_count);
@@ -470,7 +545,7 @@ pub(crate) fn history_slice(
                 .unwrap_or((index.message_count, i64::MAX));
             if let Ok(events) = store.transcript_events(id, first, last) {
                 let (mut rows, _) = project_events(store, id, &events, false, true);
-                if rows.len() == stop - base && store.transcript_revision().ok() == Some(stamp) {
+                if rows.len() == stop - base && store.transcript_scope_revision(id).ok() == Some(stamp) {
                     return HistorySlice {
                         rows: rows.drain(start - base..end - base).collect(),
                         start, total: index.message_count, estimated_tokens: index.estimated_tokens,
@@ -491,7 +566,7 @@ pub(crate) fn history_slice(
     let (start, end) = bounds(total);
     let tokens = crate::daemon::context::estimate_history_tokens(&rows);
     if let Some(stamp) = revision {
-        if total > 0 && store.transcript_revision().ok() == Some(stamp) {
+        if total > 0 && store.transcript_scope_revision(id).ok() == Some(stamp) {
             let turns = rows.iter().enumerate().filter_map(|(i, row)| {
                 if row["role"] != "user" { return None; }
                 // Recovered paired inputs have no event sequence.
@@ -557,15 +632,84 @@ fn preview_row(rows: Vec<Value>) -> Option<Value> {
             "content": m.str_or(&["content"], "").trim().chars().take(640).collect::<String>()}))
 }
 
+pub(crate) fn workspace_display_name(workspace_root: &str) -> Option<String> {
+    let cleaned = workspace_root.trim().trim_end_matches(['/', '\\']);
+    if cleaned.is_empty()
+        || cleaned.eq_ignore_ascii_case("default")
+        || is_scratch_workspace_path(Path::new(cleaned))
+    {
+        return None;
+    }
+    cleaned
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .map(ToString::to_string)
+}
+
+pub(crate) fn compute_is_auto_archived(
+    auto_archive_days: u16,
+    is_pinned: bool,
+    last_user_message_at_ms: Option<i64>,
+    created_at_ms: i64,
+) -> bool {
+    if auto_archive_days == 0 || is_pinned {
+        return false;
+    }
+    let ref_ms = last_user_message_at_ms.unwrap_or(created_at_ms);
+    let threshold_ms = i64::from(auto_archive_days).saturating_mul(86_400_000);
+    now_ms().saturating_sub(ref_ms) >= threshold_ms
+}
+
+fn preview_from_session_state(state: Option<&Value>) -> Option<String> {
+    let history = state?.get("history")?.as_array()?;
+    for msg in history.iter().rev() {
+        let role = msg.str_or(&["role"], "");
+        if !matches!(role, "user" | "assistant") {
+            continue;
+        }
+        if let Some(content) = msg.str_non_empty(&["content"]) {
+            let clean = nola_types::strip_markdown_preview(content, 160);
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
-    let meta = store
-        .get_kv(&session_meta_key(&s.id))
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({}));
+    session_header_json_inner(store, s, None, None, None, None, None, None, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn session_header_json_inner(
+    store: &Store,
+    s: &Session,
+    preloaded_default_profile: Option<PermissionProfile>,
+    preloaded_auto_archive_days: Option<u16>,
+    preloaded_meta: Option<Option<&Value>>,
+    preloaded_knowledge: Option<Option<&Value>>,
+    preloaded_session_state: Option<Option<&Value>>,
+    preloaded_last_user_ms: Option<Option<i64>>,
+    known_message_count: Option<usize>,
+) -> Value {
+    let owned_meta;
+    let empty_obj = json!({});
+    let meta: &Value = match preloaded_meta {
+        Some(Some(v)) => v,
+        Some(None) => &empty_obj,
+        None => {
+            owned_meta = store
+                .get_kv(&session_meta_key(&s.id))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| json!({}));
+            &owned_meta
+        }
+    };
     let is_pinned = meta.bool_any(&["isPinned"])
         .unwrap_or(false);
-    let revision = session_revision(&meta);
+    let revision = session_revision(meta);
     let config_rev = meta.i64_any(&["configurationRevision"])
         .unwrap_or(1)
         .max(1);
@@ -574,18 +718,60 @@ pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
         Some(v) if !v.is_null() && v.as_str().map(str::trim) != Some("") => {
             normalize_permission_profile(v.as_str())
         }
-        _ => global_default_permission_profile(store).as_canonical_str(),
+        _ => preloaded_default_profile
+            .unwrap_or_else(|| global_default_permission_profile(store))
+            .as_canonical_str(),
     };
     let reasoning_effort = meta.str_or(&["reasoningEffort"], "automatic");
-    let knowledge = load_conversation_knowledge(store, &s.id);
-    let last_user_ms = store.last_user_message_at_ms(&s.id).ok().flatten();
-
+    let knowledge = match preloaded_knowledge {
+        Some(raw) => format_conversation_knowledge(raw),
+        None => load_conversation_knowledge(store, &s.id),
+    };
+    let last_user_ms = match preloaded_last_user_ms {
+        Some(ts) => ts,
+        None => store.last_user_message_at_ms(&s.id).ok().flatten(),
+    };
+    let auto_archive_days =
+        preloaded_auto_archive_days.unwrap_or_else(|| store.get_conversation_auto_archive_days());
+    let is_auto_archived =
+        compute_is_auto_archived(auto_archive_days, is_pinned, last_user_ms, s.created_at_ms);
+    let ws_display_name = workspace_display_name(&s.workspace_root);
+    let preview = meta
+        .str_non_empty(&["preview", "lastMessagePreview", "last_message_preview"])
+        .map(|raw| nola_types::strip_markdown_preview(raw, 160))
+        .filter(|clean| !clean.is_empty())
+        .or_else(|| {
+            preloaded_session_state
+                .flatten()
+                .and_then(|st| preview_from_session_state(Some(st)))
+        })
+        .or_else(|| {
+            if known_message_count == Some(0) {
+                return None;
+            }
+            if last_user_ms.is_none()
+                && !s.id.starts_with("sub_")
+                && store.latest_event_sequence(&s.id).unwrap_or(0) == 0
+            {
+                return None;
+            }
+            let prev = conversation_preview(store, &s.id);
+            prev["messages"]
+                .as_array()
+                .and_then(|arr| arr.last())
+                .and_then(|m| m.str_non_empty(&["content"]))
+                .map(|raw| nola_types::strip_markdown_preview(raw, 160))
+                .filter(|clean| !clean.is_empty())
+        })
+        .unwrap_or_default();
 
     json!({
         "conversationId": s.id,
         "id": s.id,
         "title": s.title,
+        "preview": preview,
         "isPinned": is_pinned,
+        "is_auto_archived": is_auto_archived,
         "createdAt": ms_to_rfc3339(s.created_at_ms),
         "updatedAt": ms_to_rfc3339(s.updated_at_ms),
         "lastUserMessageAt": last_user_ms.map(ms_to_rfc3339),
@@ -598,6 +784,7 @@ pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
         "configurationRevision": config_rev,
         "knowledge": knowledge,
         "workspace_root": s.workspace_root,
+        "workspace_display_name": ws_display_name,
         "created_at_ms": s.created_at_ms,
         "updated_at_ms": s.updated_at_ms,
         "last_user_message_at_ms": last_user_ms
@@ -756,9 +943,11 @@ fn project_events(
                 };
                 let expert_replies = ev.payload.val_any(&["expertReplies", "expert_replies"]).cloned();
                 let room_id = ev.payload.val_any(&["roomId", "room_id"]).cloned();
+                let attachments = ev.payload.get("attachments").filter(|v| v.is_array()).cloned();
                 let has_tools = tool_calls.as_array().is_some_and(|a| !a.is_empty());
                 let has_surfaces = ui_surfaces.as_array().is_some_and(|a| !a.is_empty());
                 let has_expert_replies = expert_replies.as_ref().and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+                let has_attachments = attachments.as_ref().and_then(Value::as_array).is_some_and(|a| !a.is_empty());
                 let stop_reason = ev.payload["stop_reason"].as_str();
                 let status = ev.payload["status"].as_str()
                     .or_else(|| (ev.payload["cancelled"] == true).then_some("cancelled"))
@@ -766,7 +955,7 @@ fn project_events(
                 let run_id = ev.payload.str_non_empty(&["run_id"]);
                 if matches!(status, Some("failed" | "cancelled" | "incomplete"))
                     || !text.is_empty() || !reasoning.is_empty() || has_surfaces || has_tools
-                    || has_expert_replies || (ev.kind == "assistant_message" && run_id.is_some())
+                    || has_expert_replies || has_attachments || (ev.kind == "assistant_message" && run_id.is_some())
                 {
                     let mut entry = json!({
                         "id": event_message_id(ev), "seq": ev.seq, "role": "assistant",
@@ -785,6 +974,7 @@ fn project_events(
                     if let Some(rid) = room_id.filter(|v| !v.is_null()) { entry["roomId"] = rid; }
                     copy_non_null_fields(&mut entry, &ev.payload, &["usage"]);
                     if let Some(parts) = ev.payload.get("parts").filter(|v| v.is_array()) { entry["parts"] = parts.clone(); }
+                    if let Some(atts) = attachments { entry["attachments"] = atts; }
 
                     let persisted_expert_id = ev.payload.str_any(&["expert_id", "expertId"]);
                     let persisted_expert_name = ev.payload.str_any(&["expert_name", "expertName"]);
@@ -822,6 +1012,11 @@ fn project_events(
                             }
                             if entry.get("run_id").is_none() {
                                 if let Some(prev_run) = last.get("run_id").filter(|v| v.is_string()) { entry["run_id"] = prev_run.clone(); }
+                            }
+                            if !has_attachments {
+                                if let Some(prev_atts) = last.get("attachments").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
+                                    entry["attachments"] = prev_atts.clone();
+                                }
                             }
                             *last = entry;
                         }
@@ -971,18 +1166,35 @@ pub fn is_scratch_workspace_path(path: &Path) -> bool {
         || normalized.contains("/Workspaces/Sessions/")
 }
 
+fn user_home_env_string() -> Option<String> {
+    std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            let drive = std::env::var("HOMEDRIVE").ok()?;
+            let path = std::env::var("HOMEPATH").ok()?;
+            let combined = format!("{drive}{path}");
+            (!combined.trim().is_empty()).then_some(combined)
+        })
+}
+
 fn expand_tilde_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
-    if trimmed == "~" || trimmed.starts_with("~/") {
+    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
         let home = std::env::var("NOLA_EXTERNAL_EXECUTION_HOME")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.trim().is_empty()));
+            .or_else(user_home_env_string);
         if let Some(home) = home {
             if trimmed == "~" {
                 return PathBuf::from(home);
             }
-            return PathBuf::from(home).join(trimmed.trim_start_matches("~/"));
+            let rest = trimmed
+                .strip_prefix("~/")
+                .or_else(|| trimmed.strip_prefix("~\\"))
+                .unwrap_or(trimmed);
+            return PathBuf::from(home).join(rest);
         }
     }
     PathBuf::from(trimmed)
@@ -1251,8 +1463,37 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "poll_seconds": worker_saved.i64_any(&["poll_seconds"]).unwrap_or(5).clamp(1, 300),
         "project_root": worker_saved.str_any(&["project_root"]).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null)
     });
-    let messaging_channels: Vec<Value> = suite.list_records::<Value>("messaging_channel").unwrap_or_default()
-        .into_iter().map(|mut ch| { if let Some(o) = ch.as_object_mut() { o.remove("webhook_secret"); } ch }).collect();
+    let messaging_channels: Vec<Value> = suite
+        .list_records::<Value>("messaging_channel")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|mut ch| {
+            let conn_id = ch
+                .str_any(&["connection_id", "id"])
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let display_name = ch
+                .str_any(&["display_name", "name"])
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| conn_id.clone());
+            let kind = ch
+                .str_any(&["kind"])
+                .filter(|s| !s.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "telegram".into());
+            if let Some(o) = ch.as_object_mut() {
+                o.remove("webhook_secret");
+                o.insert("id".into(), json!(conn_id));
+                o.insert("connection_id".into(), json!(conn_id));
+                o.insert("name".into(), json!(display_name));
+                o.insert("display_name".into(), json!(display_name));
+                o.insert("kind".into(), json!(kind));
+            }
+            ch
+        })
+        .collect();
 
     let cfg = load_active_config(store);
     let model_profiles = projected_model_profiles(store, &cfg);
@@ -1322,9 +1563,23 @@ fn project_store_mcp_server(row: &nola_store::db::McpRecord) -> Value {
         "command":srv.command, "args":srv.args, "revision":row.revision
     });
     for key in ["description", "cwd", "tools", "resources", "resource_templates", "prompts",
-        "availability", "protocolVersion", "resourceTemplates", "timeout_ms"] {
+        "availability", "protocolVersion", "protocol_version", "resourceTemplates", "timeout_ms"] {
         if let Some(value) = row.extras.get(key) {
             result[key] = value.clone();
+        }
+    }
+    if result.get("protocol_version").is_none() {
+        if let Some(v) = result.get("protocolVersion").cloned() {
+            result["protocol_version"] = v;
+        }
+    } else if result.get("protocolVersion").is_none() {
+        if let Some(v) = result.get("protocol_version").cloned() {
+            result["protocolVersion"] = v;
+        }
+    }
+    if result.get("resource_templates").is_none() {
+        if let Some(v) = result.get("resourceTemplates").cloned() {
+            result["resource_templates"] = v;
         }
     }
     result
@@ -1913,7 +2168,9 @@ fn run_git_bounded(
 ) -> Result<(String, bool), String> {
     let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
         .unwrap_or_else(|| std::path::PathBuf::from("git"));
-    let mut child = Command::new(&git_bin)
+    let mut cmd = Command::new(&git_bin);
+    nola_modules::local_models_plugins::hide_console_window(&mut cmd);
+    let mut child = cmd
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())

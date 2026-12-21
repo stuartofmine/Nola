@@ -1197,7 +1197,9 @@ struct MacJournalMessageTextView: View {
                 if value.surface.identity.owner.conversation_id == loadedReference.cursor.identity.conversation_id,
                    value.surface.identity.owner.message_id == loadedReference.cursor.identity.assistant_message_id,
                    uiSurfaceContext != nil {
-                    MacMessageReferencedSurface(reference: value.surface, summary: value.summary).id(value.surface.identity)
+                    MacMessageReferencedSurface(reference: value.surface, summary: value.summary)
+                        .environment(\.appleStreamingRevealMode, effectiveDelivery == .running ? .appendOnly : .inactive)
+                        .id(value.surface.identity)
                 }
             } else if case .attachment(let attachment) = part.metadata {
                 MacJournalSourceView(reference: loadedReference, part: part,

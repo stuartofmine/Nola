@@ -133,12 +133,13 @@
         flex-direction: column;
         justify-content: space-between;
         align-items: stretch;
-        gap: 12px;
-        min-height: 112px;
-        padding: 14px 16px;
-        border-radius: 18px;
-        border: 1px solid var(--glass-rim);
-        background: var(--glass-bg);
+        gap: 14px;
+        min-height: 118px;
+        padding: 16px 18px;
+        border-radius: 14px;
+        border: 1px solid var(--hairline);
+        background: var(--surface);
+        box-shadow: var(--surface-shadow);
         color: var(--content);
         text-align: left;
         white-space: normal;
@@ -152,7 +153,14 @@
     }
     .suggestion-badge {
         display: inline-flex;
-        color: var(--muted);
+        align-items: center;
+        justify-content: center;
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: var(--composer-pill-bg);
+        color: var(--content);
+        transition: background-color 150ms ease, color 150ms ease;
     }
     .suggestion-copy {
         display: flex;
@@ -161,37 +169,69 @@
         min-width: 0;
     }
     .suggestion-title {
-        font-size: 15px;
+        font-size: 14.5px;
         font-weight: 600;
+        letter-spacing: -0.01em;
         line-height: 1.35;
+        color: var(--content);
     }
     @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-        .suggestion-card { transition: background-color 150ms ease, border-color 150ms ease; }
-        .suggestion-arrow { transition: transform 160ms ease; }
-        .suggestion-card:hover .suggestion-arrow { transform: translate(2px, -2px); }
+        .suggestion-card {
+            transition: transform 160ms var(--motion-spring), background-color 150ms ease, border-color 150ms ease, box-shadow 180ms var(--motion-spring);
+        }
+        .suggestion-arrow {
+            transition: transform 160ms var(--motion-spring), color 150ms ease, opacity 150ms ease;
+        }
+        .suggestion-card:hover {
+            transform: translateY(-1.5px);
+        }
+        .suggestion-card:hover .suggestion-arrow {
+            transform: translate(2px, -2px);
+            color: var(--content);
+            opacity: 1;
+        }
     }
-    .suggestion-card:hover, .suggestion-card:active {
+    .suggestion-card:hover {
+        background: var(--surface-elevated);
+        border-color: var(--border);
+        box-shadow: 0 6px 18px -6px rgb(22 22 36 / .12), 0 2px 4px rgb(22 22 36 / .05);
+    }
+    .suggestion-card:hover .suggestion-badge {
+        background: var(--sidebar-active-bg);
+    }
+    .suggestion-card:active {
+        transform: translateY(0);
         background: var(--surface-subtle);
     }
+    :global(:root[data-appearance='dark']) .suggestion-card:hover {
+        box-shadow: 0 8px 22px -6px rgb(0 0 0 / .48), inset 0 1px 0 rgb(255 255 255 / .08);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .suggestion-card:hover {
+            box-shadow: 0 8px 22px -6px rgb(0 0 0 / .48), inset 0 1px 0 rgb(255 255 255 / .08);
+        }
+    }
     .suggestion-text {
-        font-size: 13px;
+        font-size: 12.75px;
         font-weight: 400;
         line-height: 1.5;
         color: var(--muted);
     }
     .suggestion-arrow {
         color: var(--muted);
+        opacity: 0.7;
     }
     @container (max-width: 620px) {
         .suggestion-grid {
             grid-template-columns: minmax(0, 1fr);
             gap: 0;
             background: var(--surface);
-            border-radius: 18px;
+            border: 1px solid var(--hairline);
+            border-radius: 14px;
         }
         .suggestion-card {
             display: grid;
-            grid-template-columns: 22px 1fr 16px;
+            grid-template-columns: 34px 1fr 16px;
             justify-items: start;
             align-items: center;
             min-height: 76px;
@@ -199,19 +239,25 @@
             border: none;
             border-radius: 0;
             background: transparent;
+            box-shadow: none;
             position: relative;
             outline-offset: -3px;
         }
+        .suggestion-card:hover {
+            transform: none;
+            box-shadow: none;
+            background: var(--surface-subtle);
+        }
         .suggestion-card:first-child {
-            border-radius: 18px 18px 0 0;
+            border-radius: 14px 14px 0 0;
         }
         .suggestion-card:last-child {
-            border-radius: 0 0 18px 18px;
+            border-radius: 0 0 14px 14px;
         }
         .suggestion-card + .suggestion-card::before {
             content: '';
             position: absolute;
-            inset: 0 0 auto 48px;
+            inset: 0 0 auto 58px;
             height: 1px;
             background: var(--border);
         }

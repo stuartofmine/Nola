@@ -8,6 +8,7 @@
     import {
         clearV2ConversationGoal,
         compactV2Conversation,
+        formatTaskExecutionTarget,
         getV2ConversationConfiguration,
         getV2ConversationGoal,
         getV2ConversationPlan,
@@ -209,9 +210,6 @@
     }
 
     const inspectorTabs = INSPECTOR_REGIONS;
-    const activeTabMeta = $derived(
-        inspectorTabs.find(tab => tab.id === activeTab) ?? inspectorTabs[0],
-    );
 
     function handleTabKeydown(event: KeyboardEvent & { currentTarget: HTMLButtonElement }, index: number) {
         const nextIndex =
@@ -970,8 +968,12 @@
 />
 
 {#snippet taskMetaBadges(task: V2SubagentTask, showAgent = true)}
+    {@const targetBadge = formatTaskExecutionTarget(task)}
     {#if showAgent && task.agent}
         <span class="focus-agent-pill">@{task.agent}</span>
+    {/if}
+    {#if targetBadge}
+        <span class="task-meta-badge task-target-badge" title={targetBadge}>{targetBadge}</span>
     {/if}
     {#if task.activeTool}
         <span class="task-meta-badge task-tool-badge" title={task.activeTool}>{localizedToolName($locale, task.activeTool)}</span>
@@ -1088,35 +1090,34 @@
             {/if}
         </div>
     {:else}
-        <header class="inspector-header" class:inspector-docked-header={!overlay}>
-            <h2 class="inspector-title">{overlay ? t($locale, 'chatPage.details') : t($locale, activeTabMeta.labelKey)}</h2>
-            <div class="inspector-header-actions">
-                {#if conversationId}
+        {#if overlay}
+            <header class="inspector-header">
+                <h2 class="inspector-title">{t($locale, 'chatPage.details')}</h2>
+                <div class="inspector-header-actions">
+                    {#if conversationId}
+                        <button
+                            type="button"
+                            class="inspector-icon-btn"
+                            title={t($locale, 'chatConversations.refresh')}
+                            aria-label={t($locale, 'chatConversations.refresh')}
+                            onclick={refreshCurrentTab}
+                        >
+                            <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
+                                <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
+                            </svg>
+                        </button>
+                    {/if}
                     <button
                         type="button"
                         class="inspector-icon-btn"
-                        title={t($locale, 'chatConversations.refresh')}
-                        aria-label={t($locale, 'chatConversations.refresh')}
-                        onclick={refreshCurrentTab}
+                        title={t($locale, 'chatInspector.close')}
+                        aria-label={t($locale, 'chatInspector.close')}
+                        onclick={onclose}
                     >
-                        <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
-                            <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
-                        </svg>
+                        <PrototypeIcon name="close" size={16} />
                     </button>
-                {/if}
-                <button
-                    type="button"
-                    class="inspector-icon-btn"
-                    title={t($locale, 'chatInspector.close')}
-                    aria-label={t($locale, 'chatInspector.close')}
-                    onclick={onclose}
-                >
-                    <PrototypeIcon name="close" size={overlay ? 16 : 15} />
-                </button>
-            </div>
-        </header>
-
-        {#if overlay}
+                </div>
+            </header>
             <div class="inspector-tabs-wrap">
                 <div class="inspector-tabs" role="tablist" aria-label={t($locale, 'chatInspector.panel')}>
                     {#each inspectorTabs as tab, idx (tab.id)}
@@ -1149,6 +1150,21 @@
         id={`inspector-panel-${activeTab}`}
         aria-labelledby={`inspector-tab-${activeTab}`}
     >
+        {#if !overlay && conversationId}
+            <div class="inspector-header-actions inspector-docked-actions">
+                <button
+                    type="button"
+                    class="inspector-icon-btn inspector-docked-refresh"
+                    title={t($locale, 'chatConversations.refresh')}
+                    aria-label={t($locale, 'chatConversations.refresh')}
+                    onclick={refreshCurrentTab}
+                >
+                    <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
+                        <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
+                    </svg>
+                </button>
+            </div>
+        {/if}
         {#if !conversationId}
             {#if activeTab === 'tasks'}
                 <section class="focus-spotlight" data-status="idle" data-testid="inspector-focus-card">
@@ -1249,7 +1265,7 @@
                     </span>
                 </div>
                 <strong class="focus-title">{currentFocusHeadline}</strong>
-                {#if focusedTask && (focusedTask.agent || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
+                {#if focusedTask && (focusedTask.agent || formatTaskExecutionTarget(focusedTask) || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
                     <div class="focus-meta-row">
                         {@render taskMetaBadges(focusedTask)}
                         {#if selectedFocusTaskId}
@@ -1405,7 +1421,7 @@
                                                                     {localizeTaskStatus(child.status, $locale)}
                                                                 </span>
                                                             </div>
-                                                            {#if child.activeTool || child.branch || (typeof child.steps === 'number' && child.steps > 0)}
+                                                            {#if formatTaskExecutionTarget(child) || child.activeTool || child.branch || (typeof child.steps === 'number' && child.steps > 0)}
                                                                 <div class="node-meta-row">
                                                                     {@render taskMetaBadges(child, false)}
                                                                 </div>
@@ -2186,7 +2202,9 @@
         border-left: 1px solid var(--hairline); background: var(--panel); color: var(--content); position: relative;
     }
     .inspector-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--hairline); gap: 8px; }
-    .inspector-docked-header { padding: 6px 10px 6px 14px; min-height: 40px; }
+    .inspector-docked-actions { justify-content: flex-end; padding-bottom: 4px; }
+    .inspector-docked-refresh,
+    .inspector-docked-refresh:not(:disabled) { width: 26px; height: 26px; min-width: 26px; min-height: 26px; }
     .inspector-empty-card { padding: 14px; border-radius: 14px; border: 1px solid var(--hairline); background: var(--surface); }
     .inspector-title { margin: 0; font-size: 13px; font-weight: 600; }
     .inspector-header-actions { display: flex; align-items: center; gap: 4px; }
@@ -2202,7 +2220,7 @@
     .inspector-refresh-icon { width: 16px; height: 16px; stroke-width: 1.6; }
     .meta-inline-icon { width: 12px; height: 12px; flex: none; stroke-width: 1.75; }
 
-    .inspector-tabs-wrap { padding: 8px 10px; border-bottom: 1px solid var(--hairline); background: var(--canvas); }
+    .inspector-tabs-wrap { padding: 8px 10px; border-bottom: 1px solid var(--hairline); background: var(--panel); }
     .inspector-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
     .inspector-tab {
         min-width: 0; min-height: 28px; padding: 4px 6px; border: 1px solid transparent; border-radius: 999px; background: transparent;
@@ -2243,7 +2261,7 @@
     .plan-steps { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 3px; }
     .plan-preview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
 
-    .status-pill { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); font-size: 10.5px; font-weight: 550; color: var(--muted); white-space: nowrap; }
+    .status-pill { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--accent-subtle); font-size: 10.5px; font-weight: 550; color: var(--muted); white-space: nowrap; }
     .status-pill[data-status='completed'] { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, var(--border)); background: color-mix(in srgb, var(--success) 12%, transparent); }
     .status-pill[data-status='failed'],
     .status-pill[data-status='error'] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 12%, transparent); }
@@ -2288,7 +2306,7 @@
     .context-panel .source-list { background: var(--surface); padding: 0 12px; border-radius: 12px; gap: 0; }
     .source-item:first-child { border-top: none; }
     .context-visual-card { display: flex; flex-direction: column; gap: 12px; }
-    .context-visual-row { display: flex; align-items: center; gap: 12px; }
+    .context-visual-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
     .context-donut-wrap { position: relative; width: 104px; height: 104px; flex: none; display: grid; place-items: center; }
     .context-donut-svg { display: block; width: 104px; height: 104px; }
     .context-donut-track { stroke: color-mix(in srgb, var(--border) 65%, transparent); }
@@ -2309,7 +2327,7 @@
     .cache-hit-card[data-tier='medium'] .cache-hit-value { color: var(--warning); }
     .cache-hit-card[data-tier='neutral'] { flex: 1; }
     .cache-hit-sub { grid-column: 1 / -1; padding-inline-start: 13px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-    .context-legend { flex: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+    .context-legend { flex: 1 1 140px; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
     .context-legend-item { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; }
     .context-legend-name { color: var(--muted); overflow-wrap: anywhere; }
     .context-legend-val { margin-inline-start: auto; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--content); flex: none; }
@@ -2345,16 +2363,18 @@
         display: inline-flex; align-items: center; gap: 4px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 500;
         font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        background: var(--surface-elevated); color: var(--muted); border: 1px solid var(--glass-rim);
+        background: color-mix(in srgb, var(--content) 6%, transparent); color: var(--muted); border: 1px solid var(--glass-rim);
     }
     .task-tool-badge { color: var(--content); }
+    .task-target-badge { max-width: 220px; color: var(--muted); }
     .node-edge-tag { font-size: 10.5px; color: var(--muted); }
     .focus-sub { margin: 0; font-size: 12px; line-height: 1.4; color: var(--muted); }
     .focus-progress { display: flex; align-items: center; gap: 8px; }
     .focus-progress-track { flex: 1; height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--content) 10%, transparent); overflow: hidden; }
     .focus-progress-fill { height: 100%; border-radius: 999px; background: var(--info); transition: width 180ms ease; }
     .focus-progress-count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
-    .link-mini { background: none; border: none; padding: 0; font-size: 11px; color: var(--accent); cursor: pointer; }
+    .link-mini { background: none; border: none; padding: 0; font-size: 11px; color: var(--accent); cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 42%, transparent); text-underline-offset: 2px; }
+    .link-mini:hover { text-decoration-color: var(--accent); }
 
     .delegation-graph { display: flex; flex-direction: column; gap: 0; }
     .main-session-root { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--radius-card); }
@@ -2362,7 +2382,7 @@
     .root-monogram,
     .node-avatar,
     .participant-avatar { border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-    .root-monogram { width: 28px; height: 28px; font-size: 13px; font-weight: 700; background: var(--primary-bg); border: 1px solid var(--primary-border); color: var(--on-primary); }
+    .root-monogram { width: 28px; height: 28px; font-size: 13px; font-weight: 700; background: var(--primary-bg); border: 1px solid var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); }
     .node-avatar,
     .participant-avatar { width: 24px; height: 24px; font-size: 11px; background: var(--accent-subtle); color: var(--content); }
     .node-avatar { font-weight: 700; border: 1px solid var(--glass-rim); margin-top: 1px; }
@@ -2382,7 +2402,7 @@
     .delegation-node.sub { cursor: default; padding: 10px 12px; }
 
     /* Overlay & responsive drawer */
-    .inspector-scrim.overlay { display: block; position: fixed; inset: 0; z-index: 49; background: rgb(0 0 0 / 0.42); }
+    .inspector-scrim.overlay { display: block; position: fixed; inset: 0; z-index: 49; background: var(--dialog-scrim); }
     .inspector-drawer.overlay {
         position: fixed; inset: 0 0 0 auto; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
         width: min(92vw, 380px) !important; z-index: 50; box-shadow: var(--dialog-shadow); outline: none;
@@ -2391,11 +2411,18 @@
     @media (pointer: coarse), (max-width: 760px) {
         .inspector-icon-btn,
         .inspector-icon-btn:not(:disabled) { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
-        .inspector-tab { min-height: 34px; }
+        .inspector-tab,
+        .compact-btn,
+        .task-stop-btn,
+        .index-btn,
+        .knowledge-seg-btn,
+        .wc-seg-btn,
+        .pdf-toolbar-pill { min-height: 44px; }
     }
     @media (max-width: 760px) {
-        .inspector-scrim { display: block; position: fixed; inset: 0; z-index: 49; background: rgb(0 0 0 / 0.42); }
-        .inspector-drawer {
+        .inspector-scrim { display: block; position: fixed; inset: 0; z-index: 49; background: var(--dialog-scrim); }
+        .inspector-drawer,
+        .inspector-drawer.overlay {
             position: fixed; inset: 0 0 0 auto; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
             width: min(92vw, 340px) !important; z-index: 50; box-shadow: var(--dialog-shadow);
         }

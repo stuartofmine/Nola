@@ -7,6 +7,24 @@ nonisolated public protocol JournalJSONValue: Codable, Equatable, Sendable {
     var journalArray: [Self]? { get }
     var journalString: String? { get }
     var journalIsNull: Bool { get }
+    var journalBool: Bool? { get }
+    var journalDouble: Double? { get }
+    var journalInt64: Int64? { get }
+}
+
+nonisolated public extension JournalJSONValue {
+    var journalBool: Bool? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return try? JSONDecoder().decode(Bool.self, from: data)
+    }
+    var journalDouble: Double? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return try? JSONDecoder().decode(Double.self, from: data)
+    }
+    var journalInt64: Int64? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return try? JSONDecoder().decode(Int64.self, from: data)
+    }
 }
 
 nonisolated public enum AppleCoreJSONValue: JournalJSONValue, Hashable {
@@ -39,6 +57,28 @@ nonisolated public enum AppleCoreJSONValue: JournalJSONValue, Hashable {
         return value
     }
     public var journalIsNull: Bool { self == .null }
+    public var journalBool: Bool? {
+        guard case .bool(let value) = self else { return nil }
+        return value
+    }
+    public var journalDouble: Double? {
+        switch self {
+        case .number(let value): return value.isFinite ? value : nil
+        case .signedInteger(let value): return Double(value)
+        case .unsignedInteger(let value): return Double(value)
+        default: return nil
+        }
+    }
+    public var journalInt64: Int64? {
+        switch self {
+        case .signedInteger(let value): return value
+        case .unsignedInteger(let value): return Int64(exactly: value)
+        case .number(let value):
+            guard value.isFinite, value.truncatingRemainder(dividingBy: 1) == 0 else { return nil }
+            return Int64(exactly: value)
+        default: return nil
+        }
+    }
     public var objectFields: [String: Self]? { journalObject }
     public var stringScalar: String? { journalString }
 

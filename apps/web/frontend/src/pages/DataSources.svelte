@@ -418,11 +418,17 @@
     </form>{/if}
 </dialog>
 <style>
-    .data-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; justify-self: start; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
-    .data-tabs button { flex: 0 1 auto; min-height: var(--control-hit-size); border: 1px solid transparent; border-radius: 999px; padding-inline: 16px; background: transparent; color: var(--muted); transition: background-color var(--motion-fast) ease, border-color var(--motion-base) ease, color var(--motion-fast) ease; }
+    .data-tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; justify-self: start; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 10px; }
+    .data-tabs button { flex: 0 1 auto; min-height: 30px; border: 1px solid transparent; border-radius: 8px; padding-inline: 14px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; transition: background-color var(--motion-fast) ease, border-color var(--motion-base) ease, color var(--motion-fast) ease, box-shadow var(--motion-base) ease; }
+    .page-actions button { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
     .data-tabs button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
     .data-tabs button[aria-selected='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .data-panel { display: grid; gap: 16px; min-width: 0; } .data-panel[hidden] { display: none; }
+    .data-panel.card { border-radius: 14px; border-color: var(--hairline); padding: 20px 22px; }
+    :global(:root[data-appearance='dark']) .data-panel.card { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .data-panel.card { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
+    }
     .source { border-top: 1px solid var(--border); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
@@ -448,13 +454,32 @@
     dialog form > .actions .danger { margin-inline-end: auto; }
     p { margin: 0; } .source h2 { font-size: 16px; }
     .hosted-in-workspace { padding-top: 16px; gap: 16px; }
-    .source-empty { display: grid; justify-items: center; gap: 8px; padding: clamp(26px, 6vh, 72px) 12px; text-align: center; }
-    .source-empty .muted { max-width: 52ch; margin: 0; font-size: 13px; line-height: 1.6; }
-    .source-empty > span { display: grid; place-items: center; color: var(--muted); width: 42px; height: 42px; background: var(--composer-pill-bg); border-radius: 50%; }
+    .source-empty { display: grid; justify-items: center; gap: 10px; padding: clamp(40px, 8vh, 80px) 20px; text-align: center; }
+    .source-empty h2 { font-size: 15px; font-weight: 600; color: var(--content); margin: 2px 0 0; }
+    .source-empty .muted { max-width: 460px; margin: 0; font-size: 13px; line-height: 1.65; text-wrap: balance; }
+    .source-empty > span { display: grid; place-items: center; color: var(--muted); width: 48px; height: 48px; background: color-mix(in srgb, var(--content) 5%, var(--surface)); border: 1px solid var(--hairline); border-radius: 14px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); }
     .sources-panel { gap: 10px; }
     .sources-panel > .muted { margin: 0; font-size: 13px; }
-    .data-toolbar { padding-bottom: 12px; border-bottom: 1px solid var(--hairline); }
-    .data-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
+    .data-panel.card > .row.between h2 { font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em; }
+    .data-panel.card > .row.between :global(button) {
+        min-height: 30px;
+        padding: 4px 12px;
+        font-size: 12.5px;
+        font-weight: 500;
+        border-radius: 8px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--muted);
+        transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    @media (hover: hover) {
+        .data-panel.card > .row.between :global(button:hover:not(:disabled)) {
+            background: var(--btn-ghost-hover-fill);
+            border-color: transparent;
+            color: var(--content);
+        }
+    }
+    .data-toolbar { padding-bottom: 12px; border-bottom: 1px solid var(--hairline); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
     .imap-presets { display: grid; gap: 8px; }
     .imap-presets-label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
     .imap-preset-pills { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -465,7 +490,7 @@
     .imap-security-note svg { flex: none; margin-top: 2px; color: var(--success); }
     .information-back { padding: 4px 16px 0; }
     .information-back button { display: flex; gap: 8px; align-items: center; min-height: 44px; padding: 4px; background: transparent; border: 0; }
-    .information-navigation { display: grid; grid-template-columns: minmax(0, 1fr); background: var(--surface); border-radius: 18px; overflow: hidden; }
+    .information-navigation { display: grid; grid-template-columns: minmax(0, 1fr); background: var(--surface); border: 1px solid var(--hairline); border-radius: 18px; overflow: hidden; }
     .information-navigation a { position: relative; white-space: normal; height: auto; display: flex; align-items: center; gap: 14px; padding: 14px; min-height: 74px; outline-offset: -3px; }
     .information-navigation a + a::before { content: ''; position: absolute; inset: 0 0 auto 48px; height: 1px; background: var(--border); }
     .information-navigation a:hover { background: var(--accent-subtle); }
@@ -474,13 +499,20 @@
     .information-copy strong { font-size: 16px; line-height: 22px; font-weight: 600; }
     .information-copy small { font-size: 14px; line-height: 1.45; color: var(--muted); }
     @media (max-width: 760px) {
+        .data-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; }
+        .data-tabs::-webkit-scrollbar { display: none; }
+        .data-tabs button { flex: 0 0 auto; white-space: nowrap; }
         .page-header.mobile-overview { padding: 4px 20px 22px; }
         .page-header.mobile-overview h1 { font-size: 28px; line-height: 36px; font-weight: 650; }
         .page-header.mobile-overview p { font-size: 15px; line-height: 24px; margin-top: 6px; }
         .content.mobile-overview { padding: 0 20px 28px; gap: 24px; }
-
-        .data-tabs { flex-wrap: nowrap; overflow-x: auto; min-width: 0; width: 100%; scrollbar-width: thin; }
-        .data-tabs button { flex: 0 0 auto; white-space: nowrap; min-height: 44px; }
+    }
+    @media (max-width: 480px) {
+        dialog dl { grid-template-columns: minmax(0, 1fr); gap: 4px 0; }
+        dialog dl dd + dt { margin-top: 8px; }
+    }
+    @media (pointer: coarse), (max-width: 760px) {
+        .imap-preset-pill { min-height: 44px; }
     }
     .source-heading {
         display: flex;
@@ -508,5 +540,5 @@
         .source-heading { align-items: flex-start; }
     }
     .sources-panel .source .actions { gap: 6px; }
-    .sources-panel .source .actions button { font-size: 13px; border-radius: 9px; }
+    .sources-panel .source .actions button { font-size: 13px; border-radius: 8px; }
 </style>

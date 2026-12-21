@@ -102,6 +102,14 @@
     function isBuiltIn(item: Capability): boolean {
         return builtin(item) || item.isBuiltIn === true || item.source === 'built-in';
     }
+    type SkillTone = 'code' | 'research' | 'writing' | 'other';
+    function skillTone(item: Capability): SkillTone {
+        const key = `${item.id || ''} ${item.name || ''} ${item.category_id || ''}`.toLowerCase();
+        if (/(code|debug|review|tdd|dev|test|git|refactor|workspace|engineer|programming)/.test(key)) return 'code';
+        if (/(research|data|analy|knowledge|search|sql|metric|chart|insight)/.test(key)) return 'research';
+        if (/(writ|summar|doc|meeting|polish|comm|design|present|note|mail|report)/.test(key)) return 'writing';
+        return 'other';
+    }
     const builtinDescKeys: Record<string, string> = {
         'code-review': 'capability.builtinDesc.code-review',
         'debugging': 'capability.builtinDesc.debugging',
@@ -344,7 +352,7 @@
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} />
-<svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : 'shell.quickNav.expertsSkills')} — Nola</title>{/if}</svelte:head>
+<svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : toolsetsTab ? 'customTools.tabTitle' : 'shell.quickNav.expertsSkills')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 {#snippet listActions()}
     <div class="actions">
@@ -402,8 +410,8 @@
                 <div class="capability-row">
                     <button type="button" class="capability-open" onclick={() => edit(item, index)} disabled={busy}>
                         <span class="capability-title-row">
-                            <span class="capability-icon" class:connection={mode === 'mcp'}>
-                                <PrototypeIcon name={mode === 'mcp' ? 'link' : 'puzzle'} size={16} />
+                            <span class="capability-icon" class:connection={mode === 'mcp'} data-tone={mode === 'skills' ? skillTone(item) : undefined}>
+                                <PrototypeIcon name={mode === 'mcp' ? 'link' : 'puzzle'} size={17} />
                             </span>
                             <strong>{displayName(item)}</strong>
                         </span>
@@ -411,7 +419,14 @@
                         {#if item.category_name}<span class="capability-category muted">{item.category_name}</span>{/if}
                     </button>
                     <div class="capability-footer">
-                        <span class="capability-badge">{t($locale, isBuiltIn(item) ? 'capability.builtin' : 'capability.custom')}</span>
+                        <span class="capability-badge">
+                            {#if isBuiltIn(item)}
+                                <svg class="capability-badge-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z" /><path d="M12 22V12M12 12 3 7M12 12l9-5" /></svg>
+                            {:else}
+                                <svg class="capability-badge-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+                            {/if}
+                            <span>{t($locale, isBuiltIn(item) ? 'capability.builtin' : 'capability.custom')}</span>
+                        </span>
                         <label class="capability-switch">
                             <input type="checkbox" role="switch" aria-label={displayName(item)} checked={item.enabled !== false} disabled={busy} onchange={event => {
                                 const next = event.currentTarget.checked;
@@ -541,38 +556,128 @@
 <style>
     .retained-settings:empty { display: none; }
     .notice button[aria-disabled="true"] { color: var(--muted); background: var(--panel); border-color: var(--border); cursor: progress; }
-    .capability-filters { display: flex; gap: 10px; flex-wrap: wrap; }
-    .capability-filters label { flex: 0 1 170px; min-width: 0; }
-    .capability-filters label:first-child { flex: 1 1 200px; }
-    .capability-filters input { border-radius: 12px; padding-inline: 14px; }
+    .capabilities-toolbar .actions button,
+    .page-header .actions button {
+        border-radius: 8px;
+        min-height: 32px;
+        padding: 0 13px;
+        font-size: 13px;
+    }
+    .capabilities-toolbar .actions button.primary:not(:disabled),
+    .page-header .actions button.primary:not(:disabled),
+    .capability-panel :global(button.primary:not(:disabled)) {
+        background: var(--btn-primary-fill);
+        border-color: var(--btn-primary-border);
+        color: var(--btn-primary-fg);
+        font-weight: 600;
+        box-shadow: var(--primary-inset-shadow);
+    }
+    @media (hover: hover) {
+        .capabilities-toolbar .actions button.primary:not(:disabled):hover,
+        .page-header .actions button.primary:not(:disabled):hover,
+        .capability-panel :global(button.primary:not(:disabled):hover) {
+            background: var(--btn-primary-hover-fill);
+            border-color: var(--btn-primary-hover-border);
+            color: var(--btn-primary-fg);
+        }
+    }
+    .capabilities-toolbar .actions button.primary:not(:disabled):active,
+    .page-header .actions button.primary:not(:disabled):active,
+    .capability-panel :global(button.primary:not(:disabled):active) {
+        background: var(--btn-primary-pressed-fill);
+        border-color: var(--btn-primary-hover-border);
+        color: var(--btn-primary-fg);
+    }
+    .capability-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .capability-filters label { flex: 0 1 176px; min-width: 0; }
+    .capability-filters label:first-child { flex: 1 1 220px; }
+    .capability-filters input,
+    .capability-filters select {
+        border-radius: 8px;
+        min-height: 34px;
+        border: 1px solid var(--input-border);
+        transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease;
+    }
+    .capability-filters input { padding-inline: 14px; }
+    .capability-filters input:focus-visible,
+    .capability-filters select:focus-visible {
+        border-color: var(--info);
+        box-shadow: 0 0 0 3px var(--focus-ring);
+        outline: none;
+    }
     .filter-caption { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
-    .category h2 .muted { font-size: 12px; margin-left: 5px; font-weight: 400; }
-    .category { display: grid; gap: 12px; margin-bottom: 24px; }
+    .category h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--muted); }
+    .category h2 .muted { font-size: 12px; margin-left: 5px; font-weight: 500; opacity: 0.8; }
+    .category { display: grid; gap: 10px; margin-bottom: 24px; }
     .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(306px, 100%), 1fr)); gap: 12px; }
     .hosted-in-workspace { padding-top: 16px; gap: 14px; }
-    .gallery .capability { padding: 14px 16px 8px; border: 1px solid var(--group-edge); align-content: stretch; }
-    .gallery .capability:focus-within { border-color: var(--outline); }
+    .gallery .capability {
+        padding: 15px 16px 11px;
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        align-content: stretch;
+        transition: border-color var(--motion-base) ease, background-color var(--motion-base) ease, transform 180ms var(--motion-spring), box-shadow var(--motion-base) ease;
+    }
+    :global(:root[data-appearance='dark']) .gallery .capability {
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .gallery .capability {
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        }
+    }
+    .gallery .capability:focus-within { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); }
     @media (hover: hover) {
-        .gallery .capability:has(.capability-open:hover) { border-color: var(--glass-rim); background: var(--surface-elevated); }
+        .gallery .capability:has(.capability-open:hover) {
+            border-color: color-mix(in srgb, var(--content) 20%, transparent);
+            background: var(--surface-elevated);
+            transform: translateY(-1px);
+            box-shadow: 0 4px 14px -8px rgba(0, 0, 0, 0.14);
+        }
+        :global(:root[data-appearance='dark']) .gallery .capability:has(.capability-open:hover) {
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 6px 18px -10px rgba(0, 0, 0, 0.45);
+        }
+        @media (prefers-color-scheme: dark) {
+            :global(:root:not([data-appearance='light'])) .gallery .capability:has(.capability-open:hover) {
+                box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 6px 18px -10px rgba(0, 0, 0, 0.45);
+            }
+        }
+    }
+    .capability-panel :global(.card),
+    .capability-panel :global(.expert-card),
+    .capability-panel :global(.ct-card) {
+        border-radius: 14px;
+        border-color: var(--hairline);
     }
     @media (max-width: 760px) {
         .capability-filters label { flex: 1 1 90px; }
         .capability-filters label:first-child { flex: 2 1 130px; }
+        .capabilities-toolbar > .tabs {
+            flex-wrap: nowrap;
+            overflow-x: auto;
+            scrollbar-width: none;
+            -webkit-overflow-scrolling: touch;
+        }
+        .capabilities-toolbar > .tabs::-webkit-scrollbar { display: none; }
+        .capabilities-toolbar > .tabs button { flex: 0 0 auto; white-space: nowrap; padding-inline: 14px; }
     }
-    .capabilities-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
-    .capabilities-toolbar > .tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; }
-    .capabilities-toolbar > .tabs button { flex: none; padding-inline: 12px; }
+    .capabilities-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; padding-bottom: 2px; }
+    .capabilities-toolbar > .tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 3px; gap: 2px; border-radius: 10px; }
+    .capabilities-toolbar > .tabs::-webkit-scrollbar { display: none; }
+    .capabilities-toolbar > .tabs button { flex: none; min-height: 30px; padding-inline: 14px; border-radius: 8px; font-size: 13px; font-weight: 500; }
     #capability-panel, .capability-panel { min-width: 0; }
     .capability-panel[hidden], .capability-list-panel[hidden] { display: none; }
     .capability-list-panel { display: contents; }
     .capability { text-align: start; min-width: 0; overflow-wrap: anywhere; padding: 16px 20px; gap: 6px; }
 
-    .capability-open { display: grid; align-content: start; gap: 10px; white-space: normal; min-width: 0; text-align: start; border: 0; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }
-    .capability-open:hover:not(:disabled) { background: transparent; border-color: transparent; }
-    .capability-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .capability-open { display: grid; align-content: start; gap: 10px; white-space: normal; min-width: 0; text-align: start; border: 0; border-radius: 10px; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }
+    .capability-open:hover:not(:disabled),
+    .capability-open:active:not(:disabled) { background: transparent; border-color: transparent; }
+    .capability-open:focus-visible { outline: none; box-shadow: none; }
+    .capability-title-row { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; }
 
     .capability-category { font-size: .8125rem; }
-    .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 36px; }
+    .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 32px; }
     .capability .summary { font-size: 13px; font-weight: 400; line-height: 1.55; }
     .capability strong { font-size: 1rem; font-weight: 600; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -580,11 +685,6 @@
     textarea { width: 100%; resize: vertical; min-height: 72px; font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 12px; }
     @media (max-width: 560px) {
         .capability-row { gap: 8px; }
-        .capabilities-toolbar > .tabs { flex-wrap: wrap; gap: 2px; border-radius: 16px; }
-        .capabilities-toolbar > .tabs button { flex: 1 0 auto; padding-inline: clamp(2px, 5vw - 14px, 10px); }
-        .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-        .tabs::-webkit-scrollbar { display: none; }
-        .tabs button { flex: 0 0 auto; white-space: nowrap; }
     }
     .instructions { font-family: ui-monospace, monospace; } .check { width: auto; }
     details { border-bottom: 1px solid var(--border); padding: 10px 0; overflow-wrap: anywhere; } summary { cursor: pointer; }
@@ -596,22 +696,114 @@
     .github-search-row { display: flex; gap: 8px; align-items: center; }
     .github-search-row input { flex: 1; min-width: 0; }
     .github-results { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 260px; overflow-y: auto; }
-    .github-result-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--panel); }
+    .github-result-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: 14px; background: var(--panel); }
     .github-result-info { min-width: 0; flex: 1; display: grid; gap: 4px; }
     .github-result-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
     .github-result-head a { font-weight: 600; color: var(--content); text-decoration: none; overflow-wrap: anywhere; }
     .github-result-head a:hover { text-decoration: underline; }
     .github-stars { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; white-space: nowrap; }
     .github-result-desc { margin: 0; font-size: .875rem; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .scope-disclosure { border-bottom: 1px solid var(--hairline); padding-bottom: 4px; font-size: 13px; }
-    .scope-disclosure-summary { cursor: pointer; color: var(--muted); user-select: none; }
-    .scope-disclosure-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); display: grid; gap: 4px; }
+    .scope-disclosure {
+        border: 1px solid var(--hairline);
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--content) 3%, var(--surface));
+        padding: 4px 12px;
+        font-size: 13px;
+    }
+    .scope-disclosure-summary { cursor: pointer; color: var(--muted); user-select: none; min-height: 30px; padding-block: 4px; }
+    .scope-disclosure-body { margin-top: 6px; padding: 8px 0 4px; border-top: 1px solid var(--hairline); display: grid; gap: 4px; }
     .scope-disclosure-body p { margin: 0; font-size: 12.5px; }
-    .capability-icon { display: grid; place-items: center; flex: none; width: 29px; height: 29px; color: var(--info); background: color-mix(in srgb, currentColor 9%, transparent); border-radius: 9px; }
-    .capability-icon.connection { color: var(--success); }
+    .capability-icon {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 36px;
+        height: 36px;
+        color: #8B6CE0;
+        background: rgba(139, 108, 224, 0.11);
+        border: 0;
+        border-radius: 10px;
+    }
+    .capability-icon[data-tone='code'] {
+        color: #4F6BED;
+        background: rgba(79, 107, 237, 0.11);
+    }
+    .capability-icon[data-tone='research'] {
+        color: #2A9D8F;
+        background: rgba(42, 157, 143, 0.11);
+    }
+    .capability-icon[data-tone='writing'] {
+        color: #D98A2B;
+        background: rgba(217, 138, 43, 0.11);
+    }
+    .capability-icon[data-tone='other'] {
+        color: #8B6CE0;
+        background: rgba(139, 108, 224, 0.11);
+    }
+    :global(:root[data-appearance='dark']) .capability-icon[data-tone='code'] {
+        color: #7C9BFF;
+        background: rgba(124, 155, 255, 0.14);
+    }
+    :global(:root[data-appearance='dark']) .capability-icon[data-tone='research'] {
+        color: #5CCBB8;
+        background: rgba(92, 203, 184, 0.14);
+    }
+    :global(:root[data-appearance='dark']) .capability-icon[data-tone='writing'] {
+        color: #EDB361;
+        background: rgba(237, 179, 97, 0.14);
+    }
+    :global(:root[data-appearance='dark']) .capability-icon[data-tone='other'] {
+        color: #B296FF;
+        background: rgba(178, 150, 255, 0.14);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .capability-icon[data-tone='code'] {
+            color: #7C9BFF;
+            background: rgba(124, 155, 255, 0.14);
+        }
+        :global(:root:not([data-appearance='light'])) .capability-icon[data-tone='research'] {
+            color: #5CCBB8;
+            background: rgba(92, 203, 184, 0.14);
+        }
+        :global(:root:not([data-appearance='light'])) .capability-icon[data-tone='writing'] {
+            color: #EDB361;
+            background: rgba(237, 179, 97, 0.14);
+        }
+        :global(:root:not([data-appearance='light'])) .capability-icon[data-tone='other'] {
+            color: #B296FF;
+            background: rgba(178, 150, 255, 0.14);
+        }
+    }
+    .capability-icon.connection {
+        color: var(--success);
+        background: color-mix(in srgb, var(--success) 12%, transparent);
+    }
     .capability-title-row strong { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
-    .capability-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .capability-footer .capability-badge { background: transparent; border: none; color: var(--muted); padding: 0; font-size: 12px; }
-    .capability-row { display: grid; grid-template-rows: 1fr auto; gap: 6px; min-width: 0; }
-    @media (pointer: fine) { .gallery .capability:has(.capability-open:hover) { border-color: color-mix(in srgb, var(--content) 22%, transparent); } }
+    .capability-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 8px;
+        margin-top: 2px;
+        border-top: 1px solid color-mix(in srgb, var(--hairline) 70%, transparent);
+    }
+    .capability-footer .capability-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 0;
+        border-radius: 0;
+        background: transparent;
+        border: 0;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.4;
+    }
+    .capability-badge-icon {
+        flex: none;
+        opacity: 0.78;
+    }
+    .capability-row { display: grid; grid-template-rows: 1fr auto; gap: 8px; min-width: 0; }
 </style>
