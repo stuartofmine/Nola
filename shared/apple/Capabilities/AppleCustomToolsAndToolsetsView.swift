@@ -333,7 +333,9 @@ extension AppleCustomToolsAndToolsetsView {
                 .font(.subheadline.weight(.medium))
                 #endif
         }
-        #if os(iOS)
+        #if os(macOS)
+        .buttonStyle(MacActionButtonStyle())
+        #else
         .buttonStyle(.bordered)
         #endif
         .accessibilityIdentifier("\(Self.platformIDPrefix).tools.import_toolset")
@@ -520,11 +522,11 @@ extension AppleCustomToolsAndToolsetsView {
                 Label(toolsText("tools.action.export_json", "Export JSON"), systemImage: "doc.on.doc")
                     .font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(.bordered).controlSize(.small)
+            .buttonStyle(MacActionButtonStyle()).controlSize(.small)
 
             if !toolset.builtinPreset {
                 Button(role: .destructive) { pendingDeleteToolset = toolset } label: { Image(systemName: "trash") }
-                    .buttonStyle(.bordered).controlSize(.small)
+                    .buttonStyle(MacActionButtonStyle()).controlSize(.small)
                     .help(toolsText("tools.action.delete", "Delete"))
                     .accessibilityLabel(toolsText("tools.action.delete", "Delete"))
             }
@@ -644,7 +646,11 @@ extension AppleCustomToolsAndToolsetsView {
             Label(toolsText("tools.action.test", "Test"), systemImage: "play.fill")
                 .font(.caption.weight(.medium))
         }
+        #if os(macOS)
+        .buttonStyle(MacActionButtonStyle()).controlSize(.small)
+        #else
         .buttonStyle(.bordered).controlSize(.small)
+        #endif
 
         Button(role: .destructive) { pendingDeleteTool = tool } label: {
             #if os(macOS)
@@ -654,7 +660,11 @@ extension AppleCustomToolsAndToolsetsView {
                 .font(.caption.weight(.medium))
             #endif
         }
+        #if os(macOS)
+        .buttonStyle(MacActionButtonStyle()).controlSize(.small)
+        #else
         .buttonStyle(.bordered).controlSize(.small)
+        #endif
         #if os(macOS)
         .help(toolsText("tools.action.delete", "Delete"))
         .accessibilityLabel(toolsText("tools.action.delete", "Delete"))

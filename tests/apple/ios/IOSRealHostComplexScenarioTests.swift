@@ -1140,19 +1140,29 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let revokeData = try runLocalAgentCommand(["type": "security_policy_revoke_rule"])
         XCTAssertNotNil(AppleSecurityPolicyState.decode(from: revokeData))
 
-        // 3. Settings & Permissions & Data on live Host (GET / PATCH /api/security/policy roundtrip)
+        // 3. Settings & Permissions & Data on live Host (GET / PATCH /api/mobile/security/policy roundtrip)
         let (secGetStatus, secGetObj) = try await mobileJSON(path: "security/policy")
-        XCTAssertEqual(secGetStatus, 200, "GET /api/security/policy must succeed")
-        XCTAssertNotNil(secGetObj["data_boundary"] ?? secGetObj["tool_policy"])
+        XCTAssertEqual(secGetStatus, 200, "GET /api/mobile/security/policy must succeed")
+        let secGetData = try JSONSerialization.data(withJSONObject: secGetObj)
+        let hostSecurityPolicy = try XCTUnwrap(
+            AppleSecurityPolicyState.decode(from: secGetData),
+            "GET /api/mobile/security/policy must decode via AppleSecurityPolicyState.decode(from:)"
+        )
+        XCTAssertFalse(hostSecurityPolicy.usingLocalFallback)
+        XCTAssertEqual(hostSecurityPolicy.domainDecisions.count, AppleToolCapabilityDomain.allCases.count)
 
         let (secPatchStatus, secPatchedObj) = try await mobileJSON(
             path: "security/policy",
             method: "PATCH",
             body: ["data_boundary": ["pii_redaction_mode": "always"]]
         )
-        XCTAssertEqual(secPatchStatus, 200, "PATCH /api/security/policy must succeed")
-        let hostDataBoundary = secPatchedObj["data_boundary"] as? [String: Any]
-        XCTAssertEqual(hostDataBoundary?["pii_redaction_mode"] as? String, "always")
+        XCTAssertEqual(secPatchStatus, 200, "PATCH /api/mobile/security/policy must succeed")
+        let secPatchedData = try JSONSerialization.data(withJSONObject: secPatchedObj)
+        let patchedHostPolicy = try XCTUnwrap(
+            AppleSecurityPolicyState.decode(from: secPatchedData),
+            "PATCH /api/mobile/security/policy must decode via AppleSecurityPolicyState.decode(from:)"
+        )
+        XCTAssertEqual(patchedHostPolicy.piiRedactionMode, .always)
 
         // Restore default pii_redaction_mode
         let (secRestoreStatus, _) = try await mobileJSON(
@@ -1162,16 +1172,100 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         )
         XCTAssertEqual(secRestoreStatus, 200)
 
-        // 4. Activity & Capabilities on live Host (/api/goals, /api/automations, /api/skills, /api/agent-rooms, /api/execution-backends/usage)
+        // 4. Live Host /api/mobile/agent/settings -> production WebAgentProvider.HostAgentSettings
+        let (settingsStatus, settingsObj) = try await mobileJSON(path: "agent/settings")
+        XCTAssertEqual(settingsStatus, 200, "GET /api/mobile/agent/settings must succeed")
+        let settingsData = try JSONSerialization.data(withJSONObject: settingsObj)
+        let hostSettings = try JSONDecoder().decode(WebAgentProvider.HostAgentSettings.self, from: settingsData)
+        XCTAssertFalse(hostSettings.execution_backends.isEmpty, "HostAgentSettings.execution_backends must be non-empty")
+        XCTAssertTrue(hostSettings.execution_backends.contains(where: { $0.id == "nola" }))
+        let hostExternalBackends = hostSettings.execution_backends.filter { $0.id != "nola" }
+        XCTAssertFalse(hostExternalBackends.isEmpty, "HostAgentSettings.execution_backends must include external backends")
+        XCTAssertTrue(
+            hostExternalBackends.contains(where: { !($0.installCommands ?? []).isEmpty }),
+            "HostAgentSettings.execution_backends must decode installCommands from Rust [{command, via}] objects"
+        )
+        if let rawMCPServers = settingsObj["mcp_servers"] as? [[String: Any]], !rawMCPServers.isEmpty {
+            XCTAssertEqual(
+                hostSettings.mcp_servers.count,
+                rawMCPServers.count,
+                "All seeded mcp_servers (including stdio servers with null endpoint) must decode into HostMCPServer"
+            )
+            for server in hostSettings.mcp_servers {
+                XCTAssertFalse(server.serverID.isEmpty)
+            }
+        }
+        if let rawMessaging = settingsObj["messaging"] as? [String: Any],
+           let rawChannels = rawMessaging["channels"] as? [[String: Any]], !rawChannels.isEmpty {
+            let decodedChannels = try XCTUnwrap(hostSettings.messaging?.channels)
+            XCTAssertEqual(
+                decodedChannels.count,
+                rawChannels.count,
+                "All seeded messaging.channels must decode with connection_id"
+            )
+            for channel in decodedChannels {
+                XCTAssertFalse(channel.connection_id.isEmpty)
+                XCTAssertEqual(channel.id, channel.connection_id)
+            }
+        }
+        // Also verify stdio MCP (endpoint == null) and messaging channel (connection_id) decode cleanly in HostAgentSettings.
+        var augmentedSettingsObj = settingsObj
+        var augmentedMCP = (settingsObj["mcp_servers"] as? [[String: Any]]) ?? []
+        augmentedMCP.append([
+            "server_id": "e2e-stdio-mcp",
+            "name": "E2E Stdio MCP",
+            "endpoint": NSNull(),
+            "enabled": true,
+            "tools": ["ping"]
+        ])
+        augmentedSettingsObj["mcp_servers"] = augmentedMCP
+        var augmentedMessaging = (settingsObj["messaging"] as? [String: Any]) ?? ["worker": ["enabled": false]]
+        var augmentedChannels = (augmentedMessaging["channels"] as? [[String: Any]]) ?? []
+        augmentedChannels.append([
+            "connection_id": "e2e-channel-conn-1",
+            "kind": "telegram",
+            "display_name": "E2E Channel",
+            "enabled": true,
+            "state": "connected"
+        ])
+        augmentedMessaging["channels"] = augmentedChannels
+        augmentedSettingsObj["messaging"] = augmentedMessaging
+        let augmentedSettingsData = try JSONSerialization.data(withJSONObject: augmentedSettingsObj)
+        let augmentedSettings = try JSONDecoder().decode(WebAgentProvider.HostAgentSettings.self, from: augmentedSettingsData)
+        let stdioMCP = try XCTUnwrap(augmentedSettings.mcp_servers.first(where: { $0.serverID == "e2e-stdio-mcp" }))
+        XCTAssertTrue(stdioMCP.endpoint.isEmpty, "Stdio MCP server with null endpoint must decode cleanly")
+        let decodedChannel = try XCTUnwrap(augmentedSettings.messaging?.channels.first(where: { $0.connection_id == "e2e-channel-conn-1" }))
+        XCTAssertEqual(decodedChannel.id, "e2e-channel-conn-1")
+        XCTAssertEqual(decodedChannel.kind, "telegram")
+
+        // 5. Live Host /api/mobile/execution-backends/usage -> AppleExecutionBackendUsageQuota
+        let (usageStatus, usageObj) = try await mobileJSON(path: "execution-backends/usage")
+        XCTAssertEqual(usageStatus, 200, "GET /api/mobile/execution-backends/usage must succeed")
+        let usageData = try JSONSerialization.data(withJSONObject: usageObj)
+        struct MobileExecutionBackendsUsageEnvelope: Decodable {
+            struct BackendEntry: Decodable {
+                let id: String
+                let usage_quota: AppleExecutionBackendUsageQuota?
+            }
+            let backends: [BackendEntry]
+        }
+        let decodedUsage = try JSONDecoder().decode(MobileExecutionBackendsUsageEnvelope.self, from: usageData)
+        XCTAssertFalse(decodedUsage.backends.isEmpty, "GET /api/mobile/execution-backends/usage must return non-empty backends")
+        XCTAssertTrue(
+            decodedUsage.backends.contains(where: { $0.usage_quota != nil }),
+            "GET /api/mobile/execution-backends/usage must decode usage_quota via AppleExecutionBackendUsageQuota"
+        )
+
+        // 6. Activity & Capabilities on live Host (/api/goals, /api/automations, /api/skills, /api/agent-rooms)
         for endpoint in [
             "goals",
             "automations",
             "skills",
-            "agent-rooms",
-            "execution-backends/usage"
+            "agent-rooms"
         ] {
             let (status, payload) = try await mobileJSON(path: endpoint)
             XCTAssertEqual(status, 200, "GET /api/\(endpoint) must return 200 on live Host, got \(status): \(payload)")
+            XCTAssertFalse(payload.isEmpty, "GET /api/\(endpoint) must return a non-empty JSON payload")
         }
     }
 

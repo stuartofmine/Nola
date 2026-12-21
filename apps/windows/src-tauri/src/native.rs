@@ -455,7 +455,7 @@ pub fn workspace_navigation_dispatch_script(path: &str) -> String {
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
     format!(
-        "window.dispatchEvent(new CustomEvent('nola:workspace-navigation', {{ detail: {payload}, cancelable: true }}));"
+        "(function(href){{if(window.dispatchEvent(new CustomEvent('nola:workspace-navigation',{{detail:href,cancelable:true}})))window.location.assign(href);}})({payload});"
     )
 }
 
@@ -861,7 +861,7 @@ mod tests {
         let script = workspace_navigation_dispatch_script("/settings");
         assert_eq!(
             script,
-            "window.dispatchEvent(new CustomEvent('nola:workspace-navigation', { detail: \"/settings\", cancelable: true }));"
+            "(function(href){if(window.dispatchEvent(new CustomEvent('nola:workspace-navigation',{detail:href,cancelable:true})))window.location.assign(href);})(\"/settings\");"
         );
         let escaped = workspace_navigation_dispatch_script("/settings?q=\u{2028}x");
         assert!(!escaped.contains('\u{2028}'));

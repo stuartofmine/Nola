@@ -192,7 +192,7 @@ const HOT_GET_CACHE_PATHS: ReadonlySet<string> = new Set([
     '/api/agent/settings',
     '/api/chat/conversations?header_only=true',
     '/api/skills',
-    '/api/mcp/servers',
+    '/api/mcp',
     '/api/agent-rooms',
     '/api/automations',
     '/api/data-sources',
@@ -483,6 +483,23 @@ export function errorMessage(error: unknown): string {
 }
 
 export type LocalEngineApiClient = <T>(path: string, options?: RequestInit) => Promise<T>;
+
+export interface LlmModelConfig {
+    default_model?: { connection?: string; model?: string } | null;
+    default_image_model?: string | null;
+    default_subagent_model?: string | null;
+    defaultSubagentModel?: string | null;
+    fast_model?: string | null;
+    fastModel?: string | null;
+    strong_model?: string | null;
+    strongModel?: string | null;
+    connections?: unknown[];
+}
+
+export interface ModelsConfigResponse {
+    profiles?: unknown[];
+    llm?: LlmModelConfig | null;
+}
 
 export async function fetchLocalEngineStatus(
     engine: LocalEngine,

@@ -22,13 +22,14 @@ pub mod file_pipeline;
 pub mod git;
 pub mod lsp;
 pub mod output_store;
-mod process_util;
+pub mod process_util;
 pub mod pty;
 pub mod sandbox;
 pub mod search;
 pub mod shell_pipeline;
 pub mod web;
 pub mod web_search;
+pub mod workspace_isolation;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,14 +45,19 @@ pub use binary_docs::{extract_document_text_from_bytes, parse_document, Document
 pub use browser::{BrowserManager, NativeBrowserBridge};
 pub use code_tools::CheckpointManager;
 pub use file_pipeline::{
-    canonicalize_nearest_ancestor, path_within_workspace, FileAccessState, FileLockRegistry,
-    FileMutationPipeline,
+    canonicalize_clean, canonicalize_nearest_ancestor, path_within_workspace, FileAccessState,
+    FileLockRegistry, FileMutationPipeline,
 };
 pub use lsp::{collect_post_edit_diagnostics, LspPool};
 pub use output_store::{OutputStore, DEFAULT_SPILL_THRESHOLD_BYTES};
+pub use process_util::hide_console_window;
 pub use pty::{PtyManager, PtySessionInfo};
 pub use sandbox::{probe_bwrap_available, probe_seatbelt_available, SandboxMode};
 pub use shell_pipeline::{validation_snapshot, ShellExecutionPipeline};
+pub use workspace_isolation::{
+    acquire_isolated_workspace, release_isolated_workspace, repo_git_lock, IsolatedWorkspace,
+    IsolationBackend, WorkspaceIsolationProvider,
+};
 
 /// Optional host tool dispatch callback used by `code_exec` (`tools.<name>(args)`).
 pub type CodeModeDispatcher = Arc<dyn Fn(&str, Value) -> Result<Value, String> + Send + Sync>;
@@ -111,7 +117,7 @@ impl ToolContext {
     }
 
     pub fn new(workspace_root: impl AsRef<Path>) -> Self {
-        let root = std::fs::canonicalize(workspace_root.as_ref())
+        let root = canonicalize_clean(workspace_root.as_ref())
             .unwrap_or_else(|_| workspace_root.as_ref().to_path_buf());
         Self {
             workspace_root: root,
@@ -486,19 +492,19 @@ pub fn is_safe_temp_worktree_path(path: &Path) -> bool {
     }
     let mut roots: Vec<PathBuf> = Vec::new();
     let sys_tmp = std::env::temp_dir();
-    if let Ok(c) = std::fs::canonicalize(&sys_tmp) {
+    if let Ok(c) = canonicalize_clean(&sys_tmp) {
         roots.push(c);
     }
     roots.push(sys_tmp);
     #[cfg(unix)]
     {
         let unix_tmp = PathBuf::from("/tmp");
-        if let Ok(c) = std::fs::canonicalize(&unix_tmp) {
+        if let Ok(c) = canonicalize_clean(&unix_tmp) {
             roots.push(c);
         }
         roots.push(unix_tmp);
     }
-    let normalized = std::fs::canonicalize(path).unwrap_or_else(|_| {
+    let normalized = canonicalize_clean(path).unwrap_or_else(|_| {
         // Canonicalize the deepest existing ancestor so `/tmp/foo` matches `/private/tmp/foo` on macOS.
         let mut cur = path.to_path_buf();
         let mut tail: Vec<std::ffi::OsString> = Vec::new();
@@ -509,7 +515,7 @@ pub fn is_safe_temp_worktree_path(path: &Path) -> bool {
                 break;
             }
         }
-        let mut base = std::fs::canonicalize(&cur).unwrap_or(cur);
+        let mut base = canonicalize_clean(&cur).unwrap_or(cur);
         for seg in tail.into_iter().rev() {
             base.push(seg);
         }
@@ -549,13 +555,40 @@ pub fn resolve_and_validate_workspace_path(
     if !expanded.exists() {
         return Err(format!("workspace directory does not exist: {}", expanded.display()));
     }
-    let canonical = std::fs::canonicalize(&expanded)
+    let canonical = canonicalize_clean(&expanded)
         .map_err(|e| format!("failed to canonicalize '{}': {e}", expanded.display()))?;
     if !canonical.is_dir() {
         return Err(format!("workspace target is not a directory: {}", canonical.display()));
     }
     let norm = canonical.to_string_lossy().replace('\\', "/");
     let lower = norm.to_ascii_lowercase();
+    #[cfg(windows)]
+    {
+        let win_lower = lower.strip_prefix("//?/").unwrap_or(&lower);
+        let win_trimmed = win_lower.trim_end_matches('/');
+        if win_lower == "c:/" || win_trimmed == "c:" {
+            return Err(format!(
+                "refusing to set system root directory '{}' as workspace",
+                canonical.display()
+            ));
+        }
+        let win_blocked_prefixes = [
+            "c:/windows",
+            "c:/program files",
+            "c:/program files (x86)",
+            "c:/programdata",
+            "c:/system volume information",
+        ];
+        if win_blocked_prefixes
+            .iter()
+            .any(|p| win_trimmed == *p || win_lower.starts_with(&format!("{p}/")))
+        {
+            return Err(format!(
+                "refusing to set system directory '{}' as workspace",
+                canonical.display()
+            ));
+        }
+    }
     let blocked_exact = ["/", "/var", "/private/var", "/library"];
     if blocked_exact.iter().any(|b| lower == *b) {
         return Err(format!(
@@ -636,7 +669,7 @@ impl ToolHandler for SetWorkspaceTool {
             .unwrap_or("");
         match resolve_and_validate_workspace_path(raw, &ctx.workspace_root) {
             Ok(canonical) => {
-                let current_canonical = std::fs::canonicalize(&ctx.workspace_root)
+                let current_canonical = canonicalize_clean(&ctx.workspace_root)
                     .unwrap_or_else(|_| ctx.workspace_root.clone());
                 let new_ws = canonical.display().to_string();
                 let prev_ws = current_canonical.display().to_string();

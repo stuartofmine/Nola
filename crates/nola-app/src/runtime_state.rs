@@ -245,6 +245,30 @@ pub fn load_conversation_background_tasks(
             .str_non_empty(&["worktree_path"])
             .map(ToString::to_string);
         let branch = rec.str_non_empty(&["branch"]).map(ToString::to_string);
+        let execution_backend = rec
+            .get("execution_backend")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let resolved_model = rec
+            .get("resolved_model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                rec.get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(ToString::to_string);
+        let reasoning_effort = rec
+            .get("reasoning_effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let updated_at_ms = rec
             .i64_any(&["updated_at_ms", "ended_at_ms", "started_at_ms"])
             .unwrap_or(0);
@@ -261,6 +285,9 @@ pub fn load_conversation_background_tasks(
             child_session_id,
             worktree_path,
             branch,
+            execution_backend,
+            resolved_model,
+            reasoning_effort,
             updated_at_ms,
         });
     }

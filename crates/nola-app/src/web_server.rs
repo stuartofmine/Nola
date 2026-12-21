@@ -139,6 +139,37 @@ fn query_flag(query: &str, key: &str) -> bool {
     parse_query_str(query, key).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+const MAX_CONCURRENT_WEBHOOK_TURNS: usize = 16;
+static ACTIVE_WEBHOOK_TURNS: AtomicUsize = AtomicUsize::new(0);
+
+struct WebhookTurnGuard;
+
+impl WebhookTurnGuard {
+    fn try_acquire() -> Option<Self> {
+        let mut cur = ACTIVE_WEBHOOK_TURNS.load(Ordering::Acquire);
+        loop {
+            if cur >= MAX_CONCURRENT_WEBHOOK_TURNS {
+                return None;
+            }
+            match ACTIVE_WEBHOOK_TURNS.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(next) => cur = next,
+            }
+        }
+    }
+}
+
+impl Drop for WebhookTurnGuard {
+    fn drop(&mut self) {
+        ACTIVE_WEBHOOK_TURNS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn with_body_field(body: &Value, key: &str, value: Value) -> Value {
     let mut args = body.clone();
     if let Some(obj) = args.as_object_mut() {
@@ -210,7 +241,9 @@ fn resolve_conversation_workspace(store: &Store, suite: &ModulesSuite, conv_id: 
 fn run_git_stash_http(ws_root: &std::path::Path, args: &[&str]) -> (u16, Value) {
     let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
         .unwrap_or_else(|| PathBuf::from("git"));
-    match Command::new(&git_bin).args(args).current_dir(ws_root).output() {
+    let mut cmd = Command::new(&git_bin);
+    nola_modules::local_models_plugins::hide_console_window(&mut cmd);
+    match cmd.args(args).current_dir(ws_root).output() {
         Ok(o) if o.status.success() => (200, json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)})),
         Ok(o) => (400, json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)})),
         Err(e) => (500, json!({"ok": false, "error": e.to_string()})),
@@ -226,7 +259,8 @@ where
     F: FnOnce(Arc<dyn ModelCaller>, nola_types::ModelRouteConfig, EffectivePolicy) -> Result<T, String>,
 {
     let cfg = load_active_config(store);
-    resolve_model_route(&cfg).and_then(|route| {
+    resolve_model_route(&cfg).and_then(|mut route| {
+        crate::config::ensure_fresh_route_credentials(store, &mut route);
         let caller: Arc<dyn ModelCaller> =
             Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
         let policy = EffectivePolicy::load(
@@ -1956,42 +1990,28 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             "conversation_id": parse_query_str(query, "conversation_id"),
         })),
         (Method::Post, "/api/orchestration/runs") => {
-            let title = body.str_or(&["title"], "External Agent Orchestration").to_string();
-            let conversation_id = body.str_non_empty(&["conversation_id", "conversationId"]).map(ToString::to_string);
-            let merge_policy = crate::orchestrator::MergePolicy::parse(body.str_any(&["merge_policy", "mergePolicy"]));
-            let Some(raw_items) = body.arr_any(&["items", "work_items", "workItems"]) else {
-                return reply(req, 400, &json!({"ok": false, "error": "missing_work_items"}));
-            };
-            let specs: Result<Vec<crate::orchestrator::WorkItemSpec>, _> =
-                raw_items.iter().map(|v| serde_json::from_value(v.clone())).collect();
-            match specs {
-                Ok(specs) => match crate::orchestrator::ExternalAgentOrchestrator::global()
-                    .create_and_start_run(&store, title, conversation_id, suite.workspace_root.clone(), merge_policy, specs)
-                {
-                    Ok((run, items)) => reply(req, 200, &json!({"ok": true, "run": run, "work_items": items})),
-                    Err(e) => reply(req, 400, &json!({"ok": false, "error": e})),
-                },
-                Err(e) => reply(req, 400, &json!({"ok": false, "error": format!("invalid work items: {e}")})),
+            let mut cmd_args = body;
+            if let Some(obj) = cmd_args.as_object_mut() {
+                if !obj.contains_key("workspace_root") && !obj.contains_key("workspaceRoot") {
+                    obj.insert("workspace_root".to_string(), json!(suite.workspace_root.to_string_lossy()));
+                }
             }
+            core_command(req, "orchestration_create", cmd_args);
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/runs/") && !p.ends_with("/cancel") => {
             let run_id = strip_id(p, "/api/orchestration/runs/", "");
-            match crate::orchestrator::ExternalAgentOrchestrator::global().get_run_detail(&store, &run_id) {
-                Some(detail) => reply_ok(req, &detail, crypto_tok),
-                None => reply_err(req, 404, "orchestration_run_not_found", crypto_tok),
-            }
+            core_command(req, "orchestration_get", json!({"run_id": run_id}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/runs/") && p.ends_with("/cancel") => {
             core_command(req, "orchestration_cancel", json!({"run_id": strip_id(p, "/api/orchestration/runs/", "/cancel")}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/followup") => {
             let work_id = strip_id(p, "/api/orchestration/work/", "/followup");
-            let prompt = body.str_or(&["prompt", "message"], "");
-            if prompt.trim().is_empty() { return reply(req, 400, &json!({"ok": false, "error": "missing_prompt"})); }
-            match crate::orchestrator::ExternalAgentOrchestrator::global().send_followup(&store, &work_id, prompt) {
-                Ok(item) => reply_ok(req, &json!({"ok": true, "work_item": item}), crypto_tok),
-                Err(e) => reply(req, 400, &json!({"ok": false, "error": e})),
+            let mut cmd_args = body;
+            if let Some(obj) = cmd_args.as_object_mut() {
+                obj.insert("work_id".to_string(), json!(work_id));
             }
+            core_command(req, "orchestration_followup", cmd_args);
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/diff") => {
             core_command(req, "orchestration_diff", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/diff")}));
@@ -2319,6 +2339,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, 200, &json!({"ok": true, "resolved": resolved, "request_id": req_id, "conversation_id": conv_id, "source_host_id": host_id}));
         }
         (Method::Get, p)
+            if p.starts_with("/api/chat/conversations/") && p.ends_with("/tasks") =>
+        {
+            let conv_id = conv_path_id(p, "/tasks");
+            reply(
+                req,
+                200,
+                &json!({
+                    "conversationId": conv_id,
+                    "tasks": crate::web_server::activity::build_conversation_task_projection_items(&store, &conv_id),
+                    "todos": nola_engine::load_session_todos(&store, &conv_id)
+                }),
+            );
+        }
+        (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/tasks/events") =>
         {
             let conv_id = conv_path_id(p, "/tasks/events");
@@ -2369,7 +2403,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "plan": {"conversation_id": conv_id, "todos": paired_todos}
                 }));
             } else {
-                let (_, raw_events) = reconstruct_v2_messages(&store, &conv_id);
+                let event_count = store.count_events(&conv_id).unwrap_or(0);
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
                 let snap = conversation_runtime.snapshot(&conv_id);
                 let mut payload = json!({
@@ -2379,7 +2413,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "todos": todos, "plan": load_session_plan(&store, &conv_id),
                     "planMode": is_plan_mode(&store, &conv_id), "goal": goal,
                     "goal_projection": goal_projection, "usage": session_usage_json(&store, &conv_id),
-                    "eventCount": raw_events.len()
+                    "eventCount": event_count
                 });
                 if let Some(lt) = snap.live_turn {
                     if let Some(obj) = payload.as_object_mut() {
@@ -2458,6 +2492,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 body.clone()
             };
             reply_ok(req, &handle_conversation_recall(&store, &conv_id, &recall_body), crypto_tok);
+        }
+        (Method::Get, p)
+            if p.starts_with("/api/chat/conversations/") && p.contains("/artifacts/") =>
+        {
+            let Some((raw_conv, raw_art)) = p
+                .trim_start_matches("/api/chat/conversations/")
+                .split_once("/artifacts/")
+            else {
+                return reply(req, 404, &json!({"error": "artifact_not_found"}));
+            };
+            let conv_id = percent_decode_path(raw_conv);
+            let artifact_id = percent_decode_path(raw_art);
+            serve_conversation_artifact(req, &store, &suite, &conv_id, &artifact_id);
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/artifacts") =>
@@ -2726,7 +2773,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
 
         // --- Models & Local Model Runtime ---
-        (Method::Get, "/api/models" | "/api/model-profiles") => {
+        (Method::Get, "/api/models" | "/api/models/config" | "/api/model-profiles") => {
             let mut payload = build_model_profiles_response(&store);
             if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
             reply(req, 200, &payload);
@@ -2741,20 +2788,55 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let conn_id = body.str_non_empty(&["connection_id", "connectionId"]).unwrap_or("default").to_string();
             let model = body.str_any(&["model", "modelName", "modelId"]).map(ToString::to_string);
             let clear = body.bool_any(&["clear_api_key", "clearApiKey"]).unwrap_or(false);
-            if cfg.llm.edit_connection(
-                &conn_id,
-                body.str_any(&["endpoint", "baseUrl", "base_url"]).map(ToString::to_string),
-                body.str_any(&["protocol"]).map(ToString::to_string),
-                model.as_deref(),
-                body.str_any(&["api_key", "apiKey"]).map(ToString::to_string),
-                clear,
-            ).is_err() {
-                return reply_err(req, 400, "missing_endpoint", crypto_tok);
+            let endpoint = body.str_any(&["endpoint", "baseUrl", "base_url"]).map(ToString::to_string);
+            let protocol = body.str_any(&["protocol"]).map(ToString::to_string);
+            let api_key = body.str_any(&["api_key", "apiKey"]).map(ToString::to_string);
+            let has_default_image_model = body.get("default_image_model").is_some() || body.get("defaultImageModel").is_some();
+            let has_default_subagent_model = body.get("default_subagent_model").is_some() || body.get("defaultSubagentModel").is_some();
+            let has_fast_model = body.get("fast_model").is_some() || body.get("fastModel").is_some();
+            let has_strong_model = body.get("strong_model").is_some() || body.get("strongModel").is_some();
+            let has_routing_update = has_default_subagent_model || has_fast_model || has_strong_model;
+            let has_standalone_slot_update = has_default_image_model || has_routing_update;
+            let has_conn_update = endpoint.is_some() || protocol.is_some() || model.is_some() || api_key.is_some() || clear;
+            if has_conn_update || !has_standalone_slot_update {
+                if cfg.llm.edit_connection(
+                    &conn_id,
+                    endpoint,
+                    protocol,
+                    model.as_deref(),
+                    api_key,
+                    clear,
+                ).is_err() {
+                    return reply_err(req, 400, "missing_endpoint", crypto_tok);
+                }
             }
             if let Some(m) = model { cfg.llm.default_model = Some(DefaultModelSelection { connection: conn_id, model: m }); }
+            let parse_opt_slot = |keys: &[&str]| -> Option<String> {
+                keys.iter()
+                    .find_map(|k| body.get(*k))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            };
+            if has_default_image_model {
+                cfg.llm.default_image_model = parse_opt_slot(&["default_image_model", "defaultImageModel"]);
+            }
+            if has_default_subagent_model {
+                cfg.llm.default_subagent_model = parse_opt_slot(&["default_subagent_model", "defaultSubagentModel"]);
+            }
+            if has_fast_model {
+                cfg.llm.fast_model = parse_opt_slot(&["fast_model", "fastModel"]);
+            }
+            if has_strong_model {
+                cfg.llm.strong_model = parse_opt_slot(&["strong_model", "strongModel"]);
+            }
             if let Err(e) = save_applied_config(&store, &cfg) {
                 reply(req, 400, &json!({"error": e}));
             } else {
+                if has_routing_update {
+                    crate::config::sync_subagent_routing_setting(&store, &cfg.llm);
+                }
                 sync_web_model_profiles_cache(&store);
                 reply(req, 200, &build_model_profiles_response(&store));
             }
@@ -3618,7 +3700,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         }
                     }
                 }
-                resolve_model_route(&cfg).and_then(|route| {
+                resolve_model_route(&cfg).and_then(|mut route| {
+                    crate::config::ensure_fresh_route_credentials(&store, &mut route);
                     let caller: Arc<dyn ModelCaller> = Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
                     let mut policy = crate::turn_context::hydrate_effective_policy(
                         &store, &ws_root_path, suite.user_home.as_deref(), &turn_policy, network_allowed, false,
@@ -3755,11 +3838,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 let items: Vec<Value> = suite.list_records::<Value>("messaging_channel").unwrap_or_default()
                     .into_iter().map(|c| normalize_messaging_channel(&store, &c)).collect();
+                let _ = reconcile_messaging_worker(messaging_worker, &store, &suite.workspace_root);
                 reply(req, 200, &json!({"channels": items, "ok": true}));
             } else {
                 let (id, norm) = save_one(&body);
                 match suite.upsert_record("messaging_channel", &id, &norm) {
-                    Ok(()) => reply_ok(req, &norm, crypto_tok),
+                    Ok(()) => {
+                        let _ = reconcile_messaging_worker(messaging_worker, &store, &suite.workspace_root);
+                        reply_ok(req, &norm, crypto_tok);
+                    }
                     Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
                 }
             }
@@ -3774,7 +3861,93 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             }
             let deleted = suite.delete_record("messaging_channel", &id).unwrap_or(false);
+            let _ = reconcile_messaging_worker(messaging_worker, &store, &suite.workspace_root);
             reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
+        }
+        (Method::Get, p) if p.starts_with("/api/messaging-channels/") && p.ends_with("/access") => {
+            let id = strip_id(p, "/api/messaging-channels/", "/access");
+            let cfg = nola_modules::im_gateway::load_im_channel_config(&store, &id);
+            let pending = nola_modules::im_gateway::list_pending_pairings(&store, &id);
+            reply(req, 200, &json!({
+                "ok": true,
+                "channel_id": id,
+                "config": cfg,
+                "pending_pairings": pending,
+            }));
+        }
+        (Method::Put, p) if p.starts_with("/api/messaging-channels/") && p.ends_with("/access") => {
+            let id = strip_id(p, "/api/messaging-channels/", "/access");
+            let mut cfg = nola_modules::im_gateway::load_im_channel_config(&store, &id);
+            if let Some(v) = body.get("open_dm").and_then(Value::as_bool) {
+                cfg.open_dm = v;
+            }
+            if let Some(arr) = body.get("allowed_users").and_then(Value::as_array) {
+                cfg.allowed_users = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string))
+                    .collect();
+            }
+            if let Some(v) = body.str_any(&["feishu_app_id", "feishuAppId"]) {
+                cfg.feishu_app_id = (!v.trim().is_empty()).then(|| v.trim().to_string());
+            }
+            if let Some(v) = body.str_any(&["feishu_domain", "feishuDomain"]) {
+                cfg.feishu_domain = (!v.trim().is_empty()).then(|| v.trim().to_string());
+            }
+            if let Some(v) = body.str_any(&["telegram_api_base", "telegramApiBase"]) {
+                cfg.telegram_api_base = (!v.trim().is_empty()).then(|| v.trim().to_string());
+            }
+            if let Some(v) = body.str_any(&["weixin_base_url", "weixinBaseUrl"]) {
+                cfg.weixin_base_url = (!v.trim().is_empty()).then(|| v.trim().to_string());
+            }
+            match nola_modules::im_gateway::save_im_channel_config(&store, &id, &cfg) {
+                Ok(()) => {
+                    let _ = reconcile_messaging_worker(messaging_worker, &store, &suite.workspace_root);
+                    reply(req, 200, &json!({"ok": true, "channel_id": id, "config": cfg}));
+                }
+                Err(e) => reply(req, 500, &json!({"ok": false, "error": e})),
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/messaging-channels/") && p.ends_with("/pairing/approve") => {
+            let id = strip_id(p, "/api/messaging-channels/", "/pairing/approve");
+            let code_or_sender = body
+                .str_any(&["code", "sender_id", "senderId"])
+                .unwrap_or("")
+                .trim();
+            match nola_modules::im_gateway::approve_pairing_or_sender(&store, &id, code_or_sender) {
+                Ok(sender) => reply(req, 200, &json!({"ok": true, "channel_id": id, "approved_sender": sender})),
+                Err(e) => reply(req, 400, &json!({"ok": false, "error": e})),
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/messaging-channels/") && p.ends_with("/weixin/qr") => {
+            let id = strip_id(p, "/api/messaging-channels/", "/weixin/qr");
+            let cfg = nola_modules::im_gateway::load_im_channel_config(&store, &id);
+            let base = body
+                .str_any(&["base_url", "baseUrl"])
+                .or(cfg.weixin_base_url.as_deref());
+            match nola_modules::im_gateway::weixin_ilink_start_qr_login(base, &[]) {
+                Ok(qr) => reply(req, 200, &json!({"ok": true, "channel_id": id, "qr": qr})),
+                Err(e) => reply(req, 502, &json!({"ok": false, "error": e})),
+            }
+        }
+        (Method::Get, p) if p.starts_with("/api/messaging-channels/") && p.ends_with("/weixin/qr/status") => {
+            let id = strip_id(p, "/api/messaging-channels/", "/weixin/qr/status");
+            let qrcode = parse_query_str(query, "qrcode").unwrap_or_default();
+            if qrcode.trim().is_empty() {
+                return reply(req, 400, &json!({"ok": false, "error": "missing qrcode query parameter"}));
+            }
+            let cfg = nola_modules::im_gateway::load_im_channel_config(&store, &id);
+            let base_override = parse_query_str(query, "base_url");
+            let base = base_override.as_deref().or(cfg.weixin_base_url.as_deref());
+            let vault = Vault::open(resolve_vault_path_for_store(&store)).ok();
+            match nola_modules::im_gateway::weixin_ilink_poll_qr_status(&store, vault.as_ref(), &id, base, &qrcode) {
+                Ok(status) => {
+                    if status.bool_any(&["confirmed"]).unwrap_or(false) {
+                        let _ = reconcile_messaging_worker(messaging_worker, &store, &suite.workspace_root);
+                    }
+                    reply(req, 200, &json!({"ok": true, "channel_id": id, "status": status}));
+                }
+                Err(e) => reply(req, 502, &json!({"ok": false, "error": e})),
+            }
         }
         (Method::Post, p) if p.starts_with("/api/messaging-channels/") && p.ends_with("/test") => {
             let id = strip_id(p, "/api/messaging-channels/", "/test");
@@ -3863,13 +4036,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     updated["last_received_at"] = json!(Utc::now().to_rfc3339());
                     let _ = suite.upsert_record("messaging_channel", &id, &updated);
                     let _ = store.append_event(&format!("channel:{id}"), "inbound_webhook", parsed.clone(), 10_000);
-                    let turn_scheduled = if let Ok(route) = resolve_model_route(&load_active_config(&store)) {
+                    let turn_scheduled = if let Ok(mut route) = resolve_model_route(&load_active_config(&store)) {
+                        crate::config::ensure_fresh_route_credentials(&store, &mut route);
+                        let Some(turn_guard) = WebhookTurnGuard::try_acquire() else {
+                            let _ = respond_json(req, 429, &json!({"error": "too_many_requests"}));
+                            return;
+                        };
                         let (store_bg, ws_bg, id_bg, body_bg) = (store.clone(), suite.workspace_root.clone(), id.clone(), body.clone());
                         let secret_bg = (!expected_secret.trim().is_empty()).then(|| expected_secret.clone());
-                        let _ = std::thread::Builder::new()
+                        std::thread::Builder::new()
                             .name(format!("nola-webhook-{}", id_bg.chars().take(8).collect::<String>()))
-                            .spawn(move || { let _ = handle_inbound_webhook_turn_with_secret(&store_bg, route, &ws_bg, &id_bg, &body_bg, secret_bg.as_deref()); });
-                        true
+                            .spawn(move || {
+                                let _guard = turn_guard;
+                                let _ = handle_inbound_webhook_turn_with_secret(&store_bg, route, &ws_bg, &id_bg, &body_bg, secret_bg.as_deref());
+                            })
+                            .is_ok()
                     } else { false };
                     let _ = respond_json(req, 200, &json!({"ok": true, "event": parsed, "turnScheduled": turn_scheduled}));
                 }
@@ -4044,4 +4225,342 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) => serve_static_asset(req, ui_dir, static_dir, p),
         _ => { let _ = respond_json(req, 404, &json!({"error": "not_found"})); }
     }
+}
+
+fn artifact_mime_for_path(path: &std::path::Path, explicit: Option<&str>) -> &'static str {
+    if let Some(m) = explicit {
+        match m.trim().to_ascii_lowercase().as_str() {
+            "image/png" => return "image/png",
+            "image/jpeg" | "image/jpg" => return "image/jpeg",
+            "image/webp" => return "image/webp",
+            "image/gif" => return "image/gif",
+            "image/svg+xml" => return "image/svg+xml",
+            _ => {}
+        }
+    }
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
+const MAX_SERVED_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024;
+
+fn file_uri_to_path(raw_after_scheme: &str) -> PathBuf {
+    let literal = PathBuf::from(raw_after_scheme);
+    if literal.exists() || !raw_after_scheme.contains('%') {
+        return literal;
+    }
+    PathBuf::from(percent_decode_path(raw_after_scheme))
+}
+
+fn sanitize_disposition_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() {
+        "artifact.svg".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn extract_effect_sha256(effect: &Value) -> Option<&str> {
+    let transition = effect.get("transition")?;
+    if transition.pointer("/after/kind").and_then(Value::as_str) == Some("sha256") {
+        if let Some(val) = transition.pointer("/after/value").and_then(Value::as_str) {
+            return Some(val);
+        }
+    }
+    transition
+        .pointer("/after/Sha256")
+        .or_else(|| transition.pointer("/Created/after/Sha256"))
+        .or_else(|| transition.pointer("/Modified/after/Sha256"))
+        .or_else(|| transition.pointer("/after/sha256"))
+        .and_then(Value::as_str)
+}
+
+fn resolve_conversation_artifact_file(
+    store: &Store,
+    conv_id: &str,
+    artifact_id: &str,
+) -> Option<(PathBuf, Option<String>)> {
+    let needle = artifact_id.trim();
+    if needle.is_empty() {
+        return None;
+    }
+
+    let match_obj = |obj: &Value| -> Option<(PathBuf, Option<String>)> {
+        let id_match = [
+            "id",
+            "artifact_id",
+            "artifactId",
+            "attachment_id",
+            "attachmentId",
+            "sha256",
+            "after_sha256",
+            "name",
+            "filename",
+            "title",
+        ]
+        .iter()
+        .any(|k| obj.get(*k).and_then(Value::as_str) == Some(needle));
+        if !id_match {
+            return None;
+        }
+        let path = if let Some(p) = obj.get("path").and_then(Value::as_str) {
+            PathBuf::from(p)
+        } else if let Some(u) = obj
+            .get("uri")
+            .and_then(Value::as_str)
+            .and_then(|u| u.strip_prefix("file://"))
+        {
+            file_uri_to_path(u)
+        } else {
+            return None;
+        };
+        let mime = obj
+            .get("mimeType")
+            .or_else(|| obj.get("mime_type"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string);
+        Some((path, mime))
+    };
+
+    // 1. Check collected conversation artifacts
+    for art in collect_conversation_artifacts(store, conv_id) {
+        if let Some(found) = match_obj(&art) {
+            return Some(found);
+        }
+    }
+
+    // 2. Check live_journal attachment parts stored for `conv_id`
+    if let Ok(parts) = store
+        .list_module_records_with_prefix::<Value>("assistant_journal_part", &format!("{conv_id}:"))
+    {
+        for part in parts.iter().rev() {
+            if part.pointer("/metadata/kind").and_then(Value::as_str) != Some("attachment") {
+                continue;
+            }
+            let Some(data) = part.pointer("/metadata/data") else {
+                continue;
+            };
+            let uri_str = data
+                .pointer("/uri/value")
+                .or_else(|| data.get("uri"))
+                .and_then(Value::as_str);
+            let Some(raw_path) = uri_str.and_then(|u| u.strip_prefix("file://")) else {
+                continue;
+            };
+            let path = file_uri_to_path(raw_path);
+            let fname = path.file_name().and_then(|s| s.to_str());
+            let att_id = data.get("attachment_id").and_then(Value::as_str);
+            let part_id = part.get("part_id").and_then(Value::as_str);
+            let name = data
+                .pointer("/name/value")
+                .or_else(|| data.get("name"))
+                .and_then(Value::as_str);
+            if att_id == Some(needle)
+                || part_id == Some(needle)
+                || name == Some(needle)
+                || fname == Some(needle)
+            {
+                let mime = data
+                    .pointer("/mime_type/value")
+                    .or_else(|| data.get("mime_type"))
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                return Some((path, mime));
+            }
+        }
+    }
+
+    // 3. Check all journal events for attachments and tool_finished effects owned by `conv_id`
+    let scan_limit = usize::try_from(i64::MAX).unwrap_or(usize::MAX);
+    if let Ok(EventPage::Events(events)) = store.events_after(conv_id, 0, scan_limit) {
+        for ev in events.iter().rev() {
+            if let Some(atts) = ev.payload.get("attachments").and_then(Value::as_array) {
+                for att in atts {
+                    if let Some(found) = match_obj(att) {
+                        return Some(found);
+                    }
+                }
+            }
+            if let Some(effects) = ev.payload.get("effects").and_then(Value::as_array) {
+                for eff in effects {
+                    let Some(uri) = eff.get("uri").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(raw_path) = uri.strip_prefix("file://") else {
+                        continue;
+                    };
+                    let path = file_uri_to_path(raw_path);
+                    let fname = path.file_name().and_then(|s| s.to_str());
+                    let sha = extract_effect_sha256(eff);
+                    if sha == Some(needle) || fname == Some(needle) {
+                        return Some((path, None));
+                    }
+                }
+            }
+            if let Some(imgs) = ev.payload.get("images").and_then(Value::as_array) {
+                for img in imgs {
+                    if let Some(found) = match_obj(img) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn serve_conversation_artifact(
+    req: tiny_http::Request,
+    store: &Store,
+    suite: &ModulesSuite,
+    conv_id: &str,
+    artifact_id: &str,
+) {
+    let not_found = |req: tiny_http::Request| {
+        let _ = respond_json(
+            req,
+            404,
+            &json!({"error": "artifact_not_found", "artifact_id": artifact_id}),
+        );
+    };
+
+    if store.get_session(conv_id).ok().flatten().is_none() {
+        return not_found(req);
+    }
+
+    let Some((candidate_path, explicit_mime)) =
+        resolve_conversation_artifact_file(store, conv_id, artifact_id)
+    else {
+        return not_found(req);
+    };
+
+    // Reject non-regular files (FIFOs, sockets, devices, directories) before reading.
+    let Ok(sym_meta) = std::fs::symlink_metadata(&candidate_path) else {
+        return not_found(req);
+    };
+    if !sym_meta.file_type().is_file() && !sym_meta.file_type().is_symlink() {
+        return not_found(req);
+    }
+
+    let Ok(canon) = std::fs::canonicalize(&candidate_path) else {
+        return not_found(req);
+    };
+    let Ok(target_meta) = std::fs::symlink_metadata(&canon) else {
+        return not_found(req);
+    };
+    if !target_meta.file_type().is_file() {
+        return not_found(req);
+    }
+
+    // Enforce directory containment: file must live inside the conversation workspace or `<store_dir>/artifacts/`.
+    let mut allowed_roots: Vec<PathBuf> = Vec::new();
+    let conv_ws = resolve_conversation_workspace(store, suite, conv_id);
+    if let Ok(c) = std::fs::canonicalize(&conv_ws) {
+        allowed_roots.push(c);
+    }
+    if let Some(store_dir) = resolve_vault_path_for_store(store).parent() {
+        let artifacts_dir = store_dir.join("artifacts");
+        if let Ok(c) = std::fs::canonicalize(&artifacts_dir) {
+            allowed_roots.push(c);
+        }
+    }
+    if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+        return not_found(req);
+    }
+
+    let Ok(file) = std::fs::File::open(&canon) else {
+        return not_found(req);
+    };
+    let Ok(file_meta) = file.metadata() else {
+        return not_found(req);
+    };
+    if !file_meta.file_type().is_file() {
+        return not_found(req);
+    }
+    if file_meta.len() > MAX_SERVED_ARTIFACT_BYTES {
+        let _ = respond_json(
+            req,
+            413,
+            &json!({
+                "error": "artifact_too_large",
+                "artifact_id": artifact_id,
+                "max_bytes": MAX_SERVED_ARTIFACT_BYTES
+            }),
+        );
+        return;
+    }
+
+    let mut bytes = Vec::with_capacity(file_meta.len().min(MAX_SERVED_ARTIFACT_BYTES) as usize);
+    if std::io::Read::take(file, MAX_SERVED_ARTIFACT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return not_found(req);
+    }
+    if bytes.len() as u64 > MAX_SERVED_ARTIFACT_BYTES {
+        let _ = respond_json(
+            req,
+            413,
+            &json!({
+                "error": "artifact_too_large",
+                "artifact_id": artifact_id,
+                "max_bytes": MAX_SERVED_ARTIFACT_BYTES
+            }),
+        );
+        return;
+    }
+
+    let mime = artifact_mime_for_path(&canon, explicit_mime.as_deref());
+    let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap_or_else(|_| {
+        Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..]).unwrap()
+    });
+    let cc = Header::from_bytes(&b"Cache-Control"[..], &b"private, max-age=3600"[..]).unwrap();
+    let nosniff = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
+    let csp = Header::from_bytes(
+        &b"Content-Security-Policy"[..],
+        &b"default-src 'none'; sandbox"[..],
+    )
+    .unwrap();
+    let mut response = Response::from_data(bytes)
+        .with_status_code(StatusCode(200))
+        .with_header(ct)
+        .with_header(cc)
+        .with_header(nosniff)
+        .with_header(csp);
+    if mime == "image/svg+xml" {
+        let safe_name = sanitize_disposition_filename(
+            canon
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("artifact.svg"),
+        );
+        let disp_val = format!("attachment; filename=\"{safe_name}\"");
+        if let Ok(disp) = Header::from_bytes(&b"Content-Disposition"[..], disp_val.as_bytes()) {
+            response = response.with_header(disp);
+        }
+    }
+    let _ = req.respond(response);
 }

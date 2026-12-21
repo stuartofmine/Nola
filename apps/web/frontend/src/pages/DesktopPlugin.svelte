@@ -466,31 +466,31 @@
         padding: 4px 10px;
         border-radius: 8px;
         border: 1px solid var(--hairline);
-        background: var(--canvas);
+        background: var(--control-bg);
         color: var(--content);
         font-size: 0.78rem;
         font-weight: 500;
         cursor: pointer;
         transition: background-color 140ms ease, border-color 140ms ease;
     }
-    .plugin-header-btn:hover {
+    .plugin-header-btn:hover:not(:disabled) {
         background: var(--composer-pill-hover-bg);
     }
     .plugin-header-btn.primary {
-        background: var(--accent-subtle);
-        border-color: var(--hairline);
+        background: var(--primary-bg);
+        border-color: var(--primary-border);
+        color: var(--on-primary-btn, var(--on-primary));
         font-weight: 600;
     }
-    .plugin-header-btn.primary:hover {
-        filter: brightness(0.97);
+    .plugin-header-btn.primary:hover:not(:disabled) {
+        background: var(--primary-hover-bg);
+        border-color: var(--primary-hover-border);
+        color: var(--on-primary-btn, var(--on-primary));
     }
-    :global(:root[data-appearance='dark']) .plugin-header-btn.primary:hover {
-        filter: brightness(1.08);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .plugin-header-btn.primary:hover {
-            filter: brightness(1.08);
-        }
+    .plugin-header-btn.primary:active:not(:disabled) {
+        background: var(--primary-active-bg);
+        border-color: var(--primary-hover-border);
+        color: var(--on-primary-btn, var(--on-primary));
     }
     .plugin-body {
         display: flex;

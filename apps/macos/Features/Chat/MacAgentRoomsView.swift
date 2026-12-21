@@ -458,10 +458,17 @@ struct MacExpertDirectoryManagementView: View {
                         placeholder: String(localized: "Search experts", table: "ExpertLibrary"),
                         clearLabel: String(localized: "Clear search")
                     )
-                    List {
-                        Section(String(localized: "Built-in experts", table: "ExpertLibrary")) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            Text(String(localized: "Built-in experts", table: "ExpertLibrary"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.70) : Color.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.top, 6)
+                                .padding(.bottom, 2)
                             ForEach(filteredRoleTemplates) { role in
                                 let roleName = role.localizedName(locale: locale)
+                                let isSelected = builtinPreview?.id == role.id
                                 Button { requestNavigation(.preview(role)) } label: {
                                     HStack(spacing: 8) {
                                         AppleExpertAvatar(name: roleName, size: 24)
@@ -469,22 +476,35 @@ struct MacExpertDirectoryManagementView: View {
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
                                     }
+                                    .padding(.horizontal, 8)
                                     .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                                    .background(
+                                        isSelected ? MacDesignColor.subtleFill : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
                                     .contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                                    .accessibilityIdentifier("mac-expert-builtin-" + role.id)
-                                    .macSelectableListRow(isSelected: builtinPreview?.id == role.id)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("mac-expert-builtin-" + role.id)
                             }
-                        }
-                        Section(String(localized: "My experts", table: "ExpertLibrary")) {
+
+                            Text(String(localized: "My experts", table: "ExpertLibrary"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.70) : Color.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.top, 12)
+                                .padding(.bottom, 2)
                             if filteredCustomAgents.isEmpty {
                                 Text(workspace.directory.isEmpty
                                      ? String(localized: "No custom experts yet", table: "ExpertLibrary")
                                      : String(localized: "No matching experts", table: "ExpertLibrary"))
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .listRowBackground(Color.clear)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
                             }
                             ForEach(filteredCustomAgents, id: \.id) { agent in
+                                let isSelected = builtinPreview == nil && selected?.id == agent.id
                                 Button { requestNavigation(.select(agent)) } label: {
                                     HStack(spacing: 8) {
                                         AppleExpertAvatar(name: agent.name, size: 24)
@@ -493,15 +513,22 @@ struct MacExpertDirectoryManagementView: View {
                                             .lineLimit(1)
                                         Spacer()
                                         if agent.availability != "active" { Image(systemName: "pause.circle").foregroundStyle(.secondary) }
-                                    }.frame(maxWidth: .infinity, minHeight: 34).contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                                    .accessibilityIdentifier("mac-expert-edit-" + agent.id)
-                                    .macSelectableListRow(isSelected: builtinPreview == nil && selected?.id == agent.id)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                                    .background(
+                                        isSelected ? MacDesignColor.subtleFill : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("mac-expert-edit-" + agent.id)
                             }
                         }
+                        .padding(.vertical, 2)
                     }
-                    .listStyle(.sidebar)
-                    .scrollContentBackground(.hidden)
+                    .scrollIndicators(.hidden)
                 }
                 .frame(minWidth: 200, idealWidth: 230, maxWidth: 270, maxHeight: .infinity, alignment: .topLeading)
                 .background(MacDesignColor.canvas)
@@ -514,9 +541,10 @@ struct MacExpertDirectoryManagementView: View {
                                 expertLiveIdentityBanner
                             }
                             Section(String(localized: "Identity", table: "ExpertLibrary")) {
-                                TextField("Expert name", text: $name)
+                                let promptColor = colorScheme == .dark ? Color.white.opacity(0.45) : Color.secondary
+                                TextField("Expert name", text: $name, prompt: Text("Expert name").foregroundColor(promptColor))
                                     .accessibilityIdentifier("mac-expert-name")
-                                TextField("Responsibilities and strengths", text: $responsibilities, axis: .vertical)
+                                TextField("Responsibilities and strengths", text: $responsibilities, prompt: Text("Responsibilities and strengths").foregroundColor(promptColor), axis: .vertical)
                                     .lineLimit(3...7).accessibilityIdentifier("mac-expert-description")
                                 Toggle("Enabled", isOn: $isEnabled)
                                     .toggleStyle(.macSwitch)
@@ -703,7 +731,8 @@ struct MacExpertDirectoryManagementView: View {
             descriptionText: responsibilities,
             fallbackTitle: String(localized: "New expert"),
             fallbackDescription: String(localized: "Responsibilities and strengths"),
-            bubbleColor: $draftBubbleColor
+            bubbleColor: $draftBubbleColor,
+            showsCardChrome: false
         )
     }
 

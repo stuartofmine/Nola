@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store';
 
-export const layoutDefaults = {sidebar: 244, inspector: 360};
+export const layoutDefaults = {sidebar: 260, inspector: 360};
 export type PanelWidths = typeof layoutDefaults;
 export const workspaceWidths = writable<PanelWidths>({...layoutDefaults});
 export const layoutStorageKey = 'nola.workspace.panel-widths.v1';

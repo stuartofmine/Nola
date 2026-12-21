@@ -301,6 +301,7 @@ struct MacDataManagementView: View {
                 Button(macDataText("mac.data.cancel", "Cancel")) {
                     pendingRestore = nil
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .keyboardShortcut(.cancelAction)
 
                 Button(role: .destructive) {

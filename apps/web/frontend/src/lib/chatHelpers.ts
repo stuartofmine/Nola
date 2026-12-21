@@ -69,8 +69,9 @@ export function stickReasoningToBottom(node: HTMLElement, value: string) {
         rafId = requestAnimationFrame(() => {
             rafId = 0;
             if (pinned) {
-                node.scrollTop = node.scrollHeight;
-                lastScrollTop = node.scrollTop;
+                const maxScrollTop = Math.max(0, node.scrollHeight - node.clientHeight);
+                node.scrollTop = maxScrollTop;
+                lastScrollTop = maxScrollTop;
             }
         });
     };
@@ -97,7 +98,7 @@ export function stickReasoningToBottom(node: HTMLElement, value: string) {
 export function shortenDisplayPath(raw: string): string {
     const cleaned = raw.trim().replace(/^['"]|['"]$/g, '');
     if (!cleaned) return '';
-    const normalized = cleaned.replace(/\\/g, '/');
+    const normalized = cleaned.replace(/\\/g, '/').replace(/\/+$/, '');
     const tempMatch = normalized.match(/(?:^|\/)(?:var\/folders\/[^/]+\/[^/]+\/T|private\/tmp|tmp)\/[^/]+\/(.+)$/);
     if (tempMatch?.[1]) {
         const parts = tempMatch[1].split('/').filter(Boolean);
@@ -105,7 +106,7 @@ export function shortenDisplayPath(raw: string): string {
     }
     const parts = normalized.split('/').filter(Boolean);
     if (parts.length > 2) return parts.slice(-2).join('/');
-    return cleaned;
+    return normalized || cleaned;
 }
 
 export function formatToolInlinePreview(tc: V2ToolCall, summary: string): string {
@@ -128,7 +129,7 @@ export function formatToolInlinePreview(tc: V2ToolCall, summary: string): string
         for (const key of ['path', 'file_path', 'filePath', 'target_path', 'target']) {
             if (typeof args[key] === 'string' && args[key].trim()) {
                 const shortened = shortenDisplayPath(args[key]);
-                const basename = shortened.split('/').pop() || shortened;
+                const basename = shortened.split(/[\\/]/).filter(Boolean).pop() || shortened;
                 return basename;
             }
         }
@@ -142,12 +143,14 @@ export function formatToolInlinePreview(tc: V2ToolCall, summary: string): string
         const firstLine = summary.split('\n')[0].trim();
         const readMatch = firstLine.match(/^Read\s+(.+?)(\s*\([^)]+\))?$/i);
         if (readMatch) {
-            const file = shortenDisplayPath(readMatch[1]).split('/').pop() || shortenDisplayPath(readMatch[1]);
+            const shortened = shortenDisplayPath(readMatch[1]);
+            const file = shortened.split(/[\\/]/).filter(Boolean).pop() || shortened;
             return `${file}${readMatch[2] ?? ''}`;
         }
         const wroteMatch = firstLine.match(/^Wrote\s+(.+?)(\s*\([^)]+\))?$/i);
         if (wroteMatch) {
-            const file = shortenDisplayPath(wroteMatch[1]).split('/').pop() || shortenDisplayPath(wroteMatch[1]);
+            const shortened = shortenDisplayPath(wroteMatch[1]);
+            const file = shortened.split(/[\\/]/).filter(Boolean).pop() || shortened;
             return `${file}${wroteMatch[2] ?? ''}`;
         }
         return firstLine.replace(/\/(?:var\/folders\/[^\s]+|private\/tmp\/[^\s]+|tmp\/[^\s]+)/g, m => shortenDisplayPath(m));

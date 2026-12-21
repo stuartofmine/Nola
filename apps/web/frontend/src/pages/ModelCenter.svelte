@@ -5,10 +5,14 @@
     type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number | null; flashAttention: boolean };
     type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
     type Catalog = { acquisition?: ModelDownload | null; downloads?: ModelDownload[]; engineSetup?: EngineSetupState | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
+    type SubagentRoutingConfig = { default_subagent_model: string; fast_model: string; strong_model: string };
+    type RoutingModelOption = { value: string; label: string; isLocal?: boolean };
 
     let cachedCatalog: Catalog | undefined;
     let cachedExternalAgentUsage: V2ExecutionBackendUsageItem[] = [];
     let cachedModelChoices: V2ModelChoice[] = [];
+    let cachedRoutingConfig: SubagentRoutingConfig = { default_subagent_model: '', fast_model: '', strong_model: '' };
+    let cachedRoutingOptions: RoutingModelOption[] = [];
 </script>
 
 <script lang="ts">
@@ -24,7 +28,8 @@
     $effect(() => { if (pageLocation.active()) untrack(() => { void resume(); }); });
     import { onMount, tick } from 'svelte';
     import { locale, t } from '../lib/i18n';
-    import { api as unscopedApi, errorMessage } from '../lib/api';
+    import { api as unscopedApi, errorMessage, type LlmModelConfig, type ModelsConfigResponse } from '../lib/api';
+    import { pushToast } from '../lib/toast';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
     import ApiModels from './ApiModels.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
@@ -42,17 +47,44 @@
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { getV2ExecutionBackendsUsage, listV2ModelChoices } from '../lib/v2Chat';
+    import { readWebPreferences, writeWebPreferences, type ExternalAgentDefault } from '../lib/webPreferences';
+    const MAX_VISIBLE_EXTERNAL_MODELS = 60;
     let confirmation: ConfirmationHandle;
     let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>(cachedExternalAgentUsage);
     let externalAgentUsageLoading = $state(false);
     let externalAgentError = $state('');
     let copiedInstallId = $state<string | null>(null);
     let expandedExternalAgentIds = $state<Record<string, boolean>>({});
+    let externalAgentDefaults = $state<Record<string, ExternalAgentDefault>>(readWebPreferences().externalAgentDefaults ?? {});
+    let externalModelSearch = $state<Record<string, string>>({});
     function toggleExternalAgentModels(agentId: string) {
         expandedExternalAgentIds = {
             ...expandedExternalAgentIds,
             [agentId]: !expandedExternalAgentIds[agentId],
         };
+    }
+    function selectExternalAgentEffort(agentId: string, level: string) {
+        const current = externalAgentDefaults[agentId] ?? {};
+        const next: Record<string, ExternalAgentDefault> = {
+            ...externalAgentDefaults,
+            [agentId]: { ...current, reasoningEffort: level },
+        };
+        externalAgentDefaults = next;
+        writeWebPreferences({ externalAgentDefaults: next });
+    }
+    function selectExternalAgentModel(agentId: string, modelId: string) {
+        const current = externalAgentDefaults[agentId] ?? {};
+        const next: Record<string, ExternalAgentDefault> = {
+            ...externalAgentDefaults,
+            [agentId]: { ...current, modelId },
+        };
+        externalAgentDefaults = next;
+        writeWebPreferences({ externalAgentDefaults: next });
+    }
+    function filterExternalModels<T extends { id: string; display_name: string }>(models: T[], query: string): T[] {
+        const q = query.trim().toLowerCase();
+        if (!q) return models;
+        return models.filter(m => m.id.toLowerCase().includes(q) || m.display_name.toLowerCase().includes(q));
     }
     function quotaFillTone(remaining: number): string | undefined {
         if (remaining <= 15) return 'var(--danger)';
@@ -70,6 +102,24 @@
         if (raw.toLowerCase() === 'local cli') return t($locale, 'chatInspector.localCli');
         return raw;
     }
+    function shortBucketGroupPrefix(group?: string | null): string {
+        const raw = (group ?? '').trim();
+        if (!raw) return '';
+        const lower = raw.toLowerCase();
+        if (lower.includes('gemini')) return 'Gemini';
+        if (lower.includes('claude')) return 'Claude';
+        if (lower.includes('gpt') || lower.includes('openai')) return 'GPT';
+        const firstWord = raw.split(/\s+/)[0] ?? raw;
+        return firstWord.length > 14 ? firstWord.slice(0, 14) : firstWord;
+    }
+    function formatQuotaBucketLabel(
+        bucket: { group?: string | null; window: string; remaining_percent: number },
+        hasMultipleGroups: boolean,
+    ): string {
+        const prefix = hasMultipleGroups ? shortBucketGroupPrefix(bucket.group) : '';
+        if (prefix) return `${prefix} · ${bucket.window} ${bucket.remaining_percent}%`;
+        return `${bucket.window} · ${bucket.remaining_percent}%`;
+    }
     async function copyInstallCommand(agentId: string, command: string) {
         externalAgentError = '';
         if (await copyTextToClipboard(command)) {
@@ -83,6 +133,135 @@
     let defaultModelSaving = $state(false);
     let defaultModelError = $state('');
     const activeDefaultModel = $derived(modelChoices.find(m => m.selected));
+    let routingConfig = $state<SubagentRoutingConfig>({ ...cachedRoutingConfig });
+    let routingOptions = $state<RoutingModelOption[]>(cachedRoutingOptions);
+    let routingSaving = $state(false);
+    let routingError = $state('');
+    let routingSaved = $state(false);
+    let routingSavedTimer: ReturnType<typeof setTimeout> | undefined;
+    let routingSectionOpen = $state(
+        Boolean(cachedRoutingConfig.default_subagent_model || cachedRoutingConfig.fast_model || cachedRoutingConfig.strong_model),
+    );
+    let routingSectionToggledByUser = false;
+    const configuredRoutingCount = $derived(
+        Number(Boolean(routingConfig.default_subagent_model))
+        + Number(Boolean(routingConfig.fast_model))
+        + Number(Boolean(routingConfig.strong_model)),
+    );
+    function extractRoutingConfig(llm: LlmModelConfig | null | undefined): SubagentRoutingConfig {
+        return {
+            default_subagent_model: String(llm?.default_subagent_model ?? llm?.defaultSubagentModel ?? '').trim(),
+            fast_model: String(llm?.fast_model ?? llm?.fastModel ?? '').trim(),
+            strong_model: String(llm?.strong_model ?? llm?.strongModel ?? '').trim(),
+        };
+    }
+    function buildRoutingModelOptions(
+        profiles: unknown[] | undefined,
+        localModels: Array<{ id?: string; displayName?: string; name?: string; running?: boolean }> | undefined,
+    ): RoutingModelOption[] {
+        const options: RoutingModelOption[] = [];
+        const seen = new Set<string>();
+        const pushOption = (value: string, label: string, isLocal = false) => {
+            if (!value || seen.has(value)) return;
+            seen.add(value);
+            options.push({ value, label, ...(isLocal ? { isLocal: true } : {}) });
+        };
+        for (const raw of profiles ?? []) {
+            if (!raw || typeof raw !== 'object') continue;
+            const p = raw as {
+                id?: string;
+                connectionId?: string | null;
+                displayName?: string;
+                display_name?: string;
+                modelName?: string;
+                model_name?: string;
+                enabled?: boolean;
+                capabilities?: string[];
+                endpoint?: { id?: string; name?: string; enabled?: boolean };
+            };
+            if (p.enabled === false || p.endpoint?.enabled === false) continue;
+            if (Array.isArray(p.capabilities) && p.capabilities.length > 0 && !p.capabilities.includes('chat')) continue;
+            const epId = String(p.endpoint?.id || p.connectionId || '').trim();
+            const modelName = String(p.modelName || p.model_name || '').trim();
+            const rawId = String(p.id || '').trim();
+            const value = epId && rawId.startsWith(`${epId}:`) ? rawId : (epId && modelName ? `${epId}:${modelName}` : rawId);
+            if (!value) continue;
+            const displayName = String(p.displayName || p.display_name || modelName || value).trim();
+            const epLabel = String(p.endpoint?.name || epId || '').trim();
+            const label = epLabel && !displayName.includes(epLabel) ? `${displayName} · ${epLabel}` : displayName;
+            pushOption(value, label);
+        }
+        for (const m of localModels ?? []) {
+            if (!m.id || m.running !== true) continue;
+            const value = m.id.startsWith('local:') ? m.id : `local:${m.id}`;
+            const title = m.displayName || cleanModelName(m.name || m.id);
+            pushOption(value, title, true);
+        }
+        return options;
+    }
+    async function loadSubagentRoutingConfig() {
+        const [profilesRes, localRes] = await Promise.allSettled([
+            api<ModelsConfigResponse>('/api/model-profiles'),
+            api<{ models?: Array<{ id?: string; displayName?: string; name?: string; running?: boolean }> }>('/api/local-models'),
+        ]);
+        if (disposed) return;
+        const profilesPayload = profilesRes.status === 'fulfilled' ? profilesRes.value : undefined;
+        const localModels = localRes.status === 'fulfilled' ? localRes.value.models : catalog?.models;
+        const nextOptions = buildRoutingModelOptions(profilesPayload?.profiles, localModels);
+        routingOptions = nextOptions;
+        cachedRoutingOptions = nextOptions;
+        if (profilesPayload?.llm) {
+            const nextConfig = extractRoutingConfig(profilesPayload.llm);
+            routingConfig = nextConfig;
+            cachedRoutingConfig = { ...nextConfig };
+            if (!routingSectionToggledByUser && (nextConfig.default_subagent_model || nextConfig.fast_model || nextConfig.strong_model)) {
+                routingSectionOpen = true;
+            }
+        }
+    }
+    async function updateRoutingSlot(field: keyof SubagentRoutingConfig, value: string) {
+        if (routingSaving) return;
+        const previous: SubagentRoutingConfig = { ...routingConfig };
+        const next: SubagentRoutingConfig = { ...routingConfig, [field]: value.trim() };
+        routingConfig = next;
+        routingSaving = true;
+        routingError = '';
+        routingSaved = false;
+        clearTimeout(routingSavedTimer);
+        try {
+            const res = await api<ModelsConfigResponse>('/api/models/config', {
+                method: 'POST',
+                body: JSON.stringify({
+                    default_subagent_model: next.default_subagent_model || null,
+                    fast_model: next.fast_model || null,
+                    strong_model: next.strong_model || null,
+                }),
+            });
+            if (disposed) return;
+            const confirmed = res?.llm ? extractRoutingConfig(res.llm) : next;
+            routingConfig = confirmed;
+            cachedRoutingConfig = { ...confirmed };
+            routingSaved = true;
+            routingSavedTimer = setTimeout(() => {
+                if (!disposed) routingSaved = false;
+            }, 2200);
+        } catch (cause) {
+            if (!disposed) {
+                routingConfig = previous;
+                const msg = errorMessage(cause) || t($locale, 'models.routingSaveFailed');
+                routingError = msg;
+                pushToast(msg, 'error');
+            }
+        } finally {
+            if (!disposed) routingSaving = false;
+        }
+    }
+    function routingOptionsWithFallback(currentValue: string): RoutingModelOption[] {
+        if (!currentValue || routingOptions.some(opt => opt.value === currentValue)) {
+            return routingOptions;
+        }
+        return [{ value: currentValue, label: currentValue }, ...routingOptions];
+    }
     async function loadModelChoices() {
         try {
             const next = await listV2ModelChoices();
@@ -445,11 +624,22 @@
                 desktopRuntime = friendlyRuntimeLabel(runtime.backend || '', runtime.architecture || '', $locale);
         }).catch(() => {});
         void loadModelChoices();
-        const onModelsUpdated = () => { void loadModelChoices(); };
+        void loadSubagentRoutingConfig();
+        const onModelsUpdated = () => {
+            void loadModelChoices();
+            void loadSubagentRoutingConfig();
+        };
+        const onPrefsChanged = () => {
+            externalAgentDefaults = readWebPreferences().externalAgentDefaults ?? {};
+        };
         window.addEventListener('nola:models-updated', onModelsUpdated);
+        window.addEventListener('nola:local-model-changed', onModelsUpdated);
+        window.addEventListener('nola:preferences-changed', onPrefsChanged);
         return () => {
             window.removeEventListener('nola:models-updated', onModelsUpdated);
-            disposed = true; clearTimeout(timer); catalogReads.cancel();
+            window.removeEventListener('nola:local-model-changed', onModelsUpdated);
+            window.removeEventListener('nola:preferences-changed', onPrefsChanged);
+            disposed = true; clearTimeout(timer); clearTimeout(routingSavedTimer); catalogReads.cancel();
         };
     });
     async function changeModel(model: Model, change: () => Promise<void>) {
@@ -622,6 +812,86 @@
             {/if}
         </div>
     </div>
+    {#if tab !== 'external'}
+    <details
+        class="card subagent-routing-card"
+        open={routingSectionOpen}
+        ontoggle={e => {
+            const nextOpen = e.currentTarget.open;
+            if (nextOpen !== routingSectionOpen) {
+                routingSectionOpen = nextOpen;
+                routingSectionToggledByUser = true;
+            }
+        }}
+    >
+        <summary class="subagent-routing-summary">
+            <span class="subagent-routing-heading">
+                <strong>{t($locale, 'models.subagentRoutingTitle')}</strong>
+                {#if configuredRoutingCount > 0}
+                    <span class="routing-count-pill tabular">{t($locale, 'models.routingConfiguredCount', { count: configuredRoutingCount })}</span>
+                {/if}
+            </span>
+            <span class="subagent-routing-status">
+                {#if routingSaving}
+                    <span class="muted" role="status">{t($locale, 'models.saving')}</span>
+                {:else if routingSaved}
+                    <span class="routing-saved-pill" role="status">{t($locale, 'models.routingSaved')}</span>
+                {/if}
+                <span class="routing-chevron" aria-hidden="true">›</span>
+            </span>
+        </summary>
+        <div class="subagent-routing-body">
+            <p class="muted subagent-routing-subtitle">{t($locale, 'models.subagentRoutingSubtitle')}</p>
+            {#if routingError}
+                <div class="notice error" role="alert">{routingError}</div>
+            {/if}
+            <div class="subagent-routing-grid">
+                <label class="routing-field">
+                    <span class="routing-field-label">{t($locale, 'models.defaultSubagentModel')}</span>
+                    <select
+                        value={routingConfig.default_subagent_model}
+                        disabled={routingSaving}
+                        onchange={e => void updateRoutingSlot('default_subagent_model', e.currentTarget.value)}
+                    >
+                        <option value="">{t($locale, 'models.routingInheritAuto')}</option>
+                        {#each routingOptionsWithFallback(routingConfig.default_subagent_model) as opt (opt.value)}
+                            <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
+                        {/each}
+                    </select>
+                    <small class="muted">{t($locale, 'models.defaultSubagentModelHint')}</small>
+                </label>
+                <label class="routing-field">
+                    <span class="routing-field-label">{t($locale, 'models.fastModel')}</span>
+                    <select
+                        value={routingConfig.fast_model}
+                        disabled={routingSaving}
+                        onchange={e => void updateRoutingSlot('fast_model', e.currentTarget.value)}
+                    >
+                        <option value="">{t($locale, 'models.routingInheritAuto')}</option>
+                        {#each routingOptionsWithFallback(routingConfig.fast_model) as opt (opt.value)}
+                            <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
+                        {/each}
+                    </select>
+                    <small class="muted">{t($locale, 'models.fastModelHint')}</small>
+                </label>
+                <label class="routing-field">
+                    <span class="routing-field-label">{t($locale, 'models.strongModel')}</span>
+                    <select
+                        value={routingConfig.strong_model}
+                        disabled={routingSaving}
+                        onchange={e => void updateRoutingSlot('strong_model', e.currentTarget.value)}
+                    >
+                        <option value="">{t($locale, 'models.routingInheritAuto')}</option>
+                        {#each routingOptionsWithFallback(routingConfig.strong_model) as opt (opt.value)}
+                            <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
+                        {/each}
+                    </select>
+                    <small class="muted">{t($locale, 'models.strongModelHint')}</small>
+                </label>
+            </div>
+        </div>
+    </details>
+    {/if}
     <div id="panel-local" role="tabpanel" aria-labelledby="tab-local" hidden={tab !== 'local'}>
         {#if error}<div class="notice error" role="alert">{error}{catalog ? t($locale, 'models.stale') : ''} <button type="button" onclick={refresh} disabled={!!busy}>{t($locale, 'models.retry')}</button></div>{/if}
         {#if actionError}<div class="notice error" role="alert"><strong>{actionError.name}</strong> {actionError.message}</div>{/if}
@@ -793,10 +1063,16 @@
                 { id: 'antigravity', display_name: 'Antigravity', available: false, models: [], usage_quota: null },
                 { id: 'opencode', display_name: 'OpenCode', available: false, models: [], usage_quota: null },
             ]) as item, idx (item.id)}
-                    {@const activeModel = item.models?.find(m => m.id === item.default_model_id) ?? item.models?.find(m => m.is_default)}
+                    {@const savedDefault = externalAgentDefaults[item.id]}
+                    {@const activeModelId = savedDefault?.modelId || item.default_model_id || ''}
+                    {@const activeModel = item.models?.find(m => m.id === activeModelId) ?? item.models?.find(m => m.is_default)}
                     {@const efforts = activeModel?.reasoning_efforts ?? item.models?.[0]?.reasoning_efforts ?? []}
-                    {@const activeEffort = item.default_reasoning_effort || activeModel?.default_reasoning_effort || ''}
+                    {@const activeEffort = savedDefault?.reasoningEffort || item.default_reasoning_effort || activeModel?.default_reasoning_effort || ''}
                     {@const isExpanded = !!expandedExternalAgentIds[item.id]}
+                    {@const allItemModels = item.models ?? []}
+                    {@const modelQuery = externalModelSearch[item.id] ?? ''}
+                    {@const filteredModels = allItemModels.length > 8 ? filterExternalModels(allItemModels, modelQuery) : allItemModels}
+                    {@const visibleExternalModels = filteredModels.slice(0, MAX_VISIBLE_EXTERNAL_MODELS)}
                     <article
                         class="external-agent-card"
                         data-agent={item.id}
@@ -826,9 +1102,11 @@
                                 <div class="external-quota-header">
                                     <span class="quota-percent tabular">{rem}%</span>
                                     {#if item.usage_quota.buckets?.length}
+                                        {@const visibleBuckets = item.usage_quota.buckets.slice(0, 4)}
+                                        {@const hasMultipleGroups = new Set(visibleBuckets.map(b => (b.group ?? '').trim()).filter(Boolean)).size > 1}
                                         <div class="quota-buckets">
-                                            {#each item.usage_quota.buckets.slice(0, 4) as bucket (bucket.id)}
-                                                <span class="bucket-pill tabular">{bucket.window} · {bucket.remaining_percent}%</span>
+                                            {#each visibleBuckets as bucket (bucket.id)}
+                                                <span class="bucket-pill tabular">{formatQuotaBucketLabel(bucket, hasMultipleGroups)}</span>
                                             {/each}
                                         </div>
                                     {/if}
@@ -858,51 +1136,84 @@
                         {#if item.available && (activeModel || item.default_model_id || efforts.length > 0 || (item.models && item.models.length > 0))}
                             <div class="external-agent-footer">
                                 <div class="external-agent-meta-pills">
-                                    {#if activeModel?.display_name || item.default_model_id}
-                                        <span class="meta-pill primary-meta">{activeModel?.display_name || item.default_model_id}</span>
+                                    {#if activeModel?.display_name || activeModelId}
+                                        <span class="meta-pill primary-meta">{activeModel?.display_name || activeModelId}</span>
                                     {/if}
                                     {#if efforts.length > 0}
-                                        <div class="effort-strip" aria-label={t($locale, 'remote.execution.reasoning')}>
+                                        <div class="effort-strip" role="group" aria-label={t($locale, 'remote.execution.reasoning')}>
                                             {#each efforts as level (level)}
-                                                <span
+                                                {@const isEffortActive = Boolean(activeEffort && level.toLowerCase() === activeEffort.toLowerCase())}
+                                                <button
+                                                    type="button"
                                                     class="effort-chip"
-                                                    data-active={activeEffort && level.toLowerCase() === activeEffort.toLowerCase() ? true : undefined}
-                                                >{level}</span>
+                                                    aria-pressed={isEffortActive}
+                                                    data-active={isEffortActive || undefined}
+                                                    onclick={() => selectExternalAgentEffort(item.id, level)}
+                                                >{level}</button>
                                             {/each}
                                         </div>
                                     {/if}
                                 </div>
-                                {#if item.models && item.models.length > 0}
+                                {#if allItemModels.length > 0}
                                     <button
                                         type="button"
                                         class="models-toggle-btn"
                                         aria-expanded={isExpanded}
                                         onclick={() => toggleExternalAgentModels(item.id)}
                                     >
-                                        <span>{t($locale, 'models.title')} · {item.models.length}</span>
+                                        <span>{t($locale, 'models.title')} · {allItemModels.length}</span>
                                         <span class="toggle-chevron" data-open={isExpanded || undefined} aria-hidden="true">›</span>
                                     </button>
                                 {/if}
                             </div>
 
-                            {#if item.models && item.models.length > 0}
+                            {#if allItemModels.length > 0}
                                 <div class="external-models-drawer" data-open={isExpanded || undefined}>
                                     <div class="external-models-drawer-inner">
+                                        {#if allItemModels.length > 8}
+                                            <div class="external-models-search">
+                                                <input
+                                                    type="search"
+                                                    class="external-models-search-input"
+                                                    value={modelQuery}
+                                                    oninput={e => { externalModelSearch = { ...externalModelSearch, [item.id]: e.currentTarget.value }; }}
+                                                    placeholder={t($locale, 'models.searchPlaceholder')}
+                                                    aria-label={t($locale, 'models.searchPlaceholder')}
+                                                />
+                                            </div>
+                                        {/if}
                                         <ul class="external-models-list">
-                                            {#each item.models as modelItem (modelItem.id)}
-                                                <li data-default={modelItem.is_default || modelItem.id === item.default_model_id || undefined}>
-                                                    <div class="external-model-main">
-                                                        <strong>{modelItem.display_name}</strong>
-                                                        {#if formatContextK(modelItem.context_window)}
-                                                            <span class="ctx-pill tabular">{formatContextK(modelItem.context_window)}</span>
+                                            {#each visibleExternalModels as modelItem (modelItem.id)}
+                                                {@const isModelSelected = activeModelId ? modelItem.id === activeModelId : Boolean(modelItem.is_default)}
+                                                <li data-default={isModelSelected || undefined}>
+                                                    <button
+                                                        type="button"
+                                                        class="external-model-btn"
+                                                        aria-pressed={isModelSelected}
+                                                        data-selected={isModelSelected || undefined}
+                                                        onclick={() => selectExternalAgentModel(item.id, modelItem.id)}
+                                                    >
+                                                        <div class="external-model-main">
+                                                            <span class="external-model-title">
+                                                                {#if isModelSelected}<span class="external-model-check" aria-hidden="true">✓</span>{/if}
+                                                                <strong>{modelItem.display_name}</strong>
+                                                            </span>
+                                                            {#if formatContextK(modelItem.context_window)}
+                                                                <span class="ctx-pill tabular">{formatContextK(modelItem.context_window)}</span>
+                                                            {/if}
+                                                        </div>
+                                                        {#if modelItem.reasoning_efforts?.length}
+                                                            <span class="model-efforts-summary">{modelItem.reasoning_efforts.join(' · ')}</span>
                                                         {/if}
-                                                    </div>
-                                                    {#if modelItem.reasoning_efforts?.length}
-                                                        <span class="model-efforts-summary">{modelItem.reasoning_efforts.join(' · ')}</span>
-                                                    {/if}
+                                                    </button>
                                                 </li>
                                             {/each}
                                         </ul>
+                                        {#if filteredModels.length > MAX_VISIBLE_EXTERNAL_MODELS}
+                                            <p class="external-models-count muted tabular">
+                                                {t($locale, 'models.searchShowing', { shown: visibleExternalModels.length, total: filteredModels.length })}
+                                            </p>
+                                        {/if}
                                     </div>
                                 </div>
                             {/if}
@@ -947,11 +1258,89 @@
     .models-content.hosted-in-workspace { padding-top: 20px; }
     .models-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
     .models-toolbar-actions,
-    .models-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; max-width: 100%; }
-    .tabs button { padding-inline: 16px; }
+    .models-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
+    .models-toolbar > .tabs { border-radius: 10px; padding: 3px; gap: 2px; }
+    .models-toolbar > .tabs button { border-radius: 8px; min-height: 30px; padding-inline: 14px; font-size: 13px; }
+    .models-toolbar-actions :is(button, a.button),
+    .models-header-actions :is(button, a.button) { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
     #panel-api :global(.profile-settings) { margin-block: 0 20px; }
-    #panel-api :global(.empty-catalog-card) { background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-card); padding: 36px 24px; text-align: center; }
-    #panel-api :global(.empty-catalog) { max-width: 52ch; margin: 0 auto; font-size: 0.9375rem; color: var(--muted); }
+    #panel-api :global(.empty-catalog-card) {
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        padding: 20px 22px;
+        text-align: start;
+        display: flex;
+        align-items: flex-start;
+        gap: 16px;
+    }
+    :global(:root[data-appearance='dark']) #panel-api :global(.empty-catalog-card) {
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) #panel-api :global(.empty-catalog-card) {
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+        }
+    }
+    #panel-api :global(.empty-catalog) {
+        max-width: 58ch;
+        margin: 0;
+        font-size: 13px;
+        line-height: 1.55;
+        color: var(--muted);
+        text-align: start;
+    }
+    #panel-api :global(.integrations) {
+        border-top: 1px solid var(--hairline);
+        padding-top: 18px;
+        display: grid;
+        gap: 10px;
+    }
+    #panel-api :global(.integrations > h3) {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+        color: var(--muted);
+        margin: 0 0 4px;
+    }
+    #panel-api :global(.integrations details) {
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        background: var(--surface);
+        padding: 2px 16px;
+        transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+    }
+    :global(:root[data-appearance='dark']) #panel-api :global(.integrations details) {
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) #panel-api :global(.integrations details) {
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        }
+    }
+    @media (hover: hover) {
+        #panel-api :global(.integrations details:not([open]):hover) {
+            background: var(--surface-elevated);
+            border-color: color-mix(in srgb, var(--content) 16%, transparent);
+        }
+        #panel-api :global(.integrations details:not([open]):hover > summary::after) {
+            transform: translateX(2px);
+            color: var(--content);
+        }
+    }
+    #panel-api :global(.integrations details > summary) {
+        padding: 12px 0;
+        min-height: 44px;
+        font-size: 0.9rem;
+        font-weight: 550;
+        color: var(--content);
+    }
+    #panel-api :global(.integrations details > summary::after) {
+        transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease;
+    }
+    #panel-api :global(.integrations details[open] > summary::after) {
+        transform: rotate(90deg);
+    }
     .installed-section { display: grid; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
     .active-downloads-strip { display: grid; gap: 10px; margin-bottom: 18px; }
     .downloads-list { display: grid; gap: 10px; }
@@ -964,7 +1353,7 @@
     .download-task-actions { display: flex; align-items: center; gap: 8px; }
     .download-task-card progress { width: 100%; height: 6px; }
     .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-    .section-heading h2 { font-size: 1rem; font-weight: 600; margin: 0; }
+    .section-heading h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--muted); margin: 0; }
     .model-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .model-title h3 { font-size: .9375rem; font-weight: 600; margin: 0; }
     .status-pill { font-size: .75rem; padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--glass-track-bg); color: var(--muted); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
@@ -979,13 +1368,15 @@
     }
     .model-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
     .model-row > .actions { align-self: center; align-items: center; max-width: 320px; }
-    .model-row .actions button:not(.primary) {
+    .model-row .actions :is(button, a.button),
+    .download-task-actions button { border-radius: 8px; }
+    .model-row .actions button:not(.primary):not(.danger) {
         border: 1px solid var(--border);
-        background: var(--surface-subtle);
-        border-radius: 999px;
+        background: var(--control-bg);
+        border-radius: 8px;
     }
-    .model-row .actions button:not(.primary):hover:not(:disabled) {
-        background: var(--hover-bg, color-mix(in srgb, var(--content) 8%, transparent));
+    .model-row .actions button:not(.primary):not(.danger):hover:not(:disabled) {
+        background: var(--control-hover-bg);
     }
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
     .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
@@ -995,10 +1386,128 @@
     dialog { max-width: 720px; padding: 32px; }
     dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
-    .default-model-picker { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
+    .default-model-picker { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 2px 10px; min-height: 32px; border: 1px solid var(--glass-rim); border-radius: 8px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
     .default-model-picker span { flex: none; max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
     .models-toolbar > .tabs { min-width: 0; }
-    .default-model-picker select { width: auto; text-overflow: ellipsis; min-width: 0; border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
+    .default-model-picker select { width: auto; text-overflow: ellipsis; min-width: 0; border: 0; background-color: transparent; padding: 2px 4px; padding-inline-end: 24px; min-height: 28px; font-weight: 500; max-width: 220px; }
+    .subagent-routing-card {
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        padding: 10px 16px;
+        gap: 0;
+        transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+    }
+    :global(:root[data-appearance='dark']) .subagent-routing-card {
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .subagent-routing-card {
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        }
+    }
+    @media (hover: hover) {
+        .subagent-routing-card:not([open]):hover {
+            background: var(--surface-elevated);
+            border-color: color-mix(in srgb, var(--content) 16%, transparent);
+        }
+        .subagent-routing-card:not([open]):hover .routing-chevron {
+            transform: translateX(2px);
+            color: var(--content);
+        }
+    }
+    .subagent-routing-summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        list-style: none;
+        padding-block: 4px;
+        min-height: 32px;
+        color: var(--content);
+        user-select: none;
+    }
+    .subagent-routing-summary::-webkit-details-marker { display: none; }
+    .subagent-routing-heading {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        min-width: 0;
+    }
+    .subagent-routing-heading strong {
+        font-size: .9rem;
+        font-weight: 550;
+        color: var(--content);
+    }
+    .routing-count-pill {
+        font-size: .75rem;
+        font-weight: 500;
+        padding: 1px 9px;
+        border-radius: 999px;
+        background: var(--accent-subtle);
+        border: 1px solid var(--hairline);
+        color: var(--muted);
+    }
+    .subagent-routing-status {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        flex: none;
+        font-size: .8125rem;
+    }
+    .routing-saved-pill {
+        font-size: .75rem;
+        font-weight: 500;
+        color: var(--success);
+    }
+    .routing-chevron {
+        display: inline-block;
+        font-size: 1rem;
+        line-height: 1;
+        color: var(--muted);
+        transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease;
+    }
+    .subagent-routing-card[open] .routing-chevron { transform: rotate(90deg); }
+    .subagent-routing-body {
+        display: grid;
+        gap: 14px;
+        padding-top: 12px;
+        margin-top: 10px;
+        border-top: 1px solid var(--border);
+    }
+    .subagent-routing-subtitle {
+        margin: 0;
+        font-size: .84375rem;
+        line-height: 1.45;
+    }
+    .subagent-routing-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+    }
+    .routing-field {
+        display: grid;
+        align-content: start;
+        gap: 6px;
+        min-width: 0;
+    }
+    .routing-field-label {
+        font-size: .84375rem;
+        font-weight: 500;
+        color: var(--content);
+    }
+    .routing-field select {
+        width: 100%;
+        min-width: 0;
+        background-color: var(--input-bg);
+        border: 1px solid var(--border);
+        color: var(--content);
+    }
+    .routing-field small {
+        font-size: .78125rem;
+        line-height: 1.4;
+    }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: stretch; }
     .external-agent-card {
         --agent-tone: #0d9488;
@@ -1039,9 +1548,9 @@
     }
     .external-agent-card:hover .agent-monogram { transform: scale(1.04); }
     .external-agent-identity { display: grid; gap: 3px; min-width: 0; flex: 1; }
-    .external-agent-title-row { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-    .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; }
-    .external-agent-identity .version-pill { font-size: .72rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
+    .external-agent-title-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; min-width: 0; }
+    .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .external-agent-identity .version-pill { flex: none; white-space: nowrap; font-size: .72rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
     .external-agent-identity > span,
     .external-agent-install code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .external-agent-identity > span { font-size: .8125rem; }
@@ -1063,7 +1572,7 @@
         padding: 7px 10px; border-radius: 10px; border: 1px dashed var(--border); background: color-mix(in srgb, var(--border) 28%, transparent);
     }
     .external-agent-install code { flex: 1; min-width: 0; max-width: 100%; font-size: .75rem; }
-    .copy-pill { flex: none; min-height: 26px; padding: 2px 10px; font-size: .75rem; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
+    .copy-pill { flex: none; min-height: 26px; padding: 2px 10px; border-radius: 8px; font-size: .75rem; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
     .copy-pill[data-copied] {
         background: color-mix(in srgb, var(--attr-external-accent, var(--success)) 15%, transparent);
         color: var(--attr-external-accent, var(--success));
@@ -1071,36 +1580,46 @@
     }
     .external-agent-footer {
         margin-top: auto;
-        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-        padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+        display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+        padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
     }
-    .external-agent-meta-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-    .external-agent-meta-pills .meta-pill { font-size: .75rem; color: var(--muted); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }
+    .external-agent-meta-pills { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; min-width: 0; }
+    .external-agent-meta-pills .meta-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; color: var(--muted); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }
     .external-agent-meta-pills .primary-meta { color: var(--content); font-weight: 500; border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 28%, var(--glass-rim)); background: color-mix(in srgb, var(--agent-tone, #0d9488) 8%, transparent); }
-    .effort-strip { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--border) 32%, transparent); }
-    .effort-chip { font-size: .6875rem; padding: 1px 6px; border-radius: 999px; color: var(--muted); transition: background-color 180ms ease, color 180ms ease; }
-    .effort-chip[data-active] { background: var(--surface); color: var(--agent-tone, #0d9488); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+    .effort-strip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--border) 32%, transparent); }
+    .effort-chip { border: 0; background: transparent; box-shadow: none; min-height: 22px; font-size: .6875rem; padding: 1px 7px; border-radius: 6px; color: var(--muted); cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
+    .effort-chip:hover:not([data-active]) { background: color-mix(in srgb, var(--border) 45%, transparent); color: var(--content); }
+    .effort-chip[data-active] { background: var(--surface-elevated); color: var(--agent-tone, #0d9488); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
     .models-toggle-btn {
         display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; min-height: 26px; font-size: .75rem;
-        color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 999px; cursor: pointer;
+        color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer;
         transition: background-color 180ms ease, color 180ms ease;
     }
-    .models-toggle-btn:hover { background: color-mix(in srgb, var(--border) 40%, transparent); color: var(--content); }
+    .models-toggle-btn:hover { background: color-mix(in srgb, var(--border) 40%, transparent); border-color: transparent; color: var(--content); }
     .toggle-chevron { display: inline-block; font-size: .95rem; line-height: 1; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
     .toggle-chevron[data-open] { transform: rotate(90deg); }
     .external-models-drawer { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; }
     .external-models-drawer[data-open] { grid-template-rows: 1fr; opacity: 1; }
     .external-models-drawer-inner { overflow: hidden; }
+    .external-models-search { padding: 8px 0 2px; }
+    .external-models-search-input { width: 100%; min-height: 32px; padding: 4px 10px; font-size: .78rem; border-radius: 10px; border: 1px solid var(--border); background: var(--input-bg, var(--canvas)); color: var(--content); box-sizing: border-box; }
     .external-models-list { list-style: none; margin: 0; padding: 6px 0 0; display: grid; gap: 6px; max-height: 230px; overflow-y: auto; }
-    .external-models-list li { display: grid; gap: 2px; padding: 7px 10px; border-radius: 10px; background: color-mix(in srgb, var(--border) 22%, transparent); border: 1px solid transparent; }
-    .external-models-list li[data-default] { border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, transparent); background: color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent); }
+    .external-models-list li { display: grid; border-radius: 10px; background: color-mix(in srgb, var(--border) 22%, transparent); border: 1px solid transparent; transition: border-color 150ms ease, background-color 150ms ease; }
+    .external-models-list li:hover { background: color-mix(in srgb, var(--border) 36%, transparent); }
+    .external-models-list li[data-default] { border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 38%, transparent); background: color-mix(in srgb, var(--agent-tone, #0d9488) 9%, transparent); }
+    .external-model-btn { display: grid; gap: 2px; width: 100%; padding: 7px 10px; border: 0; border-radius: inherit; background: transparent; box-shadow: none; color: inherit; text-align: start; cursor: pointer; }
     .external-model-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .external-model-main strong { font-size: .8125rem; font-weight: 500; }
-    .ctx-pill { font-size: .7rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); }
+    .external-model-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+    .external-model-check { color: var(--agent-tone, #0d9488); font-size: .78rem; font-weight: 700; flex: none; }
+    .external-model-main strong { font-size: .8125rem; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-model-btn[data-selected] .external-model-main strong { font-weight: 600; color: var(--content); }
+    .ctx-pill { font-size: .7rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); flex: none; }
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
+    .external-models-count { margin: 6px 2px 0; font-size: .72rem; }
     @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
     @media (max-width: 900px) {
+        .subagent-routing-grid { grid-template-columns: minmax(0, 1fr); }
         .model-row { grid-template-columns: minmax(0, 1fr); }
         .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }
     }
@@ -1110,9 +1629,14 @@
         .models-content { padding: 0 18px 32px; }
         .models-header-actions { width: 100%; }
         .default-model-picker { flex: 1 1 246px; padding-inline: 10px; }
-        .default-model-picker select { flex: 1; min-height: 36px; }
+        .default-model-picker select { flex: 1; max-width: none; min-height: 44px; }
         .tabs button { padding-inline: 10px; }
         .model-row { padding-block: 20px; }
         dialog { padding: 20px 16px; }
+    }
+    @media (pointer: coarse), (max-width: 760px) {
+        .default-model-picker select,
+        .copy-pill,
+        .models-toggle-btn { min-height: 44px; }
     }
 </style>

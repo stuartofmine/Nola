@@ -1637,6 +1637,11 @@
     <string name="reading_font_system">Системный</string>
     <string name="reading_font_serif">Засечки</string>
     <string name="reading_font_mono">Моно</string>
+    <string name="settings_font_size">Размер шрифта</string>
+    <string name="settings_font_size_small">Мелкий</string>
+    <string name="settings_font_size_standard">Стандартный</string>
+    <string name="settings_font_size_large">Крупный</string>
+    <string name="settings_font_size_xlarge">Очень крупный</string>
     <string name="chat_thinking_live_seconds">Обдумываю · %d с</string>
     <string name="chat_thought_for_seconds">Обдумывание заняло %d с</string>
     <string name="conversations_default_workspace">Рабочая область по умолчанию</string>
@@ -1650,4 +1655,18 @@
     <string name="chat_queue_send">В очередь</string>
     <string name="chat_queue_steer_now">Сразу обработать</string>
     <string name="chat_queue_remove">Убрать из очереди</string>
+    <string name="models_subagent_routing_title">Субагенты и уровневая маршрутизация</string>
+    <string name="models_subagent_routing_subtitle">Необязательные модели для временных субагентов и быстрого/мощного уровней. Если не задано, наследуется текущая модель диалога.</string>
+    <string name="models_subagent_routing_auto_summary">Авто / Наследовать</string>
+    <string name="models_subagent_routing_configured_summary">Настроено: %1$d</string>
+    <string name="models_subagent_routing_auto_option">Авто / Наследовать текущую модель диалога</string>
+    <string name="models_subagent_routing_default_label">Модель субагента по умолчанию</string>
+    <string name="models_subagent_routing_default_hint">Используется временными субагентами, если модель или уровень не указаны явно.</string>
+    <string name="models_subagent_routing_fast_label">Быстрая модель</string>
+    <string name="models_subagent_routing_fast_hint">Используется для лёгких задач быстрого уровня.</string>
+    <string name="models_subagent_routing_strong_label">Мощная модель</string>
+    <string name="models_subagent_routing_strong_hint">Используется для сложных задач рассуждения и проверки мощного уровня.</string>
+    <string name="models_subagent_routing_load_failed">Не удалось загрузить настройки маршрутизации субагентов.</string>
+    <string name="models_subagent_routing_save_failed">Не удалось сохранить настройки маршрутизации субагентов.</string>
+    <string name="models_subagent_routing_custom">%1$s (Пользовательская)</string>
 </resources>

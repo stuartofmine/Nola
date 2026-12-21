@@ -79,6 +79,11 @@ nonisolated enum AppleReplyAttributionKind: String, Codable, Hashable, Sendable 
     case expert
     case externalAgent = "external_agent"
     case expertViaExternal = "expert_via_external"
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .nola
+    }
 }
 
 nonisolated struct AppleReplyAttribution: Codable, Hashable, Sendable {

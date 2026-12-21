@@ -1,4 +1,5 @@
 import { derived, get, writable } from 'svelte/store';
+import { applyFontScale, readWebPreferences } from './webPreferences';
 
 export type Appearance = 'system' | 'light' | 'dark';
 export type ReadingFont = 'system' | 'serif' | 'mono';
@@ -20,6 +21,7 @@ export function initializeAppearance() {
         const savedUiFont = localStorage.getItem(uiFontKey);
         if (savedUiFont === 'system' || savedUiFont === 'serif' || savedUiFont === 'mono') uiFont.set(savedUiFont);
     } catch { /* Browser storage is optional. */ }
+    applyFontScale(readWebPreferences().fontScale);
     const media = matchMedia('(prefers-color-scheme: dark)');
     const changed = () => systemDark.set(media.matches);
     changed(); media.addEventListener('change', changed);

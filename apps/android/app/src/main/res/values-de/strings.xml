@@ -1637,6 +1637,11 @@
     <string name="reading_font_system">System</string>
     <string name="reading_font_serif">Serifen</string>
     <string name="reading_font_mono">Mono</string>
+    <string name="settings_font_size">Schriftgröße</string>
+    <string name="settings_font_size_small">Klein</string>
+    <string name="settings_font_size_standard">Standard</string>
+    <string name="settings_font_size_large">Groß</string>
+    <string name="settings_font_size_xlarge">Sehr groß</string>
     <string name="chat_thinking_live_seconds">Denke nach · %d s</string>
     <string name="chat_thought_for_seconds">Nachgedacht (%d s)</string>
     <string name="conversations_default_workspace">Standard-Arbeitsbereich</string>
@@ -1650,4 +1655,18 @@
     <string name="chat_queue_send">In Warteschlange</string>
     <string name="chat_queue_steer_now">Sofort senden</string>
     <string name="chat_queue_remove">Aus Warteschlange entfernen</string>
+    <string name="models_subagent_routing_title">Subagent &amp; Stufen-Routing</string>
+    <string name="models_subagent_routing_subtitle">Optionale Modellzuweisungen für Ad-hoc-Subagenten sowie schnelle und leistungsstarke Stufen. Ohne Auswahl wird das aktuelle Gesprächsmodell übernommen.</string>
+    <string name="models_subagent_routing_auto_summary">Auto / Übernehmen</string>
+    <string name="models_subagent_routing_configured_summary">%1$d konfiguriert</string>
+    <string name="models_subagent_routing_auto_option">Auto / Aktuelles Gesprächsmodell übernehmen</string>
+    <string name="models_subagent_routing_default_label">Standard-Subagent-Modell</string>
+    <string name="models_subagent_routing_default_hint">Wird von Ad-hoc-Subagenten verwendet, wenn kein Modell oder keine Stufe angegeben ist.</string>
+    <string name="models_subagent_routing_fast_label">Schnelles Modell</string>
+    <string name="models_subagent_routing_fast_hint">Wird für leichtgewichtige, schnelle Subagenten-Aufgaben verwendet.</string>
+    <string name="models_subagent_routing_strong_label">Leistungsstarkes Modell</string>
+    <string name="models_subagent_routing_strong_hint">Wird für komplexe Analyse- und Prüfaufgaben der hohen Stufe verwendet.</string>
+    <string name="models_subagent_routing_load_failed">Subagent-Routing-Einstellungen konnten nicht geladen werden.</string>
+    <string name="models_subagent_routing_save_failed">Subagent-Routing-Einstellungen konnten nicht gespeichert werden.</string>
+    <string name="models_subagent_routing_custom">%1$s (Benutzerdefiniert)</string>
 </resources>

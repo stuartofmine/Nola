@@ -76,6 +76,7 @@
     } = $props();
 
     const location = workspacePageLocation();
+    const hostedInWorkspace = Boolean(location.key);
     const selected = $derived(conversationId ?? location.read().searchParams.get('conversation') ?? '');
 
     const initialCache = untrack(() => (selected ? reviewCache.get(selected) : undefined));
@@ -259,7 +260,7 @@
 
     async function runCheckpointAction(action: 'undo' | 'redo') {
         const id = selected;
-        if (!id || checkpointBusy || loading || !review?.isGitRepository) return;
+        if (!id || checkpointBusy || (loading && !review) || !review?.isGitRepository) return;
         checkpointBusy = true;
         checkpointNotice = '';
         checkpointError = '';
@@ -503,7 +504,7 @@
                             type="button"
                             class="compact-control"
                             onclick={() => void runCheckpointAction('undo')}
-                            disabled={loading || checkpointBusy || !selected}
+                            disabled={(loading && !review) || checkpointBusy || !selected}
                         >
                             {t($locale, 'chatInspector.undo')}
                         </button>
@@ -511,7 +512,7 @@
                             type="button"
                             class="compact-control"
                             onclick={() => void runCheckpointAction('redo')}
-                            disabled={loading || checkpointBusy || !selected}
+                            disabled={(loading && !review) || checkpointBusy || !selected}
                         >
                             {t($locale, 'chatInspector.redo')}
                         </button>
@@ -598,7 +599,7 @@
                                         <div class="orch-item-meta">
                                             <span class="orch-item-title">{item.title}</span>
                                             <span class="badge">
-                                                {item.role === 'expert'
+                                                {(item.role_kind ?? item.role) === 'expert'
                                                     ? item.expert_name || t($locale, 'chatInspector.orchestrationExpert')
                                                     : t($locale, 'chatInspector.orchestrationSubagent')}
                                             </span>
@@ -638,15 +639,29 @@
                                             {/if}
                                         </div>
                                     </div>
+                                    {#if item.output_summary || item.summary}
+                                        <p class="muted">{item.output_summary || item.summary}</p>
+                                    {/if}
                                     {#if item.error}<p role="alert" class="error">{item.error}</p>{/if}
                                     {#if diffEntry === 'loading'}
                                         <p role="status" class="muted">{t($locale, 'chatPage.loading')}</p>
                                     {:else if diffEntry}
+                                        {@const patchText = diffEntry.diff_patch || diffEntry.diff || ''}
+                                        {@const statText = diffEntry.diff_stat || diffEntry.stat || ''}
+                                        {@const statusText = diffEntry.git_status || ''}
+                                        {@const verifyText = diffEntry.verify_output || ''}
+                                        {@const displayDiff = [statText, patchText].filter(Boolean).join('\n\n') || statusText}
                                         {#if diffEntry.error}
                                             <p role="alert" class="error">{diffEntry.error}</p>
-                                        {:else if diffEntry.diff}
-                                            <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
-                                            <pre class="orch-diff-pre" tabindex="0" role="region" aria-label={item.title}>{diffEntry.diff}</pre>
+                                        {:else if displayDiff || verifyText}
+                                            {#if displayDiff}
+                                                <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
+                                                <pre class="orch-diff-pre" tabindex="0" role="region" aria-label={item.title}>{displayDiff}</pre>
+                                            {/if}
+                                            {#if verifyText}
+                                                <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
+                                                <pre class="orch-diff-pre" tabindex="0" role="region" aria-label={item.title}>{verifyText}</pre>
+                                            {/if}
                                         {:else}
                                             <p class="muted">{t($locale, 'chatInspector.noChanges')}</p>
                                         {/if}
@@ -892,12 +907,14 @@
         </header>
         {@render reviewBody()}
     {:else}
-        <header class="page-header review-page-header">
-            <div>
-                <h1>{t($locale, 'chatInspector.review')}</h1>
-            </div>
-        </header>
-        <div class="content review-page-content">{@render reviewBody()}</div>
+        {#if !hostedInWorkspace}
+            <header class="page-header review-page-header">
+                <div>
+                    <h1>{t($locale, 'chatInspector.review')}</h1>
+                </div>
+            </header>
+        {/if}
+        <div class="content review-page-content" class:hosted-in-workspace={hostedInWorkspace}>{@render reviewBody()}</div>
     {/if}
 </section>
 
@@ -905,6 +922,7 @@
     .workspace-review { min-width: 0; }
     .review-page-header { padding-bottom: 12px; }
     .review-page-content { padding-top: 8px; gap: 14px; }
+    .review-page-content.hosted-in-workspace { padding-top: 16px; }
     .embedded-review { display: grid; gap: 12px; }
     .review-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
     .review-header h2 { margin: 0; font-size: 1rem; }
@@ -996,17 +1014,11 @@
 
     /* Master-Detail Split Workbench */
     .review-workbench { display: grid; grid-template-columns: minmax(250px, 310px) minmax(0, 1fr); overflow: hidden; min-height: 460px; max-height: calc(100dvh - 210px); }
-    .review-workbench.stacked { grid-template-columns: minmax(0, 1fr); max-height: none; }
-    @media (max-width: 899px) {
-        .review-workbench { grid-template-columns: minmax(0, 1fr); max-height: none; }
-        .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
-        .diff-scroll-body { max-height: 60dvh; }
-    }
 
     /* Left Pane */
     .file-list-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-inline-end: 1px solid var(--hairline); background: var(--surface-subtle); }
     .file-search-bar { padding: 10px; border-bottom: 1px solid var(--hairline); flex: none; }
-    .file-search-input { min-height: 32px; padding: 5px 10px; font-size: 12.5px; border-radius: 10px; background: var(--surface); }
+    .file-search-input { min-height: 32px; padding: 5px 10px; font-size: 12.5px; border-radius: 10px; background: var(--surface-elevated); }
     .file-groups-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 6px 12px; display: flex; flex-direction: column; gap: 10px; }
     .file-list-empty { margin: 16px 10px; font-size: 12.5px; color: var(--muted); text-align: center; }
     .file-group,
@@ -1021,7 +1033,7 @@
         border-radius: 10px; background: transparent; display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer;
     }
     .file-row-btn:hover { background: var(--composer-pill-hover-bg); border-color: transparent; }
-    .file-row-btn.selected { background: var(--surface); border-color: var(--hairline); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05); }
+    .file-row-btn.selected { background: var(--surface-elevated); border-color: var(--hairline); box-shadow: var(--surface-shadow); }
     .file-row-names { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .file-row-name { font-size: 12.5px; font-weight: 550; color: var(--content); }
     .file-row-dir { font-size: 11px; color: var(--muted); }
@@ -1045,33 +1057,35 @@
     .git-status-badge[data-tone='renamed'] { --badge-tone: var(--info); }
 
     /* Right Pane: Diff Viewer */
-    .diff-viewer-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
+    .diff-viewer-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--canvas); }
     .diff-sticky-header {
         position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center;
         justify-content: space-between; gap: 8px 12px; padding: 10px 14px;
-        border-bottom: 1px solid var(--hairline); background: var(--surface); flex: none;
+        border-bottom: 1px solid var(--hairline); background: var(--panel); flex: none;
     }
     .diff-header-identity { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 200px; }
     .diff-header-path { font-size: 12.5px; font-weight: 550; color: var(--content); min-width: 0; }
     .diff-header-stats { display: inline-flex; align-items: center; gap: 5px; flex: none; }
     .diff-header-actions { display: flex; align-items: center; gap: 6px; flex: none; }
     .diff-tool-btn { min-height: 28px; min-width: 0; padding: 3px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 500; }
-    .diff-scroll-body { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--surface); }
+    .diff-scroll-body { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--canvas); }
     .diff-empty-state { padding: 40px 20px; text-align: center; font-size: 13px; }
-    .diff-code-table { display: table; width: 100%; min-width: 100%; font-family: var(--font-code, monospace); font-size: 12px; line-height: 1.62; }
+    .diff-code-table { display: flex; flex-direction: column; width: max-content; min-width: 100%; font-family: var(--font-code, monospace); font-size: 12px; line-height: 1.62; }
+    .diff-scroll-body.wrap-lines .diff-code-table { width: 100%; }
     .diff-hunk-row {
         display: flex; align-items: center; gap: 10px; padding: 4px 12px;
         background: color-mix(in srgb, var(--info) 8%, var(--surface-subtle));
         border-block: 1px solid var(--hairline); color: var(--muted); font-size: 11.5px;
     }
-    .diff-hunk-gutter { width: 82px; flex: none; text-align: center; opacity: 0.6; user-select: none; }
+    .diff-hunk-gutter { width: 88px; flex: none; text-align: center; opacity: 0.6; user-select: none; }
     .diff-hunk-header { color: var(--info); font-size: 11.5px; white-space: pre; }
+    .diff-scroll-body.wrap-lines .diff-hunk-header { white-space: pre-wrap; overflow-wrap: anywhere; }
     .diff-line { display: flex; align-items: stretch; min-width: 100%; }
-    .diff-line[data-kind='add'] { background: color-mix(in srgb, var(--success) 13%, transparent); }
-    .diff-line[data-kind='delete'] { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+    .diff-line[data-kind='add'] { background: color-mix(in srgb, var(--success) 11%, transparent); }
+    .diff-line[data-kind='delete'] { background: color-mix(in srgb, var(--danger) 11%, transparent); }
     .diff-line[data-kind='meta'] { background: var(--surface-subtle); color: var(--muted); font-style: italic; }
     .diff-ln {
-        width: 44px; flex: none; padding: 0 7px; text-align: right; color: var(--muted); opacity: 0.68;
+        width: 44px; flex: none; padding: 0 7px; text-align: right; color: var(--ink-muted, var(--muted));
         font-size: 11px; font-variant-numeric: tabular-nums; user-select: none; border-inline-end: 1px solid var(--hairline);
     }
     .diff-sign { width: 22px; flex: none; text-align: center; user-select: none; font-weight: 600; color: var(--muted); }
@@ -1098,5 +1112,24 @@
         max-height: 360px; overflow: auto; padding: 12px; border: 1px solid var(--hairline);
         border-radius: 12px; background: var(--surface-subtle); font: 12px/1.6 var(--font-code, monospace);
         white-space: pre; margin: 0;
+    }
+    .review-workbench.stacked { grid-template-columns: minmax(0, 1fr); max-height: none; }
+    .review-workbench.stacked .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
+    .review-workbench.stacked .diff-scroll-body { max-height: 60dvh; }
+    @media (max-width: 899px) {
+        .review-workbench { grid-template-columns: minmax(0, 1fr); max-height: none; }
+        .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
+        .diff-scroll-body { max-height: 60dvh; }
+    }
+    @media (max-width: 760px) {
+        .diff-ln { width: 34px; padding: 0 4px; }
+        .diff-sign { width: 18px; }
+        .diff-hunk-gutter { width: 68px; }
+    }
+    @media (pointer: coarse), (max-width: 760px) {
+        .pill-toggle,
+        .compact-control,
+        .diff-tool-btn,
+        .file-row-btn { min-height: 44px; }
     }
 </style>

@@ -879,8 +879,109 @@ nonisolated enum MacAgentHostExecutableLocator {
     }
 }
 
+private actor MacLocalExecutionBackendCatalogCache {
+    static let shared = MacLocalExecutionBackendCatalogCache()
+
+    private let ttl: TimeInterval = 30
+    private var cached: (fetchedAt: Date, backends: [MacRemoteExecutionBackend])?
+    private var lastFailure: (generation: UInt64, error: Error)?
+    private var inFlight: Task<Void, Never>?
+    private var inFlightGeneration: UInt64 = 0
+    private var waiters: [UUID: CheckedContinuation<[MacRemoteExecutionBackend], Error>] = [:]
+
+    func fetch(forceRefresh: Bool) async throws -> [MacRemoteExecutionBackend] {
+        try Task.checkCancellation()
+        if !forceRefresh,
+           let cached,
+           Date().timeIntervalSince(cached.fetchedAt) < ttl {
+            return cached.backends
+        }
+
+        if forceRefresh {
+            inFlight?.cancel()
+            inFlight = nil
+        }
+
+        if inFlight == nil {
+            inFlightGeneration &+= 1
+            let generation = inFlightGeneration
+            lastFailure = nil
+            inFlight = Task.detached(priority: .utility) { [self] in
+                let result: Result<[MacRemoteExecutionBackend], Error>
+                do {
+                    result = .success(try await MacLocalExecutionBackendCatalog.fetchUncached())
+                } catch {
+                    result = .failure(error)
+                }
+                await self.finishFetch(generation: generation, result: result)
+            }
+        }
+
+        let waiterID = UUID()
+        let generation = inFlightGeneration
+        return try await withTaskCancellationHandler {
+            try await self.awaitWaiter(id: waiterID, generation: generation)
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID) }
+        }
+    }
+
+    private func awaitWaiter(id: UUID, generation: UInt64) async throws -> [MacRemoteExecutionBackend] {
+        try await withCheckedThrowingContinuation { continuation in
+            if Task.isCancelled {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            if inFlight == nil {
+                if let lastFailure, lastFailure.generation == generation {
+                    continuation.resume(throwing: lastFailure.error)
+                } else if let cached {
+                    continuation.resume(returning: cached.backends)
+                } else {
+                    continuation.resume(throwing: CancellationError())
+                }
+                return
+            }
+            waiters[id] = continuation
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let continuation = waiters.removeValue(forKey: id) {
+            continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func finishFetch(generation: UInt64, result: Result<[MacRemoteExecutionBackend], Error>) {
+        guard generation == inFlightGeneration else { return }
+        inFlight = nil
+        switch result {
+        case .success(let backends):
+            cached = (Date(), backends)
+            lastFailure = nil
+        case .failure(let error):
+            lastFailure = (generation, error)
+        }
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending.values {
+            continuation.resume(with: result)
+        }
+    }
+}
+
 nonisolated enum MacLocalExecutionBackendCatalog {
-    static func fetch() async throws -> [MacRemoteExecutionBackend] {
+    static func fetch(forceRefresh: Bool = false) async throws -> [MacRemoteExecutionBackend] {
+        try await MacLocalExecutionBackendCatalogCache.shared.fetch(forceRefresh: forceRefresh)
+    }
+
+    fileprivate static func fetchUncached() async throws -> [MacRemoteExecutionBackend] {
+        try Task.checkCancellation()
+        if let coreBackends = try? MacApplicationPort.shared.executionBackendsList(withUsage: true),
+           !coreBackends.isEmpty {
+            return coreBackends
+        }
+        try Task.checkCancellation()
         guard let executableURL = MacAgentHostExecutableLocator.resolve() else {
             throw MacLocalAgentRuntimeError.executableUnavailable
         }

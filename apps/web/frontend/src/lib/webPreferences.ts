@@ -2,26 +2,80 @@
 import type { V2ReasoningEffort } from './v2Chat';
 
 export type SendShortcutMode = 'enter' | 'mod_enter';
+export type FontScale = 'small' | 'standard' | 'large' | 'xlarge';
+
+export const FONT_SCALE_MULTIPLIERS: Record<FontScale, number> = {
+    small: 0.9,
+    standard: 1.0,
+    large: 1.12,
+    xlarge: 1.25,
+};
+
+export interface ExternalAgentDefault {
+    modelId?: string;
+    reasoningEffort?: string;
+}
 
 export interface WebAssistantPreferences {
     sendShortcut: SendShortcutMode;
+    fontScale: FontScale;
     defaultExecutionBackend: string;
     defaultReasoningEffort: V2ReasoningEffort;
     autoCompactTriggerPercent: number;
     conversationAutoArchiveDays: number;
     groupConversationsByWorkspace: boolean;
+    externalAgentDefaults?: Record<string, ExternalAgentDefault>;
 }
 
 const STORAGE_KEY = 'nola.web.preferences.v1';
+const FONT_SCALE_STORAGE_KEY = 'nola_font_scale';
 
 const DEFAULTS: WebAssistantPreferences = {
     sendShortcut: 'enter',
+    fontScale: 'standard',
     defaultExecutionBackend: 'nola',
     defaultReasoningEffort: 'automatic',
     autoCompactTriggerPercent: 85,
     conversationAutoArchiveDays: 7,
     groupConversationsByWorkspace: true,
+    externalAgentDefaults: {},
 };
+
+export function parseFontScale(raw: unknown): FontScale {
+    if (raw === 'small' || raw === 'standard' || raw === 'large' || raw === 'xlarge') {
+        return raw;
+    }
+    return 'standard';
+}
+
+export function applyFontScale(scale: FontScale): void {
+    if (typeof document === 'undefined') return;
+    const resolved = parseFontScale(scale);
+    const mult = FONT_SCALE_MULTIPLIERS[resolved];
+    document.documentElement.style.setProperty('--font-scale', String(mult));
+    document.documentElement.style.fontSize = `${Math.round(mult * 100)}%`;
+}
+
+function sanitizeExternalAgentDefaults(raw: unknown): Record<string, ExternalAgentDefault> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out: Record<string, ExternalAgentDefault> = {};
+    for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+        const id = key.trim();
+        if (!id || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+        const entry = val as { modelId?: unknown; reasoningEffort?: unknown };
+        const cleaned: ExternalAgentDefault = {};
+        if (typeof entry.modelId === 'string' && entry.modelId.trim()) {
+            cleaned.modelId = entry.modelId.trim();
+        }
+        if (typeof entry.reasoningEffort === 'string' && entry.reasoningEffort.trim()) {
+            cleaned.reasoningEffort = entry.reasoningEffort.trim();
+        }
+        if (cleaned.modelId || cleaned.reasoningEffort) {
+            out[id] = cleaned;
+        }
+    }
+    return out;
+}
 
 let cachedPreferences: WebAssistantPreferences | null = null;
 let storageListenerAttached = false;
@@ -30,8 +84,11 @@ function ensureStorageInvalidationListener() {
     if (storageListenerAttached || typeof window === 'undefined') return;
     storageListenerAttached = true;
     window.addEventListener('storage', event => {
-        if (event.key === null || event.key === STORAGE_KEY) {
+        if (event.key === null || event.key === STORAGE_KEY || event.key === FONT_SCALE_STORAGE_KEY) {
             cachedPreferences = null;
+            if (event.key === null || event.key === FONT_SCALE_STORAGE_KEY) {
+                applyFontScale(readWebPreferences().fontScale);
+            }
         }
     });
 }
@@ -41,14 +98,19 @@ export function readWebPreferences(): WebAssistantPreferences {
     if (typeof localStorage === 'undefined') return { ...DEFAULTS };
     ensureStorageInvalidationListener();
     try {
+        const storedScale = localStorage.getItem(FONT_SCALE_STORAGE_KEY);
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) {
-            cachedPreferences = { ...DEFAULTS };
+            cachedPreferences = {
+                ...DEFAULTS,
+                fontScale: storedScale ? parseFontScale(storedScale) : DEFAULTS.fontScale,
+            };
             return cachedPreferences;
         }
         const parsed = JSON.parse(raw) as Partial<WebAssistantPreferences>;
         cachedPreferences = {
             sendShortcut: parsed.sendShortcut === 'mod_enter' ? 'mod_enter' : 'enter',
+            fontScale: storedScale ? parseFontScale(storedScale) : parseFontScale(parsed.fontScale),
             defaultExecutionBackend:
                 typeof parsed.defaultExecutionBackend === 'string' && parsed.defaultExecutionBackend.trim()
                     ? parsed.defaultExecutionBackend.trim()
@@ -75,6 +137,7 @@ export function readWebPreferences(): WebAssistantPreferences {
                 typeof parsed.groupConversationsByWorkspace === 'boolean'
                     ? parsed.groupConversationsByWorkspace
                     : DEFAULTS.groupConversationsByWorkspace,
+            externalAgentDefaults: sanitizeExternalAgentDefaults(parsed.externalAgentDefaults),
         };
         return cachedPreferences;
     } catch {
@@ -84,14 +147,24 @@ export function readWebPreferences(): WebAssistantPreferences {
 }
 
 export function writeWebPreferences(patch: Partial<WebAssistantPreferences>): WebAssistantPreferences {
-    const next = { ...readWebPreferences(), ...patch };
+    const next: WebAssistantPreferences = {
+        ...readWebPreferences(),
+        ...patch,
+        ...(patch.fontScale !== undefined ? { fontScale: parseFontScale(patch.fontScale) } : {}),
+    };
     cachedPreferences = next;
     if (typeof localStorage !== 'undefined') {
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+            if (patch.fontScale !== undefined) {
+                localStorage.setItem(FONT_SCALE_STORAGE_KEY, next.fontScale);
+            }
         } catch {
             // Ignore quota/storage errors in private browsing.
         }
+    }
+    if (patch.fontScale !== undefined) {
+        applyFontScale(next.fontScale);
     }
     if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('nola:preferences-changed', { detail: next }));

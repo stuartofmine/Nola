@@ -43,6 +43,11 @@ nonisolated enum AppleCustomToolDriverKind: String, CaseIterable, Identifiable, 
     case quickJs = "quick_js"
     case sqlite = "sqlite"
 
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .http
+    }
+
     var id: String { rawValue }
 
     var badgeLabel: String {
@@ -287,6 +292,11 @@ nonisolated struct AppleCustomToolDef: Codable, Identifiable, Equatable, Sendabl
 nonisolated enum AppleToolsetActivationMode: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
     case alwaysActive = "always_active"
     case onDemand = "on_demand"
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .onDemand
+    }
 
     var id: String { rawValue }
 }

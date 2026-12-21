@@ -9,6 +9,7 @@
 mod attachment_history;
 pub mod atif;
 pub mod catalog;
+pub mod cluster_bus;
 pub mod compaction;
 pub mod conversation_title;
 pub mod expert_executor;
@@ -24,9 +25,19 @@ pub mod toolsets;
 
 pub use atif::AtifRecorder;
 pub use catalog::{ForceToolSet, ToolCatalog};
+pub use cluster_bus::{
+    register_cluster_tools, AgentMessage, AgentMessageTool, BlackboardEntry, ClusterBlackboard,
+    ClusterBlackboardTool, ClusterBus, PathClaimConflict, PathClaimResult, BROADCAST_TARGET,
+    KIND_CLUSTER_BLACKBOARD, KIND_CLUSTER_MESSAGE,
+};
 pub use compaction::{
     compact_history, compact_history_force, CompactionLoopBreaker, CompactionReport,
     CompactionSummaryMetadata,
+};
+pub use expert_executor::{
+    list_execution_targets, register_execution_targets_provider, register_tier_route_resolver,
+    resolve_execution_target, ExecutionTargetsProviderFn, ResolvedExecutionTarget,
+    TierRouteResolverFn,
 };
 pub use hooks::HookRunner;
 pub use loop_guard::{
@@ -60,6 +71,7 @@ pub use runtime::{
     PendingInteractionView, ToolCallRecord, ToolCallStatus, RUNTIME_SNAPSHOT_SCHEMA_VERSION,
 };
 pub use subagents::{
-    register_subagent_tools, ParentSessionConfig, SubagentManager, SubagentObserver,
-    SubagentSpawnOptions, SubagentTaskSnapshot, SubagentToolFactory, TaskStatus, WaitMode,
+    register_subagent_tools, ListExecutionTargetsTool, ParentSessionConfig, SubagentManager,
+    SubagentObserver, SubagentSpawnOptions, SubagentTaskSnapshot, SubagentToolFactory, TaskStatus,
+    WaitMode,
 };

@@ -1687,6 +1687,10 @@ final class MacWorkspaceModel {
                     providerID: selectedConversation?.externalExecutionModelProviderIDs?[backendID])
         }
         guard let descriptor else { return nil }
+        if let preferredID = MacAssistantPreferences.preferredExternalModelID(for: backendID),
+           let selected = descriptor.models.first(where: { $0.id == preferredID }) {
+            return selected
+        }
         if let defaultID = descriptor.defaultModelID,
            let selected = descriptor.models.first(where: { $0.id == defaultID }) {
             return selected
@@ -4847,6 +4851,7 @@ final class MacWorkspaceModel {
             return
         }
         let externalModelID = selectedConversation?.externalExecutionModelIDs?[runExecutionBackend]
+            ?? MacAssistantPreferences.preferredExternalModelID(for: runExecutionBackend)
         let runModelConfigurationID = MacExecutionBackendPolicy.requiresNolaModel(runExecutionBackend)
             ? runSelectedModel?.configurationID
             : nil

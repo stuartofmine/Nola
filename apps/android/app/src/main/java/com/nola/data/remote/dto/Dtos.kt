@@ -1,7 +1,10 @@
 package com.nola.data.remote.dto
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNames
 
 const val HOST_PERMISSION_PROTOCOL_VERSION = 1
 
@@ -86,11 +89,12 @@ data class MessagingWorkerDto(
     val enabled: Boolean = false
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class MessagingChannelDto(
-    @SerialName("connection_id") val connectionId: String,
-    val kind: String,
-    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("connection_id") @JsonNames("id") val connectionId: String = "",
+    val kind: String = "",
+    @SerialName("display_name") @JsonNames("name") val displayName: String? = null,
     @SerialName("account_id") val accountId: String? = null,
     val enabled: Boolean = false,
     val state: String = "awaiting_verification",
@@ -108,16 +112,26 @@ data class ExecutionBackendModelDto(
 )
 
 @Serializable
+data class InstallCommandSpecDto(
+    val command: String,
+    val via: String? = null,
+)
+
+@Serializable
 data class ExecutionBackendDto(
     val id: String,
     @SerialName("display_name") val displayName: String,
     val availability: String = "available",
+    val available: Boolean? = null,
     @SerialName("executable_path") val executablePath: String? = null,
     val version: String? = null,
+    val diagnostic: String? = null,
+    @SerialName("install_commands") val installCommands: List<InstallCommandSpecDto> = emptyList(),
     @SerialName("default_model_id") val defaultModelId: String? = null,
     @SerialName("default_reasoning_effort") val defaultReasoningEffort: String? = null,
     val capabilities: ExecutionBackendCapabilitiesDto = ExecutionBackendCapabilitiesDto(),
     val models: List<ExecutionBackendModelDto> = emptyList(),
+    @SerialName("usage_quota") val usageQuota: ExecutionBackendUsageQuotaDto? = null,
 ) {
     val availabilityState: ExecutionBackendAvailability
         get() = when (availability) {
@@ -156,6 +170,9 @@ data class ExecutionBackendUsageQuotaDto(
     val summary: String? = null,
     @SerialName("plan_type") val planType: String? = null,
     @SerialName("plan_name") val planName: String? = null,
+    @SerialName("used_percent") val usedPercent: Double? = null,
+    @SerialName("remaining_percent") val remainingPercent: Double? = null,
+    @SerialName("reset_at") val resetAt: JsonElement? = null,
     val error: String? = null,
     @SerialName("queried_at_ms") val queriedAtMs: Long? = null,
 )
@@ -166,6 +183,7 @@ data class ExecutionBackendUsageDto(
     @SerialName("display_name") val displayName: String = "",
     val available: Boolean = false,
     val version: String? = null,
+    @SerialName("install_commands") val installCommands: List<InstallCommandSpecDto> = emptyList(),
     @SerialName("default_model_id") val defaultModelId: String? = null,
     @SerialName("default_reasoning_effort") val defaultReasoningEffort: String? = null,
     val models: List<ExecutionBackendModelDto> = emptyList(),
@@ -217,23 +235,26 @@ data class NativeBrowserHostDto(
     @SerialName("last_seen_age_sec") val lastSeenAgeSec: Double? = null
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class McpServerDto(
     val name: String = "",
     @SerialName("server_id") val serverId: String = "",
-    val endpoint: String = "",
+    val endpoint: String? = null,
     val description: String? = null,
     val enabled: Boolean = true,
     val availability: String? = null,
-    @SerialName("protocol_version") val protocolVersion: String? = null,
-    val tools: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
-    val resources: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
+    @SerialName("protocol_version")
+    @JsonNames("protocolVersion")
+    val protocolVersion: String? = null,
+    val tools: Map<String, JsonElement> = emptyMap(),
+    val resources: Map<String, JsonElement> = emptyMap(),
     @SerialName("resource_templates")
-    val resourceTemplates: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
-    val prompts: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap()
+    val resourceTemplates: Map<String, JsonElement> = emptyMap(),
+    val prompts: Map<String, JsonElement> = emptyMap()
 ) {
     val resolvedUrl: String
-        get() = endpoint
+        get() = endpoint.orEmpty()
 
     val resolvedName: String
         get() = name

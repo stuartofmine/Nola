@@ -329,7 +329,10 @@ struct AppleActivityView: View {
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
-                        TextField(text: $query, prompt: Text("activity.search").foregroundStyle(Color.secondary)) {
+                        TextField(
+                            text: $query,
+                            prompt: Text("activity.search").foregroundColor(colorScheme == .dark ? Color.white.opacity(0.45) : Color.secondary)
+                        ) {
                             Text("activity.search")
                         }
                         .textFieldStyle(.plain)
@@ -378,6 +381,9 @@ struct AppleActivityView: View {
                         .lineLimit(2)
                     Spacer()
                     Button("common.retry") { requestReload(more: retryMore) }
+                        #if os(macOS)
+                        .buttonStyle(MacActionButtonStyle())
+                        #endif
                         .disabled(busy)
                         .accessibilityIdentifier("activity.retry")
                 }
@@ -422,6 +428,7 @@ struct AppleActivityView: View {
                             } label: {
                                 Text("activity.loadMore")
                                     .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color("NolaTextPrimary"))
                                     .frame(maxWidth: .infinity, minHeight: actionSize)
                             }
                             .buttonStyle(.plain)
@@ -546,11 +553,13 @@ struct AppleActivityView: View {
                             .multilineTextAlignment(.leading)
                             .padding(.leading, 15)
                     }
-                    if entry.backend != nil || entry.branch != nil || (entry.count ?? 1) > 1 {
+                    if entry.routingPillText != nil || entry.branch != nil || (entry.count ?? 1) > 1 {
                         HStack(spacing: 6) {
-                            if let backend = entry.backend, !backend.isEmpty {
-                                Text(backend)
+                            if let routing = entry.routingPillText {
+                                Text(routing)
                                     .font(.caption2.weight(.medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
                                     .background(Color("AccentColor").opacity(0.12), in: Capsule())
@@ -943,6 +952,9 @@ struct AppleActivityDetailView: View {
                 if let error = reader.error(for: entry) {
                     Text(error).foregroundStyle(.secondary)
                     Button("common.retry") { Task { await reload() } }
+                        #if os(macOS)
+                        .buttonStyle(MacActionButtonStyle())
+                        #endif
                         .disabled(reader.isLoading(entry))
                 }
                 if let value = reader.value(for: entry) {
@@ -973,9 +985,12 @@ struct AppleActivityDetailView: View {
                         } label: {
                             Text(LocalizedStringKey(value.review_in_source ? "activity.reviewSource" : "activity.openSource"))
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color("NolaOnAccent"))
                         }
-                        .buttonStyle(.borderedProminent)
+                        #if os(macOS)
+                        .buttonStyle(.nolaProminent)
+                        #else
+                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
+                        #endif
                     } else if !entry.conversation_id.isEmpty && canOpenSource(entry.conversation_id) {
                         Button {
                             if !embedded { dismiss() }
@@ -983,9 +998,12 @@ struct AppleActivityDetailView: View {
                         } label: {
                             Text("activity.openSource")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color("NolaOnAccent"))
                         }
-                        .buttonStyle(.borderedProminent)
+                        #if os(macOS)
+                        .buttonStyle(.nolaProminent)
+                        #else
+                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
+                        #endif
                     }
 
                     DisclosureGroup("activity.technicalDetails", isExpanded: $showsTechnicalDetails) {
@@ -1023,9 +1041,12 @@ struct AppleActivityDetailView: View {
                         } label: {
                             Text("activity.openSource")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color("NolaOnAccent"))
                         }
-                        .buttonStyle(.borderedProminent)
+                        #if os(macOS)
+                        .buttonStyle(.nolaProminent)
+                        #else
+                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
+                        #endif
                     }
                 }
             }
@@ -1042,6 +1063,9 @@ struct AppleActivityDetailView: View {
         .toolbar {
             if !embedded {
                 Button("common.close") { dismiss() }
+                    #if os(macOS)
+                    .buttonStyle(MacActionButtonStyle())
+                    #endif
                     .keyboardShortcut(.cancelAction)
             }
         }

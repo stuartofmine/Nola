@@ -29,6 +29,7 @@ import kotlinx.coroutines.withContext
 
 data class DataSourcesUiState(
     val isRefreshing: Boolean = false,
+    val hasLoaded: Boolean = false,
     val health: AndroidHealthSummary? = null,
     val enabledDocumentCount: Int = 0,
     val documentCharacterCount: Int = 0,
@@ -43,11 +44,28 @@ data class DataSourcesUiState(
     val operationError: String? = null
 )
 
+internal object DataSourcesSwrCache {
+    @Volatile
+    var snapshot: DataSourcesUiState? = null
+
+    fun store(state: DataSourcesUiState) {
+        snapshot = state.copy(
+            isRefreshing = false,
+            hasLoaded = true,
+            validatingSourceId = null,
+            indexingSourceId = null,
+            busySourceIds = emptySet(),
+            operationError = null,
+        )
+    }
+}
+
 @HiltViewModel
 class DataSourcesViewModel internal constructor(
     private val operations: DataSourcesUiOperations,
     private val ioDispatcher: CoroutineDispatcher,
-    private val fallbackErrorMessage: () -> String = { "Unknown error" }
+    private val fallbackErrorMessage: () -> String = { "Unknown error" },
+    private val useSwrCache: Boolean = false,
 ) : ViewModel() {
     @Inject
     constructor(
@@ -73,35 +91,42 @@ class DataSourcesViewModel internal constructor(
             index = { dataSourceRepository.indexSource(it); Unit }
         ),
         Dispatchers.IO,
-        fallbackErrorMessage = { context.getString(R.string.common_unknown_error) }
+        fallbackErrorMessage = { context.getString(R.string.common_unknown_error) },
+        useSwrCache = true,
     )
 
-    private val _uiState = MutableStateFlow(DataSourcesUiState())
+    private val _uiState = MutableStateFlow(
+        if (useSwrCache) DataSourcesSwrCache.snapshot ?: DataSourcesUiState() else DataSourcesUiState()
+    )
     val uiState = _uiState.asStateFlow()
     private val errorGeneration = AtomicLong(0L)
+    private var isLoadInFlight = false
     private var reloadPending = false
     private var sourceReadPending = false
 
     init {
-        refresh()
+        loadData(refreshSources = true, silent = _uiState.value.hasLoaded)
     }
 
     fun refresh() {
-        loadData(refreshSources = true)
+        loadData(refreshSources = true, silent = false)
     }
 
     private fun Throwable.displayMessage(): String =
         localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackErrorMessage()
 
-    private fun loadData(refreshSources: Boolean) {
+    private fun loadData(refreshSources: Boolean, silent: Boolean = false) {
         if (!viewModelScope.isActive) return
-        if (_uiState.value.isRefreshing) {
+        if (isLoadInFlight) {
             reloadPending = true
             sourceReadPending = sourceReadPending || refreshSources
             return
         }
+        isLoadInFlight = true
         val loadErrorGeneration = errorGeneration.get()
-        _uiState.update { it.copy(isRefreshing = true) }
+        if (!silent) {
+            _uiState.update { it.copy(isRefreshing = true) }
+        }
         viewModelScope.launch {
             val previous = _uiState.value
             try {
@@ -114,6 +139,7 @@ class DataSourcesViewModel internal constructor(
                     val errorChangedDuringLoad = errorGeneration.get() != loadErrorGeneration
                     outcome.getOrElse { current }.copy(
                         isRefreshing = false,
+                        hasLoaded = outcome.isSuccess || current.hasLoaded,
                         validatingSourceId = current.validatingSourceId,
                         indexingSourceId = current.indexingSourceId,
                         busySourceIds = current.busySourceIds,
@@ -124,13 +150,17 @@ class DataSourcesViewModel internal constructor(
                         }
                     )
                 }
+                if (useSwrCache && outcome.isSuccess) {
+                    DataSourcesSwrCache.store(_uiState.value)
+                }
             } finally {
+                isLoadInFlight = false
                 _uiState.update { it.copy(isRefreshing = false) }
                 if (reloadPending) {
                     val readSources = sourceReadPending
                     reloadPending = false
                     sourceReadPending = false
-                    if (viewModelScope.isActive) loadData(refreshSources = readSources)
+                    if (viewModelScope.isActive) loadData(refreshSources = readSources, silent = _uiState.value.hasLoaded)
                 }
             }
         }

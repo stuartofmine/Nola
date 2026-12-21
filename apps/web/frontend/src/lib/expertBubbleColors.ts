@@ -2,14 +2,14 @@ export const expertBubbleColors = ['red', 'orange', 'yellow', 'green', 'teal', '
 export type ExpertBubbleColor = typeof expertBubbleColors[number];
 
 export const expertBubblePalette: Record<ExpertBubbleColor, readonly [string, string]> = {
-    red: ['#F8F1F1', '#2B1919'],
-    orange: ['#F8F4EF', '#2B2117'],
-    yellow: ['#F7F6ED', '#272515'],
-    green: ['#F1F6F2', '#17261C'],
-    teal: ['#EFF6F6', '#152527'],
-    blue: ['#F2F6F8', '#172128'],
-    purple: ['#F6F3F7', '#231C2A'],
-    pink: ['#F8F2F5', '#2A1A22'],
+    red: ['#F8F1F1', '#1C1313'],
+    orange: ['#F8F4EF', '#1C1712'],
+    yellow: ['#F7F6ED', '#1A190F'],
+    green: ['#F1F6F2', '#111A14'],
+    teal: ['#EFF6F6', '#101A1B'],
+    blue: ['#F2F6F8', '#11171B'],
+    purple: ['#F6F3F7', '#18141C'],
+    pink: ['#F8F2F5', '#1C1318'],
 };
 
 export const expertAccentPalette: Record<ExpertBubbleColor, string> = {

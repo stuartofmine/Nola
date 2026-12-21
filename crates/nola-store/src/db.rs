@@ -7,7 +7,7 @@ pub use session_history::{HistoryBoundary, TranscriptIndex};
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nola_types::{now_ms, McpServerConfig, MemoryItem, Session, SessionEvent};
@@ -996,10 +996,18 @@ impl StoreTx<'_> {
     }
 }
 
+/// Number of concurrent SQLite WAL read-only connections in `Store`'s reader pool.
+const READ_POOL_SIZE: usize = 4;
+
 /// Thread-safe handle to Nola v2's SQLite WAL store.
 #[derive(Clone)]
 pub struct Store {
+    // Drop order invariant: `read_pool` MUST be declared before `conn` so that when the
+    // last `Store` handle drops, all read-only WAL readers close first and the read-write
+    // `conn` closes last, allowing SQLite to checkpoint the WAL cleanly into the main DB.
+    read_pool: Arc<Vec<Mutex<Connection>>>,
     conn: Arc<Mutex<Connection>>,
+    read_rr: Arc<AtomicUsize>,
     transcript_indexes: Arc<Mutex<session_history::TranscriptIndexes>>,
     poisoned: Arc<AtomicBool>,
 }
@@ -1029,7 +1037,7 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Self, StoreError> {
-        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        conn.execute_batch("PRAGMA busy_timeout = 15000;")?;
 
         let app_id = read_pragma_u32(&conn, "PRAGMA application_id;")?;
         let user_ver = read_pragma_u32(&conn, "PRAGMA user_version;")?;
@@ -1076,7 +1084,7 @@ impl Store {
 
         conn.set_prepared_statement_cache_capacity(128);
         let schema_batch = format!(
-            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+            "PRAGMA busy_timeout = 15000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 2000;
              PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 67108864;
              BEGIN IMMEDIATE;
              PRAGMA application_id = {NOLA_SQLITE_APPLICATION_ID};
@@ -1115,8 +1123,31 @@ impl Store {
              COMMIT;"
         );
         conn.execute_batch(&schema_batch)?;
+        let journal_mode: String = conn.query_row("PRAGMA journal_mode;", [], |r| r.get(0))?;
+        let mut read_pool = Vec::new();
+        if journal_mode.eq_ignore_ascii_case("wal") {
+            if let Some(db_path) = conn.path().filter(|p| !p.is_empty()).map(std::path::PathBuf::from) {
+                let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+                read_pool.reserve(READ_POOL_SIZE);
+                for _ in 0..READ_POOL_SIZE {
+                    if let Ok(rc) = Connection::open_with_flags(&db_path, flags) {
+                        rc.set_prepared_statement_cache_capacity(128);
+                        if rc
+                            .execute_batch(
+                                "PRAGMA busy_timeout = 15000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -8000; PRAGMA mmap_size = 67108864;",
+                            )
+                            .is_ok()
+                        {
+                            read_pool.push(Mutex::new(rc));
+                        }
+                    }
+                }
+            }
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_pool: Arc::new(read_pool),
+            read_rr: Arc::new(AtomicUsize::new(0)),
             transcript_indexes: Default::default(),
             poisoned: Arc::new(AtomicBool::new(false)),
         })
@@ -1147,6 +1178,35 @@ impl Store {
             .conn
             .lock()
             .map_err(|_| StoreError::Other("store mutex poisoned".into()))?;
+        f(&mut guard)
+    }
+
+    /// Execute a pure read-only query on a round-robin WAL reader connection,
+    /// probing non-blocking across all pool slots to avoid head-of-line blocking,
+    /// and falling back seamlessly to the primary connection for `:memory:` databases
+    /// or when the reader pool is empty.
+    fn with_read_conn<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let len = self.read_pool.len();
+        if len == 0 {
+            return self.with_conn(f);
+        }
+        let start = self.read_rr.fetch_add(1, Ordering::Relaxed) % len;
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            match self.read_pool[idx].try_lock() {
+                Ok(mut guard) => return f(&mut guard),
+                Err(std::sync::TryLockError::WouldBlock) => continue,
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(StoreError::Other("store read-pool mutex poisoned".into()));
+                }
+            }
+        }
+        let mut guard = self.read_pool[start]
+            .lock()
+            .map_err(|_| StoreError::Other("store read-pool mutex poisoned".into()))?;
         f(&mut guard)
     }
 
@@ -1188,7 +1248,7 @@ impl Store {
     pub fn get_kv_batch(&self, keys: &[String]) -> Result<HashMap<String, Value>, StoreError> {
         if keys.is_empty() { return Ok(HashMap::new()); }
         let encoded = serde_json::to_string(keys)?;
-        let rows = self.with_conn(|conn| query_vec(
+        let rows = self.with_read_conn(|conn| query_vec(
             conn,
             "SELECT key, value_json FROM kv WHERE key IN (SELECT value FROM json_each(?1))",
             params![encoded],
@@ -1202,7 +1262,7 @@ impl Store {
         &self,
         read: impl FnOnce(&dyn Fn(&str) -> Result<Option<Value>, StoreError>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let tx = conn.transaction()?;
             let snapshot = StoreTx { tx: &tx };
             let value = read(&|key| snapshot.get_kv(key))?;
@@ -1259,7 +1319,7 @@ impl Store {
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
-        self.with_conn(|conn| get_session_conn(conn, id))
+        self.with_read_conn(|conn| get_session_conn(conn, id))
     }
 
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> {
@@ -1283,7 +1343,7 @@ impl Store {
     fn list_session_rows(
         &self, limit: usize, offset: usize, roots_only: bool, exclude_namespaced: bool, pins_first: bool,
     ) -> Result<Vec<Session>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             if pins_first {
                 query_vec(
                     conn,
@@ -1450,7 +1510,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let lim = limit.max(1) as i64;
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             run_fts_with_like_fallback(
                 conn,
                 &trimmed,
@@ -1492,7 +1552,7 @@ impl Store {
         from_seq: i64,
         limit: usize,
     ) -> Result<Vec<StoredEvent>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             query_events(
                 conn,
                 "SELECT scope, seq, kind, payload_json, created_at_ms
@@ -1506,7 +1566,18 @@ impl Store {
     }
 
     pub fn latest_event_sequence(&self, scope: &str) -> Result<i64, StoreError> {
-        self.with_conn(|conn| latest_event_sequence_conn(conn, scope))
+        self.with_read_conn(|conn| latest_event_sequence_conn(conn, scope))
+    }
+
+    pub fn count_events(&self, scope: &str) -> Result<usize, StoreError> {
+        self.with_read_conn(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM events WHERE scope = ?1",
+                params![scope],
+                |r| r.get(0),
+            )?;
+            Ok(count.max(0) as usize)
+        })
     }
 
     pub fn events_after(
@@ -1515,7 +1586,7 @@ impl Store {
         after_seq: i64,
         limit: usize,
     ) -> Result<EventPage, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
             let watermark: Option<(i64, i64)> = tx
                 .query_row(
@@ -1549,7 +1620,7 @@ impl Store {
     // --- FTS5 Long-Term Memory ---
 
     pub fn memory_by_id(&self, id: &str) -> Result<Option<MemoryItem>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             Ok(conn
                 .query_row(
                     "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
@@ -1603,7 +1674,7 @@ impl Store {
     ) -> Result<Vec<(MemoryItem, f64)>, StoreError> {
         let trimmed = sanitize_search_query(query);
         let cap = limit.max(1);
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             if trimmed.is_empty() {
                 let items = Self::list_memory_for_namespaces(conn, namespaces, cap)?;
                 return Ok(items.into_iter().map(|m| (m, 1.0)).collect());
@@ -1612,14 +1683,18 @@ impl Store {
             // Literal path/escape queries (e.g. Windows paths or escaped LIKE literals without spaces)
             // must match verbatim via escaped LIKE so `a\fooXbar` never falsely matches `a\foo%bar`.
             if !trimmed.contains(char::is_whitespace) && trimmed.contains('\\') {
-                let (ns_clause, _, params_vec) =
-                    build_filtered_text_params(escape_like_pattern(&trimmed), "namespace", namespaces, None);
+                let (ns_clause, limit_idx, params_vec) = build_filtered_text_params(
+                    escape_like_pattern(&trimmed),
+                    "namespace",
+                    namespaces,
+                    Some(cap as i64),
+                );
                 let sql = format!(
                     "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
                      FROM memory_items
                      WHERE (title LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\' OR tags_json LIKE ?1 ESCAPE '\\'){ns_clause}
                      ORDER BY updated_at_ms DESC
-                     LIMIT {cap}"
+                     LIMIT ?{limit_idx}"
                 );
                 let items = query_vec(conn, &sql, params_from_iter(params_vec.iter()), row_to_memory_item)?;
                 return Ok(items.into_iter().map(|m| (m, 1.0)).collect());
@@ -1636,17 +1711,21 @@ impl Store {
 
             // Channel A: SQLite FTS5 BM25 with prefix matching on word tokens.
             if let Some(fts_query) = build_bilingual_fts_query(&trimmed, &ascii_terms) {
-                let (ns_clause, _, params_vec) =
-                    build_filtered_text_params(fts_query, "m.namespace", namespaces, None);
+                let (ns_clause, limit_idx, params_vec) = build_filtered_text_params(
+                    fts_query,
+                    "m.namespace",
+                    namespaces,
+                    Some(candidate_cap as i64),
+                );
                 let sql = format!(
                     "SELECT m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms, bm25(memory_fts)
                      FROM memory_fts f
                      JOIN memory_items m ON m.id = f.id
                      WHERE memory_fts MATCH ?1{ns_clause}
                      ORDER BY bm25(memory_fts) ASC, m.updated_at_ms DESC
-                     LIMIT {candidate_cap}"
+                     LIMIT ?{limit_idx}"
                 );
-                if let Ok(mut stmt) = conn.prepare(&sql) {
+                if let Ok(mut stmt) = conn.prepare_cached(&sql) {
                     if let Ok(rows) = stmt.query_map(params_from_iter(params_vec.iter()), |r| {
                         Ok((row_to_memory_item(r)?, r.get::<_, f64>(7).unwrap_or(-0.5)))
                     }) {
@@ -1680,15 +1759,17 @@ impl Store {
                 let (ns_clause, ns_params) =
                     build_in_filter_sql("namespace", namespaces, params_vec.len() + 1);
                 params_vec.extend(ns_params);
+                let limit_idx = params_vec.len() + 1;
+                params_vec.push(rusqlite::types::Value::Integer(candidate_cap as i64));
                 let sql = format!(
                     "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
                      FROM memory_items
                      WHERE ({}){ns_clause}
                      ORDER BY updated_at_ms DESC
-                     LIMIT {candidate_cap}",
+                     LIMIT ?{limit_idx}",
                     like_clauses.join(" OR ")
                 );
-                if let Ok(mut stmt) = conn.prepare(&sql) {
+                if let Ok(mut stmt) = conn.prepare_cached(&sql) {
                     if let Ok(rows) =
                         stmt.query_map(params_from_iter(params_vec.iter()), row_to_memory_item)
                     {
@@ -1746,16 +1827,16 @@ impl Store {
     }
 
     pub fn memory_window(&self, limit: usize) -> Result<Vec<MemoryRow>, StoreError> {
-        self.with_conn(|conn| read_memory_rows(conn, None, limit))
+        self.with_read_conn(|conn| read_memory_rows(conn, None, limit))
     }
 
     pub fn memory_row(&self, id: &str) -> Result<Option<MemoryRow>, StoreError> {
-        self.with_conn(|conn| Ok(read_memory_rows(conn, Some(id), 1)?.pop()))
+        self.with_read_conn(|conn| Ok(read_memory_rows(conn, Some(id), 1)?.pop()))
     }
 
     /// A complete management snapshot, separate from bounded model recall.
     pub fn memory_snapshot(&self) -> Result<Vec<MemoryItem>, StoreError> {
-        self.with_conn(|conn| Self::list_memory_for_namespaces(conn, None, i64::MAX as usize))
+        self.with_read_conn(|conn| Self::list_memory_for_namespaces(conn, None, i64::MAX as usize))
     }
 
     pub fn delete_memory(&self, id: &str) -> Result<bool, StoreError> {
@@ -1838,7 +1919,7 @@ impl Store {
         };
         let qdims = qvec.len() as i64;
 
-        let vector_hits: Vec<(MemoryItem, f32)> = self.with_conn(|conn| {
+        let vector_hits: Vec<(MemoryItem, f32)> = self.with_read_conn(|conn| {
             let (ns_clause, ns_params) = build_in_filter_sql("m.namespace", namespaces, 2);
             let sql = format!(
                 "SELECT m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms, e.vector_blob
@@ -1903,14 +1984,7 @@ impl Store {
         let raw = self
             .get_kv("product_setting:assistant.auto_compact_trigger_percent")
             .ok()??;
-        let inner = if raw.get("__nola_setting").and_then(Value::as_bool) == Some(true) {
-            if raw.get("deleted").and_then(Value::as_bool) == Some(true) {
-                return None;
-            }
-            raw.get("value")?
-        } else {
-            &raw
-        };
+        let inner = unwrap_product_setting_value(&raw)?;
         let parsed = inner
             .as_u64()
             .or_else(|| inner.as_i64().and_then(|v| (v > 0).then_some(v as u64)))
@@ -1942,13 +2016,44 @@ impl Store {
     /// Return the timestamp (epoch ms) of the most recent user input event in a conversation,
     /// or `None` if the conversation has no user messages yet.
     pub fn last_user_message_at_ms(&self, session_id: &str) -> Result<Option<i64>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let ts: Option<i64> = conn.query_row(
                 "SELECT MAX(created_at_ms) FROM events WHERE scope = ?1 AND kind IN ('user_message', 'chat_user')",
                 params![session_id],
                 |r| r.get(0),
             )?;
             Ok(ts)
+        })
+    }
+
+    /// Batch lookup of the most recent user input timestamp (epoch ms) for multiple conversations
+    /// using the WAL reader pool, with semantics identical to `last_user_message_at_ms`.
+    pub fn last_user_message_timestamps_batch(
+        &self,
+        scopes: &[String],
+    ) -> Result<HashMap<String, i64>, StoreError> {
+        if scopes.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let encoded = serde_json::to_string(scopes)?;
+        self.with_read_conn(|conn| {
+            let rows = query_vec(
+                conn,
+                "SELECT scope, MAX(created_at_ms)
+                 FROM events
+                 WHERE scope IN (SELECT value FROM json_each(?1))
+                   AND kind IN ('user_message', 'chat_user')
+                 GROUP BY scope",
+                params![encoded],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+            )?;
+            let mut out = HashMap::with_capacity(rows.len());
+            for (scope, ts) in rows {
+                if let Some(ts) = ts {
+                    out.insert(scope, ts);
+                }
+            }
+            Ok(out)
         })
     }
 
@@ -1961,16 +2066,8 @@ impl Store {
         else {
             return 7;
         };
-        let inner = if raw.get("__nola_setting").and_then(Value::as_bool) == Some(true) {
-            if raw.get("deleted").and_then(Value::as_bool) == Some(true) {
-                return 7;
-            }
-            match raw.get("value") {
-                Some(v) => v,
-                None => return 7,
-            }
-        } else {
-            &raw
+        let Some(inner) = unwrap_product_setting_value(&raw) else {
+            return 7;
         };
         inner
             .as_u64()
@@ -2009,16 +2106,8 @@ impl Store {
         else {
             return true;
         };
-        let inner = if raw.get("__nola_setting").and_then(Value::as_bool) == Some(true) {
-            if raw.get("deleted").and_then(Value::as_bool) == Some(true) {
-                return true;
-            }
-            match raw.get("value") {
-                Some(v) => v,
-                None => return true,
-            }
-        } else {
-            &raw
+        let Some(inner) = unwrap_product_setting_value(&raw) else {
+            return true;
         };
         inner.as_bool().unwrap_or(true)
     }
@@ -2091,7 +2180,7 @@ impl Store {
     }
 
     pub fn get_kv(&self, key: &str) -> Result<Option<Value>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             query_json_opt(conn, "SELECT value_json FROM kv WHERE key = ?1", params![key])
         })
     }
@@ -2116,7 +2205,7 @@ impl Store {
 
     /// List all KV entries whose key begins with `prefix` (case-sensitive, ordered by key).
     pub fn list_kv_prefix(&self, prefix: &str) -> Result<Vec<(String, Value)>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let rows = query_prefix_pairs(conn, "kv", "key", "value_json", prefix, None)?;
             Ok(rows
                 .into_iter()
@@ -2128,7 +2217,7 @@ impl Store {
     // --- MCP Servers ---
 
     pub fn mcp_records(&self) -> Result<Vec<McpRecord>, StoreError> {
-        self.with_conn(|conn| read_mcp_rows(conn))
+        self.with_read_conn(|conn| read_mcp_rows(conn))
     }
 
     // --- Unified Generic Business-Module CRUD (Eliminates 15K+ lines of v1 DTO boilerplate!) ---
@@ -2193,7 +2282,7 @@ impl Store {
         kind: &str,
         id: &str,
     ) -> Result<Option<T>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             query_json_opt(
                 conn,
                 "SELECT json FROM module_records WHERE kind = ?1 AND id = ?2",
@@ -2204,7 +2293,7 @@ impl Store {
 
     /// Read only assessment arrays, never entire model catalogs or credentials.
     pub fn model_assessments(&self) -> Result<Vec<(String, Value)>, StoreError> {
-        let rows = self.with_conn(|conn| query_vec(conn,
+        let rows = self.with_read_conn(|conn| query_vec(conn,
             "SELECT id, json_extract(json, '$.capability_assessments') FROM module_records
              WHERE kind='model_connection' AND json_array_length(json, '$.capability_assessments') > 0
              UNION ALL SELECT id, json FROM module_records a WHERE kind='model_assessments'
@@ -2216,7 +2305,7 @@ impl Store {
     /// Narrow a projection before copying large task outputs across the SQLite boundary.
     /// Read each occurrence and its authoritative receipt in the same SQLite snapshot.
     pub fn automation_runs(&self, owner: Option<&str>, limit: u64) -> Result<Vec<Value>, StoreError> {
-        let rows = self.with_conn(|conn| query_vec(
+        let rows = self.with_read_conn(|conn| query_vec(
             conn,
             "SELECT json_set(r.json, '$.receipt', json_extract(k.value_json, '$.receipt'),
                     '$.notification_delivered', json(k.value_json -> '$.notification_delivered'))
@@ -2231,7 +2320,7 @@ impl Store {
     }
 
     pub fn pending_automation_ids(&self, after: Option<&str>, limit: u64) -> Result<Vec<String>, StoreError> {
-        self.with_conn(|conn| query_vec(
+        self.with_read_conn(|conn| query_vec(
             conn,
             "SELECT r.id FROM module_records r LEFT JOIN kv k ON k.key = 'automation_exec_state:' || r.id
              WHERE r.kind = 'automation_run' AND r.id > ?1
@@ -2249,7 +2338,7 @@ impl Store {
     ) -> Result<Vec<T>, StoreError> {
         if owners.is_empty() { return Ok(Vec::new()); }
         let encoded = serde_json::to_string(owners)?;
-        let rows = self.with_conn(|conn| query_vec(
+        let rows = self.with_read_conn(|conn| query_vec(
             conn,
             "SELECT id, json FROM module_records WHERE kind = ?1
              AND CASE WHEN json_valid(json) THEN json_extract(json, ?2) END
@@ -2262,7 +2351,7 @@ impl Store {
     }
 
     pub fn list_module_records<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, StoreError> {
-        self.with_conn(|conn| list_module_records_conn(conn, kind))
+        self.with_read_conn(|conn| list_module_records_conn(conn, kind))
     }
 
     /// Indexed B-tree range scan on `PRIMARY KEY (kind, id)` for records whose `id` starts with `id_prefix`.
@@ -2274,7 +2363,7 @@ impl Store {
         if id_prefix.is_empty() {
             return self.list_module_records(kind);
         }
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let rows = query_prefix_pairs(
                 conn,
                 "module_records",
@@ -2314,7 +2403,7 @@ impl Store {
     }
 
     pub fn list_pending_sync_changes(&self, scope: Option<&str>, limit: usize) -> Result<Vec<SyncChangeRecord>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             query_vec(
                 conn,
                 "SELECT id, scope, entity_kind, entity_id, payload_json, created_at_ms, resolved
@@ -2334,7 +2423,7 @@ impl Store {
     }
 
     pub fn get_sync_cursor(&self, peer_id: &str) -> Result<Option<String>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             conn.query_row("SELECT cursor FROM sync_cursors WHERE peer_id = ?1", params![peer_id], |r| r.get(0))
                 .optional()
                 .map_err(StoreError::from)
@@ -2381,7 +2470,7 @@ impl Store {
                 row_to_doc_chunk_hit(r, with_score)
             })
         };
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             run_fts_with_like_fallback(
                 conn,
                 &trimmed,
@@ -2419,7 +2508,7 @@ impl Store {
         &self,
         workspace_root: &str,
     ) -> Result<HashMap<String, String>, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let pairs = query_vec(
                 conn,
                 "SELECT rel_path, sha256 FROM code_files WHERE workspace_root = ?1",
@@ -2501,7 +2590,7 @@ impl Store {
     ) -> Result<Vec<CodeSymbolRow>, StoreError> {
         let trimmed = sanitize_search_query(query);
         let lim = limit.max(1) as i64;
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             if trimmed.is_empty() {
                 return query_vec(
                     conn,
@@ -2588,7 +2677,7 @@ impl Store {
              ORDER BY rel_path ASC, line ASC
              LIMIT ?3"
         );
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             query_vec(
                 conn,
                 &sql,
@@ -2599,7 +2688,7 @@ impl Store {
     }
 
     pub fn code_index_stats(&self, workspace_root: &str) -> Result<CodeIndexStats, StoreError> {
-        self.with_conn(|conn| {
+        self.with_read_conn(|conn| {
             let (file_count, last_updated_at_ms): (i64, Option<i64>) = conn.query_row(
                 "SELECT COUNT(*), MAX(updated_at_ms) FROM code_files WHERE workspace_root = ?1",
                 params![workspace_root],
@@ -2632,7 +2721,7 @@ impl Store {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&tmp_dest, std::fs::Permissions::from_mode(0o600))?;
             }
-            std::fs::rename(&tmp_dest, destination)?;
+            crate::vault::rename_with_windows_retry(&tmp_dest, destination)?;
             Ok(())
         })();
         if let Err(e) = res {
@@ -2712,7 +2801,7 @@ impl Store {
         // Remove stale WAL/SHM sidecars BEFORE replacing the database file so
         // pre-restore WAL frames can never be replayed onto the restored database.
         remove_sqlite_sidecars(dest_path);
-        if let Err(e) = std::fs::rename(&tmp_dest, dest_path) {
+        if let Err(e) = crate::vault::rename_with_windows_retry(&tmp_dest, dest_path) {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(StoreError::Io(e));
         }
@@ -3157,4 +3246,30 @@ fn cosine_similarity_le_blob(query_norm: &[f32], blob: &[u8]) -> f32 {
     } else {
         (dot / denom).clamp(-1.0, 1.0)
     }
+}
+
+/// Unwrap a `product_setting:*` JSON value from either:
+/// 1. Nola's canonical setting envelope (`{"__nola_setting": true, "deleted": false, "value": ...}`),
+/// 2. `MacAssistantPreferences`'s versioned envelope (`{"schemaVersion": 1, "value": ...}` or
+///    `{"schema_version": 1, "value": ...}`), including when nested inside a `__nola_setting` envelope, or
+/// 3. Bare JSON primitives/objects written directly by Web/CLI.
+///
+/// Returns `None` if the setting is tombstoned (`"deleted": true`) or missing `"value"`.
+pub fn unwrap_product_setting_value(raw: &Value) -> Option<&Value> {
+    let mut inner = if raw.get("__nola_setting").and_then(Value::as_bool) == Some(true) {
+        if raw.get("deleted").and_then(Value::as_bool) == Some(true) {
+            return None;
+        }
+        raw.get("value")?
+    } else {
+        raw
+    };
+    if let Some(obj) = inner.as_object() {
+        if (obj.contains_key("schemaVersion") || obj.contains_key("schema_version"))
+            && obj.contains_key("value")
+        {
+            inner = obj.get("value")?;
+        }
+    }
+    Some(inner)
 }

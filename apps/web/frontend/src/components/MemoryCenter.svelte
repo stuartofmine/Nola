@@ -26,7 +26,7 @@
     let editing = $state(false), editRecord = $state<MemoryRecord>();
     let editorOpener: HTMLButtonElement | undefined;
     function edit(record: MemoryRecord | undefined, opener: HTMLButtonElement) {
-        if (loading || removing || promoting || editing) return;
+        if ((loading && !loaded) || removing || promoting || editing) return;
         editRecord = record ? $state.snapshot(record) : undefined; editorOpener = opener; editing = true;
     }
     async function closeEditor() {editing = false; await tick(); if (disposed || !pageLocation.active()) return; if (editorOpener?.isConnected) editorOpener.focus(); else refreshButton?.focus();}
@@ -67,7 +67,7 @@
         finally {if (!disposed) loading = false;}
     }
     async function runConsolidate() {
-        if (consolidating || loading || removing || promoting || editing) return;
+        if (consolidating || (loading && !loaded) || removing || promoting || editing) return;
         consolidating = true; consolidateNotice = '';
         try {
             const res = await api<{ mergedDuplicates?: number; backfilledEmbeddings?: number; promotedCoreProfile?: number }>('/api/memory/consolidate', { method: 'POST', body: '{}' });
@@ -87,7 +87,7 @@
     }
     onMount(() => {void load(); return () => {disposed = true; controller?.abort();};});
     async function promote(record: MemoryRecord) {
-        if (promoting || removing || loading || editing || record.scope === 'global') return;
+        if (promoting || removing || (loading && !loaded) || editing || record.scope === 'global') return;
         promoting = true; promotionFailed = false;
         try {
             await api('/api/memory', {method: 'POST', body: JSON.stringify({operation: 'promote', id: record.id, expected_updated_at: record.updated_at})});
@@ -100,7 +100,7 @@
     }
     async function remove(target: MemoryRecord, opener: HTMLButtonElement) {
         const id = target.id;
-        if (removing || promoting || loading || editing || !records.some(record => record.id === id)) return;
+        if (removing || promoting || (loading && !loaded) || editing || !records.some(record => record.id === id)) return;
         removing = true; deletionFailed = false;
         try {
             const approved = await confirmation.ask({title: t($locale, 'memoryCenter.delete'), description: t($locale, 'memoryCenter.deleteBody'), confirmLabel: t($locale, 'memoryCenter.delete'), destructive: true});
@@ -132,8 +132,8 @@
             <p class="muted">{t($locale, 'memoryCenter.hint')}</p>
         </div>
         <div class="memory-actions">
-            <button type="button" disabled={loading || removing || promoting || consolidating || editing || !loaded} onclick={() => void runConsolidate()}>{t($locale, consolidating ? 'memoryCenter.consolidating' : 'memoryCenter.consolidate')}</button>
-            <button type="button" class="primary" disabled={loading || removing || promoting || consolidating || editing || !loaded} onclick={event => edit(undefined, event.currentTarget)}>{t($locale, 'memoryCenter.create')}</button>
+            <button type="button" disabled={(loading && !loaded) || removing || promoting || consolidating || editing || !loaded} onclick={() => void runConsolidate()}>{t($locale, consolidating ? 'memoryCenter.consolidating' : 'memoryCenter.consolidate')}</button>
+            <button type="button" class="primary" disabled={(loading && !loaded) || removing || promoting || consolidating || editing || !loaded} onclick={event => edit(undefined, event.currentTarget)}>{t($locale, 'memoryCenter.create')}</button>
             <RefreshButton bind:element={refreshButton} disabled={removing || promoting || consolidating} {loading} refresh={load} />
         </div>
     </header>
@@ -182,10 +182,10 @@
                 {#if record.tags.length}<p class="muted">{record.tags.join(' · ')}</p>{/if}
                 <div class="actions">
                     {#if record.scope !== 'global'}
-                        <button type="button" disabled={loading || removing || promoting || editing} onclick={() => void promote(record)}>{t($locale, 'memoryCenter.promote')}</button>
+                        <button type="button" disabled={(loading && !loaded) || removing || promoting || editing} onclick={() => void promote(record)}>{t($locale, 'memoryCenter.promote')}</button>
                     {/if}
-                    <button type="button" disabled={loading || removing || promoting || editing} onclick={event => edit(record, event.currentTarget)}>{t($locale, 'memoryCenter.revise')}</button>
-                    <button type="button" class="danger" disabled={loading || removing || promoting || editing} onclick={event => remove(record, event.currentTarget)}>{t($locale, 'memoryCenter.delete')}</button>
+                    <button type="button" disabled={(loading && !loaded) || removing || promoting || editing} onclick={event => edit(record, event.currentTarget)}>{t($locale, 'memoryCenter.revise')}</button>
+                    <button type="button" class="danger" disabled={(loading && !loaded) || removing || promoting || editing} onclick={event => remove(record, event.currentTarget)}>{t($locale, 'memoryCenter.delete')}</button>
                 </div>
             </article>
         {:else}
@@ -210,12 +210,12 @@
     .memory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
     .memory-actions :global(button) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
     .memory-filters label { min-width: 0; }
-    @media (max-width: 420px) {
+    section, article, label { display: grid; gap: 12px; min-width: 0; }
+    .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)); gap: 12px; }
+    @media (max-width: 560px) {
         .memory-center .memory-filters { grid-template-columns: minmax(0, 1fr); }
         .memory-actions :global(button) { flex: 1 1 auto; }
     }
-    section, article, label { display: grid; gap: 12px; min-width: 0; }
-    .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)); gap: 12px; }
     input, select { width: 100%; min-width: 0; box-sizing: border-box; }
     section { overflow-wrap: anywhere; }
     article { border-top: 1px solid var(--border); padding-top: 16px; overflow-wrap: anywhere; }

@@ -497,6 +497,7 @@ struct MacDataCenterView: View {
                 )
             }
         }
+        .buttonStyle(MacActionButtonStyle())
         .accessibilityLabel(macDataCenterText("mac.data_sources.add", "Add Data Source"))
         .help(macDataCenterText("mac.data_sources.add", "Add Data Source"))
         .accessibilityIdentifier("data.sources.add")
@@ -512,6 +513,7 @@ struct MacDataCenterView: View {
                 Label(macDataCenterText("mac.data_center.manage_sources", "Manage Web Sources"), systemImage: "plus")
             }
         }
+        .buttonStyle(MacActionButtonStyle())
         .accessibilityLabel(macDataCenterText("mac.data_center.manage_sources", "Manage Web Sources"))
         .help(macDataCenterText("mac.data_center.manage_sources", "Manage Web Sources"))
         .accessibilityIdentifier("data.sources.manage")
@@ -534,6 +536,7 @@ struct MacDataCenterView: View {
                 }
             }
         }
+        .buttonStyle(MacActionButtonStyle())
         .disabled(isRefreshing)
         .accessibilityLabel(
             isRefreshing
@@ -838,6 +841,7 @@ private struct MacDataSourceCard: View {
 
                         if let openHealth {
                             Button(macDataCenterText("mac.data_center.health.open", "Open health details"), action: openHealth)
+                                .buttonStyle(MacActionButtonStyle())
                                 .controlSize(.small)
                         }
                     }
@@ -886,6 +890,7 @@ private struct MacDataSourceCard: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
+                    .buttonStyle(MacActionButtonStyle())
                     .controlSize(.small)
                 }
             }
@@ -1516,6 +1521,7 @@ private struct MacCanonicalDataSourceEditor: View {
                                 location = url.path
                             }
                         }
+                        .buttonStyle(MacActionButtonStyle())
                     }
                 }
                 if kind == .imap {
@@ -1566,6 +1572,7 @@ private struct MacCanonicalDataSourceEditor: View {
             HStack {
                 Spacer()
                 Button(macDataCenterText("Cancel", "Cancel"), action: cancel)
+                    .buttonStyle(MacActionButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 Button(macDataCenterText("Save", "Save")) {
                     let trimmedMailbox = imapMailbox.trimmingCharacters(in: .whitespacesAndNewlines)

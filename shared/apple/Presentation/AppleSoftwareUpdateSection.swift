@@ -111,10 +111,16 @@ struct AppleSoftwareUpdateSection: View {
                        let url = URL(string: release.artifact.url),
                        let scheme = url.scheme?.lowercased(),
                        scheme == "http" || scheme == "https" {
-                        Button("softwareUpdate.store") { openURL(url) }.disabled(busy)
+                        Button("softwareUpdate.store") { openURL(url) }
+                            #if os(macOS)
+                            .buttonStyle(.nolaProminent)
+                            #endif
+                            .disabled(busy)
                     } else {
                         #if os(macOS)
-                        Button("softwareUpdate.download") { download(release) }.disabled(busy || package != nil)
+                        Button("softwareUpdate.download") { download(release) }
+                            .buttonStyle(.nolaProminent)
+                            .disabled(busy || package != nil)
                         #endif
                     }
                 }
@@ -130,6 +136,7 @@ struct AppleSoftwareUpdateSection: View {
                 Text("softwareUpdate.verified").foregroundStyle(.secondary)
                 #if os(macOS)
                 Button("softwareUpdate.reveal") { NSWorkspace.shared.activateFileViewerSelecting([package]) }
+                    .buttonStyle(MacActionButtonStyle())
                 Button("softwareUpdate.install") {
                     // Explicit action: opening an installer never silently quits a
                     // running Host or discards a conversation draft.
@@ -137,9 +144,14 @@ struct AppleSoftwareUpdateSection: View {
                         if let error { Task { @MainActor in failure = error.localizedDescription } }
                     }
                 }
+                .buttonStyle(.nolaProminent)
                 #endif
             }
-            Button("softwareUpdate.check") { check() }.disabled(busy)
+            Button("softwareUpdate.check") { check() }
+                #if os(macOS)
+                .buttonStyle(MacActionButtonStyle())
+                #endif
+                .disabled(busy)
                 .accessibilityIdentifier("settings.softwareUpdate.check")
             Text("softwareUpdate.dataHint").font(.caption).foregroundStyle(.secondary)
         }

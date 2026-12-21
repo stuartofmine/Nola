@@ -62,7 +62,11 @@ struct AppleUIDateInput: View {
                         let displayed = selection.wrappedValue
                         selection.wrappedValue = displayed
                     }
+                    #if os(macOS)
+                    .buttonStyle(MacActionButtonStyle())
+                    #else
                     .buttonStyle(.bordered)
+                    #endif
                 }
             } else {
                 if let minimum = minimum.flatMap(parse), let maximum = maximum.flatMap(parse), minimum <= maximum {

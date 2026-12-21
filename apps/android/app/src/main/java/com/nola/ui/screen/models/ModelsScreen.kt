@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -67,6 +68,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -199,6 +201,24 @@ fun ModelsScreen(
     var capabilityError by rememberSaveable { mutableStateOf<String?>(null) }
     var savingCapabilities by remember { mutableStateOf(false) }
     var modelToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var subagentRoutingExpanded by rememberSaveable { mutableStateOf(false) }
+    var subagentRoutingAutoExpanded by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.subagentRoutingLoaded, state.subagentRouting.hasAnyConfigured) {
+        if (state.subagentRoutingLoaded && !subagentRoutingAutoExpanded) {
+            subagentRoutingAutoExpanded = true
+            if (state.subagentRouting.hasAnyConfigured) {
+                subagentRoutingExpanded = true
+            }
+        }
+    }
+    val subagentRoutingOptions = remember(
+        state.activeHostOnline,
+        state.hostModelProfiles,
+        state.configuredApiModels,
+        state.officialModels,
+        state.chatGptPlan,
+        state.installedLocalModels,
+    ) { buildSubagentRoutingModelOptions(state) }
     val allKnownModels = state.configuredApiModels + state.installedLocalModels + state.officialModels
     val capabilityTarget = capabilityTargetId?.let { id -> allKnownModels.firstOrNull { it.selectionId == id } }
     val modelToDelete = modelToDeleteId?.let { id -> allKnownModels.firstOrNull { it.selectionId == id } }
@@ -595,6 +615,19 @@ fun ModelsScreen(
                     addApiForm()
                 }
             }
+
+            SubagentRoutingSection(
+                config = state.subagentRouting,
+                options = subagentRoutingOptions,
+                saving = state.subagentRoutingSaving,
+                error = state.subagentRoutingError,
+                expanded = subagentRoutingExpanded,
+                onToggleExpanded = { subagentRoutingExpanded = !subagentRoutingExpanded },
+                onSelectDefaultSubagent = viewModel::setDefaultSubagentModel,
+                onSelectFastModel = viewModel::setFastModel,
+                onSelectStrongModel = viewModel::setStrongModel,
+                onRetry = viewModel::reloadSubagentRouting,
+            )
 
             ModelConnectionsSection(state, viewModel::loadConnectionInventory, connectHost = {
                 sourceTab = 2
@@ -1147,14 +1180,24 @@ private fun SavedWebHostsCard(
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { onRename(host) }, enabled = switchingHostId == null, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                        IconButton(
+                            onClick = { onRename(host) },
+                            enabled = switchingHostId == null,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                            colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                        ) {
                             Icon(painterResource(R.drawable.nola_edit), contentDescription = stringResource(R.string.host_roster_rename_title),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                                modifier = Modifier.size(15.dp))
                         }
                         Spacer(Modifier.width(4.dp))
-                        IconButton(onClick = { onRemove(host.id) }, enabled = switchingHostId == null, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                        IconButton(
+                            onClick = { onRemove(host.id) },
+                            enabled = switchingHostId == null,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                            colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
                             Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.host_roster_remove),
-                                tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -1390,8 +1433,13 @@ private fun ModelRowOverflowButton(
     val haptics = rememberNolaHaptics()
     var overflowExpanded by remember(model.id) { mutableStateOf(false) }
     Box {
-        IconButton(onClick = { overflowExpanded = true }, enabled = !isAnyActivating, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.intelligence_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        IconButton(
+            onClick = { overflowExpanded = true },
+            enabled = !isAnyActivating,
+            modifier = Modifier.size(48.dp),
+            colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+        ) {
+            Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.intelligence_more))
         }
         DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
             @Composable
@@ -1692,10 +1740,6 @@ private fun EndpointConfigFields(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var endpoint by draft::endpoint
-    var key by draft::key
-    var model by draft::model
-    var protocol by draft::protocol
     var showApiKey by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -1703,7 +1747,7 @@ private fun EndpointConfigFields(
     var discoveredModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var discoveryError by remember { mutableStateOf<String?>(null) }
     var discoveryJob by remember { mutableStateOf<Job?>(null) }
-    val endpointInvalid = endpoint.isNotBlank() && !RemoteModelEndpointURL.isValid(endpoint)
+    val endpointInvalid = draft.endpoint.isNotBlank() && !RemoteModelEndpointURL.isValid(draft.endpoint)
     fun invalidateDiscovery() {
         discoveryJob?.cancel()
         discoveryJob = null
@@ -1712,22 +1756,27 @@ private fun EndpointConfigFields(
         discoveryError = null
     }
     fun changeEndpoint(value: String) {
-        if (value == endpoint) return
+        if (value == draft.endpoint) return
         invalidateDiscovery()
-        if (endpoint.trim().trimEnd('/') != value.trim().trimEnd('/')) {
-            key = ""
+        if (draft.endpoint.trim().trimEnd('/') != value.trim().trimEnd('/')) {
+            draft.key = ""
             showApiKey = false
         }
-        endpoint = value
+        draft.endpoint = value
     }
-    val selectedPresetId = remember(endpoint) {
-        val trimmed = endpoint.trim().trimEnd('/')
+    val selectedPresetId = remember(draft.endpoint) {
+        val trimmed = draft.endpoint.trim().trimEnd('/')
         API_PROVIDER_PRESETS.firstOrNull { preset ->
             preset.baseUrl.isNotEmpty() && trimmed.equals(preset.baseUrl.trimEnd('/'), ignoreCase = true)
         }?.id ?: "custom"
     }
-    LaunchedEffect(endpoint, key, model, protocol) {
-        onDirtyChange(endpoint != initialEndpoint || key != initialApiKey || model != initialModel || protocol != initialWireProtocol)
+    LaunchedEffect(draft.endpoint, draft.key, draft.model, draft.protocol) {
+        onDirtyChange(
+            draft.endpoint != initialEndpoint ||
+                draft.key != initialApiKey ||
+                draft.model != initialModel ||
+                draft.protocol != initialWireProtocol
+        )
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
@@ -1748,9 +1797,9 @@ private fun EndpointConfigFields(
                     onClick = {
                         if (preset.id != "custom") {
                             changeEndpoint(preset.baseUrl)
-                            if (model.isBlank() || API_PROVIDER_PRESETS.any { it.defaultModel == model }) model = preset.defaultModel
-                            if (protocol != preset.protocol) invalidateDiscovery()
-                            protocol = preset.protocol
+                            if (draft.model.isBlank() || API_PROVIDER_PRESETS.any { it.defaultModel == draft.model }) draft.model = preset.defaultModel
+                            if (draft.protocol != preset.protocol) invalidateDiscovery()
+                            draft.protocol = preset.protocol
                         } else changeEndpoint("")
                     },
                     label = { Text(label) },
@@ -1764,7 +1813,7 @@ private fun EndpointConfigFields(
             focusedBorderColor = MaterialTheme.colorScheme.primary,
         )
         OutlinedTextField(
-            endpoint, ::changeEndpoint, label = { Text(stringResource(R.string.models_base_url)) }, placeholder = { Text("https://api.example.com/v1") },
+            draft.endpoint, ::changeEndpoint, label = { Text(stringResource(R.string.models_base_url)) }, placeholder = { Text("https://api.example.com/v1") },
             shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving, isError = endpointInvalid,
             supportingText = if (endpointInvalid) ({ Text(stringResource(R.string.models_endpoint_invalid_url)) }) else null,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
@@ -1772,7 +1821,7 @@ private fun EndpointConfigFields(
             modifier = Modifier.fillMaxWidth().testTag("model.setup.endpoint"),
         )
         OutlinedTextField(
-            key, { if (key != it) invalidateDiscovery(); key = it }, label = { Text(stringResource(R.string.models_api_key)) },
+            draft.key, { if (draft.key != it) invalidateDiscovery(); draft.key = it }, label = { Text(stringResource(R.string.models_api_key)) },
             shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving,
             visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = { SecretVisibilityToggle(visible = showApiKey, enabled = !saving, onToggle = { showApiKey = !showApiKey }) },
@@ -1781,7 +1830,7 @@ private fun EndpointConfigFields(
             modifier = Modifier.fillMaxWidth().testTag("model.setup.key"),
         )
         OutlinedTextField(
-            model, { model = it }, label = { Text(stringResource(R.string.models_default_model_id)) },
+            draft.model, { draft.model = it }, label = { Text(stringResource(R.string.models_default_model_id)) },
             shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }),
@@ -1802,13 +1851,13 @@ private fun EndpointConfigFields(
                     discoveryJob?.cancel()
                     discovering = true
                     discoveryError = null
-                    val targetEndpoint = endpoint.trim()
-                    val targetKey = key.trim()
-                    val targetProtocol = protocol
+                    val targetEndpoint = draft.endpoint.trim()
+                    val targetKey = draft.key.trim()
+                    val targetProtocol = draft.protocol
                     discoveryJob = scope.launch {
                         val currentJob = coroutineContext[Job]
-                        fun current() = discoveryJob === currentJob && endpoint.trim() == targetEndpoint &&
-                            key.trim() == targetKey && protocol == targetProtocol
+                        fun current() = discoveryJob === currentJob && draft.endpoint.trim() == targetEndpoint &&
+                            draft.key.trim() == targetKey && draft.protocol == targetProtocol
                         try {
                             val found = withContext(Dispatchers.IO) {
                                 discoverRemoteModels(targetEndpoint, targetKey, targetProtocol, invalidEndpointMsg)
@@ -1830,7 +1879,7 @@ private fun EndpointConfigFields(
                         }
                     }
                 },
-                enabled = !saving && !discovering && endpoint.isNotBlank() && !endpointInvalid,
+                enabled = !saving && !discovering && draft.endpoint.isNotBlank() && !endpointInvalid,
                 shape = CircleShape,
                 modifier = Modifier.testTag("model.setup.discover"),
             ) {
@@ -1864,8 +1913,8 @@ private fun EndpointConfigFields(
                 ) {
                     items(discoveredModels, key = { it }) { id ->
                         com.nola.ui.components.NolaChoiceFilterChip(
-                            selected = model.trim() == id,
-                            onClick = { model = id },
+                            selected = draft.model.trim() == id,
+                            onClick = { draft.model = id },
                             label = { Text(id, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
@@ -1874,7 +1923,7 @@ private fun EndpointConfigFields(
         }
         NolaDisclosureBar(
             title = stringResource(R.string.models_advanced_settings),
-            subtitle = wireProtocolLabel(protocol),
+            subtitle = wireProtocolLabel(draft.protocol),
             expanded = showAdvanced,
             onToggle = { showAdvanced = !showAdvanced },
             enabled = !saving,
@@ -1883,9 +1932,9 @@ private fun EndpointConfigFields(
         AnimatedVisibility(visible = showAdvanced, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModelWireProtocol.entries.forEach { value ->
-                    NolaRadioOption(label = wireProtocolLabel(value), selected = protocol == value, enabled = !saving) {
-                        if (protocol != value) invalidateDiscovery()
-                        protocol = value
+                    NolaRadioOption(label = wireProtocolLabel(value), selected = draft.protocol == value, enabled = !saving) {
+                        if (draft.protocol != value) invalidateDiscovery()
+                        draft.protocol = value
                     }
                 }
             }
@@ -1893,8 +1942,8 @@ private fun EndpointConfigFields(
         Text(stringResource(R.string.models_manual_setup_summary), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         com.nola.ui.components.NolaActionButton(
-            onClick = { focusManager.clearFocus(); keyboard?.hide(); onSave(endpoint.trim(), key, model.trim(), protocol) },
-            enabled = !saving && RemoteModelEndpointURL.isValid(endpoint) && model.isNotBlank(),
+            onClick = { focusManager.clearFocus(); keyboard?.hide(); onSave(draft.endpoint.trim(), draft.key, draft.model.trim(), draft.protocol) },
+            enabled = !saving && RemoteModelEndpointURL.isValid(draft.endpoint) && draft.model.isNotBlank(),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("model.setup.save"),
         ) {
             if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
@@ -2208,8 +2257,13 @@ private fun ChatGptAccountCard(
                     OutlinedButton(onClick = onRefresh, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
                         Text(stringResource(R.string.models_chatgpt_refresh), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    OutlinedButton(onClick = onSignOut, enabled = !busy, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
-                        Text(stringResource(R.string.models_chatgpt_sign_out), color = MaterialTheme.colorScheme.error, maxLines = 1)
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) {
+                        Text(stringResource(R.string.models_chatgpt_sign_out), maxLines = 1)
                     }
                 }
             }

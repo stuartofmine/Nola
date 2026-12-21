@@ -1090,3 +1090,162 @@ pub fn delete_local_model_installation(
     sync_web_model_profiles_cache(store);
     deleted
 }
+
+/// Stop running Nola-managed local inference servers both inside this process
+/// (`LocalModelProcessManager::global()`) and across processes (e.g. a `llama-server`
+/// or `mlx_lm.server` spawned earlier by the desktop app, Web Host, or daemon).
+///
+/// When `target` is `None` or `"all"`, every Nola-managed local model server is stopped.
+/// Otherwise `target` matches a registered local model `id`, `name`, or file path substring.
+pub fn stop_local_models_everywhere(store: &Store, target: Option<&str>) -> Result<Value, String> {
+    let filter = target
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let manager = LocalModelProcessManager::global();
+    let records: Vec<Value> = store
+        .list_module_records("local_model")
+        .unwrap_or_default();
+
+    let mut target_tokens: Vec<String> = Vec::new();
+    if let Some(t) = filter {
+        target_tokens.push(t.to_string());
+        for rec in &records {
+            let id = rec.str_any(&["id"]).unwrap_or("");
+            let name = rec.str_any(&["name"]).unwrap_or("");
+            let path = rec.str_any(&["path"]).unwrap_or("");
+            if id == t || name == t || (!path.is_empty() && path.contains(t)) {
+                if !id.is_empty() {
+                    target_tokens.push(id.to_string());
+                }
+                if !name.is_empty() {
+                    target_tokens.push(name.to_string());
+                }
+                if !path.is_empty() {
+                    target_tokens.push(path.to_string());
+                }
+            }
+        }
+    }
+
+    let mut stopped: Vec<Value> = Vec::new();
+    let mut stopped_pids: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+
+    // 1. Stop models managed by this process.
+    let running = manager.list_running_models();
+    for rt in running {
+        let id = rt.str_any(&["id"]).unwrap_or("").to_string();
+        let model = rt.str_any(&["model"]).unwrap_or("").to_string();
+        let matches = filter.is_none()
+            || target_tokens
+                .iter()
+                .any(|tok| id == *tok || model.contains(tok.as_str()));
+        if !matches || id.is_empty() {
+            continue;
+        }
+        if let Some(pid) = rt.u64_any(&["pid"]).and_then(|p| u32::try_from(p).ok()) {
+            stopped_pids.insert(pid);
+        }
+        if let Ok(res) = manager.stop_local_model(&id) {
+            if res.bool_any(&["stopped"]) == Some(true) {
+                stopped.push(json!({
+                    "id": id,
+                    "model": model,
+                    "engine": res.get("engine").cloned().unwrap_or(Value::Null),
+                    "port": res.get("port").cloned().unwrap_or(Value::Null),
+                    "pid": rt.get("pid").cloned().unwrap_or(Value::Null),
+                    "source": "managed",
+                }));
+            }
+        }
+    }
+
+    // 2. On Unix, also detect & stop cross-process Nola-managed local inference servers
+    //    (strictly confined to Nola managed runtime/model paths or registered local model paths).
+    #[cfg(unix)]
+    {
+        let managed_models_dir = managed_local_models_dir().to_string_lossy().into_owned();
+        let managed_runtimes_dir = default_home_dir().join("runtimes").to_string_lossy().into_owned();
+        let registered_paths: Vec<String> = records
+            .iter()
+            .filter_map(|r| r.str_any(&["path"]).filter(|p| !p.is_empty()).map(ToString::to_string))
+            .collect();
+
+        if let Ok(output) = std::process::Command::new("ps")
+            .args(["-ax", "-o", "pid=,command="])
+            .output()
+        {
+            let self_pid = std::process::id();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines() {
+                let trimmed = line.trim();
+                let Some((pid_str, cmd)) = trimmed.split_once(char::is_whitespace) else {
+                    continue;
+                };
+                let Ok(pid) = pid_str.trim().parse::<u32>() else {
+                    continue;
+                };
+                if pid == self_pid || stopped_pids.contains(&pid) {
+                    continue;
+                }
+                let cmd = cmd.trim();
+                let is_local_engine = cmd.contains("llama-server")
+                    || cmd.contains("mlx_lm.server")
+                    || cmd.contains("vllm serve");
+                if !is_local_engine {
+                    continue;
+                }
+                let is_nola_managed = (!managed_models_dir.is_empty() && cmd.contains(&managed_models_dir))
+                    || (!managed_runtimes_dir.is_empty() && cmd.contains(&managed_runtimes_dir))
+                    || registered_paths.iter().any(|p| cmd.contains(p.as_str()));
+                if !is_nola_managed {
+                    continue;
+                }
+                if filter.is_some() && !target_tokens.iter().any(|tok| cmd.contains(tok.as_str())) {
+                    continue;
+                }
+                if terminate_unix_pid(pid) {
+                    stopped_pids.insert(pid);
+                    stopped.push(json!({
+                        "pid": pid,
+                        "command": cmd,
+                        "source": "external_process",
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "stopped_count": stopped.len(),
+        "stopped": stopped,
+    }))
+}
+
+#[cfg(unix)]
+fn terminate_unix_pid(pid: u32) -> bool {
+    let pid_str = pid.to_string();
+    let term_ok = std::process::Command::new("kill")
+        .args(["-TERM", &pid_str])
+        .status()
+        .is_ok_and(|s| s.success());
+    if !term_ok {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while std::time::Instant::now() < deadline {
+        let still_alive = std::process::Command::new("kill")
+            .args(["-0", &pid_str])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !still_alive {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid_str])
+        .status();
+    true
+}

@@ -3601,8 +3601,16 @@ class ChatViewModel @Inject constructor(
     fun selectReasoningPreference(preference: String) {
         val state = _uiState.value
         val model = state.currentModel ?: return
+        val allowedEfforts = buildSet {
+            add("automatic")
+            addAll(state.availableReasoningEfforts)
+            state.executionBackends
+                .firstOrNull { it.id == state.currentExecutionBackend }
+                ?.models
+                ?.forEach { addAll(it.reasoningEfforts) }
+        }
         if (_savingReasoningPreference.value || state.processingState.blocksInput ||
-            preference !in listOf("automatic") + state.availableReasoningEfforts || !beginParameterEditing()) return
+            preference !in allowedEfforts || !beginParameterEditing()) return
         _savingReasoningPreference.value = true
         viewModelScope.launch {
             try {

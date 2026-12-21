@@ -96,16 +96,19 @@
 	.a2ui-field {
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
+		gap: 6px;
 		min-width: 0;
 		margin: var(--a2ui-space-leaf);
 	}
 	.label {
-		font-size: 0.8125rem;
+		font-size: 0.78125rem;
+		line-height: 1.45;
 		color: var(--a2ui-color-text-muted);
 	}
 	.control {
 		font: inherit;
+		font-size: 0.875rem;
+		line-height: 1.5;
 		color: inherit;
 		background: var(--a2ui-color-surface);
 		border: 1px solid var(--a2ui-color-border);

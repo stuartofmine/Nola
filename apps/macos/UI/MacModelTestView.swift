@@ -247,6 +247,7 @@ struct MacModelTestView: View {
             Text(macModelTestText("mac.model_test.subtitle", "Run the production inference path and inspect timing and output"))
         } actions: {
             Button(macModelTestText("mac.model_test.parameters", "Parameters…"), action: openParameters)
+                .buttonStyle(MacActionButtonStyle())
                 .disabled((target == .provider && providerSummary.profileID == nil) || (target == .local && selectedLocalProfile == nil))
             Button(runButtonTitle) {
                 isRunning ? stop() : run()
@@ -359,6 +360,7 @@ struct MacModelTestView: View {
                         systemImage: copiedOutput ? "checkmark" : "doc.on.doc"
                     )
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .disabled(response.isEmpty)
                 .accessibilityIdentifier("mac-model-test-copy-output")
                 Button(macModelTestText("mac.model_test.clear", "Clear")) {
@@ -369,6 +371,7 @@ struct MacModelTestView: View {
                     totalDuration = nil
                     copiedOutput = false
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .disabled(isRunning || (journalReference == nil && response.isEmpty && errorMessage == nil))
             }
             .padding(16)

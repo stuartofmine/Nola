@@ -171,29 +171,12 @@ private fun MarkdownTextSegments(
     val segments = remember(text, streamInProgress) {
         val projection = cache.project(text, complete = !streamInProgress)
         val tail = projection.mutableTail
-        val blocks = if (tail == null) projection.committedBlocks else
+        // Keep the exact same per-block Column structure and 10.dp spacing both during
+        // streaming and after completion so stream end never collapses blocks or jumps vertically.
+        if (tail == null) {
+            projection.committedBlocks
+        } else {
             projection.committedBlocks + tail.copy(markdown = stabilizeStreamingMarkdownTail(tail.markdown))
-        // While streaming, keep committed blocks separate from the mutable tail so only the tail
-        // re-parses via Markwon per delta (avoids O(N^2) full-prose re-parse and full StaticLayout relayout).
-        if (streamInProgress || blocks.size < 2) blocks else buildList {
-            // Keep code and tables native, but let TextView select across prose.
-            var index = 0
-            while (index < blocks.size) {
-                val first = blocks[index]
-                val start = index
-                while (index < blocks.size) {
-                    val source = blocks[index].markdown.trimStart()
-                    if (source.startsWith("```") || source.startsWith("~~~") ||
-                        hasEstablishedMarkdownTable(source)) break
-                    index++
-                }
-                if (index == start) {
-                    add(first)
-                    index++
-                } else {
-                    add(first.copy(markdown = blocks.subList(start, index).joinToString("") { it.markdown }))
-                }
-            }
         }
     }
     // Always keep the same Column + key(segment.id) tree regardless of whether a
@@ -208,7 +191,7 @@ private fun MarkdownTextSegments(
                 val structured = remember(segment.markdown) {
                     val source = segment.markdown.trimStart()
                     if (source.startsWith("```") || source.startsWith("~~~") ||
-                        hasEstablishedMarkdownTable(source.lines())) {
+                        hasEstablishedMarkdownTable(source)) {
                         parseSingleStructuredMarkdownBlock(source)
                     } else null
                 }
@@ -248,10 +231,15 @@ private sealed class MarkdownSegment {
     data class Svg(val source: String) : MarkdownSegment()
 }
 
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 private fun String.closesFence(marker: String): Boolean =
     startsWith(marker) && all { it == marker.first() }
 
 private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
+    if (!markdown.contains("mermaid", ignoreCase = true) && !markdown.contains("svg", ignoreCase = true)) {
+        return listOf(MarkdownSegment.Markdown(markdown))
+    }
     val lines = markdown.split('\n')
     val segments = mutableListOf<MarkdownSegment>()
     val markdownBuffer = mutableListOf<String>()
@@ -301,7 +289,7 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
             ""
         }
         val language = if (marker.isNotEmpty()) {
-            trimmed.removePrefix(marker).trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+            trimmed.removePrefix(marker).trim().split(WHITESPACE_REGEX).firstOrNull().orEmpty()
         } else {
             ""
         }
@@ -1141,11 +1129,7 @@ private fun RichMarkdownRenderer(
             .fillMaxWidth()
             .then(measuredHeightModifier),
         factory = { viewContext ->
-            MeasuredMarkdownTextView(viewContext) { contentHeightPx ->
-                if (contentHeightPx > 0 && contentHeightPx != measuredContentHeightPx) {
-                    measuredContentHeightPx = contentHeightPx
-                }
-            }.apply {
+            MeasuredMarkdownTextView(viewContext).apply {
                 layoutParams = android.view.ViewGroup.LayoutParams(
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                     android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1167,7 +1151,15 @@ private fun RichMarkdownRenderer(
                 setTextIsSelectable(!streamInProgress)
             }
         },
+        onReset = { textView ->
+            textView.resetForReuse()
+        },
         update = { textView ->
+            textView.onContentHeightChanged = { contentHeightPx ->
+                if (contentHeightPx > 0 && contentHeightPx != measuredContentHeightPx) {
+                    measuredContentHeightPx = contentHeightPx
+                }
+            }
             if (textView.isTextSelectable != !streamInProgress) {
                 textView.setTextIsSelectable(!streamInProgress)
             }
@@ -1195,10 +1187,12 @@ private fun RichMarkdownRenderer(
     )
 }
 
+private val StaticMarkdownSpannedCache = android.util.LruCache<String, android.text.Spanned>(64)
+
 private class MeasuredMarkdownTextView(
     context: Context,
-    private val onContentHeightChanged: (Int) -> Unit,
 ) : TextView(context) {
+    var onContentHeightChanged: ((Int) -> Unit)? = null
     private var appliedTextSizePx = Float.NaN
     private var appliedLineHeightPx = Float.NaN
     private var appliedTextColor = Int.MIN_VALUE
@@ -1242,8 +1236,25 @@ private class MeasuredMarkdownTextView(
         val height = pendingContentHeight
         if (height > 0 && height != reportedContentHeight) {
             reportedContentHeight = height
-            onContentHeightChanged(height)
+            onContentHeightChanged?.invoke(height)
         }
+    }
+
+    fun resetForReuse() {
+        removeCallbacks(inkFrame)
+        removeCallbacks(notifyContentHeightRunnable)
+        ink.clear()
+        currentRenderKey = null
+        currentRenderer = null
+        reportedContentHeight = 0
+        pendingContentHeight = 0
+        acceptedText = ""
+        streamWasInProgress = false
+        completedAt = null
+        onFormulaClick = null
+        onContentHeightChanged = null
+        pressedLinkSpan = null
+        text = ""
     }
     private var acceptedText = ""
     private data class Ink(val start: Int, val end: Int, val time: Long,
@@ -1352,8 +1363,13 @@ private class MeasuredMarkdownTextView(
             return
         }
         currentRenderKey = renderKey
-        val parsed = markwon.toMarkdown(markdown)
-        val formulas = parsed.getSpans(0, parsed.length, JLatexAsyncDrawableSpan::class.java)
+        val cacheKey = if (!streamInProgress) "${System.identityHashCode(markwon)}:$markdown" else null
+        val cachedParsed = cacheKey?.let { StaticMarkdownSpannedCache.get(it) }
+        val parsed = cachedParsed ?: markwon.toMarkdown(markdown)
+        val formulas = if (cachedParsed != null) emptyArray() else parsed.getSpans(0, parsed.length, JLatexAsyncDrawableSpan::class.java)
+        if (cachedParsed == null && cacheKey != null && formulas.isEmpty()) {
+            StaticMarkdownSpannedCache.put(cacheKey, parsed)
+        }
         // Reuse only resolved spans in the same view, at the same offset and
         // with the same renderer. Never share a drawable between attached views.
         val previous = (text as? android.text.Spanned)?.takeIf {
@@ -1766,56 +1782,242 @@ fun SmoothStreamingMarkdownRenderer(
     var hasStreamed by remember { mutableStateOf(isStreaming || revealOnFirstComposition) }
     LaunchedEffect(isStreaming) { if (isStreaming) hasStreamed = true }
     // Keep the same TextView, paragraph grouping and keys through the last frame.
+    // Closed-fence Mermaid/SVG blocks render during streaming while unclosed fences
+    // remain markdown code text until closed.
     MarkdownRenderer(
         text = text,
         modifier = modifier.semantics { streamingMarkdownPresentedText = text },
         replyProse = true,
         revealAppendedText = hasStreamed || isStreaming,
         streamInProgress = isStreaming,
-        enableMermaid = !isStreaming,
+        enableMermaid = true,
     )
 }
 
+private val TRAILING_BARE_HEADING_REGEX = Regex("""(?:\r?\n|^)[ \t]{0,3}#{1,6}[ \t]*$""")
+private val INCOMPLETE_TRAILING_LINK_REGEX = Regex("""(?<!!)\[([^\]\n]+)\]\([^)\n]*$""")
+private val HORIZONTAL_RULE_LINE_REGEX = Regex("""^[ \t]*(?:\*{3,}|_{3,}|-{3,})[ \t]*$""")
+
+private data class OpenInlineMarker(
+    val token: String,
+    val startIndex: Int,
+)
+
 internal fun stabilizeStreamingMarkdownTail(source: String): String {
     if (source.isEmpty()) return source
-    val inlineSource = markdownOutsideFences(source)
-    val suffix = buildString {
-        if (inlineSource.count { it == '`' }.isOdd()) append('`')
-        if (countOccurrences(inlineSource, "**").isOdd()) append("**")
-        if (countOccurrences(inlineSource, "__").isOdd()) append("__")
-        if (countOccurrences(inlineSource, "~~").isOdd()) append("~~")
-    }
-    return source + suffix
-}
 
-private fun markdownOutsideFences(source: String): String = buildString {
+    // 1. Track fenced code blocks (``` / ~~~). If a fence is still open at the end of the tail,
+    // auto-close it without touching inline syntax inside the code block.
     var openFence: Char? = null
     var openFenceCount = 0
-    source.lines().forEach { line ->
+    var tailStart = 0
+    var pos = 0
+    while (pos < source.length) {
+        val newline = source.indexOf('\n', pos)
+        val lineEnd = if (newline < 0) source.length else newline + 1
+        val line = source.substring(pos, if (newline < 0) source.length else newline)
         val trimmed = line.trimStart()
-        val markerCharacter = trimmed.firstOrNull()
-            ?.takeIf { it == '`' || it == '~' }
-        val markerCount = markerCharacter
-            ?.let { character -> trimmed.takeWhile { it == character }.length }
-            ?: 0
-        val isFenceLine = markerCharacter != null && markerCount >= 3
-
+        val markerChar = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' }
+        val markerCount = markerChar?.let { ch -> trimmed.takeWhile { it == ch }.length } ?: 0
         if (openFence == null) {
-            if (isFenceLine) {
-                openFence = markerCharacter
+            if (markerChar != null && markerCount >= 3) {
+                openFence = markerChar
                 openFenceCount = markerCount
-            } else {
-                appendLine(line)
             }
         } else if (
-            markerCharacter == openFence &&
+            markerChar == openFence &&
             markerCount >= openFenceCount &&
             trimmed.drop(markerCount).isBlank()
         ) {
             openFence = null
             openFenceCount = 0
+            tailStart = lineEnd
+        }
+        pos = lineEnd
+    }
+    if (openFence != null) {
+        val closeFence = openFence.toString().repeat(openFenceCount)
+        return if (source.endsWith('\n')) "$source$closeFence" else "$source\n$closeFence"
+    }
+
+    val prefix = source.substring(0, tailStart)
+    var tail = source.substring(tailStart)
+    if (tail.isEmpty()) return source
+
+    // 2. Strip trailing bare heading openers with no content yet (e.g. "\n###" or "## ").
+    val bareHeadingMatch = TRAILING_BARE_HEADING_REGEX.find(tail)
+    if (bareHeadingMatch != null) {
+        tail = tail.substring(0, bareHeadingMatch.range.first)
+        if (tail.isEmpty()) return prefix
+    }
+
+    // 3. Replace incomplete trailing Markdown links `[label](https://...` with `label`
+    // when outside inline backtick spans.
+    if (!isInsideInlineCodeAtEnd(tail)) {
+        val linkMatch = INCOMPLETE_TRAILING_LINK_REGEX.find(tail)
+        if (linkMatch != null) {
+            tail = tail.substring(0, linkMatch.range.first) + linkMatch.groupValues[1]
         }
     }
+
+    // 4. Scan inline code and emphasis markers in a single pass, ignoring emphasis inside
+    // inline backtick spans. Strip dangling trailing openers with no content yet, and close
+    // genuinely open spans that already have content.
+    var inInlineCode = false
+    var inlineCodeTickCount = 0
+    var inlineCodeStartIndex = -1
+    val emphasisStack = ArrayDeque<OpenInlineMarker>()
+
+    var i = 0
+    var atLineStart = true
+    while (i < tail.length) {
+        val c = tail[i]
+        if (c == '\n') {
+            atLineStart = true
+            i++
+            continue
+        }
+        if (atLineStart && !inInlineCode) {
+            val lineEnd = tail.indexOf('\n', i).let { if (it < 0) tail.length else it }
+            val lineSlice = tail.substring(i, lineEnd)
+            if (HORIZONTAL_RULE_LINE_REGEX.matches(lineSlice)) {
+                i = lineEnd
+                atLineStart = false
+                continue
+            }
+            // Skip leading indentation and unordered list bullets (* , - , + )
+            var scan = i
+            while (scan < lineEnd && (tail[scan] == ' ' || tail[scan] == '\t')) scan++
+            if (scan < lineEnd && (tail[scan] == '*' || tail[scan] == '-' || tail[scan] == '+') &&
+                scan + 1 < lineEnd && (tail[scan + 1] == ' ' || tail[scan + 1] == '\t')
+            ) {
+                i = scan + 2
+                atLineStart = false
+                continue
+            }
+            atLineStart = false
+        }
+
+        if (c == '\\' && !inInlineCode && i + 1 < tail.length) {
+            i += 2
+            continue
+        }
+
+        if (c == '`') {
+            var tickCount = 0
+            while (i + tickCount < tail.length && tail[i + tickCount] == '`') tickCount++
+            if (!inInlineCode) {
+                inInlineCode = true
+                inlineCodeTickCount = tickCount
+                inlineCodeStartIndex = i
+            } else if (tickCount == inlineCodeTickCount) {
+                inInlineCode = false
+                inlineCodeTickCount = 0
+                inlineCodeStartIndex = -1
+            }
+            i += tickCount
+            continue
+        }
+
+        if (inInlineCode) {
+            i++
+            continue
+        }
+
+        // Two-character emphasis / strikethrough markers: **, __, ~~
+        if (i + 1 < tail.length && ((c == '*' && tail[i + 1] == '*') ||
+                (c == '_' && tail[i + 1] == '_') ||
+                (c == '~' && tail[i + 1] == '~'))
+        ) {
+            val token = tail.substring(i, i + 2)
+            val openIdx = emphasisStack.indexOfLast { it.token == token }
+            if (openIdx >= 0) {
+                while (emphasisStack.size > openIdx) emphasisStack.removeLast()
+            } else {
+                emphasisStack.addLast(OpenInlineMarker(token, i))
+            }
+            i += 2
+            continue
+        }
+
+        // Single-character emphasis markers: *, _
+        if (c == '*' || c == '_') {
+            val token = c.toString()
+            val prev = if (i > 0) tail[i - 1] else null
+            val next = if (i + 1 < tail.length) tail[i + 1] else null
+            val isIntraWordUnderscore = c == '_' &&
+                prev != null && prev.isLetterOrDigit() &&
+                next != null && next.isLetterOrDigit()
+            if (!isIntraWordUnderscore) {
+                val openIdx = emphasisStack.indexOfLast { it.token == token }
+                if (openIdx >= 0) {
+                    val canClose = !(c == '_' && next != null && next.isLetterOrDigit()) &&
+                        !(prev != null && prev.isWhitespace())
+                    if (canClose) {
+                        while (emphasisStack.size > openIdx) emphasisStack.removeLast()
+                    }
+                } else {
+                    val canOpen = (next == null || !next.isWhitespace()) &&
+                        !(c == '_' && prev != null && prev.isLetterOrDigit())
+                    if (canOpen) {
+                        emphasisStack.addLast(OpenInlineMarker(token, i))
+                    }
+                }
+            }
+            i++
+            continue
+        }
+
+        i++
+    }
+
+    val result = StringBuilder(tail)
+    if (inInlineCode && inlineCodeStartIndex >= 0) {
+        if (inlineCodeStartIndex + inlineCodeTickCount == result.length) {
+            result.delete(inlineCodeStartIndex, result.length)
+        } else {
+            repeat(inlineCodeTickCount) { result.append('`') }
+        }
+    }
+
+    while (emphasisStack.isNotEmpty()) {
+        val marker = emphasisStack.removeLast()
+        if (marker.startIndex + marker.token.length == result.length) {
+            result.delete(marker.startIndex, result.length)
+        } else {
+            result.append(marker.token)
+        }
+    }
+
+    return prefix + result.toString()
+}
+
+private fun isInsideInlineCodeAtEnd(source: String): Boolean {
+    var inCode = false
+    var tickCount = 0
+    var i = 0
+    while (i < source.length) {
+        val c = source[i]
+        if (c == '\\' && !inCode && i + 1 < source.length) {
+            i += 2
+            continue
+        }
+        if (c == '`') {
+            var count = 0
+            while (i + count < source.length && source[i + count] == '`') count++
+            if (!inCode) {
+                inCode = true
+                tickCount = count
+            } else if (count == tickCount) {
+                inCode = false
+                tickCount = 0
+            }
+            i += count
+            continue
+        }
+        i++
+    }
+    return inCode
 }
 
 /**
@@ -1894,22 +2096,6 @@ internal fun isMarkdownTableDivider(line: String): Boolean {
         core.length >= 3 && core.all { it == '-' }
     }
 }
-
-private fun countOccurrences(source: String, marker: String): Int {
-    var count = 0
-    var index = 0
-    while (index <= source.length - marker.length) {
-        if (source.startsWith(marker, index)) {
-            count += 1
-            index += marker.length
-        } else {
-            index += 1
-        }
-    }
-    return count
-}
-
-private fun Int.isOdd(): Boolean = this % 2 != 0
 
 // ---- Block types ----
 

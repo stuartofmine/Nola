@@ -451,6 +451,7 @@
     .source-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .source-toggle { display: inline-flex; padding: 3px; border: 1px solid var(--glass-track-border); border-radius: 999px; background: var(--glass-track-bg); gap: 2px; }
     .source-toggle button { min-height: 30px; min-width: 0; padding: 4px 12px; font-size: .8125rem; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); box-shadow: none; }
+    .source-toggle button:not([aria-pressed='true']):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
     .source-toggle button[aria-pressed='true'] { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); color: var(--content); font-weight: 600; }
     .engine-select { display: inline-flex; margin: 0; }
     .engine-select select { min-height: 34px; padding: 4px 28px 4px 10px; font-size: .8125rem; width: auto; }

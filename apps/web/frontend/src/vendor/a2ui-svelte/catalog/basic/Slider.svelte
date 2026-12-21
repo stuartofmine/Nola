@@ -59,22 +59,26 @@
 	.a2ui-slider {
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
+		gap: 0.35rem;
 		margin: var(--a2ui-space-leaf);
 		min-width: 0;
 	}
 	.label {
 		display: flex;
 		justify-content: space-between;
+		align-items: baseline;
 		font-size: 0.8125rem;
-		color: var(--a2ui-color-text-muted);
+		font-weight: 500;
+		color: var(--a2ui-color-text);
 	}
 	.value {
-		color: var(--a2ui-color-text);
+		font-size: 0.78rem;
+		font-weight: 600;
+		color: var(--a2ui-color-text-muted);
 		font-variant-numeric: tabular-nums;
 	}
 	input[type='range'] {
-		accent-color: var(--a2ui-color-primary);
+		accent-color: var(--a2ui-accent);
 		width: 100%;
 		border: none;
 		background: transparent;

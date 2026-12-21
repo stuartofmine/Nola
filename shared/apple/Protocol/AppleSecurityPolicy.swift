@@ -14,6 +14,11 @@ nonisolated enum AppleDataTrustTier: String, CaseIterable, Identifiable, Codable
     case controlledCloud = "controlled_cloud"
     case strictIsolated = "strict_isolated"
 
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .strictIsolated
+    }
+
     var id: String { rawValue }
 
     var title: String {
@@ -53,6 +58,11 @@ nonisolated enum ApplePiiRedactionMode: String, CaseIterable, Identifiable, Coda
     case always
     case never
 
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .auto
+    }
+
     var id: String { rawValue }
 
     var title: String {
@@ -71,6 +81,11 @@ nonisolated enum AppleUnifiedPermissionProfile: String, CaseIterable, Identifiab
     case cautious = "cautious"
     case workspaceAuto = "workspace_auto"
     case allowAll = "allow_all"
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .cautious
+    }
 
     var id: String { rawValue }
 
@@ -110,6 +125,11 @@ nonisolated enum AppleToolDomainDecision: String, CaseIterable, Identifiable, Co
     case allow
     case ask
     case deny
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .ask
+    }
 
     var id: String { rawValue }
 

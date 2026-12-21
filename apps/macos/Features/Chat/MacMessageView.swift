@@ -31,6 +31,38 @@ enum MacAssistantFailurePresentationPolicy {
 }
 
 @MainActor
+private struct MacMessageHoverFooter<Actions: View>: View {
+    let createdAt: Date
+    let isAssistant: Bool
+    let copied: Bool
+    @ViewBuilder let actions: () -> Actions
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(createdAt, style: .time)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Color("NolaTextSecondary"))
+                .opacity(isHovering || copied ? 0.90 : 0.55)
+
+            actions()
+                // Reveal action controls cleanly on hover while keeping
+                // hit targets active for keyboard/pointer accessibility.
+                .opacity(isAssistant || isHovering || copied ? 1.0 : 0.0)
+        }
+        .frame(minHeight: 32)
+        .frame(maxWidth: .infinity, alignment: isAssistant ? .leading : .trailing)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            guard isHovering != hovering else { return }
+            withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
+                isHovering = hovering
+            }
+        }
+    }
+}
+
+@MainActor
 private struct MacDeferredTextPreview: View {
     let content: MacDeferredMessageContent
     @State private var isPresented = false
@@ -70,12 +102,12 @@ struct MacMessageView: View {
     var assistantBubbleFill: Color? = nil
     var journalPresentationOwner: MacJournalPresentationOwner?
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
     @State private var copied = false
     @State private var copyTask: Task<Void, Never>?
     @State private var copyFeedbackTask: Task<Void, Never>?
     @State private var copyError: String?
     @State private var selectableResponse: MacMessageTextSelection?
-    @State private var isHovering = false
     @State private var localJournalActivityCoverage = MacJournalActivityCoverage()
     @State private var localJournalReferenceCoverage = MacJournalReferenceCoverage()
     private var journalActivityCoverage: MacJournalActivityCoverage {
@@ -95,7 +127,11 @@ struct MacMessageView: View {
     @State private var attachmentOpenError: String?
     @Environment(\.macMessageEditAction) private var editMessage
     private var userMessageFont: Font {
-        MacMarkdownTypography.bodyFont(message.text, preference: AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system)
+        MacMarkdownTypography.bodyFont(
+            message.text,
+            preference: AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system,
+            scale: (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
+        )
     }
     @Environment(\.macMessageRegenerateAction) private var regenerateMessage
     @Environment(\.macMessageQuoteAction) private var quoteMessage
@@ -495,17 +531,17 @@ struct MacMessageView: View {
                                     )
                                     shape
                                         .fill(MacDesignColor.userBubble)
+                                        .shadow(
+                                            color: colorScheme == .dark ? .clear : Color.black.opacity(0.06),
+                                            radius: colorScheme == .dark ? 0 : 6,
+                                            y: colorScheme == .dark ? 0 : 2
+                                        )
                                         .overlay {
                                             shape.strokeBorder(
                                                 MacDesignColor.userBubbleBorder,
                                                 lineWidth: 0.75
                                             )
                                         }
-                                        .shadow(
-                                            color: Color.black.opacity(colorScheme == .dark ? 0.20 : 0.06),
-                                            radius: 6,
-                                            y: 2
-                                        )
                                 }
                             }
                             .frame(
@@ -579,12 +615,11 @@ struct MacMessageView: View {
                 }
 
                 if message.role == .assistant || showsMessageMetadata {
-                    HStack(spacing: 8) {
-                        Text(message.createdAt, style: .time)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color("NolaTextSecondary"))
-                            .opacity(isHovering || copied ? 0.90 : 0.55)
-
+                    MacMessageHoverFooter(
+                        createdAt: message.createdAt,
+                        isAssistant: message.role == .assistant,
+                        copied: copied
+                    ) {
                         HStack(spacing: 4) {
                             Button {
                                 copyMessage(asMarkdown: true)
@@ -646,12 +681,7 @@ struct MacMessageView: View {
                         }
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                        // Reveal action controls cleanly on hover while keeping
-                        // hit targets active for keyboard/pointer accessibility.
-                        .opacity(message.role == .assistant || isHovering || copied ? 1.0 : 0.0)
                     }
-                    .frame(minHeight: 32)
-                    .frame(maxWidth: .infinity, alignment: message.role == .assistant ? .leading : .trailing)
                     .accessibilityElement(children: .contain)
                     .opacity(showsMessageMetadata ? 1 : 0)
                     .offset(y: showsMessageMetadata ? 0 : 4)
@@ -666,12 +696,6 @@ struct MacMessageView: View {
         .padding(.vertical, 6)
         .background(searchMatchBackground)
         .overlay(searchMatchBorder)
-        .onHover { hovering in
-            guard isHovering != hovering else { return }
-            withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
-                isHovering = hovering
-            }
-        }
         .accessibilityElement(children: .contain)
         .onDisappear {
             copyTask?.cancel()
@@ -1165,9 +1189,28 @@ private struct MacAssistantTaskCard: View {
                 HStack(spacing: 10) {
                     taskIcon
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(title)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.primary)
+                        HStack(spacing: 6) {
+                            Text(title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            if let routingPill = task.routingPillText {
+                                Text(routingPill)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.78) : Color.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(MacDesignColor.surfaceRaised, in: Capsule())
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(MacDesignColor.hairline, lineWidth: 0.5)
+                                    )
+                                    .accessibilityIdentifier("mac-task-card-routing-" + task.id)
+                            }
+                        }
                         if !model.detail.isEmpty {
                             HStack(spacing: 4) {
                                 if hasStallWarning {
@@ -1218,6 +1261,26 @@ private struct MacAssistantTaskCard: View {
                             .textSelection(.enabled)
                     }
                     taskDetail(String(localized: "Task ID"), task.id)
+                    if let routingPill = task.routingPillText {
+                        taskDetail(
+                            NSLocalizedString(
+                                "task.detail.execution_route",
+                                value: "Execution route",
+                                comment: "Task execution route detail label"
+                            ),
+                            routingPill
+                        )
+                    }
+                    if let effort = task.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines), !effort.isEmpty {
+                        taskDetail(
+                            NSLocalizedString(
+                                "task.detail.reasoning_effort",
+                                value: "Reasoning effort",
+                                comment: "Task reasoning effort detail label"
+                            ),
+                            effort
+                        )
+                    }
                     if let parentTaskID = task.lineage?.parentTaskID, !parentTaskID.isEmpty {
                         taskDetail(String(localized: "Continued from"), parentTaskID)
                     }
@@ -1670,7 +1733,9 @@ private struct MacCanonicalPartFlowView: View {
         case .uiSurface(let value):
             if value.surface.identity.owner.conversation_id == conversationID,
                value.surface.identity.owner.message_id == canonical.messageID, uiContext != nil {
-                MacMessageReferencedSurface(reference: value.surface, summary: value.summary).id(value.surface.identity)
+                MacMessageReferencedSurface(reference: value.surface, summary: value.summary)
+                    .environment(\.appleStreamingRevealMode, isStreaming ? .appendOnly : .inactive)
+                    .id(value.surface.identity)
             }
         case .uiAction(let value):
             Text(verbatim: value.summary).textSelection(.enabled)

@@ -50,6 +50,9 @@ internal data class ActivityEntry(
     val work_id: String? = null,
     val branch: String? = null,
     val backend: String? = null,
+    val execution_backend: String? = null,
+    val resolved_model: String? = null,
+    val reasoning_effort: String? = null,
     val notification_id: String? = null,
     val count: Int? = null,
     val tier: String? = null,
@@ -70,18 +73,49 @@ internal data class ActivityState(val entries: List<ActivityEntry> = emptyList()
 internal data class ActivityDetailState(val entry: ActivityEntry, val detail: ActivityDetail? = null,
     val loading: Boolean = true, val failed: Boolean = false)
 
+internal data class ActivityQueryKey(
+    val source: String?,
+    val needsResponse: Boolean,
+    val query: String,
+)
+
+internal object ActivitySwrCache {
+    private val pages = java.util.concurrent.ConcurrentHashMap<ActivityQueryKey, ActivityPage>()
+
+    fun get(key: ActivityQueryKey): ActivityPage? = pages[key]
+
+    fun put(key: ActivityQueryKey, page: ActivityPage) {
+        pages[key] = page
+    }
+}
+
 /** Reads canonical Core projections. All decisions stay in the source conversation. */
 @HiltViewModel
 internal class ActivityViewModel internal constructor(
     private val executeQuery: suspend (JsonObject) -> JsonElement,
+    private val executeCommand: suspend (JsonObject) -> JsonElement,
     private val ioDispatcher: CoroutineDispatcher,
-    private val elapsedRealtime: () -> Long
+    private val elapsedRealtime: () -> Long,
+    private val useSwrCache: Boolean = false,
 ) : ViewModel() {
     @Inject constructor(runtime: AndroidApplicationRuntime) : this(
-        { runtime.executeQuery(it) }, Dispatchers.IO, { android.os.SystemClock.elapsedRealtime() }
+        { runtime.executeQuery(it) },
+        { runtime.execute(it) },
+        Dispatchers.IO,
+        { android.os.SystemClock.elapsedRealtime() },
+        useSwrCache = true,
     )
     private val json = NolaJson.Default
-    private val mutableState = MutableStateFlow(ActivityState())
+    private val queryCache = LinkedHashMap<ActivityQueryKey, ActivityPage>()
+    private val mutableState = MutableStateFlow(
+        if (useSwrCache) {
+            ActivitySwrCache.get(ActivityQueryKey(null, false, ""))?.let { cached ->
+                ActivityState(entries = cached.entries, cursor = cached.next_cursor, hasLoaded = true)
+            } ?: ActivityState()
+        } else {
+            ActivityState()
+        }
+    )
     val state = mutableState.asStateFlow()
     private val mutableDetail = MutableStateFlow<ActivityDetailState?>(null)
     val detail = mutableDetail.asStateFlow()
@@ -103,15 +137,29 @@ internal class ActivityViewModel internal constructor(
     fun refresh(source: String?, needsResponse: Boolean, search: String) {
         val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40)
         val sameQuery = requested == query
+        val key = ActivityQueryKey(requested.source, requested.needs_response, requested.query)
+        val cached = queryCache[key] ?: if (useSwrCache) ActivitySwrCache.get(key) else null
         query = requested
         listGeneration++
         listJob?.cancel()
-        mutableState.value = if (sameQuery && mutableState.value.hasLoaded) {
-            mutableState.value.copy(loading = false, loadingMore = false, failedRequest = null)
-        } else if (sameQuery) {
-            mutableState.value.copy(loading = true, loadingMore = false, failedRequest = null)
-        } else {
-            ActivityState(loading = true)
+        mutableState.value = when {
+            cached != null -> ActivityState(
+                entries = cached.entries,
+                cursor = cached.next_cursor,
+                loading = false,
+                hasLoaded = true,
+            )
+            mutableState.value.hasLoaded -> mutableState.value.copy(
+                loading = false,
+                loadingMore = false,
+                failedRequest = null,
+            )
+            sameQuery -> mutableState.value.copy(
+                loading = true,
+                loadingMore = false,
+                failedRequest = null,
+            )
+            else -> ActivityState(loading = true)
         }
         load(query, append = false)
     }
@@ -140,8 +188,15 @@ internal class ActivityViewModel internal constructor(
                 }
                 if (generation != listGeneration) return@launch
                 lastLoadedAt = elapsedRealtime()
+                val nextEntries = if (append) (mutableState.value.entries + page.entries).distinctBy { it.run_id } else page.entries
+                val key = ActivityQueryKey(input.source, input.needs_response, input.query)
+                val cachedPage = ActivityPage(entries = nextEntries, next_cursor = page.next_cursor)
+                queryCache[key] = cachedPage
+                if (useSwrCache) {
+                    ActivitySwrCache.put(key, cachedPage)
+                }
                 mutableState.value = ActivityState(
-                    entries = if (append) (mutableState.value.entries + page.entries).distinctBy { it.run_id } else page.entries,
+                    entries = nextEntries,
                     cursor = page.next_cursor,
                     hasLoaded = true)
             } catch (cancel: CancellationException) { throw cancel }
@@ -197,7 +252,7 @@ internal class ActivityViewModel internal constructor(
         }
         viewModelScope.launch {
             try {
-                withContext(ioDispatcher) { executeQuery(command) }
+                withContext(ioDispatcher) { executeCommand(command) }
                 refresh(query.source, query.needs_response, query.query)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {

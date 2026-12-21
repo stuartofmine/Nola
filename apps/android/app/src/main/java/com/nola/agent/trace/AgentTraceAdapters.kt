@@ -73,7 +73,7 @@ class AgentTraceSession(
                 spanId = surfaceId,
                 payload = AgentTracePayload(
                     summary = summary,
-                    toolName = "render_ui_surface",
+                    toolName = "intelligent_ui",
                     callId = surfaceId,
                     result = source.snapshot,
                 ),

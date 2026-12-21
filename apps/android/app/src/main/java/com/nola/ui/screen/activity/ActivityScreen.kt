@@ -51,6 +51,8 @@ import com.nola.ui.components.NolaRootPageTitle
 import com.nola.ui.components.NolaListSearch
 import com.nola.ui.components.NolaListTab
 import com.nola.ui.components.NolaListTabs
+import com.nola.ui.screen.chat.TaskExecutionTargetPill
+import com.nola.ui.screen.chat.formatTaskExecutionTarget
 import java.text.DateFormat
 import java.util.Date
 
@@ -474,20 +476,20 @@ private fun ActivityGlassCard(
                 modifier = Modifier.padding(start = 15.dp),
             )
         }
-        if (!entry.backend.isNullOrBlank() || !entry.branch.isNullOrBlank() || (entry.count ?: 1) > 1) {
+        val routingTarget = formatTaskExecutionTarget(
+            entry.execution_backend ?: entry.backend,
+            entry.resolved_model,
+        )
+        if (routingTarget != null || !entry.branch.isNullOrBlank() || (entry.count ?: 1) > 1) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 15.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                entry.backend?.takeIf { it.isNotBlank() }?.let { backend ->
-                    Text(
-                        text = backend,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), CircleShape)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                routingTarget?.let { target ->
+                    TaskExecutionTargetPill(
+                        text = target,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 entry.count?.takeIf { it > 1 }?.let { cnt ->

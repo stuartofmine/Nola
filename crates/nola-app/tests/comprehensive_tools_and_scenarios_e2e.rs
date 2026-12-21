@@ -9,7 +9,7 @@
 //! 3. Heavy 12-round interleaved reasoning + tools + PNG/SVG/CSV deliverable generation +
 //!    multimodal vision `read_file` + chronological text splitting + O(1) journal storage.
 //! 4. Interactive planning (`update_agent_todos`, `propose_agent_plan`, `request_user_input`),
-//!    A2UI (`render_ui_surface`, `delete_ui_surface`), and subagent/expert orchestration
+//!    A2UI (inline ```` ```nola-ui ```` JSX compiler), and subagent/expert orchestration
 //!    (`spawn_agent`, `task_control`, `list_experts`, `delegate_expert`).
 //! 5. Cross-session memory + 7-tool codebase intelligence + skills + goals/SOPs +
 //!    indexed local data sources (`document_search`) + automations/rooms/messaging.
@@ -113,6 +113,7 @@ fn test_route(image_input: bool) -> ModelRouteConfig {
             ..Default::default()
         },
         prompt_cache_key: None,
+        headers: Default::default(),
     }
 }
 
@@ -501,16 +502,52 @@ fn verify_registry_in_fresh_workspace(run: usize) {
     invoke_ok("messaging_manage", json!({"action": "list"}));
     invoke_ok("room_manage", json!({"action": "list_rooms"}));
 
-    let surf = invoke_ok(
-        "render_ui_surface",
-        json!({
-            "surface_id": "matrix-card",
-            "title": "QA Card",
-            "components": [{"id": "root", "component": {"Text": {"text": {"literalString": "Hello A2UI"}}}}]
-        }),
-    );
-    assert!(!surf.is_error);
-    invoke_ok("delete_ui_surface", json!({"surface_id": "matrix-card"}));
+    // `render_ui_surface` and `delete_ui_surface` are retired as LLM tools; dynamic UI runs
+    // exclusively through the inline ```nola-ui JSX compiler (`StreamingUiCompiler`).
+    assert!(reg_arc.get("render_ui_surface").is_none(), "render_ui_surface must not be registered");
+    assert!(reg_arc.get("delete_ui_surface").is_none(), "delete_ui_surface must not be registered");
+    {
+        let mut compiler = nola_modules::intelligent_ui::StreamingUiCompiler::new();
+        let owner = nola_modules::a2ui::UiSurfaceOwner {
+            authority_id: "matrix-auth".into(),
+            conversation_id: "default".into(),
+            participant_id: "assistant".into(),
+            context_id: "conversation".into(),
+            originating_run_id: "matrix-run".into(),
+            message_id: "matrix-msg".into(),
+            part_id: String::new(),
+        };
+        let create_out = compiler.push_delta(
+            "```nola-ui id=\"matrix-card\"\n<Text id=\"root\">Hello A2UI</Text>\n```\n",
+        );
+        let create_up = create_out.updates.into_iter().find(|u| u.is_final).expect("final create update");
+        assert!(!create_up.is_delete);
+        assert_eq!(create_up.surface_id, "matrix-card");
+        let snap1 = nola_modules::a2ui::render_ui_surface_for_owner(&store, owner.clone(), &create_up.spec)
+            .expect("render create")
+            .expect("snapshot");
+        assert_eq!(snap1.identity.surface_id, "matrix-card");
+
+        let upd_out = compiler.push_delta(
+            "```nola-ui\n<Text id=\"root\" surface_id=\"matrix-card\">Updated A2UI</Text>\n```\n",
+        );
+        let upd_up = upd_out.updates.into_iter().find(|u| u.is_final).expect("final update");
+        assert!(!upd_up.is_delete);
+        assert_eq!(upd_up.surface_id, "matrix-card");
+        let snap2 = nola_modules::a2ui::render_ui_surface_for_owner(&store, owner, &upd_up.spec)
+            .expect("render update")
+            .expect("snapshot");
+        assert!(snap2.revision > snap1.revision);
+
+        let del_out = compiler.push_delta("```nola-ui\n<DeleteSurface id=\"matrix-card\" />\n```\n");
+        let del_up = del_out.updates.into_iter().find(|u| u.is_final).expect("final delete");
+        assert!(del_up.is_delete);
+        assert_eq!(del_up.surface_id, "matrix-card");
+        let del_snap = nola_modules::a2ui::delete_ui_surface(&store, "default", &del_up.surface_id)
+            .expect("delete")
+            .expect("deleted snapshot");
+        assert_eq!(del_snap.phase, "deleted");
+    }
     invoke_ok("local_model_manage", json!({"action": "list"}));
     invoke_ok("plugin_manage", json!({"action": "list"}));
 
@@ -528,6 +565,8 @@ fn verify_registry_in_fresh_workspace(run: usize) {
         json!({"question": "Proceed?", "options": ["Yes", "No"]}),
     );
     invoke_ok("list_experts", json!({}));
+    invoke_ok("current_time", json!({}));
+    invoke_ok("list_execution_targets", json!({}));
     let spawned = invoke_ok(
         "spawn_agent",
         json!({"role": "Reviewer", "prompt": "Check math.rs", "background": false}),
@@ -852,15 +891,6 @@ fn scripted_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_tas
                     json!({"question": "Choose output format", "options": ["Markdown", "JSON"]}),
                 ),
                 (
-                    "p4",
-                    "render_ui_surface",
-                    json!({
-                        "surface_id": "audit-summary",
-                        "title": "Audit Status",
-                        "components": [{"id": "root", "component": {"Text": {"text": {"literalString": "Audit running"}}}}]
-                    }),
-                ),
-                (
                     "p5",
                     "spawn_agent",
                     json!({"role": "Security Auditor", "prompt": "Audit workspace", "background": true}),
@@ -879,11 +909,6 @@ fn scripted_scenario_planning_todos_interactive_user_input_a2ui_and_subagent_tas
                         {"id": "1", "title": "Run subagent audit", "status": "completed"},
                         {"id": "2", "title": "Render summary card", "status": "completed"}
                     ]}),
-                ),
-                (
-                    "p8",
-                    "delete_ui_surface",
-                    json!({"surface_id": "audit-summary"}),
                 ),
             ],
         ),
@@ -1771,22 +1796,6 @@ fn scripted_cautious_policy_a2ui_and_full_lifecycle() {
                 ("p1_nb_read", "notebook", json!({"action": "read", "path": "demo.ipynb"})),
                 ("p1_todos", "update_agent_todos", json!({"todos": [{"id": "t1", "content": "Create feature module", "status": "in_progress"}]})),
                 ("p1_plan", "propose_agent_plan", json!({"title": "Mega Refactor Plan", "content": "1. Create src/feature.rs\n2. Index & test\n3. Update docs"})),
-                // A2UI Core tool called directly with common aliases (`Container`, `Heading`, `Input`, `Select`, `Toggle`, `Submit`, `Label`)!
-                ("p1_a2ui", "render_ui_surface", json!({
-                    "surface_id": "mega_config",
-                    "summary": "Release Config",
-                    "root_id": "wrap",
-                    "components": [
-                        {"id": "wrap", "component": "Container", "children": ["hdr", "inp", "sel", "chk", "btn"]},
-                        {"id": "hdr", "component": "Heading", "text": "Deploy Options"},
-                        {"id": "inp", "component": "Input", "label": "Tag", "bind": "/tag"},
-                        {"id": "sel", "component": "Select", "label": "Env", "bind": "/env", "options": ["staging", "prod"]},
-                        {"id": "chk", "component": "Toggle", "label": "Dry Run", "bind": "/dry"},
-                        {"id": "btn", "component": "Submit", "child": "btn_lbl", "action_id": "confirm"},
-                        {"id": "btn_lbl", "component": "Label", "text": "Confirm"}
-                    ],
-                    "data_model": {"tag": "v2.0.0", "env": "staging", "dry": true}
-                })),
             ],
         ),
         step_final(Some("Plan proposed and A2UI surface rendered."), "Phase 1 complete."),
@@ -1866,8 +1875,6 @@ fn scripted_cautious_policy_a2ui_and_full_lifecycle() {
                 ("p3_env_deny", "write_file", json!({"path": ".env", "content": "SECRET=nope"})),
                 // Workspace escape MUST be hard-Denied without even asking approval!
                 ("p3_escape_deny", "write_file", json!({"path": "../outside_mega.txt", "content": "escape"})),
-                // Cleanup A2UI surface on live session_id
-                ("p3_a2ui_del", "delete_ui_surface", json!({"surface_id": "mega_config"})),
             ],
         ),
         step_final(Some("Phase 3 mutations & security gates verified."), "Phase 3 complete."),
@@ -1880,10 +1887,10 @@ fn scripted_cautious_policy_a2ui_and_full_lifecycle() {
     let (reg, _suite, _planning, subagents) = build_full_registry(&store, &ws, subagent_caller);
     subagents.configure_parent(test_route(true), test_policy(PermissionProfile::Cautious));
 
-    // Confirm `render_ui_surface` is exposed directly in `Core` tool schemas!
+    // Confirm legacy A2UI tools are retired from `ToolRegistry`.
     assert!(
-        reg.get("render_ui_surface").unwrap().spec().tier == nola_types::ToolTier::Core,
-        "render_ui_surface must be ToolTier::Core"
+        reg.get("render_ui_surface").is_none() && reg.get("delete_ui_surface").is_none(),
+        "render_ui_surface and delete_ui_surface must not be registered"
     );
 
     let expected_calls: BTreeMap<_,_> = caller.turns.lock().unwrap().iter()
@@ -1943,7 +1950,34 @@ fn scripted_cautious_policy_a2ui_and_full_lifecycle() {
         "Phase 1 read-only + A2UI + plan tools must trigger ZERO approval prompts, got {:?}",
         *prompted_tools.lock().unwrap()
     );
-    // Verify A2UI surface was stored under the REAL `sid`, NOT "default", and aliases were normalized!
+    // Verify inline ```nola-ui JSX compilation with aliases + explicit surface_id on live `sid`!
+    let mut ui_compiler = nola_modules::intelligent_ui::StreamingUiCompiler::new();
+    let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
+        authority_id: "mega-auth".into(),
+        conversation_id: sid.into(),
+        participant_id: "assistant".into(),
+        context_id: "conversation".into(),
+        originating_run_id: "mega-run-1".into(),
+        message_id: "mega-msg-1".into(),
+        part_id: String::new(),
+    };
+    let ui_create = ui_compiler.push_delta(
+        "```nola-ui surface_id=\"mega_config\"\n\
+         <State>{\"tag\": \"v2.0.0\", \"env\": \"staging\", \"dry\": true}</State>\n\
+         <Container id=\"wrap\" summary=\"Release Config\">\n\
+           <Heading id=\"hdr\">Deploy Options</Heading>\n\
+           <Input id=\"inp\" label=\"Tag\" bind=\"/tag\" />\n\
+           <Select id=\"sel\" label=\"Env\" bind=\"/env\" options={[\"staging\", \"prod\"]} />\n\
+           <Toggle id=\"chk\" label=\"Dry Run\" bind=\"/dry\" />\n\
+           <Submit id=\"btn\" action_id=\"confirm\">Confirm</Submit>\n\
+         </Container>\n\
+         ```\n",
+    );
+    let create_up = ui_create.updates.into_iter().find(|u| u.is_final).expect("mega_config final update");
+    assert_eq!(create_up.surface_id, "mega_config");
+    nola_modules::a2ui::render_ui_surface_for_owner(&store, ui_owner, &create_up.spec)
+        .expect("render mega_config")
+        .expect("mega_config snapshot");
     let surfaces = nola_modules::a2ui::list_conversation_surfaces(&store, sid);
     assert_eq!(surfaces.len(), 1, "A2UI surface must route to live session_id");
     assert_eq!(surfaces[0].nodes["wrap"].component, "Column");
@@ -1992,8 +2026,13 @@ fn scripted_cautious_policy_a2ui_and_full_lifecycle() {
     assert!(!ws.join("HISTORY.md").exists());
     assert!(!ws.join(".env").exists(), "sensitive .env write denied by user must not be created");
     assert!(!dir.path().join("outside_mega.txt").exists(), "workspace escape must be denied");
+    let ui_del = ui_compiler.push_delta("```nola-ui\n<DeleteSurface id=\"mega_config\" />\n```\n");
+    let del_up = ui_del.updates.into_iter().find(|u| u.is_final).expect("mega_config delete update");
+    assert!(del_up.is_delete && del_up.surface_id == "mega_config");
+    nola_modules::a2ui::delete_ui_surface(&store, sid, &del_up.surface_id)
+        .expect("delete mega_config");
     let after_surfaces = nola_modules::a2ui::list_conversation_surfaces(&store, sid);
-    assert_eq!(after_surfaces[0].phase, "deleted", "delete_ui_surface must route to live session_id");
+    assert_eq!(after_surfaces[0].phase, "deleted", "<DeleteSurface> must route to live session_id");
 
     // Verify EVERY destructive/overwrite/shell/sensitive tool DID trigger an approval prompt!
     let prompts = prompted_tools.lock().unwrap().clone();

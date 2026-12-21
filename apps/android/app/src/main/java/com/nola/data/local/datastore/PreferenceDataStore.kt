@@ -25,6 +25,12 @@ import javax.inject.Singleton
 
 enum class AppearancePreference(val wireValue: String) { System("system"), Light("light"), Dark("dark") }
 enum class ReadingFontPreference(val wireValue: String) { System("system"), Serif("serif"), Mono("mono") }
+enum class FontScalePreference(val raw: String, val multiplier: Float) {
+    Small("small", 0.90f),
+    Standard("standard", 1.00f),
+    Large("large", 1.12f),
+    ExtraLarge("xlarge", 1.25f),
+}
 
 internal val Context.preferenceDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "nola_preferences"
@@ -40,6 +46,7 @@ class PreferenceDataStore @Inject constructor(
         private val KEY_APPEARANCE = stringPreferencesKey("appearance")
         private val KEY_READING_FONT = stringPreferencesKey("nola_reading_font")
         private val KEY_UI_FONT = stringPreferencesKey("nola_ui_font")
+        private val KEY_FONT_SCALE = stringPreferencesKey("nola_font_scale")
         private val KEY_HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
         private val KEY_ONBOARDING_RUNTIME_CHOICE = stringPreferencesKey("onboarding_runtime_choice")
         private val KEY_ONBOARDING_PLANNED_SOURCES = stringPreferencesKey("onboarding_planned_sources")
@@ -81,6 +88,14 @@ class PreferenceDataStore @Inject constructor(
 
     suspend fun setUiFont(value: ReadingFontPreference) {
         context.preferenceDataStore.edit { it[KEY_UI_FONT] = value.wireValue }
+    }
+
+    val fontScale: Flow<FontScalePreference> = context.preferenceDataStore.data.map { preferences ->
+        FontScalePreference.entries.firstOrNull { it.raw == preferences[KEY_FONT_SCALE] } ?: FontScalePreference.Standard
+    }
+
+    suspend fun setFontScale(value: FontScalePreference) {
+        context.preferenceDataStore.edit { it[KEY_FONT_SCALE] = value.raw }
     }
 
     suspend fun saveDefaultModelSelection(model: com.nola.domain.model.ModelInfo) {

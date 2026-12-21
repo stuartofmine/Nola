@@ -368,10 +368,10 @@ struct AppleModelParametersView: View {
             Label(String(localized: "mac.model_parameters.unsaved"), systemImage: "circle.fill").foregroundStyle(.orange).opacity(hasUnsavedChanges && !saved ? 1 : 0)
         }
         .font(.caption.weight(.medium)).fixedSize(horizontal: true, vertical: false).accessibilityHidden(!saved && !hasUnsavedChanges)
-        Button(String(localized: "mac.model_parameters.reset"), action: reset).disabled(isLoading || isSaving || !hasLoadedSnapshot)
+        Button(String(localized: "mac.model_parameters.reset"), action: reset).buttonStyle(MacActionButtonStyle()).disabled(isLoading || isSaving || !hasLoadedSnapshot)
         Button(String(localized: "mac.model_parameters.save"), action: save).buttonStyle(.nolaProminent).keyboardShortcut("s", modifiers: .command)
             .disabled(isLoading || isSaving || !hasUnsavedChanges || validationMessage != nil || !hasLoadedSnapshot)
-        Button(String(localized: "mac.model_parameters.done"), action: requestDismiss).keyboardShortcut(.cancelAction)
+        Button(String(localized: "mac.model_parameters.done"), action: requestDismiss).buttonStyle(MacActionButtonStyle()).keyboardShortcut(.cancelAction)
     }
 
     private var presetCard: some View {

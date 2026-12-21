@@ -31,6 +31,10 @@ pub use external_agents::{
 pub use model::*;
 pub use modules::*;
 pub use policy::*;
+pub use presentation::{
+    classify_tool_execution_stage, strip_markdown_preview, summarize_completed_stages,
+    CompletedStageCount,
+};
 pub use tool::*;
 
 use std::sync::atomic::{AtomicI64, Ordering};

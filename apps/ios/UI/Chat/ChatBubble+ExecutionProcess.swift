@@ -14,6 +14,7 @@ struct ChatCoreTaskProjectionView: View {
     let onOpenResult: (AppleTaskChildDestination) -> Void
     let onCancel: (String) -> Void
     let onSendGuidance: (String, String) -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @State private var guidanceDrafts: [String: String] = [:]
 
     var body: some View {
@@ -30,6 +31,21 @@ struct ChatCoreTaskProjectionView: View {
                         Text(status(for: task.state))
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
+                    }
+                    if let routingPill = task.routingPillText {
+                        Text(routingPill)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(DesignTokens.choiceFillColor, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
+                            )
+                            .accessibilityIdentifier("ios-task-card-routing-" + task.id)
                     }
                     if let stallKind = ChatTaskStallPresentation.kind(for: task), !task.state.isTerminal {
                         Label(

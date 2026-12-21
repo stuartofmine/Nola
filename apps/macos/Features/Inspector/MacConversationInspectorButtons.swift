@@ -81,12 +81,13 @@ struct MacConversationInspectorButtons: View {
                 tabButton(for: group)
             }
         }
-        .padding(3)
+        .padding(4)
         .background(
             trackShape
                 .fill(trackFill)
                 .overlay(trackShape.strokeBorder(trackBorder, lineWidth: 1))
         )
-        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 2)
+        .fixedSize(horizontal: true, vertical: true)
     }
 }

@@ -1991,6 +1991,17 @@ struct ChatContextSheet: View {
                                                 Text(String(format: NSLocalizedString("inspector.subagent.delegated_from_main", value: "@%@ · Delegated from main session", comment: "Subagent delegated from main session"), expert))
                                                     .font(.caption2).foregroundStyle(.secondary)
                                             }
+                                            if let routingPill = task.routingPillText {
+                                                Text(routingPill)
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 1.5)
+                                                    .background(DesignTokens.rowFillColor, in: Capsule())
+                                                    .accessibilityIdentifier("ios-inspector-subagent-routing-" + task.id)
+                                            }
                                             if let step = task.currentStep, !step.isEmpty, step != task.title {
                                                 Text(step).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                                             }
@@ -2034,14 +2045,20 @@ struct ChatContextSheet: View {
                         delegatedTasks = items.filter { $0.kind == "subagent" }.map { item in
                             IOSDelegatedTaskNode(id: item.id, title: item.title, state: item.status, expertName: item.role,
                                 currentStep: item.summary, kind: item.kind, progress: nil,
-                                lineage: .init(parentTaskID: item.parent_task_id, childSessionID: item.child_session_id))
+                                lineage: .init(parentTaskID: item.parent_task_id, childSessionID: item.child_session_id),
+                                executionBackend: item.execution_backend,
+                                resolvedModel: item.resolved_model,
+                                reasoningEffort: item.reasoning_effort)
                         }
                         planTodos = items.filter { $0.kind == "todo" }.map { IOSPlanTodoNode(id: $0.id, content: $0.title, status: $0.status) }
                     } else if let projection = event.projection {
                         delegatedTasks = projection.orderedTasks.map { task in
                             IOSDelegatedTaskNode(id: task.id, title: task.lineage?.title ?? task.id, state: task.state.rawValue,
                                 expertName: nil, currentStep: task.currentStep, kind: task.kind.rawValue, progress: task.progress,
-                                lineage: .init(parentTaskID: task.lineage?.parentTaskID, childSessionID: task.lineage?.childSessionID))
+                                lineage: .init(parentTaskID: task.lineage?.parentTaskID, childSessionID: task.lineage?.childSessionID),
+                                executionBackend: task.executionBackend,
+                                resolvedModel: task.resolvedModel,
+                                reasoningEffort: task.reasoningEffort)
                         }
                         planTodos = []
                     }
@@ -2124,6 +2141,39 @@ nonisolated struct IOSDelegatedTaskNode: Identifiable, Equatable, Sendable {
     let kind: String?
     let progress: Double?
     let lineage: Lineage?
+    let executionBackend: String?
+    let resolvedModel: String?
+    let reasoningEffort: String?
+
+    var routingPillText: String? {
+        appleTaskRoutingPillText(executionBackend: executionBackend, resolvedModel: resolvedModel)
+    }
+
+    init(
+        id: String,
+        title: String,
+        state: String,
+        expertName: String?,
+        currentStep: String?,
+        kind: String?,
+        progress: Double?,
+        lineage: Lineage?,
+        executionBackend: String? = nil,
+        resolvedModel: String? = nil,
+        reasoningEffort: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.state = state
+        self.expertName = expertName
+        self.currentStep = currentStep
+        self.kind = kind
+        self.progress = progress
+        self.lineage = lineage
+        self.executionBackend = executionBackend
+        self.resolvedModel = resolvedModel
+        self.reasoningEffort = reasoningEffort
+    }
 
     static func decodeList(from taskProjection: AgentCoreJSONValue?) -> [IOSDelegatedTaskNode] {
         guard case .object(let proj)? = taskProjection,
@@ -2176,7 +2226,10 @@ nonisolated struct IOSDelegatedTaskNode: Identifiable, Equatable, Sendable {
                 currentStep: str("current_step"),
                 kind: str("kind"),
                 progress: doubleVal("progress"),
-                lineage: lineage
+                lineage: lineage,
+                executionBackend: str("execution_backend"),
+                resolvedModel: str("resolved_model") ?? str("model"),
+                reasoningEffort: str("reasoning_effort")
             ))
         }
         return tasksOut

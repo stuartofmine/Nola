@@ -44,17 +44,27 @@ private extension View {
     }
 }
 
+@MainActor
+private enum ApplePermissionsPolicyCache {
+    static var policy: AppleSecurityPolicyState?
+}
+
 struct ApplePermissionsAndDataView: View {
     #if os(iOS)
     @EnvironmentObject var container: ServiceContainer
     #endif
 
     @State private var selectedTab: ApplePermissionsTab = .dataBoundary
-    @State private var policy: AppleSecurityPolicyState = Self.initialFallbackPolicy()
+    @State private var policy: AppleSecurityPolicyState
     @State private var isLoading = false
+    @State private var isRefreshing = false
     @State private var errorMessage: String?
     @State private var newBashPrefix = ""
     @State private var pendingMutationTask: Task<Void, Never>?
+
+    init() {
+        _policy = State(initialValue: ApplePermissionsPolicyCache.policy ?? Self.initialFallbackPolicy())
+    }
 
     #if os(iOS)
     @State private var showingClearDataAlert = false
@@ -147,12 +157,15 @@ struct ApplePermissionsAndDataView: View {
     private var headerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             #if os(macOS)
-            MacSegmentedTabBar(
-                options: ApplePermissionsTab.allCases,
-                selection: $selectedTab,
-                title: \.title
-            )
-            .accessibilityIdentifier("settings.permissions.tab_picker")
+            HStack(spacing: 0) {
+                MacSegmentedTabBar(
+                    options: ApplePermissionsTab.allCases,
+                    selection: $selectedTab,
+                    title: \.title
+                )
+                .accessibilityIdentifier("settings.permissions.tab_picker")
+                Spacer(minLength: 0)
+            }
             #else
             Picker("", selection: $selectedTab) {
                 ForEach(ApplePermissionsTab.allCases) { Text($0.title).tag($0) }
@@ -191,6 +204,7 @@ struct ApplePermissionsAndDataView: View {
             }
         }
         #if os(macOS)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20)
         .padding(.top, 14)
         #else
@@ -406,7 +420,11 @@ struct ApplePermissionsAndDataView: View {
                         Button(applePermText("settings.permissions.revoke", "Revoke"), role: .destructive) {
                             revokeRule(id: rule.id)
                         }
+                        #if os(macOS)
+                        .buttonStyle(MacActionButtonStyle())
+                        #else
                         .buttonStyle(.bordered)
+                        #endif
                         .controlSize(.small)
                     }
                 }
@@ -449,8 +467,10 @@ struct ApplePermissionsAndDataView: View {
                 .onSubmit { addBashPrefix() }
 
                 Button(applePermText("settings.permissions.add", "Add")) { addBashPrefix() }
+                    #if os(macOS)
+                    .buttonStyle(MacActionButtonStyle())
+                    #else
                     .buttonStyle(.bordered)
-                    #if os(iOS)
                     .controlSize(.small)
                     #endif
                     .disabled(newBashPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -524,26 +544,45 @@ struct ApplePermissionsAndDataView: View {
     }
 
     private func loadPolicy(preservingError: Bool = false) async {
-        guard !isLoading, !isUpdatingPolicy || preservingError else { return }
-        isLoading = true
-        defer { isLoading = false }
+        guard !isLoading, !isRefreshing, !isUpdatingPolicy || preservingError else { return }
+        let isColdLoad = policy.usingLocalFallback
+        if isColdLoad {
+            isLoading = true
+        } else {
+            isRefreshing = true
+        }
+        defer {
+            if isColdLoad {
+                isLoading = false
+            } else {
+                isRefreshing = false
+            }
+        }
         let result = await executeCoreCommand(["type": "security_policy_get"])
         switch result {
         case .success(let data):
             if let decoded = AppleSecurityPolicyState.decode(from: data) {
+                guard isColdLoad || !isUpdatingPolicy else { return }
+                ApplePermissionsPolicyCache.policy = decoded
                 policy = decoded
                 if !preservingError { errorMessage = nil }
             } else {
+                guard isColdLoad || !isUpdatingPolicy else { return }
                 #if os(iOS)
-                policy = AppleSecurityPolicyState()
+                if isColdLoad {
+                    policy = AppleSecurityPolicyState()
+                }
                 errorMessage = IOSApplicationRuntimeError.invalidResponse.localizedDescription
                 #else
                 errorMessage = MacApplicationPortError.invalidResponse.localizedDescription
                 #endif
             }
         case .failure(let error):
+            guard isColdLoad || !isUpdatingPolicy else { return }
             errorMessage = error.localizedDescription
-            policy = Self.initialFallbackPolicy()
+            if isColdLoad {
+                policy = Self.initialFallbackPolicy()
+            }
         }
     }
 
@@ -555,6 +594,7 @@ struct ApplePermissionsAndDataView: View {
             switch result {
             case .success(let data):
                 if let decoded = AppleSecurityPolicyState.decode(from: data) {
+                    ApplePermissionsPolicyCache.policy = decoded
                     policy = decoded
                     syncLocalPreferences(from: decoded)
                     errorMessage = nil
@@ -572,6 +612,7 @@ struct ApplePermissionsAndDataView: View {
                 let reloadResult = await executeCoreCommand(["type": "security_policy_get"])
                 if case .success(let data) = reloadResult,
                    let decoded = AppleSecurityPolicyState.decode(from: data) {
+                    ApplePermissionsPolicyCache.policy = decoded
                     policy = decoded
                     syncLocalPreferences(from: decoded)
                 } else {

@@ -34,11 +34,18 @@
         onConfigureModels?: () => void;
     } = $props();
 
+    const MAX_VISIBLE_EXTERNAL_MODELS = 60;
     let open = $state(false);
+    let externalModelQuery = $state('');
     let containerEl = $state<HTMLDivElement>();
     let triggerEl = $state<HTMLButtonElement>();
     let popoverEl = $state<HTMLDivElement>();
     let popoverStyle = $state('');
+
+    $effect(() => {
+        executionBackend;
+        if (!open) externalModelQuery = '';
+    });
 
     function portalToBody(node: HTMLElement) {
         if (typeof document !== 'undefined') {
@@ -70,6 +77,14 @@
     const activeExternal = $derived(
         isExternal ? externalBackends.find(b => b.id === executionBackend) ?? null : null,
     );
+    const showExternalSearch = $derived((activeExternal?.models?.length ?? 0) > 8);
+    const filteredExternalModels = $derived.by(() => {
+        const list = activeExternal?.models ?? [];
+        const q = externalModelQuery.trim().toLowerCase();
+        if (!q) return list;
+        return list.filter(m => m.id.toLowerCase().includes(q) || m.display_name.toLowerCase().includes(q));
+    });
+    const visibleExternalModels = $derived(filteredExternalModels.slice(0, MAX_VISIBLE_EXTERNAL_MODELS));
 
     const activeModelLabel = $derived.by(() => {
         if (isExternal) {
@@ -259,20 +274,31 @@
 
             <div class="runtime-section">
                 <div class="runtime-section-label">{t($locale, 'chatSession.model')}</div>
+                {#if isExternal && showExternalSearch}
+                    <input
+                        type="search"
+                        class="runtime-model-search"
+                        bind:value={externalModelQuery}
+                        placeholder={t($locale, 'models.searchPlaceholder')}
+                        aria-label={t($locale, 'models.searchPlaceholder')}
+                    />
+                {/if}
                 <div class="runtime-model-list">
                     {#if isExternal}
-                        <button
-                            type="button"
-                            class="runtime-model-option"
-                            data-selected={!externalModelId || undefined}
-                            onclick={() => { onSelectExternalModel(''); open = false; }}
-                        >
-                            <span>{t($locale, 'chatSession.autoModel')}</span>
-                            {#if activeExternal?.default_model_id}
-                                <span class="opt-meta">{activeExternal.default_model_id}</span>
-                            {/if}
-                        </button>
-                        {#each activeExternal?.models ?? [] as m (m.id)}
+                        {#if !externalModelQuery.trim()}
+                            <button
+                                type="button"
+                                class="runtime-model-option"
+                                data-selected={!externalModelId || undefined}
+                                onclick={() => { onSelectExternalModel(''); open = false; }}
+                            >
+                                <span>{t($locale, 'chatSession.autoModel')}</span>
+                                {#if activeExternal?.default_model_id}
+                                    <span class="opt-meta">{activeExternal.default_model_id}</span>
+                                {/if}
+                            </button>
+                        {/if}
+                        {#each visibleExternalModels as m (m.id)}
                             <button
                                 type="button"
                                 class="runtime-model-option"
@@ -285,6 +311,11 @@
                                 {/if}
                             </button>
                         {/each}
+                        {#if filteredExternalModels.length > MAX_VISIBLE_EXTERNAL_MODELS}
+                            <div class="runtime-model-count tabular">
+                                {t($locale, 'models.searchShowing', { shown: visibleExternalModels.length, total: filteredExternalModels.length })}
+                            </div>
+                        {/if}
                     {:else}
                         {#if nolaModels.length}
                             <button
@@ -485,7 +516,19 @@
     .engine-chip:disabled { opacity: .45; cursor: not-allowed; }
     .chip-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--attr-external-accent, #0d9488); }
     .chip-quota { font-size: .7rem; color: var(--muted); }
+    .runtime-model-search {
+        width: 100%;
+        min-height: 30px;
+        padding: 4px 10px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: var(--input-bg, var(--canvas));
+        color: var(--content);
+        font-size: .78rem;
+        box-sizing: border-box;
+    }
     .runtime-model-list { display: grid; gap: 4px; max-height: 196px; overflow-y: auto; }
+    .runtime-model-count { padding: 4px 8px 2px; font-size: .72rem; color: var(--muted); }
     .runtime-model-option {
         display: flex;
         align-items: center;

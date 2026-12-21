@@ -177,6 +177,7 @@ class AndroidJournalPresentation(private val execute: (JsonObject) -> JsonElemen
                 // Journal presentation hints are outside the public v1 Tool Part.
                 fields.remove("display_category")
                 fields.remove("is_plumbing")
+                fields.remove("execution_stage")
                 fields["input"] = structured("tool_input", "value"); fields["output"] = structured("tool_output", "value")
                 fields["output_preview"] = JsonPrimitive(body("tool_output_text")); fields["artifacts"] = structured("tool_artifacts", "artifacts")
                 fields["affected_resources"] = data.getValue("affected_resources").jsonObject.let {

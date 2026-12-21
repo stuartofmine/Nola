@@ -221,10 +221,12 @@ struct AppleChatExpertPicker: View {
                 IOSAgentRoomsView(embeddedInNavigationStack: true).onDisappear { onManagementClosed() }
             } label: { label }
                 .buttonStyle(.plain)
+                .foregroundStyle(fg)
                 .accessibilityIdentifier("experts.manage")
         } else {
             Button { showingManagement = true } label: { label }
                 .buttonStyle(.plain)
+                .foregroundStyle(fg)
                 .accessibilityIdentifier("experts.manage")
         }
     }

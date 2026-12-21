@@ -137,13 +137,13 @@
     </header>
 
     <div class="filter-row" role="tablist">
-        <button type="button" class="filter-chip" class:active={filter === 'all'} onclick={() => (filter = 'all')}>
+        <button type="button" role="tab" aria-selected={filter === 'all'} class="filter-chip" class:active={filter === 'all'} onclick={() => (filter = 'all')}>
             {t($locale, 'settings.notifications.filterAll')} ({items.length})
         </button>
-        <button type="button" class="filter-chip" class:active={filter === 'unread'} onclick={() => (filter = 'unread')}>
+        <button type="button" role="tab" aria-selected={filter === 'unread'} class="filter-chip" class:active={filter === 'unread'} onclick={() => (filter = 'unread')}>
             {t($locale, 'settings.notifications.filterUnread')} ({unreadCount})
         </button>
-        <button type="button" class="filter-chip" class:active={filter === 'attention'} onclick={() => (filter = 'attention')}>
+        <button type="button" role="tab" aria-selected={filter === 'attention'} class="filter-chip" class:active={filter === 'attention'} onclick={() => (filter = 'attention')}>
             {t($locale, 'settings.notifications.filterAttention')}
         </button>
     </div>
@@ -219,8 +219,9 @@
         flex-wrap: wrap;
         gap: 2px;
         padding: 3px;
-        border-radius: 18px;
-        background: var(--surface-subtle);
+        border-radius: 999px;
+        background: var(--glass-track-bg);
+        border: 1px solid var(--glass-track-border);
     }
     .notif-inbox > p.muted { font-size: 13px; line-height: 1.55; margin: 0; }
     .filter-chip {
@@ -234,16 +235,16 @@
         transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     .filter-chip.active {
-        background: var(--surface-elevated);
+        background: var(--glass-pill-bg);
         color: var(--content);
-        border-color: var(--glass-rim);
-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+        border-color: var(--glass-pill-border);
+        box-shadow: var(--glass-pill-shadow);
         font-weight: 600;
     }
     .filter-chip.active:hover:not(:disabled),
     .filter-chip.active:active:not(:disabled) {
-        background: var(--surface-elevated);
-        border-color: var(--glass-rim);
+        background: var(--glass-pill-bg);
+        border-color: var(--glass-pill-border);
         color: var(--content);
     }
     .inbox-list {
@@ -302,8 +303,8 @@
         color: var(--accent);
     }
     .badge.critical {
-        border-color: color-mix(in srgb, var(--danger, #c62828) 40%, transparent);
-        color: var(--danger, #c62828);
+        border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+        color: var(--danger);
     }
     .actions {
         display: flex;

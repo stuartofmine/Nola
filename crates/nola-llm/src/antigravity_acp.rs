@@ -99,22 +99,48 @@ pub fn resolve_agy_binary(endpoint_hint: Option<&str>) -> Option<PathBuf> {
             return Some(p);
         }
     }
+    let probe_dir = |dir: &Path| -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            for name in ["agy.exe", "agy.cmd", "agy.bat", "agy"] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            None
+        }
+        #[cfg(not(windows))]
+        {
+            let candidate = dir.join("agy");
+            candidate.is_file().then_some(candidate)
+        }
+    };
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(if cfg!(windows) { "agy.exe" } else { "agy" });
-            if candidate.is_file() {
-                return Some(candidate);
+            if let Some(found) = probe_dir(&dir) {
+                return Some(found);
             }
         }
     }
-    let mut fallbacks = Vec::new();
+    let mut fallback_dirs: Vec<PathBuf> = Vec::new();
     if let Some(home) = real_user_home_dir() {
-        fallbacks.push(home.join(".local/bin/agy"));
-        fallbacks.push(home.join(".gemini/antigravity-cli/bin/agy"));
+        fallback_dirs.push(home.join(".local").join("bin"));
+        fallback_dirs.push(home.join(".gemini").join("antigravity-cli").join("bin"));
+        fallback_dirs.push(home.join(".npm-global").join("bin"));
+        fallback_dirs.push(home.join(".bun").join("bin"));
+        fallback_dirs.push(home.join(".cargo").join("bin"));
     }
-    fallbacks.push(PathBuf::from("/opt/homebrew/bin/agy"));
-    fallbacks.push(PathBuf::from("/usr/local/bin/agy"));
-    fallbacks.into_iter().find(|p| p.is_file())
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        fallback_dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    #[cfg(not(windows))]
+    {
+        fallback_dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        fallback_dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+    fallback_dirs.into_iter().find_map(|d| probe_dir(&d))
 }
 
 struct AcpProcess {
@@ -128,6 +154,11 @@ impl AcpProcess {
     fn spawn(binary: &Path) -> Result<Self, LlmError> {
         let mut cmd = Command::new(binary);
         apply_real_user_env(&mut cmd);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
         let mut child = cmd
             .args(["acp", "--stdio"])
             .stdin(Stdio::piped())

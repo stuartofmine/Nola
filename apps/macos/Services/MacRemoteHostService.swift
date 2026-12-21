@@ -556,19 +556,19 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let id = try c.decode(String.self, forKey: .id)
-        let available = try c.decodeIfPresent(Bool.self, forKey: .available)
-        let availability = try c.decodeIfPresent(String.self, forKey: .availability) ?? (available == true ? "available" : "unavailable")
+        let available = try? c.decodeIfPresent(Bool.self, forKey: .available)
+        let availability = (try? c.decodeIfPresent(String.self, forKey: .availability)) ?? (available == true ? "available" : "unavailable")
         self.init(
-            id: id, displayName: try c.decodeIfPresent(String.self, forKey: .displayName) ?? id,
+            id: id, displayName: (try? c.decodeIfPresent(String.self, forKey: .displayName)) ?? id,
             availability: availability, available: available,
-            version: try c.decodeIfPresent(String.self, forKey: .version),
-            diagnostic: try c.decodeIfPresent(String.self, forKey: .diagnostic),
-            installCommands: try c.decodeIfPresent([String].self, forKey: .installCommands) ?? [],
-            models: try c.decodeIfPresent([Model].self, forKey: .models) ?? [],
-            defaultModelID: try c.decodeIfPresent(String.self, forKey: .defaultModelID),
-            defaultReasoningEffort: try c.decodeIfPresent(String.self, forKey: .defaultReasoningEffort),
-            capabilities: try c.decodeIfPresent(Capabilities.self, forKey: .capabilities),
-            usageQuota: try c.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
+            version: try? c.decodeIfPresent(String.self, forKey: .version),
+            diagnostic: try? c.decodeIfPresent(String.self, forKey: .diagnostic),
+            installCommands: AppleLossyDecoding.installCommands(c, .installCommands),
+            models: AppleLossyDecoding.array(Model.self, from: c, forKey: .models),
+            defaultModelID: try? c.decodeIfPresent(String.self, forKey: .defaultModelID),
+            defaultReasoningEffort: try? c.decodeIfPresent(String.self, forKey: .defaultReasoningEffort),
+            capabilities: try? c.decodeIfPresent(Capabilities.self, forKey: .capabilities),
+            usageQuota: try? c.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
         )
     }
 
@@ -3125,5 +3125,251 @@ extension MacRemoteAgentRunning {
     }
     func v2ListUiSurfaces(conversationId: String) async throws -> [String] {
         []
+    }
+}
+
+struct MacMessagingChannelItem: Identifiable, Sendable {
+    let id: String
+    let kind: String
+    let displayName: String
+    let enabled: Bool
+    let state: String
+    let hasSecret: Bool
+}
+
+struct MacMessagingPairingCode: Identifiable, Sendable {
+    var id: String { code }
+    let code: String
+    let senderId: String
+}
+
+struct MacMessagingChannelAccess: Sendable {
+    let openDm: Bool
+    let allowedUsers: [String]
+    let feishuAppId: String?
+    let feishuDomain: String?
+    let weixinBaseUrl: String?
+    let pendingPairings: [MacMessagingPairingCode]
+}
+
+struct MacWeixinQrStart: Sendable {
+    let qrcode: String
+    let qrcodeImgContent: String
+    let baseUrl: String
+}
+
+struct MacWeixinQrStatus: Sendable {
+    let status: String
+    let confirmed: Bool
+    let redirectHost: String?
+}
+
+extension MacRemoteHostService {
+    private static let messagingChannelPathAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+
+    private func encodedMessagingChannelID(_ id: String) -> String {
+        id.addingPercentEncoding(withAllowedCharacters: Self.messagingChannelPathAllowed) ?? id
+    }
+
+    private func performMessagingJSONRequest(
+        method: String,
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        body: [String: Any]? = nil,
+        timeoutInterval: TimeInterval = 20
+    ) async throws -> [String: Any] {
+        let targetBaseURL: URL
+        let targetToken: String
+        if let configuration = configurationStore.load() {
+            targetBaseURL = configuration.baseURL
+            targetToken = configuration.token
+        } else if case .ready(let info) = await MainActor.run(body: { MacManagedNolaServer.shared.state }) {
+            if var loopback = URLComponents(url: info.origin, resolvingAgainstBaseURL: false),
+               loopback.scheme == "http",
+               let port = loopback.port {
+                loopback.host = "127.0.0.1"
+                loopback.port = port
+                targetBaseURL = loopback.url ?? info.origin
+            } else {
+                targetBaseURL = info.origin
+            }
+            targetToken = info.accessToken
+        } else {
+            throw MacRemoteHostError.notConfigured
+        }
+        var components = URLComponents(url: targetBaseURL, resolvingAgainstBaseURL: false)
+        let basePath = components?.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+        let relPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        components?.percentEncodedPath = basePath.isEmpty ? "/\(relPath)" : "/\(basePath)/\(relPath)"
+        if !queryItems.isEmpty {
+            components?.queryItems = queryItems
+        }
+        guard let url = components?.url else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        let (data, http) = try await mapClientError {
+            let request = try AppleRemoteHostHTTP.makeRequest(
+                url: url,
+                method: method,
+                token: targetToken,
+                clientName: "nola-macos",
+                timeout: timeoutInterval,
+                jsonBody: body,
+                encryptBody: false,
+                mobileCryptoHeader: false
+            )
+            return try await AppleRemoteHostHTTP.send(request, session: NolaTailcatTransport.session)
+        }
+        if http.statusCode == 204 && data.isEmpty {
+            return [:]
+        }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        return object
+    }
+
+    func fetchMessagingChannels() async throws -> [MacMessagingChannelItem] {
+        let obj = try await performMessagingJSONRequest(method: "GET", path: "/api/messaging-channels")
+        let rows = obj["channels"] as? [[String: Any]] ?? []
+        return rows.compactMap { row in
+            guard let id = (row["connection_id"] as? String) ?? (row["id"] as? String), !id.isEmpty else { return nil }
+            let kind = (row["kind"] as? String) ?? "telegram"
+            let name = (row["display_name"] as? String) ?? (row["name"] as? String) ?? id
+            let enabled = (row["enabled"] as? Bool) ?? false
+            let state = (row["state"] as? String) ?? (enabled ? "ready" : "disabled")
+            let hasSecret = (row["has_webhook_secret"] as? Bool) ?? false
+            return MacMessagingChannelItem(id: id, kind: kind, displayName: name, enabled: enabled, state: state, hasSecret: hasSecret)
+        }
+    }
+
+    func saveMessagingChannel(
+        id: String,
+        kind: String,
+        displayName: String,
+        secret: String?,
+        feishuAppId: String?,
+        feishuDomain: String?,
+        weixinBaseUrl: String?,
+        openDm: Bool,
+        allowedUsers: [String],
+        enabled: Bool
+    ) async throws {
+        var providerConfig: [String: Any] = [:]
+        if let aid = feishuAppId?.trimmingCharacters(in: .whitespacesAndNewlines), !aid.isEmpty {
+            providerConfig["app_id"] = aid
+        }
+        if let dom = feishuDomain?.trimmingCharacters(in: .whitespacesAndNewlines), !dom.isEmpty {
+            providerConfig["domain"] = dom
+        }
+        if let wx = weixinBaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !wx.isEmpty {
+            providerConfig["base_url"] = wx
+        }
+        var payload: [String: Any] = [
+            "connection_id": id,
+            "kind": kind,
+            "display_name": displayName.isEmpty ? id : displayName,
+            "account_id": "",
+            "credential_ref": "",
+            "webhook_secret_ref": "",
+            "verify_token_ref": "",
+            "provider_config": providerConfig,
+            "enabled": enabled,
+        ]
+        if let sec = secret?.trimmingCharacters(in: .whitespacesAndNewlines), !sec.isEmpty {
+            payload["webhook_secret"] = sec
+        }
+        _ = try await performMessagingJSONRequest(method: "PUT", path: "/api/messaging-channels", body: payload)
+
+        var accessBody: [String: Any] = [
+            "open_dm": openDm,
+            "allowed_users": allowedUsers,
+        ]
+        if let aid = feishuAppId?.trimmingCharacters(in: .whitespacesAndNewlines), !aid.isEmpty {
+            accessBody["feishu_app_id"] = aid
+        }
+        if let dom = feishuDomain?.trimmingCharacters(in: .whitespacesAndNewlines), !dom.isEmpty {
+            accessBody["feishu_domain"] = dom
+        }
+        if let wx = weixinBaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !wx.isEmpty {
+            accessBody["weixin_base_url"] = wx
+        }
+        let encodedId = encodedMessagingChannelID(id)
+        _ = try await performMessagingJSONRequest(method: "PUT", path: "/api/messaging-channels/\(encodedId)/access", body: accessBody)
+    }
+
+    func deleteMessagingChannel(id: String) async throws {
+        let encodedId = encodedMessagingChannelID(id)
+        _ = try await performMessagingJSONRequest(method: "DELETE", path: "/api/messaging-channels/\(encodedId)")
+    }
+
+    func fetchMessagingChannelAccess(id: String) async throws -> MacMessagingChannelAccess {
+        let encodedId = encodedMessagingChannelID(id)
+        let obj = try await performMessagingJSONRequest(method: "GET", path: "/api/messaging-channels/\(encodedId)/access")
+        let cfg = obj["config"] as? [String: Any] ?? [:]
+        let pendingRaw = obj["pending_pairings"] as? [[String: Any]] ?? []
+        let pending = pendingRaw.compactMap { row -> MacMessagingPairingCode? in
+            guard let code = row["code"] as? String, let sender = row["sender_id"] as? String else { return nil }
+            return MacMessagingPairingCode(code: code, senderId: sender)
+        }
+        return MacMessagingChannelAccess(
+            openDm: (cfg["open_dm"] as? Bool) ?? false,
+            allowedUsers: cfg["allowed_users"] as? [String] ?? [],
+            feishuAppId: cfg["feishu_app_id"] as? String,
+            feishuDomain: cfg["feishu_domain"] as? String,
+            weixinBaseUrl: cfg["weixin_base_url"] as? String,
+            pendingPairings: pending
+        )
+    }
+
+    func approveMessagingPairing(channelId: String, codeOrSender: String) async throws {
+        let encodedId = encodedMessagingChannelID(channelId)
+        _ = try await performMessagingJSONRequest(
+            method: "POST",
+            path: "/api/messaging-channels/\(encodedId)/pairing/approve",
+            body: ["code": codeOrSender]
+        )
+    }
+
+    func startWeixinQrLogin(channelId: String, baseUrl: String?) async throws -> MacWeixinQrStart {
+        let encodedId = encodedMessagingChannelID(channelId)
+        var body: [String: Any] = [:]
+        if let b = baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+            body["base_url"] = b
+        }
+        let obj = try await performMessagingJSONRequest(
+            method: "POST",
+            path: "/api/messaging-channels/\(encodedId)/weixin/qr",
+            body: body
+        )
+        let qr = obj["qr"] as? [String: Any] ?? [:]
+        guard let code = qr["qrcode"] as? String, !code.isEmpty else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        return MacWeixinQrStart(
+            qrcode: code,
+            qrcodeImgContent: (qr["qrcode_img_content"] as? String) ?? "",
+            baseUrl: (qr["base_url"] as? String) ?? ""
+        )
+    }
+
+    func pollWeixinQrStatus(channelId: String, qrcode: String, baseUrl: String?) async throws -> MacWeixinQrStatus {
+        let encodedId = encodedMessagingChannelID(channelId)
+        var q = [URLQueryItem(name: "qrcode", value: qrcode)]
+        if let b = baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
+            q.append(URLQueryItem(name: "base_url", value: b))
+        }
+        let obj = try await performMessagingJSONRequest(
+            method: "GET",
+            path: "/api/messaging-channels/\(encodedId)/weixin/qr/status",
+            queryItems: q,
+            timeoutInterval: 45
+        )
+        let st = obj["status"] as? [String: Any] ?? [:]
+        return MacWeixinQrStatus(
+            status: (st["status"] as? String) ?? "wait",
+            confirmed: (st["confirmed"] as? Bool) ?? false,
+            redirectHost: st["redirect_host"] as? String
+        )
     }
 }

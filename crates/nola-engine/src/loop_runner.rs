@@ -610,7 +610,7 @@ struct PersistedSessionUsageOnly {
 /// Canonicalizes `workspace_root` first so symlink aliases (e.g. `/var` vs `/private/var` on macOS)
 /// always resolve to the exact same namespace.
 pub fn workspace_memory_namespace(workspace_root: &Path) -> String {
-    let canonical = std::fs::canonicalize(workspace_root)
+    let canonical = nola_tools::canonicalize_clean(workspace_root)
         .unwrap_or_else(|_| workspace_root.to_path_buf());
     let digest = sha256_hex(canonical.to_string_lossy().as_bytes());
     format!("ws:{}", &digest[..16])
@@ -687,9 +687,9 @@ fn apply_live_workspace_switch(
     if !new_path.is_dir() {
         return false;
     }
-    let current_canonical = std::fs::canonicalize(&run_ctx.workspace_root)
+    let current_canonical = nola_tools::canonicalize_clean(&run_ctx.workspace_root)
         .unwrap_or_else(|_| run_ctx.workspace_root.clone());
-    let target_canonical = std::fs::canonicalize(&new_path).unwrap_or(new_path);
+    let target_canonical = nola_tools::canonicalize_clean(&new_path).unwrap_or(new_path);
     if current_canonical == target_canonical {
         return false;
     }

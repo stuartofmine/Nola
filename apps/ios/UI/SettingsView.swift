@@ -42,7 +42,29 @@ struct SettingsView: View {
             }
         }
         .task {
+            let runtime = container.applicationRuntime
+            let synced = await Task.detached {
+                IOSConversationOrganizationStore.syncFromCore(runtime: runtime)
+            }.value
+            if let coreGroup = synced.groupByWorkspace, groupConversationsByWorkspace != coreGroup {
+                groupConversationsByWorkspace = coreGroup
+            }
+            if let coreDays = synced.autoArchiveDays, conversationAutoArchiveDays != coreDays {
+                conversationAutoArchiveDays = coreDays
+            }
             await refreshNotificationAuthorization()
+        }
+        .onChange(of: groupConversationsByWorkspace) { _, enabled in
+            let runtime = container.applicationRuntime
+            Task.detached {
+                IOSConversationOrganizationStore.persistGroupByWorkspace(enabled, runtime: runtime)
+            }
+        }
+        .onChange(of: conversationAutoArchiveDays) { _, days in
+            let runtime = container.applicationRuntime
+            Task.detached {
+                IOSConversationOrganizationStore.persistAutoArchiveDays(days, runtime: runtime)
+            }
         }
         .onChange(of: enableNotifications) { _, enabled in
             Task { await updateNotificationPreference(enabled: enabled) }
@@ -54,7 +76,7 @@ struct SettingsView: View {
     }
 
     private enum Category: String, CaseIterable {
-        case general, providers, agents, agent, permissionsAndData
+        case general, providers, agents, agent, permissionsAndData, about
         var titleKey: String {
             switch self {
             case .agents: "experts.manage"
@@ -66,7 +88,7 @@ struct SettingsView: View {
     }
 
     private var categoryGroups: [[Category]] {
-        [[.general], [.providers, .agents, .agent], [.permissionsAndData]]
+        [[.general], [.providers, .agents, .agent], [.permissionsAndData, .about]]
     }
 
     private var content: some View {
@@ -96,79 +118,6 @@ struct SettingsView: View {
                         interactive: false
                     )
                 }
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                settingsSectionTitle(
-                    NSLocalizedString("settings.group.about_diagnostics", value: "About & Diagnostics", comment: "About and diagnostics settings section"),
-                    compactSpacing: true
-                )
-                VStack(spacing: 0) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "link").frame(width: 22)
-                        Text("GitHub")
-                        Spacer(minLength: 8)
-                        Link("stuartofmine/Nola", destination: URL(string: "https://github.com/stuartofmine/Nola")!)
-                            .font(.subheadline)
-                    }
-                    .frame(minHeight: 50)
-                    Divider().padding(.leading, 34)
-                    HStack(spacing: 12) {
-                        Image(systemName: "iphone").frame(width: 22)
-                        Text(NSLocalizedString("settings.about.platform", value: "Platform", comment: "Platform label"))
-                        Spacer(minLength: 8)
-                        Text(verbatim: "iOS \(UIDevice.current.systemVersion)").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .frame(minHeight: 50)
-                    Divider().padding(.leading, 34)
-                    HStack(spacing: 12) {
-                        Image(systemName: "info.circle").frame(width: 22)
-                        Text(NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"))
-                        Spacer(minLength: 8)
-                        Text(appVersionLabel).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .frame(minHeight: 50)
-                    Divider().padding(.leading, 34)
-                    HStack(spacing: 12) {
-                        Image("nola-person").renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19).frame(width: 22)
-                        Text(NSLocalizedString("settings.about.me", value: "About Me", comment: "About Me label"))
-                        Spacer(minLength: 8)
-                        Text(NSLocalizedString("settings.about.created_by", value: "Created by Gao.", comment: "Creator attribution"))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .frame(minHeight: 50)
-                    Divider().padding(.leading, 34)
-                    NavigationLink { LogViewerView() } label: {
-                        HStack(spacing: 12) {
-                            Image("nola-execution").renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19).frame(width: 22)
-                            Text(NSLocalizedString("settings.diagnostics.logs", value: "Diagnostic Logs", comment: "Diagnostic logs link"))
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                        }
-                        .frame(minHeight: 50)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(NolaPressableButtonStyle())
-                    .accessibilityIdentifier("settings.diagnostics.logs")
-                }
-                .padding(.horizontal, 14)
-                .glassSurface(
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous),
-                    strong: false,
-                    borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
-                    borderWidth: 0.7,
-                    interactive: false
-                )
-                VStack(spacing: 3) {
-                    Text(verbatim: "多年之前的一个黄昏")
-                    Text(verbatim: "我听见巨石落下。有人在耳边轻声说")
-                    Text(verbatim: "“痛苦不会摧毁痛苦的可能性……”")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary.opacity(0.72))
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 16)
-                .padding(.bottom, 40)
             }
         }
         .navigationTitle(ownsNavigationStack ? "" : L10n.settings)
@@ -207,6 +156,7 @@ struct SettingsView: View {
         switch category {
         case .agent: "puzzlepiece.extension"
         case .permissionsAndData: "shield"
+        case .about: "info.circle"
         default: nil
         }
     }
@@ -218,6 +168,7 @@ struct SettingsView: View {
         case .agents: "nola-person"
         case .agent: "nola-execution"
         case .permissionsAndData: "nola-review"
+        case .about: "nola-settings"
         }
     }
 
@@ -251,6 +202,7 @@ struct SettingsView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.tertiary)
                         }
+                        .foregroundStyle(DesignTokens.contentColor)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                         .frame(minHeight: 48)
@@ -266,7 +218,6 @@ struct SettingsView: View {
                         self.notificationError = nil
                     }
                 }
-                AppleSoftwareUpdateSection()
             }.navigationTitle(LocalizedStringKey(category.titleKey)).navigationBarTitleDisplayMode(.inline)
         case .providers:
             ModelsView(ownsNavigationStack: false).environmentObject(container)
@@ -276,6 +227,89 @@ struct SettingsView: View {
             PersonalCapabilitiesLibraryView().environmentObject(container)
         case .permissionsAndData:
             IOSPermissionsAndDataView().environmentObject(container)
+        case .about:
+            GeometryReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        VStack(spacing: 0) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "link").frame(width: 22)
+                                Text("GitHub")
+                                Spacer(minLength: 8)
+                                Link("stuartofmine/Nola", destination: URL(string: "https://github.com/stuartofmine/Nola")!)
+                                    .font(.subheadline)
+                            }
+                            .frame(minHeight: 50)
+                            Divider().padding(.leading, 34)
+                            HStack(spacing: 12) {
+                                Image(systemName: "iphone").frame(width: 22)
+                                Text(NSLocalizedString("settings.about.platform", value: "Platform", comment: "Platform label"))
+                                Spacer(minLength: 8)
+                                Text(verbatim: "iOS \(UIDevice.current.systemVersion)").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 50)
+                            Divider().padding(.leading, 34)
+                            HStack(spacing: 12) {
+                                Image(systemName: "info.circle").frame(width: 22)
+                                Text(NSLocalizedString("settings.about.version", value: "App Version", comment: "App version label"))
+                                Spacer(minLength: 8)
+                                Text(appVersionLabel).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 50)
+                            Divider().padding(.leading, 34)
+                            HStack(spacing: 12) {
+                                Image("nola-person").renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19).frame(width: 22)
+                                Text(NSLocalizedString("settings.about.me", value: "About Me", comment: "About Me label"))
+                                Spacer(minLength: 8)
+                                Text(NSLocalizedString("settings.about.created_by", value: "Created by Gao.", comment: "Creator attribution"))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 50)
+                            Divider().padding(.leading, 34)
+                            NavigationLink { LogViewerView() } label: {
+                                HStack(spacing: 12) {
+                                    Image("nola-execution").renderingMode(.template).resizable().scaledToFit().frame(width: 19, height: 19).frame(width: 22)
+                                    Text(NSLocalizedString("settings.diagnostics.logs", value: "Diagnostic Logs", comment: "Diagnostic logs link"))
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                }
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .frame(minHeight: 50)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(NolaPressableButtonStyle())
+                            .accessibilityIdentifier("settings.diagnostics.logs")
+                        }
+                        .padding(.horizontal, 14)
+                        .glassSurface(
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous),
+                            strong: false,
+                            borderColor: DesignTokens.hairlineBorderColor(for: colorScheme),
+                            borderWidth: 0.7,
+                            interactive: false
+                        )
+                        AppleSoftwareUpdateSection()
+                        Spacer(minLength: 24)
+                        VStack(spacing: 3) {
+                            Text(verbatim: "多年之前的一个黄昏")
+                            Text(verbatim: "我听见巨石落下。有人在耳边轻声说")
+                            Text(verbatim: "“痛苦不会摧毁痛苦的可能性……”")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .padding(.horizontal, horizontalSizeClass == .regular ? 24 : 20)
+                    .padding(.top, DesignTokens.spacing_lg)
+                    .padding(.bottom, DesignTokens.spacing_lg)
+                    .frame(maxWidth: DesignTokens.pageMaxWidth, minHeight: proxy.size.height, alignment: .top)
+                    .frame(maxWidth: .infinity)
+                }
+                .background(NolaPageBackground())
+            }
+            .navigationTitle(NSLocalizedString("settings.navigation.about", value: "About", comment: "About settings"))
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
 
@@ -293,6 +327,12 @@ struct SettingsView: View {
             Text(AppleReadingFontPreference.pickerTitle)
                 .font(.body.weight(.medium))
             AppleReadingFontPicker()
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            NolaDivider()
+            Text(AppleFontScalePreference.pickerTitle)
+                .font(.body.weight(.medium))
+            AppleFontScalePicker()
                 .labelsHidden()
                 .pickerStyle(.segmented)
             NolaDivider()
@@ -314,10 +354,10 @@ struct SettingsView: View {
             )
             .font(.body.weight(.medium))
             NolaDivider()
-            HStack {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting"))
                     .font(.body.weight(.medium))
-                Spacer(minLength: 8)
+                    .fixedSize(horizontal: false, vertical: true)
                 Picker(
                     NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive picker label"),
                     selection: $conversationAutoArchiveDays
@@ -329,6 +369,10 @@ struct SettingsView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .tint(DesignTokens.actionColor)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 12)
+                .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
         .padding(.horizontal, 14)
@@ -821,10 +865,11 @@ private struct NolaSettingsCard<Content: View>: View {
         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
         .overlay {
-            if let tint {
-                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                    .strokeBorder(tint.opacity(0.28), lineWidth: 1)
-            }
+            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                .strokeBorder(
+                    tint?.opacity(0.28) ?? DesignTokens.hairlineBorderColor(for: colorScheme),
+                    lineWidth: tint != nil ? 1 : 0.75
+                )
         }
     }
 }

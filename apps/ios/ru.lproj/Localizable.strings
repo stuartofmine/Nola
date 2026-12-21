@@ -3019,3 +3019,25 @@
 "settings.about.platform" = "Платформа";
 "settings.about.me" = "Обо мне";
 "settings.about.created_by" = "Создано Gao.";
+
+
+"model.subagent_routing.title" = "Субагенты и уровневая маршрутизация";
+"model.subagent_routing.subtitle" = "Назначьте отдельные модели для субагентов и быстрого/мощного уровней. В режиме «Авто» используется модель текущего диалога.";
+"model.subagent_routing.default_subagent" = "Модель субагента по умолчанию";
+"model.subagent_routing.fast_model" = "Быстрая модель";
+"model.subagent_routing.strong_model" = "Мощная модель";
+"model.subagent_routing.default_subagent_hint" = "Используется временными субагентами, если модель или уровень не указаны явно.";
+"model.subagent_routing.fast_model_hint" = "Используется для лёгких задач быстрого уровня.";
+"model.subagent_routing.strong_model_hint" = "Используется для сложных задач рассуждения и проверки мощного уровня.";
+"model.subagent_routing.auto_inherit" = "Авто (Наследовать модель текущего диалога)";
+"model.subagent_routing.custom_value_format" = "%@ (Пользовательская)";
+"model.subagent_routing.configured_count_format" = "Настроено: %d";
+"model.subagent_routing.load_failed" = "Не удалось загрузить настройки маршрутизации субагентов.";
+"model.subagent_routing.save_failed" = "Не удалось сохранить настройки маршрутизации субагентов.";
+"model.subagent_routing.retry" = "Повторить";
+"task.detail.execution_route" = "Маршрут выполнения";
+"task.detail.reasoning_effort" = "Уровень рассуждений";
+"settings.navigation.about" = "О приложении";
+"a2ui.table.search" = "Фильтр строк…";
+"a2ui.table.empty" = "Нет подходящих строк";
+"a2ui.chart.total" = "Итого";

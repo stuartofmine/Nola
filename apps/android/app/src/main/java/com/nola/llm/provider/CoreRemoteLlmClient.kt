@@ -73,6 +73,7 @@ internal object CoreRemoteLlmClient {
             putJsonObject("capabilities") {
                 put("toolCalls", config.executionCapabilities.toolCalls)
                 put("imageInput", config.executionCapabilities.imageInput)
+                put("imageGeneration", config.executionCapabilities.imageGeneration)
                 put("reasoning", config.executionCapabilities.reasoning)
                 put("samplingParameters", config.executionCapabilities.samplingParameters)
                 put("streamReasoning", true)

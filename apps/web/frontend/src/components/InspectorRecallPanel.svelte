@@ -361,4 +361,10 @@
         color: var(--danger);
         font-size: 12px;
     }
+    @media (pointer: coarse), (max-width: 760px) {
+        .search-btn,
+        .reader-btn {
+            min-height: 44px;
+        }
+    }
 </style>

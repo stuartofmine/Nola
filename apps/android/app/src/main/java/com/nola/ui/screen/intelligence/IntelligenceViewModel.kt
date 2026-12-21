@@ -69,6 +69,24 @@ data class IntelligenceUiState(
     val gitHubSkillState: GitHubSkillSheetState = GitHubSkillSheetState(),
 )
 
+internal object IntelligenceSwrCache {
+    @Volatile
+    var snapshot: IntelligenceUiState? = null
+
+    fun store(state: IntelligenceUiState) {
+        snapshot = state.copy(
+            isSaving = false,
+            openingPlugins = false,
+            isLoadingProfile = false,
+            hasLoadedProfile = true,
+            profileLoadError = null,
+            errorMessage = null,
+            rejectedMcpDraft = null,
+            gitHubSkillState = GitHubSkillSheetState(),
+        )
+    }
+}
+
 @HiltViewModel
 class IntelligenceViewModel @Inject constructor(
     private val memoryProfileDataStore: MemoryProfileDataStore,
@@ -76,7 +94,7 @@ class IntelligenceViewModel @Inject constructor(
     private val prefs: com.nola.data.local.datastore.PreferenceDataStore,
     private val webHostApi: com.nola.data.remote.api.WebHostApiService,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(IntelligenceUiState())
+    private val _uiState = MutableStateFlow(IntelligenceSwrCache.snapshot ?: IntelligenceUiState())
     val uiState = _uiState.asStateFlow()
     private val saveMutex = Mutex()
     private var profileJob: kotlinx.coroutines.Job? = null
@@ -138,6 +156,7 @@ class IntelligenceViewModel @Inject constructor(
                         mcpAccess = mcpAccess,
                     )
                 }
+                IntelligenceSwrCache.store(_uiState.value)
             }
             } catch (error: Exception) {
                 if (error is kotlinx.coroutines.CancellationException) throw error

@@ -593,7 +593,7 @@ private fun NolaNavigationHost(
                     openChat(newConversation = true)
                 }, onOpenConversation = { owner ->
                     openChat(owner)
-                })
+                }, activityViewModel = activityViewModel)
             }
             composable(WORKSPACE_ROUTE) {
                 val returnFromWorkspace: () -> Unit = {
@@ -609,7 +609,7 @@ private fun NolaNavigationHost(
                         openChat(owner)
                     }, onCreateInChat = {
                     openChat(newConversation = true)
-                })
+                }, activityViewModel = activityViewModel)
             }
             composable(NolaTab.Intelligence.route) {
                 val fromSettings = navController.previousBackStackEntry?.destination?.route == NolaTab.Settings.route

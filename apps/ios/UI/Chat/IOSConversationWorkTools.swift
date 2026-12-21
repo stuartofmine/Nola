@@ -63,6 +63,7 @@ struct IOSConversationWorkTools: View {
                                 }
                             } label: {
                                 Image(systemName: "pencil")
+                                    .foregroundStyle(DesignTokens.contentColor)
                                     .frame(width: 44, height: 44)
                             }
                             .buttonStyle(.plain)

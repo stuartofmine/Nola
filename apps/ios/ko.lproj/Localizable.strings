@@ -2793,3 +2793,25 @@
 "settings.about.platform" = "플랫폼";
 "settings.about.me" = "제작자 소개";
 "settings.about.created_by" = "Gao가 만들었습니다.";
+
+
+"model.subagent_routing.title" = "서브에이전트 및 계층 라우팅";
+"model.subagent_routing.subtitle" = "서브에이전트와 빠른/고성능 티어에 전용 모델을 지정합니다. 자동으로 두면 현재 대화 모델을 상속합니다.";
+"model.subagent_routing.default_subagent" = "기본 서브에이전트 모델";
+"model.subagent_routing.fast_model" = "빠른 모델";
+"model.subagent_routing.strong_model" = "고성능 모델";
+"model.subagent_routing.default_subagent_hint" = "모델이나 계층이 명시되지 않은 임시 서브에이전트에 사용됩니다.";
+"model.subagent_routing.fast_model_hint" = "가볍고 빠른 계층의 서브에이전트 작업에 사용됩니다.";
+"model.subagent_routing.strong_model_hint" = "복잡한 추론 및 검증을 위한 고성능 계층 작업에 사용됩니다.";
+"model.subagent_routing.auto_inherit" = "자동 (현재 대화 모델 상속)";
+"model.subagent_routing.custom_value_format" = "%@ (사용자 지정)";
+"model.subagent_routing.configured_count_format" = "%d개 설정됨";
+"model.subagent_routing.load_failed" = "서브에이전트 라우팅 설정을 불러올 수 없습니다.";
+"model.subagent_routing.save_failed" = "서브에이전트 라우팅 설정을 저장할 수 없습니다.";
+"model.subagent_routing.retry" = "다시 시도";
+"task.detail.execution_route" = "실행 경로";
+"task.detail.reasoning_effort" = "추론 강도";
+"settings.navigation.about" = "정보";
+"a2ui.table.search" = "행 필터링…";
+"a2ui.table.empty" = "일치하는 행이 없습니다";
+"a2ui.chart.total" = "합계";

@@ -1397,26 +1397,22 @@ private struct MacActionButtonBody<Label: View>: View {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
 
+    private var palette: AppleButtonPalette { AppleButtonTokens.palette(for: colorScheme) }
+    private var variant: AppleButtonVariantTokens { isDestructive ? palette.destructive : palette.secondary }
+
     private var fillColor: Color {
-        if colorScheme == .dark {
-            if isSelected { return Color.white.opacity(0.14) }
-            if isEnabled && isPressed { return Color.white.opacity(0.15) }
-            if isEnabled && isHovered { return Color.white.opacity(0.10) }
-            return Color.white.opacity(0.055)
-        }
-        return isSelected ? MacDesignColor.selected : isEnabled && isPressed ? MacDesignColor.pressed : isEnabled && isHovered ? MacDesignColor.hover : MacDesignColor.panel
+        if !isEnabled { return variant.disabledFill }
+        if isSelected { return palette.choice.selectedFill }
+        if isPressed { return variant.pressedFill }
+        if isHovered { return variant.hoverFill }
+        return variant.fill
     }
 
     private var borderColor: Color {
-        if isDestructive {
-            return MacDesignColor.danger.opacity(colorScheme == .dark ? 0.36 : 0.32)
-        }
-        if colorScheme == .dark {
-            if isSelected { return Color.white.opacity(0.22) }
-            if isEnabled && isHovered { return Color.white.opacity(0.20) }
-            return Color.white.opacity(0.10)
-        }
-        return isEnabled && isHovered ? MacDesignColor.controlOutline : MacDesignColor.borderSubtle
+        if !isEnabled { return variant.disabledBorder }
+        if isSelected { return palette.choice.selectedBorder }
+        if isHovered { return variant.hoverBorder }
+        return variant.border
     }
 
     var body: some View {
@@ -1432,10 +1428,9 @@ private struct MacActionButtonBody<Label: View>: View {
                             .strokeBorder(borderColor, lineWidth: colorScheme == .dark ? 0.75 : 1)
                     )
             )
-            .foregroundStyle(isEnabled ? (isDestructive ? MacDesignColor.danger : Color.primary) : Color.secondary)
+            .foregroundStyle(isEnabled ? variant.foreground : variant.disabledForeground)
             .onHover { isHovered = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovered = false } }
-            .opacity(isEnabled ? 1 : 0.45)
             .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovered)
             .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isPressed)
     }
@@ -1495,35 +1490,26 @@ private struct NolaProminentButtonBody<Label: View>: View {
         }
     }
 
+    private var variant: AppleButtonVariantTokens {
+        let palette = AppleButtonTokens.palette(for: colorScheme)
+        return isDestructive ? palette.destructiveProminent : palette.primary
+    }
+
     private var fillColor: Color {
-        if colorScheme == .dark {
-            if isDestructive {
-                let base = Color(red: 0.84, green: 0.27, blue: 0.29)
-                if !isEnabled { return base }
-                if isPressed { return Color(red: 0.72, green: 0.22, blue: 0.24) }
-                if isHovered { return Color(red: 0.90, green: 0.32, blue: 0.34) }
-                return base
-            }
-            if !isEnabled { return Color.white.opacity(0.08) }
-            if isPressed { return Color(red: 0.16, green: 0.16, blue: 0.18) }
-            if isHovered { return Color(red: 0.24, green: 0.24, blue: 0.27) }
-            return Color(red: 0.19, green: 0.19, blue: 0.21)
-        }
-        let base = isDestructive ? MacDesignColor.danger : MacDesignColor.primaryAction
-        if !isEnabled { return base }
-        if isPressed { return base.opacity(0.80) }
-        if isHovered { return base.opacity(0.90) }
-        return base
+        if !isEnabled { return variant.disabledFill }
+        if isPressed { return variant.pressedFill }
+        if isHovered { return variant.hoverFill }
+        return variant.fill
     }
 
     private var foregroundColor: Color {
-        if colorScheme == .dark {
-            if !isEnabled && !isDestructive {
-                return Color.white.opacity(0.42)
-            }
-            return Color(red: 0.96, green: 0.96, blue: 0.97)
-        }
-        return MacDesignColor.onPrimaryAction
+        isEnabled ? variant.foreground : variant.disabledForeground
+    }
+
+    private var borderColor: Color {
+        if !isEnabled { return variant.disabledBorder }
+        if isHovered { return variant.hoverBorder }
+        return variant.border
     }
 
     var body: some View {
@@ -1537,14 +1523,7 @@ private struct NolaProminentButtonBody<Label: View>: View {
                 shape
                     .fill(fillColor)
                     .overlay(
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(colorScheme == .dark ? 0.24 : 0.28), Color.white.opacity(0.02)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.75
-                        )
+                        shape.strokeBorder(borderColor, lineWidth: 0.75)
                     )
             )
             .contentShape(shape)
@@ -1597,6 +1576,8 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
         } label: {
             Text(title(option))
                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(
                     colorScheme == .dark
                         ? (isSelected ? Color.white : Color.white.opacity(0.62))
@@ -1623,8 +1604,10 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
                 segmentButton(for: option)
             }
         }
-        .padding(3)
+        .padding(4)
         .background(trackBackground)
+        .padding(.horizontal, 1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

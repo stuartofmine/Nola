@@ -223,12 +223,16 @@ function cacheCommandResult(commandId, result) {
 
 function withTimeout(promise, timeoutMs, message) {
   const timeout = Math.max(1000, Number(timeoutMs || COMMAND_TIMEOUT_MS));
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      setTimeout(() => reject(new Error(message || `Operation timed out after ${timeout}ms`)), timeout);
-    }),
-  ]);
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message || `Operation timed out after ${timeout}ms`)), timeout);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  });
 }
 
 async function handleCommandMessage(command) {
@@ -325,9 +329,16 @@ function executeOrderedCommand(command) {
   const owner = String(command.args?.nola_owner_id || "").trim();
   if (!owner) return Promise.reject(new Error("Browser command has no owner"));
   const previous = ownerCommandTails.get(owner) || Promise.resolve();
-  // Chain the actual operation, not the response timeout: a timed-out input
-  // can still be running in Chrome and must not overlap the next owner action.
-  const result = previous.then(() => executeCommand(command));
+  const queueTimeoutMs = commandTimeoutMs(command) + 5_000;
+  // Bound each queued command so a wedged Chrome API call cannot permanently
+  // deadlock ownerCommandTails for this owner.
+  const result = previous.then(() =>
+    withTimeout(
+      executeCommand(command),
+      queueTimeoutMs,
+      `Queued browser command timed out after ${queueTimeoutMs}ms`,
+    ),
+  );
   const tail = result.then(() => undefined, () => undefined);
   ownerCommandTails.set(owner, tail);
   tail.then(() => { if (ownerCommandTails.get(owner) === tail) ownerCommandTails.delete(owner); });

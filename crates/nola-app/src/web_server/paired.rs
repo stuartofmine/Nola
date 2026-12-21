@@ -721,6 +721,15 @@ impl PairedTurnJournal {
         self.publisher.on_agent_event(store, ev)
     }
 
+    /// Publish or update a `ui_surface` journal part for a live A2UI snapshot.
+    pub(super) fn publish_ui_surface(
+        &mut self,
+        store: &Store,
+        snap: &nola_modules::a2ui::UiSnapshot,
+    ) -> Vec<Value> {
+        self.publisher.publish_ui_surface(store, snap)
+    }
+
     pub(super) fn finish(
         turn: Option<Self>,
         store: &Store,

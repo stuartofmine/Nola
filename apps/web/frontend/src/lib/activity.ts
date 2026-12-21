@@ -1,4 +1,5 @@
 import { stripMarkdownPreview } from './markdown';
+import { formatTaskExecutionTarget } from './v2Chat';
 export type ActivityCursor = {created_at_ms: number; run_id: string};
 export type ActivityOwner = {conversation_id: string; run_id: string; assistant_message_id: string};
 export type ActivityEntry = ActivityOwner & {
@@ -13,10 +14,20 @@ export type ActivityEntry = ActivityOwner & {
     status: string;
     needs_response: boolean;
     is_current: boolean;
+    execution_backend?: string | null;
+    executionBackend?: string | null;
+    resolved_model?: string | null;
+    resolvedModel?: string | null;
+    reasoning_effort?: string | null;
+    reasoningEffort?: string | null;
 };
 
 export function activitySummaryText(entry: ActivityEntry): string {
     return stripMarkdownPreview(entry.summary || entry.progress_text || '');
+}
+
+export function activityExecutionTarget(entry: ActivityEntry | null | undefined): string {
+    return formatTaskExecutionTarget(entry);
 }
 export type ActivityPage = {entries: ActivityEntry[]; next_cursor: ActivityCursor | null};
 export type ActivityDetail = {entry: ActivityEntry; explanation: string | null; result_text: string | null; result_has_more: boolean;

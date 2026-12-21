@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+// File Overview:
+// - Purpose: Shared Core subagent & tiered model routing config and product-setting bridge for macOS and iOS.
+
+import Foundation
+
+nonisolated public struct SubagentRoutingConfig: Codable, Equatable, Sendable {
+    public static let settingKey = "chat.subagent_routing"
+
+    public var defaultSubagentModel: String?
+    public var fastModel: String?
+    public var strongModel: String?
+
+    public init(
+        defaultSubagentModel: String? = nil,
+        fastModel: String? = nil,
+        strongModel: String? = nil
+    ) {
+        self.defaultSubagentModel = Self.normalizedSlot(defaultSubagentModel)
+        self.fastModel = Self.normalizedSlot(fastModel)
+        self.strongModel = Self.normalizedSlot(strongModel)
+    }
+
+    public static func normalizedSlot(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    public var normalized: SubagentRoutingConfig {
+        SubagentRoutingConfig(
+            defaultSubagentModel: defaultSubagentModel,
+            fastModel: fastModel,
+            strongModel: strongModel
+        )
+    }
+
+    public var hasAnyConfiguredSlot: Bool {
+        defaultSubagentModel != nil || fastModel != nil || strongModel != nil
+    }
+
+    public var configuredSlotCount: Int {
+        [defaultSubagentModel, fastModel, strongModel].compactMap { $0 }.count
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case defaultSubagentModel = "default_subagent_model"
+        case fastModel = "fast_model"
+        case strongModel = "strong_model"
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case defaultSubagentModel
+        case fastModel
+        case strongModel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        let rawDefault = try container.decodeIfPresent(String.self, forKey: .defaultSubagentModel)
+            ?? legacy.decodeIfPresent(String.self, forKey: .defaultSubagentModel)
+        let rawFast = try container.decodeIfPresent(String.self, forKey: .fastModel)
+            ?? legacy.decodeIfPresent(String.self, forKey: .fastModel)
+        let rawStrong = try container.decodeIfPresent(String.self, forKey: .strongModel)
+            ?? legacy.decodeIfPresent(String.self, forKey: .strongModel)
+        self.defaultSubagentModel = Self.normalizedSlot(rawDefault)
+        self.fastModel = Self.normalizedSlot(rawFast)
+        self.strongModel = Self.normalizedSlot(rawStrong)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        // Encode all three keys explicitly (including JSON null for nil) so Rust Core's
+        // apply_subagent_routing_object clears slots that the user resets back to Auto.
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(Self.normalizedSlot(defaultSubagentModel), forKey: .defaultSubagentModel)
+        try container.encode(Self.normalizedSlot(fastModel), forKey: .fastModel)
+        try container.encode(Self.normalizedSlot(strongModel), forKey: .strongModel)
+    }
+}
+
+nonisolated public func appleTaskRoutingPillText(
+    executionBackend: String?,
+    resolvedModel: String?
+) -> String? {
+    let backend = executionBackend?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let model = resolvedModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+    var parts: [String] = []
+    if let backend, !backend.isEmpty {
+        parts.append(backend)
+    }
+    if let model, !model.isEmpty {
+        let isDuplicate = backend.map { $0.caseInsensitiveCompare(model) == .orderedSame } ?? false
+        if !isDuplicate {
+            parts.append(model)
+        }
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+}
+
+extension Notification.Name {
+    nonisolated static let appleSubagentRoutingDidChange = Notification.Name("appleSubagentRoutingDidChange")
+}
+
+nonisolated extension AppleApplicationCommandExecutor {
+    func loadSubagentRoutingConfig() throws -> SubagentRoutingConfig {
+        guard let setting = try productSetting(key: SubagentRoutingConfig.settingKey) else {
+            return SubagentRoutingConfig()
+        }
+        let trimmed = setting.valueJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "null" else {
+            return SubagentRoutingConfig()
+        }
+        return try JSONDecoder().decode(SubagentRoutingConfig.self, from: Data(trimmed.utf8))
+    }
+
+    @discardableResult
+    func saveSubagentRoutingConfig(
+        _ config: SubagentRoutingConfig,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
+    ) throws -> AppleCanonicalProductSetting {
+        let data = try JSONEncoder().encode(config.normalized)
+        let valueJSON = String(decoding: data, as: UTF8.self)
+        return try putProductSetting(
+            key: SubagentRoutingConfig.settingKey,
+            valueJSON: valueJSON,
+            updatedAtMs: updatedAtMs
+        )
+    }
+}

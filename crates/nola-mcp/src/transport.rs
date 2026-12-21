@@ -106,6 +106,20 @@ const SAFE_STDIO_ENV_ALLOWLIST: &[&str] = &[
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "XDG_RUNTIME_DIR",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
 ];
 
 fn is_executable_file(path: &std::path::Path) -> bool {
@@ -205,18 +219,20 @@ fn resolve_stdio_command(
     }
 
     let probe_dir = |dir: &Path| -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            if Path::new(cmd_name).extension().is_none() {
+                for ext in ["exe", "com", "cmd", "bat"] {
+                    let with_ext = dir.join(format!("{cmd_name}.{ext}"));
+                    if is_executable_file(&with_ext) {
+                        return Some(with_ext);
+                    }
+                }
+            }
+        }
         let direct = dir.join(cmd_name);
         if is_executable_file(&direct) {
             return Some(direct);
-        }
-        #[cfg(windows)]
-        {
-            for ext in ["exe", "cmd", "bat"] {
-                let with_ext = dir.join(format!("{cmd_name}.{ext}"));
-                if is_executable_file(&with_ext) {
-                    return Some(with_ext);
-                }
-            }
         }
         None
     };
@@ -336,6 +352,10 @@ impl Drop for StdioState {
                         libc::kill(-pgid, libc::SIGKILL);
                     }
                 }
+            }
+            #[cfg(windows)]
+            {
+                nola_tools::process_util::kill_windows_process_tree(child.id());
             }
             let _ = child.kill();
             let _ = child.wait();
@@ -458,11 +478,7 @@ impl McpConnection {
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null());
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-                    cmd.process_group(0);
-                }
+                nola_tools::process_util::configure_process_group(&mut cmd);
                 let mut child = cmd.spawn()?;
                 let stdin = child
                     .stdin

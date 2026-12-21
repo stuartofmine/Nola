@@ -289,8 +289,21 @@ fn detect_free_disk_bytes() -> Option<u64> {
     None
 }
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Suppress console window popups when spawning non-interactive subprocesses on Windows.
+pub fn hide_console_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn detect_gpu(total_memory_bytes: Option<u64>) -> (Option<String>, Option<u64>, bool) {
-    if let Ok(out) = Command::new("nvidia-smi")
+    if let Ok(out) = hide_console_window(&mut Command::new("nvidia-smi"))
         .args([
             "--query-gpu=name,memory.total",
             "--format=csv,noheader,nounits",
@@ -321,15 +334,125 @@ fn detect_gpu(total_memory_bytes: Option<u64>) -> (Option<String>, Option<u64>, 
     (None, None, false)
 }
 
+#[cfg(windows)]
+fn windows_executable_extensions() -> Vec<String> {
+    let mut exts: Vec<String> = ["exe", "com", "cmd", "bat"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    if let Some(pathext) = std::env::var_os("PATHEXT") {
+        for raw in pathext.to_string_lossy().split(';') {
+            let trimmed = raw.trim().trim_start_matches('.');
+            if !trimmed.is_empty() {
+                let lower = trimmed.to_ascii_lowercase();
+                if !exts.contains(&lower) {
+                    exts.push(lower);
+                }
+            }
+        }
+    }
+    exts
+}
+
+#[cfg(windows)]
+fn resolve_windows_executable_candidate(base: &Path, exts: &[String]) -> Option<PathBuf> {
+    if let Some(ext) = base.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if exts.iter().any(|e| e == &lower) {
+            return is_executable_file(base).then(|| base.to_path_buf());
+        }
+    }
+    let raw = base.as_os_str();
+    for ext in exts {
+        let mut with_ext = std::ffi::OsString::from(raw);
+        with_ext.push(".");
+        with_ext.push(ext);
+        let candidate = PathBuf::from(with_ext);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Unwrap a Windows npm/pnpm/volta `.cmd` or `.bat` shim to `(node_exe, script_js)` so callers
+/// can spawn `node.exe <script.js>` directly via `CreateProcessW`, bypassing `cmd.exe`
+/// (avoiding CVE-2024-24576 `InvalidInput` on multi-line args and the 8,191-char command limit).
+pub fn unwrap_windows_npm_cmd_shim(bin_path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let ext = bin_path.extension().and_then(|e| e.to_str())?;
+    if !ext.eq_ignore_ascii_case("cmd") && !ext.eq_ignore_ascii_case("bat") {
+        return None;
+    }
+    let meta = fs::metadata(bin_path).ok()?;
+    if !meta.is_file() || meta.len() > 8192 {
+        return None;
+    }
+    let parent = bin_path.parent()?;
+    let content = fs::read_to_string(bin_path).ok()?;
+
+    let mut script_path: Option<PathBuf> = None;
+    for (idx, chunk) in content.split('"').enumerate() {
+        if idx % 2 == 0 {
+            continue;
+        }
+        let lower = chunk.to_ascii_lowercase();
+        if !(lower.ends_with(".js") || lower.ends_with(".cjs") || lower.ends_with(".mjs")) {
+            continue;
+        }
+        let rel_opt = if lower.starts_with("%dp0%") {
+            Some(&chunk[5..])
+        } else if lower.starts_with("%~dp0") {
+            Some(&chunk[5..])
+        } else {
+            None
+        };
+        let Some(rel_raw) = rel_opt else {
+            continue;
+        };
+        let rel = rel_raw.trim_start_matches(['\\', '/']);
+        if rel.is_empty() {
+            continue;
+        }
+        let mut candidate = parent.to_path_buf();
+        for part in rel.split(['\\', '/']) {
+            if !part.is_empty() {
+                candidate.push(part);
+            }
+        }
+        if candidate.is_file() {
+            script_path = Some(candidate);
+            break;
+        }
+    }
+    let script_js = script_path?;
+
+    let sibling_node = parent.join(if cfg!(windows) { "node.exe" } else { "node" });
+    let node_exe = if is_executable_file(&sibling_node) {
+        sibling_node
+    } else {
+        find_binary_on_path("node")?
+    };
+    Some((node_exe, script_js))
+}
+
 /// Locate an executable binary by explicit path or searching `PATH`.
 pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
     let trimmed = binary.trim();
     if trimmed.is_empty() {
         return None;
     }
+    #[cfg(windows)]
+    let win_exts = windows_executable_extensions();
     let candidate = Path::new(trimmed);
     if candidate.components().count() > 1 {
-        return is_executable_file(candidate).then(|| candidate.to_path_buf());
+        #[cfg(windows)]
+        {
+            return resolve_windows_executable_candidate(candidate, &win_exts);
+        }
+        #[cfg(not(windows))]
+        {
+            return is_executable_file(candidate).then(|| candidate.to_path_buf());
+        }
     }
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(path_var) = std::env::var_os("PATH") {
@@ -394,25 +517,49 @@ pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
     }
     #[cfg(windows)]
     {
-        if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        if let Some(appdata) = std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            search_dirs.push(appdata.join("npm"));
+        }
+        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            search_dirs.push(local_appdata.join("pnpm"));
+            search_dirs.push(local_appdata.join("Volta\\bin"));
+            search_dirs.push(local_appdata.join("Microsoft\\WinGet\\Links"));
+            search_dirs.push(local_appdata.join("Programs\\Antigravity\\bin"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
             search_dirs.push(profile.join(".local\\bin"));
             search_dirs.push(profile.join(".cargo\\bin"));
             search_dirs.push(profile.join(".bun\\bin"));
+            search_dirs.push(profile.join(".claude\\local"));
+            search_dirs.push(profile.join(".opencode\\bin"));
+            search_dirs.push(profile.join(".gemini\\antigravity-cli\\bin"));
+            search_dirs.push(profile.join("scoop\\shims"));
             search_dirs.push(profile.join("AppData\\Roaming\\npm"));
         }
+        search_dirs.push(PathBuf::from(r"C:\Program Files\nodejs"));
+        search_dirs.push(PathBuf::from(r"C:\Program Files\Git\cmd"));
     }
     for dir in search_dirs {
         let direct = dir.join(trimmed);
-        if is_executable_file(&direct) {
-            return Some(direct);
-        }
         #[cfg(windows)]
         {
-            for ext in ["exe", "cmd", "bat"] {
-                let with_ext = dir.join(format!("{trimmed}.{ext}"));
-                if is_executable_file(&with_ext) {
-                    return Some(with_ext);
-                }
+            if let Some(found) = resolve_windows_executable_candidate(&direct, &win_exts) {
+                return Some(found);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if is_executable_file(&direct) {
+                return Some(direct);
             }
         }
     }
@@ -737,9 +884,11 @@ fn owns_loopback_listener(pid: u32, port: u16) -> bool {
         let Some(root) = std::env::var_os("SystemRoot") else {
             return false;
         };
-        let result = Command::new(Path::new(&root).join("System32/netstat.exe"))
-            .args(["-ano", "-p", "tcp"])
-            .output();
+        let result = hide_console_window(&mut Command::new(
+            Path::new(&root).join("System32/netstat.exe"),
+        ))
+        .args(["-ano", "-p", "tcp"])
+        .output();
         result.is_ok_and(|out| {
             out.status.success()
                 && String::from_utf8_lossy(&out.stdout).lines().any(|line| {
@@ -955,6 +1104,7 @@ impl LocalModelProcessManager {
 
         let port_str = effective_port.to_string();
         let mut cmd = Command::new(&binary_path);
+        hide_console_window(&mut cmd);
         match canonical_engine {
             "llama.cpp" | "mlx" => {
                 cmd.args(["--model", model_trimmed, "--host", "127.0.0.1", "--port", &port_str]);
@@ -2678,11 +2828,11 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
             if is_cancelled() { return Err("cancelled".into()); }
             let extract_status = if *is_zip {
                 #[cfg(windows)]
-                { Command::new("tar.exe").args(["-xf"]).arg(archive_path).arg("-C").arg(&runtime_dir).status() }
+                { hide_console_window(&mut Command::new("tar.exe")).args(["-xf"]).arg(archive_path).arg("-C").arg(&runtime_dir).status() }
                 #[cfg(not(windows))]
-                { Command::new("unzip").args(["-o", "-q"]).arg(archive_path).arg("-d").arg(&runtime_dir).status() }
+                { hide_console_window(&mut Command::new("unzip")).args(["-o", "-q"]).arg(archive_path).arg("-d").arg(&runtime_dir).status() }
             } else {
-                Command::new("tar").args(["-xzf"]).arg(archive_path).arg("-C").arg(&runtime_dir).status()
+                hide_console_window(&mut Command::new("tar")).args(["-xzf"]).arg(archive_path).arg("-C").arg(&runtime_dir).status()
             };
             match extract_status {
                 Ok(st) if st.success() => {}
@@ -2736,7 +2886,7 @@ fn install_managed_python_venv_engine(canonical: &str, package: &str) -> Result<
     };
     let ensure_venv = |bin: &Path, args: &[&str], label: &str| -> Result<(), String> {
         if venv_dir.exists() { return Ok(()); }
-        let st = Command::new(bin).args(args).arg(&venv_dir).status()
+        let st = hide_console_window(&mut Command::new(bin)).args(args).arg(&venv_dir).status()
             .map_err(|e| format!("failed to create venv via {label}: {e}"))?;
         if !st.success() { return Err(format!("{label} venv exited with {:?}", st.code())); }
         Ok(())
@@ -2744,7 +2894,7 @@ fn install_managed_python_venv_engine(canonical: &str, package: &str) -> Result<
     if let Some(uv) = find_binary_on_path("uv") {
         ensure_venv(&uv, &["venv"], "uv")?;
         let venv_python = venv_bin("python");
-        let out = Command::new(&uv).args(["pip", "install", "--python"]).arg(&venv_python).arg(package).output()
+        let out = hide_console_window(&mut Command::new(&uv)).args(["pip", "install", "--python"]).arg(&venv_python).arg(package).output()
             .map_err(|e| format!("failed to execute uv pip install: {e}"))?;
         return Ok((format!("uv pip install --python {} {package}", venv_python.display()), out));
     }
@@ -2752,7 +2902,7 @@ fn install_managed_python_venv_engine(canonical: &str, package: &str) -> Result<
         .ok_or_else(|| "python3 not found on PATH".to_string())?;
     ensure_venv(&py, &["-m", "venv"], "python3")?;
     let venv_pip = venv_bin("pip");
-    let out = Command::new(&venv_pip).args(["install", package]).output()
+    let out = hide_console_window(&mut Command::new(&venv_pip)).args(["install", package]).output()
         .map_err(|e| format!("failed to execute venv pip install: {e}"))?;
     Ok((format!("{} install {package}", venv_pip.display()), out))
 }
@@ -2868,7 +3018,7 @@ pub fn run_engine_setup_with_opt_in_and_variant(
         }
         if let Some((bin, cmd_args)) = auto_cmd {
             if let Some(bin_path) = find_binary_on_path(bin) {
-                return match Command::new(&bin_path).args(&cmd_args).output() {
+                return match hide_console_window(&mut Command::new(&bin_path)).args(&cmd_args).output() {
                     Ok(out) => setup_cmd_response(&canonical, format!("{bin} {}", cmd_args.join(" ")), out, &steps),
                     Err(e) => setup_response(&canonical, false, true, probed, &steps, format!("Automatic install via {bin} failed: {e}"), Some(format!("failed to execute {bin}: {e}"))),
                 };
@@ -3251,6 +3401,7 @@ fn run_harness_package_manager(store: &Store, runtime: &str, profile: &str, inst
         .with_extension("plugins").join("harness").join(runtime);
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let mut command = Command::new(bin);
+    hide_console_window(&mut command);
     command.env_clear().current_dir(&root);
     for name in ["PATH","HOME","USERPROFILE","APPDATA","LOCALAPPDATA","SYSTEMROOT","COMSPEC","PATHEXT","TEMP","TMP","TMPDIR","LANG","LC_ALL","HTTPS_PROXY","HTTP_PROXY","NO_PROXY","SSL_CERT_FILE"] {
         if let Some(value) = std::env::var_os(name) { command.env(name, value); }
@@ -3314,7 +3465,7 @@ fn clone_git_plugin_source(
         .map_err(|e| format!("failed to create plugin staging root: {e}"))?;
     let clone_dir = staging_base.join(format!("_clone_{}_{}", repo_hint, new_id()));
 
-    let output = Command::new(git_bin)
+    let output = hide_console_window(&mut Command::new(git_bin))
         .env("GIT_TERMINAL_PROMPT", "0")
         .args(["clone", "--depth", "1", "--", url_str])
         .arg(&clone_dir)
@@ -3382,7 +3533,7 @@ fn fetch_npm_plugin_source(
     };
 
     let tgz_path: PathBuf = if let Some(npm_bin) = find_binary_on_path("npm") {
-        let out = Command::new(&npm_bin)
+        let out = hide_console_window(&mut Command::new(&npm_bin))
             .env("PATH", augmented_node_path(&npm_bin))
             .current_dir(&pack_dir)
             .args(["pack", "--silent", "--", spec])
@@ -3412,7 +3563,7 @@ fn fetch_npm_plugin_source(
         };
         nola_tools::web::resolve_and_validate_public_url(&meta_url)
             .map_err(|e| format!("npm registry URL blocked: {e}"))?;
-        let meta_out = Command::new(&curl_bin)
+        let meta_out = hide_console_window(&mut Command::new(&curl_bin))
             .args(["-fsSL", "--max-time", "30", "--", &meta_url])
             .output()
             .map_err(|e| format!("failed to query npm registry: {e}"))?;
@@ -3443,7 +3594,7 @@ fn fetch_npm_plugin_source(
         nola_tools::web::resolve_and_validate_public_url(tarball_url)
             .map_err(|e| format!("npm tarball URL blocked: {e}"))?;
         let tgz = pack_dir.join("package.tgz");
-        let dl = Command::new(&curl_bin)
+        let dl = hide_console_window(&mut Command::new(&curl_bin))
             .args(["-fsSL", "--max-time", "60", "-o"])
             .arg(&tgz)
             .args(["--", tarball_url])
@@ -3459,7 +3610,7 @@ fn fetch_npm_plugin_source(
 
     let tar_bin = find_binary_on_path("tar")
         .ok_or_else(|| "tar is not available on PATH to unpack plugin tarball".to_string())?;
-    let unpack = Command::new(tar_bin)
+    let unpack = hide_console_window(&mut Command::new(tar_bin))
         .args(["-xzf"])
         .arg(&tgz_path)
         .args(["-C"])
@@ -3598,7 +3749,7 @@ fn install_staged_plugin_dir(
                     dirs.extend(std::env::split_paths(&existing));
                 }
                 let child_path = std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default());
-                let _ = Command::new(&npm)
+                let _ = hide_console_window(&mut Command::new(&npm))
                     .env("PATH", child_path)
                     .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts"])
                     .current_dir(&dest_dir)
@@ -4076,9 +4227,12 @@ pub fn read_hooks_settings(store: &Store) -> (bool, bool) {
         .flatten()
         .unwrap_or(Value::Null);
     let read_kv_bool = |key: &str| {
-        store.get_kv(key).ok().flatten().and_then(|v| {
-            v.as_bool()
-                .or_else(|| v.get("value").and_then(Value::as_bool))
+        store.get_kv(key).ok().flatten().and_then(|raw| {
+            nola_store::db::unwrap_product_setting_value(&raw).and_then(|inner| {
+                inner
+                    .as_bool()
+                    .or_else(|| inner.get("value").and_then(Value::as_bool))
+            })
         })
     };
     let hooks_enabled = settings

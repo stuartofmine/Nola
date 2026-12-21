@@ -26,6 +26,7 @@ struct Desktop {
     generation: AtomicU64,
     lifecycle: Mutex<()>,
     theme_preference: Mutex<String>,
+    starting: AtomicBool,
     pending_window_state_restore: AtomicBool,
     background_notice_shown: AtomicBool,
     hide_after_notice: AtomicBool,
@@ -41,6 +42,7 @@ impl Desktop {
             generation: AtomicU64::new(0),
             lifecycle: Mutex::new(()),
             theme_preference: Mutex::new("system".into()),
+            starting: AtomicBool::new(true),
             pending_window_state_restore: AtomicBool::new(background),
             background_notice_shown: AtomicBool::new(false),
             hide_after_notice: AtomicBool::new(false),
@@ -181,6 +183,7 @@ pub(crate) fn stop_host(app: &AppHandle) {
 fn record_startup_failure(handle: &AppHandle, generation: u64, error: String) {
     let state = handle.state::<Desktop>();
     if state.generation.load(Ordering::SeqCst) == generation {
+        state.starting.store(false, Ordering::SeqCst);
         *lock_unpoisoned(&state.failure) = Some(error);
         native::set_tray_tooltip(
             handle,
@@ -202,6 +205,7 @@ pub(crate) fn restart_host(app: &AppHandle) {
     let state = app.state::<Desktop>();
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let previous = lock_unpoisoned(&state.host).take();
+    state.starting.store(true, Ordering::SeqCst);
     *lock_unpoisoned(&state.failure) = None;
     *lock_unpoisoned(&state.origin) = None;
     native::set_tray_tooltip(app, native::label("appName"));
@@ -313,6 +317,33 @@ fn has_background_flag<S: AsRef<str>>(args: &[S]) -> bool {
     args.iter().any(|arg| arg.as_ref() == "--background")
 }
 
+fn installer_shutdown_flag_path(app: &AppHandle) -> Option<PathBuf> {
+    native::desktop_data_dir(app)
+        .ok()
+        .map(|dir| dir.join("installer-shutdown"))
+}
+
+fn consume_installer_shutdown_flag(app: &AppHandle) -> bool {
+    let Some(path) = installer_shutdown_flag_path(app) else {
+        return false;
+    };
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+        true
+    } else {
+        false
+    }
+}
+
+fn should_exit_on_close(
+    has_failure: bool,
+    has_origin: bool,
+    is_starting: bool,
+    installer_shutdown: bool,
+) -> bool {
+    installer_shutdown || has_failure || (!has_origin && !is_starting)
+}
+
 fn validate_retry_startup(is_local: bool, has_failure: bool) -> Result<(), String> {
     if is_local && has_failure {
         Ok(())
@@ -375,6 +406,7 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
         let exit_rx = child.take_exit_rx();
         *lock_unpoisoned(&state.host) = Some(child);
         *lock_unpoisoned(&state.origin) = Some(origin.origin());
+        state.starting.store(false, Ordering::SeqCst);
         (origin, exit_rx)
     };
     if let Err(err) = origin
@@ -453,6 +485,8 @@ fn main() {
             native::open_logs_folder
         ])
         .setup(move |app| {
+            // Remove any stale installer shutdown marker left by an aborted earlier install.
+            let _ = consume_installer_shutdown_flag(app.handle());
             native::tray(app.handle())?;
             let nav_handle = app.handle().clone();
             let new_window_handle = app.handle().clone();
@@ -470,6 +504,7 @@ fn main() {
             let window = builder
                 .title(native::label("appName"))
                 .visible(false)
+                .disable_drag_drop_handler()
                 .initialization_script(include_str!("desktop-bridge.js"))
                 .inner_size(1160., 780.)
                 .min_inner_size(480., 520.)
@@ -572,6 +607,22 @@ fn main() {
             let event_window = window.clone();
             window.on_window_event(move |event| match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
+                    let state = event_window.state::<Desktop>();
+                    let has_failure = lock_unpoisoned(&state.failure).is_some();
+                    let has_origin = lock_unpoisoned(&state.origin).is_some();
+                    let is_starting = state.starting.load(Ordering::SeqCst);
+                    let installer_shutdown =
+                        consume_installer_shutdown_flag(event_window.app_handle());
+                    if should_exit_on_close(
+                        has_failure,
+                        has_origin,
+                        is_starting,
+                        installer_shutdown,
+                    ) {
+                        stop_host(event_window.app_handle());
+                        event_window.app_handle().exit(0);
+                        return;
+                    }
                     api.prevent_close();
                     if native::notify_background_hidden_once(event_window.app_handle()) {
                         // First hide: keep the window up briefly so the user sees where Nola went
@@ -749,5 +800,19 @@ mod tests {
         assert!(has_background_flag(&["nola-desktop.exe", "--background"]));
         assert!(!has_background_flag(&["nola-desktop.exe"]));
         assert!(!has_background_flag(&["nola-desktop.exe", "--background=false"]));
+    }
+
+    #[test]
+    fn close_requested_exits_on_startup_failure_or_installer_shutdown() {
+        // Running normally -> hide to tray
+        assert!(!should_exit_on_close(false, true, false, false));
+        // Still starting up without failure -> hide to tray
+        assert!(!should_exit_on_close(false, false, true, false));
+        // Startup failed -> exit instead of hiding to tray
+        assert!(should_exit_on_close(true, false, false, false));
+        // Not starting up and no live origin -> exit
+        assert!(should_exit_on_close(false, false, false, false));
+        // NSIS installer shutdown signal -> exit even when running normally
+        assert!(should_exit_on_close(false, true, false, true));
     }
 }

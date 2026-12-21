@@ -98,13 +98,21 @@ struct AppleExpertDirectorySearchBar: View {
     let clearLabel: String
     var searchIdentifier: String? = nil
     var clearIdentifier: String? = nil
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 8) {
             #if os(macOS)
             Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
-            TextField(placeholder, text: $query).textFieldStyle(.plain).font(.system(size: 12.5))
-                .accessibilityIdentifier(searchIdentifier ?? "")
+            TextField(
+                "",
+                text: $query,
+                prompt: Text(placeholder).foregroundColor(colorScheme == .dark ? Color.white.opacity(0.45) : Color.secondary)
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5))
+            .accessibilityLabel(placeholder)
+            .accessibilityIdentifier(searchIdentifier ?? "")
             #else
             Image(systemName: "magnifyingglass").font(.subheadline).foregroundStyle(.secondary)
             TextField(placeholder, text: $query).textInputAutocapitalization(.never).autocorrectionDisabled().font(.subheadline)
@@ -142,6 +150,7 @@ struct AppleExpertLiveIdentityBanner: View {
     @Binding var bubbleColor: AppleExpertBubbleColor
     var showsColorPicker: Bool = false
     var colorPickerTitle: String = ""
+    var showsCardChrome: Bool = true
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -153,7 +162,7 @@ struct AppleExpertLiveIdentityBanner: View {
         let avatarRadius: CGFloat = 14
         #endif
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 12) {
+            let headerRow = HStack(alignment: .center, spacing: 12) {
                 Text(String(titleText.prefix(1)).uppercased())
                     .font(.system(size: 18, weight: .semibold)).foregroundStyle(.primary)
                     .frame(width: 44, height: 44)
@@ -165,9 +174,16 @@ struct AppleExpertLiveIdentityBanner: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(bubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
+            if showsCardChrome {
+                headerRow
+                    .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(bubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
+            } else {
+                headerRow
+                    .padding(.vertical, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if showsColorPicker {
                 VStack(alignment: .leading, spacing: 8) {

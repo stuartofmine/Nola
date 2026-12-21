@@ -2782,7 +2782,7 @@ fn real_mobile_directory_paging_and_pin_restart() {
         &store, scope, before, None, Some(limit),
     );
     let check_index = |count| {
-        let stamp = store.transcript_revision().unwrap();
+        let stamp = store.transcript_scope_revision(scope).unwrap();
         let index = store.transcript_index(scope, stamp).expect("indexed history");
         assert_eq!(index.message_count, count);
         index
@@ -5277,6 +5277,13 @@ fn real_e2e_background_tasks_no_deadlock_or_hang_on_check_and_stop() {
         model: None,
         active_tool: None,
         last_event_summary: None,
+        cluster_id: None,
+        depth: 0,
+        max_depth: 2,
+        isolation: None,
+        execution_backend: None,
+        resolved_model: None,
+        reasoning_effort: None,
     };
     store
         .put_module_record("durable_task", orphan_id, &orphan)
@@ -5701,4 +5708,3320 @@ fn real_all_four_external_agent_experts_resolve_via_core_without_fallback() {
             "external backend '{backend}' must reject when network_allowed=false"
         );
     }
+}
+
+#[test]
+fn real_image_gen_core_e2e_openai_gemini_and_http_artifact_serving() {
+    use base64::Engine as _;
+    use nola_llm::{ImageGenRequest, LlmClient};
+    use nola_types::{ModelCapabilities, ModelProtocol, ModelRouteConfig};
+
+    // Valid 1x1 transparent PNG bytes.
+    const PNG_1X1_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let expected_png = base64::engine::general_purpose::STANDARD
+        .decode(PNG_1X1_B64)
+        .expect("decode 1x1 png");
+
+    // Local real HTTP server emulating both OpenAI `/v1/images/generations` and Gemini `:generateContent`.
+    let upstream_port = free_local_port();
+    let server = tiny_http::Server::http(format!("127.0.0.1:{upstream_port}")).expect("bind mock image provider");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = std::sync::Arc::clone(&stop);
+    let srv_thread = std::thread::spawn(move || {
+        while !stop_srv.load(std::sync::atomic::Ordering::Acquire) {
+            if let Ok(Some(mut req)) = server.recv_timeout(Duration::from_millis(50)) {
+                let url = req.url().to_string();
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                let resp_json = if url.contains("/images/generations") {
+                    serde_json::json!({
+                        "created": 1700000000,
+                        "data": [{ "b64_json": PNG_1X1_B64, "revised_prompt": "A crisp studio logo" }]
+                    })
+                } else if url.contains(":generateContent") {
+                    serde_json::json!({
+                        "candidates": [{
+                            "content": {
+                                "parts": [
+                                    { "text": "Generated with Gemini Image" },
+                                    { "inlineData": { "mimeType": "image/png", "data": PNG_1X1_B64 } }
+                                ]
+                            }
+                        }]
+                    })
+                } else {
+                    serde_json::json!({ "error": { "message": format!("unexpected path {url}") } })
+                };
+                let resp = tiny_http::Response::from_string(resp_json.to_string()).with_header(
+                    tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap(),
+                );
+                let _ = req.respond(resp);
+            }
+        }
+    });
+
+    let client = LlmClient::new(15).expect("llm client");
+    let mut caps = ModelCapabilities::default();
+    caps.image_generation = true;
+
+    // 1. OpenAI Images API protocol test
+    let openai_route = ModelRouteConfig {
+        connection_id: "img-openai".into(),
+        endpoint: format!("http://127.0.0.1:{upstream_port}/v1"),
+        protocol: ModelProtocol::OpenAiChat,
+        api_key: "sk-test-img".into(),
+        model: "gpt-image-1".into(),
+        context_window: 32_000,
+        compact_threshold_tokens: None,
+        max_output_tokens: None,
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+        capabilities: caps.clone(),
+        headers: Default::default(),
+    };
+    let oai_res = client
+        .generate_images(
+            &openai_route,
+            &ImageGenRequest {
+                prompt: "Minimal Nola icon".into(),
+                reference_images: Vec::new(),
+                size: Some("1024x1024".into()),
+                quality: Some("high".into()),
+                n: 1,
+            },
+        )
+        .expect("OpenAI generate_images");
+    assert_eq!(oai_res.images.len(), 1);
+    assert_eq!(oai_res.images[0].mime_type, "image/png");
+    assert_eq!(oai_res.images[0].bytes, expected_png);
+
+    // 2. Gemini Native Image (`responseModalities: ["TEXT", "IMAGE"]`) protocol test
+    let gemini_route = ModelRouteConfig {
+        connection_id: "img-gemini".into(),
+        endpoint: format!("http://127.0.0.1:{upstream_port}/v1beta"),
+        protocol: ModelProtocol::Gemini,
+        api_key: "gm-test-img".into(),
+        model: "gemini-2.5-flash-image".into(),
+        context_window: 32_000,
+        compact_threshold_tokens: None,
+        max_output_tokens: None,
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+        capabilities: caps,
+        headers: Default::default(),
+    };
+    let gm_res = client
+        .generate_images(
+            &gemini_route,
+            &ImageGenRequest {
+                prompt: "Minimal Nola icon".into(),
+                reference_images: Vec::new(),
+                size: Some("1:1".into()),
+                quality: None,
+                n: 1,
+            },
+        )
+        .expect("Gemini generate_images");
+    assert_eq!(gm_res.images.len(), 1);
+    assert_eq!(gm_res.images[0].mime_type, "image/png");
+    assert_eq!(gm_res.images[0].bytes, expected_png);
+
+    // 3. Real `nola web` HTTP binary artifact serving route (`GET /api/chat/conversations/{id}/artifacts/{artifact_id}`)
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("img-serve.db");
+    let ws_dir = tmp.path().join("workspace");
+    let img_dir = ws_dir.join(".nola/artifacts/images");
+    std::fs::create_dir_all(&img_dir).unwrap();
+    let png_path = img_dir.join("img-e2e-01.png");
+    std::fs::write(&png_path, &expected_png).expect("write png");
+
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let conv_id = "conv-img-artifact-e2e";
+    store
+        .upsert_session(&nola_types::Session {
+            id: conv_id.into(),
+            title: "Image Artifact Test".into(),
+            workspace_root: ws_dir.to_string_lossy().into_owned(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_000_000,
+        })
+        .expect("upsert session");
+    let uri = format!("file://{}", png_path.display());
+    store
+        .append_event(
+            conv_id,
+            "chat_assistant",
+            serde_json::json!({
+                "id": "asst-img-1",
+                "content": "Here is your image.",
+                "status": "completed",
+                "attachments": [{
+                    "id": "img-e2e-01",
+                    "name": "img-e2e-01.png",
+                    "mime_type": "image/png",
+                    "uri": uri,
+                    "url": format!("/api/chat/conversations/{conv_id}/artifacts/img-e2e-01")
+                }]
+            }),
+            1_700_000_000_100,
+        )
+        .expect("append chat_assistant with image attachment");
+    drop(store);
+
+    let web_port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{web_port}");
+    let child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args(["web", "--host", "127.0.0.1", "--port", &web_port.to_string()])
+            .current_dir(&ws_dir)
+            .env("NOLA_DB_PATH", &db_path)
+            .env("NOLA_PROJECT_ROOT", &ws_dir)
+            .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn nola web"),
+    );
+    let http = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("http client");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if http.get(format!("{base_url}/api/health")).send().is_ok_and(|r| r.status().is_success()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    let ok_resp = http
+        .get(format!("{base_url}/api/chat/conversations/{conv_id}/artifacts/img-e2e-01"))
+        .send()
+        .expect("GET image artifact");
+    assert_eq!(ok_resp.status().as_u16(), 200);
+    assert_eq!(
+        ok_resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        ok_resp.headers().get("content-security-policy").and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; sandbox")
+    );
+    assert_eq!(ok_resp.bytes().expect("png body").as_ref(), expected_png.as_slice());
+
+    // Persisted conversation messages endpoint (`project_events`) must retain assistant `attachments` on reload.
+    let history_resp: Value = http
+        .get(format!("{base_url}/api/chat/conversations/{conv_id}/messages"))
+        .send()
+        .expect("GET conversation messages")
+        .error_for_status()
+        .expect("messages 200")
+        .json()
+        .expect("parse messages json");
+    let msgs = history_resp["messages"]
+        .as_array()
+        .or_else(|| history_resp.as_array())
+        .expect("messages array");
+    let asst_msg = msgs
+        .iter()
+        .find(|m| m["id"].as_str() == Some("asst-img-1"))
+        .expect("assistant message with attachment present after reload");
+    assert_eq!(
+        asst_msg["attachments"][0]["id"].as_str(),
+        Some("img-e2e-01"),
+        "project_events must preserve chat_assistant.attachments: {asst_msg}"
+    );
+
+    // SVG artifact must carry sandbox CSP and attachment Content-Disposition (blocks stored XSS).
+    let svg_path = img_dir.join("img-e2e-svg.svg");
+    std::fs::write(&svg_path, b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>")
+        .expect("write svg");
+    {
+        let store2 = nola_store::Store::open(&db_path).expect("reopen store");
+        store2
+            .append_event(
+                conv_id,
+                "chat_assistant",
+                serde_json::json!({
+                    "id": "asst-img-2",
+                    "content": "SVG preview",
+                    "status": "completed",
+                    "attachments": [{
+                        "id": "img-e2e-svg",
+                        "name": "vector.svg",
+                        "mime_type": "image/svg+xml",
+                        "uri": format!("file://{}", svg_path.display()),
+                        "url": format!("/api/chat/conversations/{conv_id}/artifacts/img-e2e-svg")
+                    }]
+                }),
+                1_700_000_000_200,
+            )
+            .expect("append svg attachment");
+    }
+    let svg_resp = http
+        .get(format!("{base_url}/api/chat/conversations/{conv_id}/artifacts/img-e2e-svg"))
+        .send()
+        .expect("GET svg artifact");
+    assert_eq!(svg_resp.status().as_u16(), 200);
+    assert_eq!(
+        svg_resp.headers().get("content-security-policy").and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; sandbox")
+    );
+    assert!(
+        svg_resp
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("attachment;")),
+        "SVG artifact must force Content-Disposition: attachment"
+    );
+
+    // Policy check: `generate_image` is allowed in WorkspaceAuto (inside workspace) and requires approval in Cautious.
+    let spec_gen = nola_types::ToolSpec {
+        schema: nola_types::ToolSchema {
+            name: "generate_image".into(),
+            description: "Generate image".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        },
+        tier: nola_types::ToolTier::Core,
+        domain: nola_types::CapabilityDomain::Network,
+        read_only: false,
+    };
+    let mut pol_auto = nola_engine::EffectivePolicy::default();
+    pol_auto.profile = nola_types::PermissionProfile::WorkspaceAuto;
+    let dec_auto = pol_auto.evaluate(
+        &spec_gen,
+        &serde_json::json!({"prompt": "logo", "output_path": "out.png"}),
+        &ws_dir,
+    );
+    assert_eq!(
+        dec_auto.action,
+        nola_types::PermissionAction::Allow,
+        "generate_image inside workspace must be allowed in WorkspaceAuto, got: {dec_auto:?}"
+    );
+    let mut pol_cautious = nola_engine::EffectivePolicy::default();
+    pol_cautious.profile = nola_types::PermissionProfile::Cautious;
+    let dec_cautious = pol_cautious.evaluate(
+        &spec_gen,
+        &serde_json::json!({"prompt": "logo", "output_path": "out.png"}),
+        &ws_dir,
+    );
+    assert_eq!(
+        dec_cautious.action,
+        nola_types::PermissionAction::Ask,
+        "generate_image must require approval in Cautious, got: {dec_cautious:?}"
+    );
+
+    // Wrong conversation must return 404 (no cross-conversation artifact leak).
+    let wrong_conv = http
+        .get(format!("{base_url}/api/chat/conversations/other-conv/artifacts/img-e2e-01"))
+        .send()
+        .expect("GET wrong conversation artifact");
+    assert_eq!(wrong_conv.status().as_u16(), 404);
+
+    drop(child);
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    let _ = srv_thread.join();
+}
+
+#[test]
+fn real_24_agent_cluster_concurrent_stress_bus_blackboard_and_cow_isolation_e2e() {
+    use nola_engine::{AgentMessage, ClusterBlackboard, ClusterBus};
+    use nola_tools::workspace_isolation::{
+        acquire_isolated_workspace, release_isolated_workspace, IsolationBackend,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("cluster-24-stress.db");
+    let ws = tmp.path().join("repo");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(ws.join("src/lib.rs"), "pub fn base() -> i32 { 1 }\n").unwrap();
+
+    // Initialize a real Git repo so we can stress BOTH CoW Reflink AND serialized Git Worktree!
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&ws)
+            .env("GIT_AUTHOR_NAME", "Nola")
+            .env("GIT_AUTHOR_EMAIL", "nola@example.com")
+            .env("GIT_COMMITTER_NAME", "Nola")
+            .env("GIT_COMMITTER_EMAIL", "nola@example.com")
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "initial"]);
+
+    let store = nola_store::Store::open(&db_path).expect("open WAL store with reader pool");
+    let bus = std::sync::Arc::new(ClusterBus::new(store.clone()));
+    let board = std::sync::Arc::new(ClusterBlackboard::new(store.clone()));
+    let cluster_id = "cluster-stress-24";
+
+    // Spawn 24 concurrent worker threads exercising SQLite WAL reader pool + writer,
+    // P2P & broadcast ClusterBus, ClusterBlackboard CAS + path claims, and CoW/Worktree isolation!
+    let mut handles = Vec::new();
+    for i in 0..24usize {
+        let store_c = store.clone();
+        let bus_c = std::sync::Arc::clone(&bus);
+        let board_c = std::sync::Arc::clone(&board);
+        let ws_c = ws.clone();
+        handles.push(std::thread::spawn(move || {
+            let agent_id = format!("worker-{i:02}");
+            let peer_id = format!("worker-{:02}", (i + 1) % 24);
+
+            // 1. Concurrent SQLite KV + read-pool hammer
+            store_c
+                .set_kv(&format!("stress:{agent_id}"), &serde_json::json!({ "idx": i }))
+                .expect("kv write");
+            let read_back = store_c.get_kv(&format!("stress:{agent_id}")).expect("kv read");
+            assert_eq!(read_back.unwrap()["idx"], i);
+
+            // 2. Durable P2P message to next peer in ring
+            bus_c
+                .send(AgentMessage {
+                    id: String::new(),
+                    cluster_id: cluster_id.into(),
+                    from_agent: agent_id.clone(),
+                    to_agent: peer_id.clone(),
+                    kind: "handoff".into(),
+                    body: format!("hello from {agent_id}"),
+                    artifact_refs: Vec::new(),
+                    created_at_ms: 0,
+                    read_at_ms: None,
+                    read_by: Vec::new(),
+                })
+                .expect("bus send");
+
+            // 3. Blackboard CAS write + disjoint file-path claim
+            let entry = board_c
+                .put_cas(
+                    cluster_id,
+                    &format!("result/{agent_id}"),
+                    serde_json::json!({ "ok": true, "worker": i }),
+                    &agent_id,
+                    Some(0),
+                )
+                .expect("blackboard put_cas");
+            assert_eq!(entry.version, 1);
+            let claim = board_c
+                .claim_paths(cluster_id, &[format!("src/mod_{i}.rs")], &agent_id, None)
+                .expect("claim disjoint path");
+            assert_eq!(claim.claimed.len(), 1);
+            assert!(claim.conflicts.is_empty());
+
+            // 4. Concurrent isolated workspaces: half APFS/Linux CoW Reflink, half serialized Git Worktree!
+            let preferred = if i % 2 == 0 {
+                Some(IsolationBackend::CowReflink)
+            } else {
+                Some(IsolationBackend::GitWorktree)
+            };
+            let iso = acquire_isolated_workspace(&ws_c, &format!("w{i:02}"), preferred)
+                .expect("acquire isolated workspace without git index.lock race");
+            let marker = iso.work_path.join(format!("worker_{i}.txt"));
+            std::fs::write(&marker, format!("agent {i}")).expect("write in isolated workspace");
+            assert!(marker.is_file());
+            release_isolated_workspace(&iso).expect("release isolated workspace");
+        }));
+    }
+
+    for h in handles {
+        h.join().expect("worker thread panicked");
+    }
+
+    // Verify all 24 P2P messages arrived durably and all 24 blackboard entries exist.
+    for i in 0..24usize {
+        let agent_id = format!("worker-{i:02}");
+        let msgs = bus.poll_unread(cluster_id, &agent_id, true);
+        assert_eq!(msgs.len(), 1, "worker {agent_id} should have 1 unread P2P message");
+    }
+    let all_entries = board.list(cluster_id, "result/").expect("list blackboard");
+    assert_eq!(all_entries.len(), 24, "all 24 blackboard results must persist");
+
+    // Regression checks for audited Store, Isolation & Blackboard invariants:
+    // A. `:memory:` Store must never route `with_read_conn` to separate empty DBs.
+    let mem_store = nola_store::Store::open(std::path::Path::new(":memory:")).expect("open :memory: store");
+    mem_store.set_kv("mem_key", &serde_json::json!({"v": 42})).expect("mem kv write");
+    assert_eq!(mem_store.get_kv("mem_key").expect("mem kv read").unwrap()["v"], 42);
+
+    // B. Blackboard path claims reject `../`, detect dir-vs-file overlap, block `claim:` put_cas hijack, and release by owner.
+    assert!(
+        board.claim_paths(cluster_id, &["../escape.rs".into()], "bad-agent", None).is_err(),
+        "path traversal claim must be rejected"
+    );
+    assert!(
+        board.put_cas(cluster_id, "claim:src/lib.rs", serde_json::json!({"owner": "spoof"}), "bad-agent", None).is_err(),
+        "direct put_cas on claim: namespace must be rejected"
+    );
+    let dir_claim = board.claim_paths(cluster_id, &["pkg".into()], "owner-dir", None).expect("dir claim");
+    assert_eq!(dir_claim.claimed, vec!["pkg"]);
+    let file_overlap = board.claim_paths(cluster_id, &["pkg/sub.rs".into()], "owner-file", None).expect("overlap check");
+    assert!(file_overlap.claimed.is_empty() && file_overlap.conflicts.len() == 1, "dir-vs-file overlap must conflict");
+    assert_eq!(board.release_all_for_owner(cluster_id, "owner-dir").expect("release owner-dir"), 1);
+
+    // C. CoW workspace isolation tracks & applies deletions and blocks symlink escape on apply_back_to_base.
+    let del_target = ws.join("src/to_delete.txt");
+    std::fs::write(&del_target, "temporary").expect("write to_delete");
+    let iso_del = acquire_isolated_workspace(&ws, "del-check", Some(IsolationBackend::CowReflink))
+        .expect("acquire cow for deletion check");
+    std::fs::remove_file(iso_del.work_path.join("src/to_delete.txt")).expect("delete in sandbox");
+    let diff = iso_del.collect_diff().expect("collect diff");
+    assert!(
+        diff.delete.iter().any(|p| p == "src/to_delete.txt"),
+        "collect_diff must record deleted file: {diff:?}"
+    );
+    iso_del.apply_back_to_base().expect("apply deletion back to base");
+    assert!(!del_target.exists(), "apply_back_to_base must delete removed files from base");
+    release_isolated_workspace(&iso_del).expect("release iso_del");
+}
+
+#[test]
+fn real_superagent_hierarchical_subtree_and_parallel_cancel_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("superagent-tree.db");
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let caller: std::sync::Arc<dyn nola_engine::ModelCaller> =
+        std::sync::Arc::new(nola_engine::HttpModelCaller::new(15).expect("http caller"));
+    let mgr = nola_engine::SubagentManager::new(store.clone(), caller);
+
+    // Verify cluster bus & blackboard are wired into SubagentManager.
+    let bus = mgr.cluster_bus();
+    let board = mgr.cluster_blackboard();
+    board
+        .put_cas("cluster-tree-1", "plan", serde_json::json!({"steps": 3}), "superagent", Some(0))
+        .expect("superagent blackboard init");
+    let plan = board.get("cluster-tree-1", "plan").expect("plan get").expect("plan entry");
+    assert_eq!(plan.value["steps"], 3);
+
+    bus.send(nola_engine::AgentMessage {
+        id: String::new(),
+        cluster_id: "cluster-tree-1".into(),
+        from_agent: "superagent".into(),
+        to_agent: "*".into(),
+        kind: "broadcast".into(),
+        body: "begin phase 1".into(),
+        artifact_refs: Vec::new(),
+        created_at_ms: 0,
+        read_at_ms: None,
+        read_by: Vec::new(),
+    })
+    .expect("broadcast");
+    let lead_msgs = bus.poll_unread("cluster-tree-1", "lead-1", false);
+    assert_eq!(lead_msgs.len(), 1);
+    assert_eq!(lead_msgs[0].body, "begin phase 1");
+
+    // Verify parallel subtree stop completes cleanly and fast even with no active threads.
+    let t0 = Instant::now();
+    let stopped = mgr.stop_all_for_parent("root-superagent-session");
+    assert_eq!(stopped, 0);
+    assert!(t0.elapsed() < Duration::from_millis(200));
+}
+
+#[test]
+fn real_subagent_execution_target_routing_tiers_quota_and_config_e2e() {
+    use nola_app::config::{
+        load_active_config, save_applied_config, ConnectionConfig, DefaultModelSelection,
+        ModelEntry, PRODUCT_SETTING_SUBAGENT_ROUTING,
+    };
+    use nola_engine::{list_execution_targets, resolve_execution_target};
+    use nola_types::{
+        CapabilityDomain, ExecutionTargetSpec, ModelCapabilities, ModelProtocol, ModelRouteConfig,
+        ModelTier, PermissionAction, PermissionProfile, ToolSchema, ToolSpec, ToolTier,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("subagent-routing-e2e.db");
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), ws.clone(), None);
+
+    // Ensure all Core resolvers (external runner + tier route resolver + execution targets provider) are registered.
+    let _ = nola_app::daemon::dispatch_command(&store, &suite, "health", &json!({}))
+        .expect("daemon health");
+
+    // 1. Seed real connections (fast + balanced + strong) in AppliedConfig.
+    let mut cfg = load_active_config(&store);
+    cfg.llm.connections = vec![ConnectionConfig {
+        id: "openai".into(),
+        endpoint: "https://api.openai.com/v1".into(),
+        protocol: Some("openai_chat".into()),
+        provider: Some("openai".into()),
+        api_key: Some("sk-routing-e2e".into()),
+        api_key_env: None,
+        headers: Default::default(),
+        models: vec![
+            ModelEntry { id: "gpt-4.1-mini".into(), ..Default::default() },
+            ModelEntry { id: "gpt-4.1".into(), ..Default::default() },
+            ModelEntry { id: "o3".into(), ..Default::default() },
+        ],
+    }];
+    cfg.llm.default_model = Some(DefaultModelSelection {
+        connection: "openai".into(),
+        model: "gpt-4.1".into(),
+    });
+    save_applied_config(&store, &cfg).expect("save applied config");
+
+    // 2. Verify Daemon `put_product_setting("chat.subagent_routing")` mirrors into `load_active_config`
+    //    and `get_product_setting` returns the authoritative Core state.
+    let put_res = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "put_product_setting",
+        &json!({
+            "key": PRODUCT_SETTING_SUBAGENT_ROUTING,
+            "value": {
+                "default_subagent_model": "openai:gpt-4.1-mini",
+                "fast_model": "openai:gpt-4.1-mini",
+                "strong_model": "openai:o3"
+            }
+        }),
+    )
+    .expect("put_product_setting chat.subagent_routing");
+    assert_eq!(put_res["ok"], true, "put_product_setting failed: {put_res}");
+
+    let reloaded = load_active_config(&store);
+    assert_eq!(reloaded.llm.default_subagent_model.as_deref(), Some("openai:gpt-4.1-mini"));
+    assert_eq!(reloaded.llm.fast_model.as_deref(), Some("openai:gpt-4.1-mini"));
+    assert_eq!(reloaded.llm.strong_model.as_deref(), Some("openai:o3"));
+
+    // Seed a saved expert bound to `dsh`.
+    store
+        .put_module_record(
+            "expert_peer",
+            "exp-dsh-1",
+            &json!({
+                "id": "exp-dsh-1",
+                "name": "DSH Reviewer",
+                "description": "DeepSeek Harness code reviewer",
+                "execution_backend": "dsh",
+                "model_override": "deepseek-v4-pro",
+                "reasoning_effort": "high",
+                "callable": true
+            }),
+        )
+        .expect("persist expert_peer");
+
+    // 3. Verify `list_execution_targets` returns Nola tier slots, configured models, external backends, and expert backend.
+    let targets = list_execution_targets(&store);
+    assert_eq!(targets["nola"]["fast_model"], "openai:gpt-4.1-mini");
+    assert_eq!(targets["nola"]["strong_model"], "openai:o3");
+    assert!(
+        targets["nola"]["models"].as_array().is_some_and(|m| m.len() >= 3),
+        "expected configured Nola models in list_execution_targets: {targets}"
+    );
+    assert!(
+        targets["external_backends"].is_array(),
+        "expected external_backends array: {targets}"
+    );
+    let exp_entry = targets["experts"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|e| e["id"] == "exp-dsh-1"))
+        .expect("saved expert in list_execution_targets");
+    assert_eq!(exp_entry["execution_backend"], "dsh");
+
+    // 4. Exercise the 5-tier precedence chain via `resolve_execution_target`.
+    let parent_caller: std::sync::Arc<dyn nola_engine::ModelCaller> =
+        std::sync::Arc::new(nola_app::config::http_model_caller(15).expect("http caller"));
+    let base_route = || ModelRouteConfig {
+        connection_id: "openai".into(),
+        endpoint: "https://api.openai.com/v1".into(),
+        protocol: ModelProtocol::OpenAiChat,
+        api_key: "sk-routing-e2e".into(),
+        model: "gpt-4.1".into(),
+        context_window: 128_000,
+        compact_threshold_tokens: None,
+        max_output_tokens: Some(4096),
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+        capabilities: ModelCapabilities {
+            tool_calls: true,
+            reasoning: true,
+            ..Default::default()
+        },
+        headers: Default::default(),
+    };
+
+    // 4a. Ad-hoc subagent with no explicit model/tier uses `default_subagent_model` (tier 4).
+    let mut r_default = base_route();
+    let res_default = resolve_execution_target(
+        &parent_caller,
+        &store,
+        &mut r_default,
+        None,
+        None,
+        None,
+        None,
+        &ws,
+        true,
+        true,
+    )
+    .expect("resolve ad-hoc default_subagent_model");
+    assert_eq!(res_default.execution_backend, "nola");
+    assert_eq!(res_default.resolved_model, "gpt-4.1-mini");
+
+    // 4b. `model_tier: Strong` resolves to configured `strong_model` (tier 3).
+    let mut r_strong = base_route();
+    let res_strong = resolve_execution_target(
+        &parent_caller,
+        &store,
+        &mut r_strong,
+        Some(&ExecutionTargetSpec {
+            execution_backend: None,
+            model_tier: Some(ModelTier::Strong),
+            model: None,
+            reasoning_effort: Some("high".into()),
+        }),
+        None,
+        None,
+        None,
+        &ws,
+        true,
+        true,
+    )
+    .expect("resolve Strong tier");
+    assert_eq!(res_strong.execution_backend, "nola");
+    assert_eq!(res_strong.resolved_model, "o3");
+    assert_eq!(res_strong.reasoning_effort.as_deref(), Some("high"));
+
+    // 4c. Explicit call `model` overrides `model_tier` and `default_subagent_model` (tier 1).
+    let mut r_explicit = base_route();
+    let res_explicit = resolve_execution_target(
+        &parent_caller,
+        &store,
+        &mut r_explicit,
+        Some(&ExecutionTargetSpec {
+            execution_backend: Some("nola".into()),
+            model_tier: Some(ModelTier::Fast),
+            model: Some("openai:gpt-4.1".into()),
+            reasoning_effort: None,
+        }),
+        None,
+        None,
+        None,
+        &ws,
+        true,
+        true,
+    )
+    .expect("resolve explicit model override");
+    assert_eq!(res_explicit.resolved_model, "gpt-4.1");
+
+    // 4d. Explicit external backend (`codex`) is strictly isolated; unknown backend errors; offline returns `network_denied`.
+    let mut r_codex = base_route();
+    let res_codex = resolve_execution_target(
+        &parent_caller,
+        &store,
+        &mut r_codex,
+        Some(&ExecutionTargetSpec {
+            execution_backend: Some("codex".into()),
+            model_tier: None,
+            model: Some("gpt-5.3-codex".into()),
+            reasoning_effort: Some("high".into()),
+        }),
+        None,
+        None,
+        None,
+        &ws,
+        true,
+        true,
+    )
+    .expect("resolve explicit codex backend");
+    assert_eq!(res_codex.execution_backend, "codex");
+    assert_eq!(r_codex.connection_id, "codex");
+    assert_eq!(res_codex.resolved_model, "gpt-5.3-codex");
+    assert_eq!(res_codex.reasoning_effort.as_deref(), Some("high"));
+
+    let mut r_unknown = base_route();
+    assert!(
+        resolve_execution_target(
+            &parent_caller,
+            &store,
+            &mut r_unknown,
+            Some(&ExecutionTargetSpec {
+                execution_backend: Some("nonexistent_cli".into()),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            &ws,
+            true,
+            true,
+        )
+        .is_err(),
+        "unknown external backend must fail closed, never fall back to Nola"
+    );
+
+    let mut r_offline = base_route();
+    assert_eq!(
+        resolve_execution_target(
+            &parent_caller,
+            &store,
+            &mut r_offline,
+            Some(&ExecutionTargetSpec {
+                execution_backend: Some("claude_code".into()),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            &ws,
+            false,
+            true,
+        )
+        .err()
+        .as_deref(),
+        Some("network_denied")
+    );
+
+    // 5. Verify `policy.rs` external-backend delegation gate for `spawn_agent`.
+    let spawn_spec = ToolSpec {
+        schema: ToolSchema {
+            name: "spawn_agent".into(),
+            description: "Spawn subagent".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: ToolTier::Deferred,
+        domain: CapabilityDomain::System,
+        read_only: false,
+    };
+    let mut pol_cautious = nola_engine::EffectivePolicy::default();
+    pol_cautious.profile = PermissionProfile::Cautious;
+    assert_eq!(
+        pol_cautious
+            .evaluate(
+                &spawn_spec,
+                &json!({"prompt": "audit", "execution_backend": "codex"}),
+                &ws
+            )
+            .action,
+        PermissionAction::Ask,
+        "external-agent spawn_agent must require approval in Cautious"
+    );
+    let mut pol_auto = nola_engine::EffectivePolicy::default();
+    pol_auto.profile = PermissionProfile::WorkspaceAuto;
+    assert_eq!(
+        pol_auto
+            .evaluate(
+                &spawn_spec,
+                &json!({"prompt": "audit", "execution_backend": "codex"}),
+                &ws
+            )
+            .action,
+        PermissionAction::Allow,
+        "external-agent spawn_agent should be allowed in WorkspaceAuto when network is enabled"
+    );
+    pol_auto.network_allowed = false;
+    assert_eq!(
+        pol_auto
+            .evaluate(
+                &spawn_spec,
+                &json!({"prompt": "audit", "execution_backend": "codex"}),
+                &ws
+            )
+            .action,
+        PermissionAction::Deny,
+        "external-agent spawn_agent must be denied when network_allowed == false"
+    );
+
+    // 6. Verify `check_usage_entry_quota_limited` detects nested `usage_quota` fields properly.
+    let nested_limited = json!({
+        "id": "codex",
+        "usage_quota": {
+            "limit_reached": true,
+            "allowed": false,
+            "summary": "5-hour window exhausted"
+        }
+    });
+    assert_eq!(
+        nola_app::orchestrator::check_usage_entry_quota_limited(&nested_limited).as_deref(),
+        Some("5-hour window exhausted")
+    );
+    let nested_ok = json!({
+        "id": "codex",
+        "usage_quota": {
+            "limit_reached": false,
+            "allowed": true,
+            "summary": "18% used"
+        }
+    });
+    assert!(nola_app::orchestrator::check_usage_entry_quota_limited(&nested_ok).is_none());
+
+    // 7. Verify HTTP `POST /api/models/config` persists & returns the 3 subagent routing fields.
+    let web_port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{web_port}");
+    let _child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args(["web", "--host", "127.0.0.1", "--port", &web_port.to_string()])
+            .current_dir(&ws)
+            .env("NOLA_DB_PATH", &db_path)
+            .env("NOLA_PROJECT_ROOT", &ws)
+            .env("NOLA_CLI_PROJECT_ROOT", &ws)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn nola web"),
+    );
+    let http = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("http client");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if http.get(format!("{base_url}/api/health")).send().is_ok_and(|r| r.status().is_success()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let post_resp: Value = http
+        .post(format!("{base_url}/api/models/config"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "default_subagent_model": "openai:gpt-4.1",
+            "fast_model": "openai:gpt-4.1-mini",
+            "strong_model": "openai:o3"
+        }))
+        .send()
+        .expect("POST /api/models/config")
+        .error_for_status()
+        .expect("POST 200")
+        .json()
+        .expect("parse POST json");
+    assert_eq!(
+        post_resp["llm"]["default_subagent_model"],
+        "openai:gpt-4.1",
+        "POST /api/models/config did not return updated default_subagent_model: {post_resp}"
+    );
+    assert_eq!(post_resp["llm"]["fast_model"], "openai:gpt-4.1-mini");
+    assert_eq!(post_resp["llm"]["strong_model"], "openai:o3");
+
+    let get_resp: Value = http
+        .get(format!("{base_url}/api/models/config"))
+        .send()
+        .expect("GET /api/models/config")
+        .error_for_status()
+        .expect("GET 200")
+        .json()
+        .expect("parse GET json");
+    assert_eq!(get_resp["llm"]["default_subagent_model"], "openai:gpt-4.1");
+    assert_eq!(get_resp["llm"]["fast_model"], "openai:gpt-4.1-mini");
+    assert_eq!(get_resp["llm"]["strong_model"], "openai:o3");
+
+    // 8. Verify Plan Mode & Cautious approval gate for external-bound saved expert (without explicit execution_backend arg).
+    let delegate_spec = ToolSpec {
+        schema: ToolSchema {
+            name: "delegate_expert".into(),
+            description: "Delegate to saved expert".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: ToolTier::Deferred,
+        domain: CapabilityDomain::System,
+        read_only: false,
+    };
+    let mut pol_plan = nola_engine::EffectivePolicy::default();
+    pol_plan.profile = PermissionProfile::WorkspaceAuto;
+    pol_plan.plan_mode = true;
+    assert_eq!(
+        pol_plan
+            .evaluate_with_store(
+                &delegate_spec,
+                &json!({"expert_name": "DSH Reviewer", "prompt": "review"}),
+                &ws,
+                Some(&store),
+            )
+            .action,
+        PermissionAction::Deny,
+        "external-bound expert must be denied in Plan Mode"
+    );
+    let mut pol_cautious_ext = nola_engine::EffectivePolicy::default();
+    pol_cautious_ext.profile = PermissionProfile::Cautious;
+    assert_eq!(
+        pol_cautious_ext
+            .evaluate_with_store(
+                &delegate_spec,
+                &json!({"expert_name": "DSH Reviewer", "prompt": "review"}),
+                &ws,
+                Some(&store),
+            )
+            .action,
+        PermissionAction::Ask,
+        "external-bound expert must require approval in Cautious mode"
+    );
+
+    // 9. Verify `GET /api/chat/conversations/{id}/tasks` emits execution_backend, resolved_model, reasoning_effort.
+    let task_conv_id = "conv-task-meta-e2e";
+    store
+        .upsert_session(&nola_types::Session {
+            id: task_conv_id.into(),
+            title: "Task Meta Test".into(),
+            workspace_root: ws.to_string_lossy().into_owned(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_000_000,
+        })
+        .expect("upsert task session");
+    store
+        .put_module_record(
+            "durable_task",
+            "sub_task_meta_1",
+            &json!({
+                "task_id": "sub_task_meta_1",
+                "role": "reviewer",
+                "session_id": "sub_sess_meta_1",
+                "parent_session_id": task_conv_id,
+                "status": "completed",
+                "output": "done",
+                "steps": 2,
+                "started_at_ms": 1_700_000_000_100i64,
+                "ended_at_ms": 1_700_000_000_900i64,
+                "execution_backend": "codex",
+                "resolved_model": "gpt-5.3-codex",
+                "reasoning_effort": "high"
+            }),
+        )
+        .expect("put durable_task");
+    let tasks_resp: Value = http
+        .get(format!("{base_url}/api/chat/conversations/{task_conv_id}/tasks"))
+        .send()
+        .expect("GET /api/chat/conversations/{id}/tasks")
+        .error_for_status()
+        .expect("tasks 200")
+        .json()
+        .expect("parse tasks json");
+    let task_item = tasks_resp["tasks"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter().find(|t| {
+                t["id"] == "sub_task_meta_1"
+                    || t["taskId"] == "sub_task_meta_1"
+                    || t["task_id"] == "sub_task_meta_1"
+            })
+        })
+        .expect("sub_task_meta_1 present in /tasks response");
+    assert_eq!(task_item["execution_backend"], "codex");
+    assert_eq!(task_item["resolved_model"], "gpt-5.3-codex");
+    assert_eq!(task_item["reasoning_effort"], "high");
+
+    // 10. Verify `delete_product_setting("chat.subagent_routing")` clears AppliedConfig.llm without resurrecting old values.
+    let del_res = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "delete_product_setting",
+        &json!({ "key": PRODUCT_SETTING_SUBAGENT_ROUTING }),
+    )
+    .expect("delete_product_setting");
+    assert_eq!(del_res["ok"], true);
+    let after_del = load_active_config(&store);
+    assert!(after_del.llm.default_subagent_model.is_none());
+    assert!(after_del.llm.fast_model.is_none());
+    assert!(after_del.llm.strong_model.is_none());
+
+    // 11. Verify canonical `strip_markdown_preview` cleanly strips links, bold, and fences.
+    let stripped = nola_types::strip_markdown_preview(
+        "已完成 **Web** 与 [macOS](https://example.com) 对齐\n```rust\nfn a() {}\n```",
+        80,
+    );
+    assert!(!stripped.contains("**") && !stripped.contains("https://") && stripped.contains("macOS"));
+}
+
+#[test]
+fn real_core_contract_lockstep_populated_payloads_and_security_guards_e2e() {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use nola_app::orchestrator::{
+        MergePolicy, OrchestrationRun, OrchestrationRunStatus, WorkItem, WorkItemStatus,
+        WorkRoleKind, WorkspaceMode,
+    };
+    use nola_store::db::McpRecord;
+    use nola_store::Store;
+    use nola_types::{
+        CapabilityDomain, McpServerConfig, McpTransport, PermissionAction, PermissionProfile,
+        Session, ToolSchema, ToolSpec, ToolTier,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("contract-lockstep.db");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).expect("create workspace");
+
+    let store = Store::open(&db_path).expect("open real sqlite v2 store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None);
+
+    // -------------------------------------------------------------------------
+    // 1. Seed Stdio MCP (`endpoint: null`, `protocolVersion: "2025-03-26"`)
+    //    + CLI-style `messaging_channel` (`id`, `name`, `webhook_secret`, NO `connection_id`)
+    // -------------------------------------------------------------------------
+    let mut mcp_rec = McpRecord::new(McpServerConfig {
+        id: "mcp-stdio-e2e".into(),
+        name: "Local Stdio MCP".into(),
+        transport: McpTransport::Stdio,
+        enabled: true,
+        command: Some("npx".into()),
+        args: vec!["-y".into(), "@modelcontextprotocol/server-filesystem".into()],
+        env: BTreeMap::new(),
+        url: None,
+        headers: BTreeMap::new(),
+        oauth_client_id: None,
+        oauth_scopes: Vec::new(),
+    });
+    mcp_rec
+        .extras
+        .insert("protocolVersion".into(), json!("2025-03-26"));
+    store
+        .with_write_tx(|tx| tx.save_mcp(&mut mcp_rec))
+        .expect("save stdio mcp");
+
+    suite
+        .upsert_record(
+            "messaging_channel",
+            "tg-cli-e2e-1",
+            &json!({
+                "id": "tg-cli-e2e-1",
+                "name": "CLI Telegram Bot",
+                "kind": "telegram",
+                "enabled": true,
+                "webhook_secret": "ultra-secret-token-must-never-leak"
+            }),
+        )
+        .expect("seed CLI-style messaging_channel");
+
+    // -------------------------------------------------------------------------
+    // 2. Seed a real git repo + worktree branch change + OrchestrationRun/WorkItem
+    // -------------------------------------------------------------------------
+    let git_repo = tmp.path().join("orch-repo");
+    std::fs::create_dir_all(&git_repo).expect("create orch git repo");
+    let run_git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("git {args:?} failed to spawn: {e}"));
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&git_repo, &["init", "-b", "main"]);
+    run_git(&git_repo, &["config", "user.email", "e2e@nola.local"]);
+    run_git(&git_repo, &["config", "user.name", "Nola E2E"]);
+    std::fs::write(git_repo.join("README.md"), "# Orchestration Base\nline 1\n").unwrap();
+    run_git(&git_repo, &["add", "README.md"]);
+    run_git(&git_repo, &["commit", "-m", "initial commit"]);
+
+    let wt_dir = tmp.path().join("orch-worktree-1");
+    let wt_branch = "nola/work-e2e-1";
+    run_git(
+        &git_repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            wt_branch,
+            wt_dir.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    std::fs::write(
+        wt_dir.join("README.md"),
+        "# Orchestration Base\nline 1\nline 2 from work branch\n",
+    )
+    .unwrap();
+    run_git(&wt_dir, &["add", "README.md"]);
+    run_git(&wt_dir, &["commit", "-m", "work branch edit"]);
+
+    let orch_conv_id = "conv-orch-lockstep-e2e";
+    let orch_run_id = "orch-run-e2e-1";
+    let orch_work_id = "orch-work-e2e-1";
+    let now = 1_700_000_000_000i64;
+    let orch_run = OrchestrationRun {
+        id: orch_run_id.into(),
+        conversation_id: Some(orch_conv_id.into()),
+        title: "E2E Contract Orchestration".into(),
+        workspace_root: git_repo.to_string_lossy().into_owned(),
+        merge_policy: MergePolicy::Cautious,
+        max_concurrency: Some(2),
+        status: OrchestrationRunStatus::Completed,
+        work_item_ids: vec![orch_work_id.into()],
+        created_at_ms: now,
+        updated_at_ms: now + 500,
+    };
+    let orch_item = WorkItem {
+        id: orch_work_id.into(),
+        run_id: orch_run_id.into(),
+        title: "Update README on isolated branch".into(),
+        prompt: "Add line 2 to README.md".into(),
+        backend: "codex".into(),
+        role_kind: WorkRoleKind::Expert,
+        expert_id: None,
+        expert_name: None,
+        model: Some("gpt-5.3-codex".into()),
+        model_tier: None,
+        reasoning_effort: Some("medium".into()),
+        workspace_mode: WorkspaceMode::Worktree,
+        isolation: Some("git_worktree".into()),
+        owned_paths: vec!["README.md".into()],
+        depends_on: Vec::new(),
+        verify_cmd: None,
+        branch: Some(wt_branch.into()),
+        worktree_path: Some(wt_dir.to_string_lossy().into_owned()),
+        external_session_id: None,
+        status: WorkItemStatus::Completed,
+        output_summary: Some("Updated README.md with line 2 on isolated branch".into()),
+        verify_output: Some("ok".into()),
+        error: None,
+        created_at_ms: now,
+        started_at_ms: Some(now + 10),
+        finished_at_ms: Some(now + 400),
+        updated_at_ms: now + 400,
+    };
+    store
+        .put_module_record("orchestration_run", orch_run_id, &orch_run)
+        .expect("seed orchestration_run");
+    store
+        .put_module_record("orchestration_work_item", orch_work_id, &orch_item)
+        .expect("seed orchestration_work_item");
+
+    // -------------------------------------------------------------------------
+    // 3. Seed a real plugin with an `a2ui` page under `<ws_dir>/.nola/plugins/`
+    // -------------------------------------------------------------------------
+    let plugin_dir = ws_dir.join(".nola/plugins/e2e-a2ui-plugin");
+    std::fs::create_dir_all(&plugin_dir).expect("create plugin dir");
+    std::fs::write(
+        plugin_dir.join("nola-plugin.json"),
+        serde_json::to_string_pretty(&json!({
+            "id": "e2e-a2ui-plugin",
+            "name": "E2E A2UI Plugin",
+            "version": "1.0.0",
+            "pages": [
+                {
+                    "id": "dashboard",
+                    "title": "A2UI Status Board",
+                    "render_mode": "a2ui",
+                    "entry": "dashboard.a2ui.json"
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .expect("write nola-plugin.json");
+    std::fs::write(
+        plugin_dir.join("dashboard.a2ui.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": "1.0",
+            "surfaceId": "e2e-a2ui-board",
+            "root": {
+                "type": "column",
+                "children": [
+                    { "type": "text", "text": "Contract Lockstep Verified" }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .expect("write dashboard.a2ui.json");
+
+    // -------------------------------------------------------------------------
+    // 4. Boot real `nola web` server on the isolated workspace & SQLite DB
+    // -------------------------------------------------------------------------
+    let port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{port}");
+    let web_root = repo_root().join("apps/web");
+    let mobile_token = "e2e-contract-lockstep-mobile-token-0123456789abcdef";
+    let _child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args([
+                "web",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "--web-root",
+                web_root.to_str().unwrap(),
+            ])
+            .current_dir(&ws_dir)
+            .env("NOLA_DB_PATH", &db_path)
+            .env("NOLA_PROJECT_ROOT", &ws_dir)
+            .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+            .env("NOLA_WEB_ACCESS_TOKEN", mobile_token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn real nola web binary"),
+    );
+
+    let http = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .expect("http client");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut healthy = false;
+    while Instant::now() < deadline {
+        if http
+            .get(format!("{base_url}/api/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            healthy = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(healthy, "nola web failed to become healthy on {base_url}");
+
+    // -------------------------------------------------------------------------
+    // Check A: `GET /api/agent/settings` & `GET /api/mobile/agent/settings`
+    //          Stdio MCP (`endpoint: null`, `protocol_version`, `protocolVersion`)
+    //          + normalized CLI messaging channel (no `webhook_secret`)
+    // -------------------------------------------------------------------------
+    for path in ["/api/agent/settings", "/api/mobile/agent/settings"] {
+        let settings: Value = http
+            .get(format!("{base_url}{path}"))
+            .bearer_auth(mobile_token)
+            .send()
+            .unwrap_or_else(|e| panic!("GET {path} failed: {e}"))
+            .error_for_status()
+            .unwrap_or_else(|e| panic!("GET {path} non-200: {e}"))
+            .json()
+            .unwrap_or_else(|e| panic!("GET {path} invalid json: {e}"));
+
+        let mcp_servers = settings["mcp_servers"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{path}: missing mcp_servers array: {settings}"));
+        let stdio = mcp_servers
+            .iter()
+            .find(|s| s["id"] == "mcp-stdio-e2e")
+            .unwrap_or_else(|| panic!("{path}: missing mcp-stdio-e2e in {mcp_servers:?}"));
+        assert_eq!(
+            stdio.get("endpoint"),
+            Some(&Value::Null),
+            "{path}: stdio MCP must emit explicit endpoint: null, got {stdio}"
+        );
+        assert_eq!(
+            stdio["protocol_version"].as_str(),
+            Some("2025-03-26"),
+            "{path}: missing protocol_version on stdio MCP: {stdio}"
+        );
+        assert_eq!(
+            stdio["protocolVersion"].as_str(),
+            Some("2025-03-26"),
+            "{path}: missing protocolVersion on stdio MCP: {stdio}"
+        );
+
+        let channels = settings["messaging"]["channels"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{path}: missing messaging.channels: {settings}"));
+        let ch = channels
+            .iter()
+            .find(|c| c["connection_id"] == "tg-cli-e2e-1")
+            .unwrap_or_else(|| panic!("{path}: missing normalized tg-cli-e2e-1 in {channels:?}"));
+        assert_eq!(
+            ch["display_name"].as_str(),
+            Some("CLI Telegram Bot"),
+            "{path}: normalized channel missing display_name: {ch}"
+        );
+        assert!(
+            ch.get("webhook_secret").is_none(),
+            "{path}: messaging channel leaked webhook_secret: {ch}"
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Check B: Model connections with `imageGeneration: true`
+    // -------------------------------------------------------------------------
+    let conn_id = "e2e-img-conn";
+    http.post(format!("{base_url}/api/model-connections"))
+        .header("Origin", &base_url)
+        .bearer_auth(mobile_token)
+        .json(&json!({
+            "id": conn_id,
+            "display_name": "E2E Image Connection",
+            "base_url": "http://127.0.0.1:18080/v1",
+            "protocol": "openai"
+        }))
+        .send()
+        .expect("POST /api/model-connections create")
+        .error_for_status()
+        .expect("create connection 200");
+
+    http.post(format!("{base_url}/api/model-connections"))
+        .header("Origin", &base_url)
+        .bearer_auth(mobile_token)
+        .json(&json!({
+            "type": "configure_connection_models",
+            "connection_id": conn_id,
+            "enabled_model_ids": ["gpt-image-1", "custom-img-model"]
+        }))
+        .send()
+        .expect("POST /api/model-connections configure models")
+        .error_for_status()
+        .expect("configure models 200");
+
+    http.post(format!("{base_url}/api/model-connections"))
+        .header("Origin", &base_url)
+        .bearer_auth(mobile_token)
+        .json(&json!({
+            "type": "set_connection_capability_override",
+            "connection_id": conn_id,
+            "model_id": "custom-img-model",
+            "protocol": "chat_completions",
+            "capabilities": { "imageGeneration": true }
+        }))
+        .send()
+        .expect("POST /api/model-connections set capability override")
+        .error_for_status()
+        .expect("set capability override 200");
+
+    let mc_inv: Value = http
+        .get(format!("{base_url}/api/model-connections"))
+        .bearer_auth(mobile_token)
+        .send()
+        .expect("GET /api/model-connections")
+        .error_for_status()
+        .expect("GET /api/model-connections 200")
+        .json()
+        .expect("parse model connections json");
+    let conn_entry = mc_inv["connections"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|c| c["document"]["connection"]["id"] == conn_id))
+        .unwrap_or_else(|| panic!("missing {conn_id} in /api/model-connections: {mc_inv}"));
+    let gpt_img = conn_entry["document"]["catalog"]["models"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|m| m["model_id"] == "gpt-image-1"))
+        .unwrap_or_else(|| panic!("missing gpt-image-1 in catalog: {conn_entry}"));
+    assert_eq!(
+        gpt_img["imageGeneration"].as_bool(),
+        Some(true),
+        "gpt-image-1 must expose imageGeneration: true: {gpt_img}"
+    );
+    let override_entry = conn_entry["document"]["capability_assessments"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|a| a["model_id"] == "custom-img-model"))
+        .unwrap_or_else(|| panic!("missing custom-img-model assessment: {conn_entry}"));
+    assert_eq!(
+        override_entry["user_override"]["imageGeneration"].as_bool(),
+        Some(true),
+        "custom-img-model capability override must persist imageGeneration: true: {override_entry}"
+    );
+
+    // -------------------------------------------------------------------------
+    // Check C: Execution backends (`execution_backends_list` + HTTP + `/usage`)
+    // -------------------------------------------------------------------------
+    let daemon_backends = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "execution_backends_list",
+        &json!({ "with_usage": true }),
+    )
+    .expect("daemon execution_backends_list");
+    let http_backends: Value = http
+        .get(format!("{base_url}/api/execution-backends"))
+        .bearer_auth(mobile_token)
+        .send()
+        .expect("GET /api/execution-backends")
+        .error_for_status()
+        .expect("GET /api/execution-backends 200")
+        .json()
+        .expect("parse /api/execution-backends");
+    let http_usage: Value = http
+        .get(format!("{base_url}/api/execution-backends/usage"))
+        .bearer_auth(mobile_token)
+        .send()
+        .expect("GET /api/execution-backends/usage")
+        .error_for_status()
+        .expect("GET /api/execution-backends/usage 200")
+        .json()
+        .expect("parse /api/execution-backends/usage");
+    assert!(
+        http_usage["backends"].is_array(),
+        "GET /api/execution-backends/usage must return backends array: {http_usage}"
+    );
+
+    for (label, payload) in [
+        ("daemon execution_backends_list", &daemon_backends),
+        ("HTTP /api/execution-backends", &http_backends),
+    ] {
+        let arr = payload["backends"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: missing backends array: {payload}"));
+        let ids: Vec<&str> = arr.iter().filter_map(|b| b["id"].as_str()).collect();
+        for required in ["nola", "codex", "claude_code", "antigravity", "opencode", "dsh"] {
+            assert!(
+                ids.contains(&required),
+                "{label}: missing backend '{required}' in {ids:?}"
+            );
+        }
+        for b in arr {
+            let id = b["id"].as_str().unwrap_or("");
+            let avail = b["availability"].as_str().unwrap_or("");
+            assert!(
+                matches!(avail, "available" | "not_installed"),
+                "{label}: backend '{id}' has invalid availability '{avail}' (must be 'available' or 'not_installed'): {b}"
+            );
+            if id != "nola" {
+                let cmds = b["install_commands"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{label}: external backend '{id}' missing install_commands array: {b}"));
+                assert!(
+                    !cmds.is_empty(),
+                    "{label}: external backend '{id}' has empty install_commands"
+                );
+                for entry in cmds {
+                    assert!(
+                        entry["command"].as_str().is_some_and(|s| !s.trim().is_empty()),
+                        "{label}: external backend '{id}' install_commands entry missing string command: {entry}"
+                    );
+                    assert!(
+                        entry["via"].as_str().is_some_and(|s| !s.trim().is_empty()),
+                        "{label}: external backend '{id}' install_commands entry missing string via: {entry}"
+                    );
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Check D: Orchestration list + get + diff (non-empty real git diff)
+    // -------------------------------------------------------------------------
+    let orch_list = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "orchestration_list",
+        &json!({ "conversation_id": orch_conv_id }),
+    )
+    .expect("daemon orchestration_list");
+    let listed_run = orch_list["runs"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|r| r["run"]["id"] == orch_run_id))
+        .unwrap_or_else(|| panic!("orchestration_list missing {orch_run_id}: {orch_list}"));
+    assert!(
+        listed_run["run"].is_object() && listed_run["work_items"].is_array(),
+        "orchestration_list item must be {{run, work_items}}: {listed_run}"
+    );
+
+    let orch_get = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "orchestration_get",
+        &json!({ "run_id": orch_run_id }),
+    )
+    .expect("daemon orchestration_get");
+    assert_eq!(orch_get["run"]["id"], orch_run_id);
+    let wi = orch_get["work_items"]
+        .as_array()
+        .and_then(|a| a.first())
+        .unwrap_or_else(|| panic!("orchestration_get missing work_items: {orch_get}"));
+    assert_eq!(wi["role_kind"].as_str(), Some("expert"));
+    assert_eq!(
+        wi["output_summary"].as_str(),
+        Some("Updated README.md with line 2 on isolated branch")
+    );
+
+    let orch_diff = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "orchestration_diff",
+        &json!({ "work_id": orch_work_id }),
+    )
+    .expect("daemon orchestration_diff");
+    let diff_patch = orch_diff["diff_patch"].as_str().unwrap_or("");
+    let diff_stat = orch_diff["diff_stat"].as_str().unwrap_or("");
+    assert!(
+        !diff_patch.trim().is_empty() && diff_patch.contains("line 2 from work branch"),
+        "orchestration_diff must return non-empty real git diff_patch: {orch_diff}"
+    );
+    assert!(
+        !diff_stat.trim().is_empty() && diff_stat.contains("README.md"),
+        "orchestration_diff must return non-empty real git diff_stat: {orch_diff}"
+    );
+
+    // -------------------------------------------------------------------------
+    // Check E: `plugin_page_read` with `a2ui`
+    // -------------------------------------------------------------------------
+    let pages_list = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "plugin_pages_list",
+        &json!({}),
+    )
+    .expect("daemon plugin_pages_list");
+    let a2ui_page_id = pages_list["pages"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|p| p["plugin_id"] == "e2e-a2ui-plugin")
+                .and_then(|p| p["id"].as_str())
+        })
+        .unwrap_or_else(|| panic!("e2e-a2ui-plugin page missing in plugin_pages_list: {pages_list}"))
+        .to_string();
+
+    let page_doc = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "plugin_page_read",
+        &json!({ "id": a2ui_page_id }),
+    )
+    .expect("daemon plugin_page_read");
+    assert_eq!(
+        page_doc["render_mode"].as_str(),
+        Some("a2ui"),
+        "plugin_page_read must return render_mode == 'a2ui': {page_doc}"
+    );
+    assert!(
+        page_doc["a2ui"].is_object()
+            && page_doc["a2ui"]["surfaceId"].as_str() == Some("e2e-a2ui-board"),
+        "plugin_page_read must return non-null a2ui document: {page_doc}"
+    );
+
+    // -------------------------------------------------------------------------
+    // Check F: Security policy `is_scratch_workspace` & `memory_host_allowed`
+    // -------------------------------------------------------------------------
+    // Empty/unset default_workspace_dir -> is_scratch_workspace == true
+    let pol_scratch = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "security_policy_get",
+        &json!({}),
+    )
+    .expect("daemon security_policy_get (scratch)");
+    assert_eq!(
+        pol_scratch["tool_policy"]["is_scratch_workspace"].as_bool(),
+        Some(true),
+        "empty default_workspace_dir must report is_scratch_workspace == true: {pol_scratch}"
+    );
+    assert!(
+        pol_scratch["data_boundary"]["memory_host_allowed"].is_boolean(),
+        "data_boundary.memory_host_allowed must be boolean: {pol_scratch}"
+    );
+
+    // Real workspace dir -> is_scratch_workspace == false (verify via Daemon & HTTP)
+    store
+        .set_kv(
+            "agent_settings",
+            &json!({
+                "default_workspace_dir": ws_dir.to_string_lossy(),
+                "memory_host_allowed": true
+            }),
+        )
+        .expect("set agent_settings with real workspace");
+    let pol_real_daemon = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "security_policy_get",
+        &json!({}),
+    )
+    .expect("daemon security_policy_get (real ws)");
+    assert_eq!(
+        pol_real_daemon["tool_policy"]["is_scratch_workspace"].as_bool(),
+        Some(false),
+        "real workspace dir must report is_scratch_workspace == false: {pol_real_daemon}"
+    );
+    assert_eq!(
+        pol_real_daemon["data_boundary"]["memory_host_allowed"].as_bool(),
+        Some(true)
+    );
+
+    let pol_real_http: Value = http
+        .get(format!("{base_url}/api/security/policy"))
+        .bearer_auth(mobile_token)
+        .send()
+        .expect("GET /api/security/policy")
+        .error_for_status()
+        .expect("GET /api/security/policy 200")
+        .json()
+        .expect("parse /api/security/policy");
+    assert_eq!(
+        pol_real_http["tool_policy"]["is_scratch_workspace"].as_bool(),
+        Some(false),
+        "HTTP /api/security/policy must report is_scratch_workspace == false: {pol_real_http}"
+    );
+    assert_eq!(
+        pol_real_http["data_boundary"]["memory_host_allowed"].as_bool(),
+        Some(true)
+    );
+
+    // -------------------------------------------------------------------------
+    // Check G: Model Gateway SSRF / host-injection guard (with real gateway token)
+    // -------------------------------------------------------------------------
+    let gw_access: Value = http
+        .post(format!("{base_url}/api/model-gateway/access"))
+        .header("Origin", &base_url)
+        .bearer_auth(mobile_token)
+        .json(&json!({}))
+        .send()
+        .expect("POST /api/model-gateway/access")
+        .error_for_status()
+        .expect("enable model gateway 200")
+        .json()
+        .expect("parse model-gateway access json");
+    let gw_token = gw_access["token"]
+        .as_str()
+        .expect("gateway bearer token");
+    let ssrf_resp = http
+        .get(format!("{base_url}/gateway/v1/gateway/v1@127.0.0.1/steal"))
+        .bearer_auth(gw_token)
+        .send()
+        .expect("GET /gateway/v1/gateway/v1@127.0.0.1/steal");
+    let ssrf_status = ssrf_resp.status().as_u16();
+    assert!(
+        matches!(ssrf_status, 400 | 404),
+        "Model Gateway SSRF host-injection path MUST be rejected with 400 or 404, got {ssrf_status}"
+    );
+
+    // -------------------------------------------------------------------------
+    // Check H: `network_allowed == false` denies `dispatch_external_work` & `send_external_followup`
+    // -------------------------------------------------------------------------
+    let mut no_net_policy = nola_engine::EffectivePolicy::default();
+    no_net_policy.profile = PermissionProfile::WorkspaceAuto;
+    no_net_policy.network_allowed = false;
+
+    let dispatch_spec = ToolSpec {
+        schema: ToolSchema {
+            name: "dispatch_external_work".into(),
+            description: "Dispatch work to external CLI backend".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: ToolTier::Deferred,
+        domain: CapabilityDomain::System,
+        read_only: false,
+    };
+    let followup_spec = ToolSpec {
+        schema: ToolSchema {
+            name: "send_external_followup".into(),
+            description: "Send followup to external work item".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: ToolTier::Deferred,
+        domain: CapabilityDomain::System,
+        read_only: false,
+    };
+    assert_eq!(
+        no_net_policy
+            .evaluate_with_store(
+                &dispatch_spec,
+                &json!({"items": [{"backend": "codex", "prompt": "inspect repo"}]}),
+                &ws_dir,
+                Some(&store),
+            )
+            .action,
+        PermissionAction::Deny,
+        "dispatch_external_work MUST be denied when network_allowed == false"
+    );
+    assert_eq!(
+        no_net_policy
+            .evaluate_with_store(
+                &followup_spec,
+                &json!({"work_id": orch_work_id, "prompt": "continue"}),
+                &ws_dir,
+                Some(&store),
+            )
+            .action,
+        PermissionAction::Deny,
+        "send_external_followup MUST be denied when network_allowed == false"
+    );
+
+    // -------------------------------------------------------------------------
+    // Check I: `conversation_queue_steer_now` on an ACTIVE turn (`cancelled_active == true`)
+    //          + `queued_messages` in `runtime-snapshot`
+    // -------------------------------------------------------------------------
+    let steer_conv_id = "conv-active-steer-e2e";
+    store
+        .upsert_session(&Session {
+            id: steer_conv_id.into(),
+            title: "Active Turn Steer Test".into(),
+            workspace_root: ws_dir.to_string_lossy().into_owned(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+        .expect("upsert steer session");
+
+    let rt = nola_app::shared_conversation_runtime();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    assert!(
+        rt.try_reserve_turn(steer_conv_id, cancel_flag.clone()),
+        "reserve active turn slot"
+    );
+    rt.begin_turn(
+        steer_conv_id,
+        "run-active-steer-1".into(),
+        "gpt-4.1".into(),
+        cancel_flag.clone(),
+    );
+
+    let enq = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "conversation_queue_enqueue",
+        &json!({
+            "conversation_id": steer_conv_id,
+            "content": "Steer active run immediately",
+            "mode": "queue"
+        }),
+    )
+    .expect("enqueue message during active turn");
+    let queued_item_id = enq["item"]["id"]
+        .as_str()
+        .expect("queued item id")
+        .to_string();
+
+    let rt_snap = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "conversation_runtime_snapshot",
+        &json!({ "conversation_id": steer_conv_id }),
+    )
+    .expect("conversation_runtime_snapshot");
+    let queued_in_snap = rt_snap["queued_messages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("runtime-snapshot missing queued_messages: {rt_snap}"));
+    assert!(
+        queued_in_snap.iter().any(|q| q["id"] == queued_item_id),
+        "runtime-snapshot must contain enqueued message {queued_item_id}: {rt_snap}"
+    );
+
+    let steer_res = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "conversation_queue_steer_now",
+        &json!({
+            "conversation_id": steer_conv_id,
+            "item_id": queued_item_id
+        }),
+    )
+    .expect("conversation_queue_steer_now on active turn");
+    assert_eq!(
+        steer_res["cancelled_active"].as_bool(),
+        Some(true),
+        "conversation_queue_steer_now on active turn MUST return cancelled_active == true: {steer_res}"
+    );
+    assert!(
+        cancel_flag.load(Ordering::SeqCst),
+        "active turn cancel_flag must be tripped by steer_now"
+    );
+    rt.finish_turn_ok(
+        steer_conv_id,
+        "run-active-steer-1",
+        nola_types::TokenUsage::default(),
+        true,
+    );
+    rt.release_turn_slot(steer_conv_id, &cancel_flag);
+    rt.delete_conversation(steer_conv_id);
+
+    // -------------------------------------------------------------------------
+    // Check J: Projection tool parts emit `display_category`, `is_plumbing`, `execution_stage`
+    // -------------------------------------------------------------------------
+    let proj_conv_id = "conv-proj-tool-parts-e2e";
+    store
+        .upsert_session(&Session {
+            id: proj_conv_id.into(),
+            title: "Projection Tool Parts Test".into(),
+            workspace_root: ws_dir.to_string_lossy().into_owned(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        })
+        .expect("upsert proj session");
+    store
+        .append_event(
+            proj_conv_id,
+            "user_message",
+            json!({ "id": "u-proj-1", "content": "Read README.md and run echo" }),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )
+        .expect("append user_message");
+    store
+        .append_event(
+            proj_conv_id,
+            "chat_assistant",
+            json!({
+                "id": "a-proj-1",
+                "content": "Done reading and running.",
+                "toolCalls": [
+                    {
+                        "id": "tc-read-1",
+                        "name": "read_file",
+                        "arguments": { "path": "README.md" },
+                        "summary": "Read 2 lines",
+                        "is_error": false
+                    },
+                    {
+                        "id": "tc-bash-2",
+                        "name": "bash",
+                        "arguments": { "command": "echo ok" },
+                        "summary": "ok",
+                        "is_error": false
+                    }
+                ]
+            }),
+            nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
+        )
+        .expect("append chat_assistant with toolCalls");
+
+    let proj = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "projection_snapshot",
+        &json!({
+            "scope": {
+                "type": "conversation",
+                "conversation_id": proj_conv_id
+            }
+        }),
+    )
+    .expect("daemon projection_snapshot");
+    let messages = proj
+        .pointer("/records/0/payload/messages")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("projection_snapshot missing records[0].payload.messages: {proj}"));
+    let assistant_msg = messages
+        .iter()
+        .find(|m| m["role"] == "assistant")
+        .unwrap_or_else(|| panic!("projection_snapshot missing assistant message: {proj}"));
+    let tool_parts: Vec<&Value> = assistant_msg["parts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("assistant message missing parts: {assistant_msg}"))
+        .iter()
+        .filter(|p| p["kind"] == "tool")
+        .collect();
+    assert_eq!(
+        tool_parts.len(),
+        2,
+        "expected 2 canonical tool parts in projection_snapshot: {assistant_msg}"
+    );
+    for tp in tool_parts {
+        assert!(
+            tp["display_category"].as_str().is_some_and(|s| !s.is_empty()),
+            "tool part missing non-empty display_category: {tp}"
+        );
+        assert!(
+            tp["is_plumbing"].is_boolean(),
+            "tool part missing boolean is_plumbing: {tp}"
+        );
+        assert!(
+            tp["execution_stage"].as_str().is_some_and(|s| !s.is_empty()),
+            "tool part missing non-empty execution_stage: {tp}"
+        );
+    }
+}
+
+#[test]
+fn real_intelligent_ui_streaming_compiler_and_reactive_preview_e2e() {
+    use nola_app::core_agent_turn::CoreAgentTurnPump;
+    use nola_modules::a2ui::{
+        commit_ui_interaction, list_conversation_surfaces, preview_ui_surface,
+        read_ui_surface_changes, render_ui_surface_for_owner, UiDraftPreviewInput, UiEdit,
+        UiInteraction, UiSnapshot, UiSurfaceOwner,
+    };
+    use nola_modules::intelligent_ui::compile_inline_jsx_to_a2ui_spec;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let store = nola_store::Store::open(&tmp.path().join("intelligent_ui_e2e.db"))
+        .expect("open real sqlite store");
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        root.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+
+    let conv_id = format!("conv-iui-{}", nola_types::new_id());
+    let pump = CoreAgentTurnPump::start(
+        store.clone(),
+        suite.clone(),
+        root.clone(),
+        &json!({
+            "conversation_id": conv_id,
+            "route": {"mode": "local_host", "model": "device"},
+            "prompt": "Build an interactive FX & budget calculator dashboard",
+            "mobile_safe_builtins": true,
+            "permission_profile": "workspace_auto",
+            "publish_live_journal": true,
+            "persist_user_message": true,
+            "supports_a2ui": true,
+            "resume": false,
+        }),
+    )
+    .expect("start CoreAgentTurnPump");
+
+    // Chunks intentionally split across fence markers, opening/closing tags, and expressions
+    // to exercise incremental fault-tolerant auto-closing and zero-leak prose filtering.
+    let chunks: &[&str] = &[
+        "Here is your live interactive FX & budget dashboard:\n\n`",
+        "``nola-ui\n",
+        "<State>{\"amount\": 100, \"rate\": 7.25, \"budget\": 2000}</State>\n",
+        "<Column id=\"fx_root\" summary=\"FX & Budget Dashboard\">\n",
+        "  <Metric id=\"total_cny\" label=\"Total (CNY)\" value={formatCurrency(mul(data.amount, data.rate), \"CNY\")} trend=\"up\" />\n",
+        "  <Slider id=\"amount_slider\" label=\"USD Amount\" bind=\"/amount\" min={10} max={500} step={10} />\n",
+        "  <Progress id=\"budget_progress\" label=\"Budget Used\" value={percent(mul(data.amount, data.rate), data.budget)} max={100} />\n",
+        "  <Table id=\"rates_table\" sortable={true} searchable={true} columns={[{\"key\": \"pair\", \"label\": \"Pair\"}, {\"key\": \"rate\", \"label\": \"Rate\"}]} rows={[{\"pair\": \"USD/CNY\", \"rate\": 7.25}, {\"pair\": \"EUR/CNY\", \"rate\": 7.88}]} />\n",
+        "  <Chart id=\"trend_chart\" type=\"bar\" title=\"Monthly FX\" data={[{\"label\": \"Jan\", \"value\": 7.18}, {\"label\": \"Feb\", \"value\": 7.25}]} />\n",
+        "  <Badge id=\"status_badge\" variant=\"success\">Live</Badge>\n",
+        "  <Accordion id=\"notes_acc\" title=\"Rate Assumptions\"><Text id=\"notes_txt\">Mid-market spot rate.</Text></Accordion>\n",
+        "  <Callout id=\"fx_callout\" variant=\"info\" title=\"Tip\">Drag the slider to preview instantly.</Callout>\n",
+        "</Column>\n",
+        "``",
+        "`\n\nAdjust the slider above to explore different USD amounts.",
+    ];
+
+    let mut streamed_prose = String::new();
+    let mut ui_surface_events: Vec<Value> = Vec::new();
+    let mut journal_frames: Vec<Value> = Vec::new();
+    let turn_completed_ev: Value;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut req_id_opt: Option<String> = None;
+    let mut chunk_idx = 0usize;
+    let mut sent_completed = false;
+    let mut mid_stream_snapshots_before_close = 0usize;
+
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "streaming intelligent UI turn timed out (chunk_idx={chunk_idx}, ui_events={})",
+            ui_surface_events.len()
+        );
+        if let Some(ref req_id) = req_id_opt {
+            if chunk_idx < chunks.len() {
+                let chunk = chunks[chunk_idx];
+                chunk_idx += 1;
+                let resp = pump.respond(&json!({
+                    "request_id": req_id,
+                    "kind": "text_delta",
+                    "delta": chunk,
+                }));
+                assert_eq!(resp["ok"], true, "failed to send text_delta chunk: {resp}");
+                // Give the worker a brief moment to emit progressive UI updates before the closing fence.
+                if chunk_idx == 6 || chunk_idx == 9 {
+                    let drain_until = Instant::now() + Duration::from_millis(60);
+                    while Instant::now() < drain_until {
+                        let ev = pump.poll(15);
+                        match ev["kind"].as_str().unwrap_or("") {
+                            "text_delta" => {
+                                streamed_prose.push_str(ev["delta"].as_str().unwrap_or(""));
+                            }
+                            "ui_surface" => {
+                                mid_stream_snapshots_before_close += 1;
+                                ui_surface_events.push(ev["snapshot"].clone());
+                            }
+                            "journal_committed" => {
+                                journal_frames.push(ev["frame"].clone());
+                            }
+                            "idle" => break,
+                            _ => {}
+                        }
+                    }
+                }
+            } else if !sent_completed {
+                sent_completed = true;
+                let full_raw: String = chunks.concat();
+                let resp = pump.respond(&json!({
+                    "request_id": req_id,
+                    "kind": "completed",
+                    "content": full_raw,
+                    "stop_reason": "stop",
+                }));
+                assert_eq!(resp["ok"], true, "failed to send completed: {resp}");
+            }
+        }
+
+        let ev = pump.poll(50);
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                req_id_opt = ev["request_id"].as_str().map(ToString::to_string);
+            }
+            "text_delta" => {
+                streamed_prose.push_str(ev["delta"].as_str().unwrap_or(""));
+            }
+            "ui_surface" => {
+                if chunk_idx < chunks.len() - 1 {
+                    mid_stream_snapshots_before_close += 1;
+                }
+                ui_surface_events.push(ev["snapshot"].clone());
+            }
+            "journal_committed" => {
+                journal_frames.push(ev["frame"].clone());
+            }
+            "turn_completed" => {
+                turn_completed_ev = ev;
+                break;
+            }
+            "turn_failed" | "eof" => {
+                panic!("unexpected terminal event during intelligent UI stream: {ev}");
+            }
+            _ => {}
+        }
+    }
+
+    // 1a. Clean prose with ZERO leaked backticks or JSX tags in streamed deltas & final event.
+    assert!(
+        streamed_prose.contains("Here is your live interactive FX & budget dashboard:"),
+        "missing leading prose: {streamed_prose:?}"
+    );
+    assert!(
+        streamed_prose.contains("Adjust the slider above to explore different USD amounts."),
+        "missing trailing prose: {streamed_prose:?}"
+    );
+    for forbidden in [
+        "```", "nola-ui", "<State", "<Column", "<Metric", "<Slider", "<Progress", "<Table",
+        "<Chart", "<Badge", "<Accordion", "<Callout",
+    ] {
+        assert!(
+            !streamed_prose.contains(forbidden),
+            "raw markup token {forbidden:?} leaked into streamed prose: {streamed_prose:?}"
+        );
+    }
+
+    let completed = turn_completed_ev;
+    let final_text = completed["final_text"].as_str().unwrap_or("");
+    assert!(
+        !final_text.contains("```") && !final_text.contains("<Metric"),
+        "raw markup leaked into turn_completed.final_text: {final_text:?}"
+    );
+
+    // 1b. Progressive mid-stream auto-closed UiSnapshots arrived BEFORE closing fence!
+    assert!(
+        mid_stream_snapshots_before_close >= 1,
+        "expected >= 1 progressive mid-stream UiSnapshot before closing fence, got 0 (total={})",
+        ui_surface_events.len()
+    );
+    assert!(
+        ui_surface_events.len() >= 2,
+        "expected progressive + final UiSnapshot updates, got {}",
+        ui_surface_events.len()
+    );
+    assert!(
+        !journal_frames.is_empty(),
+        "expected live journal_committed frames during streaming"
+    );
+
+    // Verify deterministic node IDs stayed stable across progressive mid-stream snapshots.
+    let first_snap: UiSnapshot =
+        serde_json::from_value(ui_surface_events[0].clone()).expect("parse first snapshot");
+    assert!(
+        first_snap.nodes.contains_key("fx_root"),
+        "first mid-stream auto-closed snapshot should contain deterministic root ID fx_root: {:?}",
+        first_snap.nodes.keys().collect::<Vec<_>>()
+    );
+    let mid_stream_has_metric = ui_surface_events
+        .iter()
+        .take(ui_surface_events.len().saturating_sub(1))
+        .filter_map(|v| serde_json::from_value::<UiSnapshot>(v.clone()).ok())
+        .any(|s| s.nodes.contains_key("fx_root") && s.nodes.contains_key("total_cny"));
+    assert!(
+        mid_stream_has_metric,
+        "expected progressive mid-stream snapshot to grow with deterministic ID total_cny before final snapshot"
+    );
+
+    // 1c. Final persisted UiSnapshot in SQLite contains all 22-catalog nodes used.
+    let persisted_surfaces = list_conversation_surfaces(&store, &conv_id);
+    assert_eq!(
+        persisted_surfaces.len(),
+        1,
+        "expected exactly 1 persisted inline UI surface"
+    );
+    let final_snap = &persisted_surfaces[0];
+    let final_rev = final_snap.revision;
+    for (id, expected_component) in [
+        ("fx_root", "Column"),
+        ("total_cny", "Metric"),
+        ("amount_slider", "Slider"),
+        ("budget_progress", "Progress"),
+        ("rates_table", "Table"),
+        ("trend_chart", "Chart"),
+        ("status_badge", "Badge"),
+        ("notes_acc", "Accordion"),
+        ("fx_callout", "Callout"),
+    ] {
+        let node = final_snap
+            .nodes
+            .get(id)
+            .unwrap_or_else(|| panic!("missing persisted node '{id}' in {:?}", final_snap.nodes.keys().collect::<Vec<_>>()));
+        assert_eq!(
+            node.component, expected_component,
+            "node '{id}' component mismatch"
+        );
+    }
+    // Check initial reactive computation: 100 * 7.25 = 725.00 CNY, 725 / 2000 = 36.25%
+    let initial_metric = final_snap.nodes["total_cny"]
+        .props
+        .get("value")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(
+        initial_metric.contains("725.00"),
+        "expected initial Metric value to contain 725.00, got: {initial_metric:?}"
+    );
+    let initial_progress = final_snap.nodes["budget_progress"]
+        .props
+        .get("value")
+        .and_then(Value::as_f64)
+        .expect("initial Progress numeric value");
+    assert!(
+        (initial_progress - 36.25).abs() < 0.01,
+        "expected initial Progress ~36.25, got {initial_progress}"
+    );
+
+    // Verify persisted chat_assistant event has clean prose & uiSurfaces.
+    let events = store.read_event_range(&conv_id, 0, 50).expect("list events");
+    let assistant_ev = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "chat_assistant")
+        .expect("persisted chat_assistant event");
+    let persisted_content = assistant_ev.payload["content"].as_str().unwrap_or("");
+    assert!(
+        !persisted_content.contains("```") && !persisted_content.contains("<Column"),
+        "persisted chat_assistant content leaked raw markup: {persisted_content:?}"
+    );
+    assert_eq!(
+        assistant_ev.payload["uiSurfaces"]
+            .as_array()
+            .map(Vec::len),
+        Some(1),
+        "persisted chat_assistant must include compiled inline uiSurfaces: {}",
+        assistant_ev.payload
+    );
+
+    // 2. Real `preview_ui_surface` after dragging slider to 250 updates Metric & Progress
+    //    reactively via PureEvaluator WITHOUT mutating persisted revision!
+    let preview = preview_ui_surface(
+        &store,
+        &UiDraftPreviewInput {
+            identity: final_snap.identity.clone(),
+            expected_surface_revision: final_rev,
+            edits: vec![UiEdit::Set {
+                instance_id: "amount_slider".into(),
+                binding: "value".into(),
+                value: json!(250),
+            }],
+            draft_generation: 1,
+        },
+    )
+    .expect("preview_ui_surface after slider drag");
+
+    assert_eq!(preview.base_revision, final_rev);
+    let preview_metric = preview.snapshot.nodes["total_cny"]
+        .props
+        .get("value")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(
+        preview_metric.contains("1,812.50"),
+        "expected reactive preview Metric value to contain 1,812.50 (250 * 7.25), got: {preview_metric:?}"
+    );
+    let preview_progress = preview.snapshot.nodes["budget_progress"]
+        .props
+        .get("value")
+        .and_then(Value::as_f64)
+        .expect("preview Progress numeric value");
+    assert!(
+        (preview_progress - 90.625).abs() < 0.01,
+        "expected reactive preview Progress ~90.625 (1812.5/2000), got {preview_progress}"
+    );
+
+    // Confirm persisted revision in SQLite was NOT mutated by preview!
+    let persisted_after_preview = list_conversation_surfaces(&store, &conv_id);
+    assert_eq!(
+        persisted_after_preview[0].revision, final_rev,
+        "preview_ui_surface must NEVER mutate persisted revision"
+    );
+
+    // 3. Real `read_ui_surface_changes` returns unchanged for current revision and
+    //    incremental `UiChangeSet` diff after committing a slider edit.
+    let unchanged = read_ui_surface_changes(&store, &final_snap.identity, Some(final_rev))
+        .expect("read_ui_surface_changes unchanged");
+    assert_eq!(unchanged["type"].as_str(), Some("unchanged"));
+
+    let committed = commit_ui_interaction(
+        &store,
+        &UiInteraction {
+            identity: final_snap.identity.clone(),
+            expected_surface_revision: final_rev,
+            edits: vec![UiEdit::Set {
+                instance_id: "amount_slider".into(),
+                binding: "value".into(),
+                value: json!(250),
+            }],
+            action: None,
+        },
+    )
+    .expect("commit_ui_interaction");
+    assert_eq!(committed.snapshot.revision, final_rev + 1);
+
+    let diff = read_ui_surface_changes(&store, &final_snap.identity, Some(final_rev))
+        .expect("read_ui_surface_changes incremental diff");
+    assert_eq!(
+        diff["type"].as_str(),
+        Some("changes"),
+        "expected incremental UiChangeSet diff, got: {diff}"
+    );
+    let upserted_ids: Vec<&str> = diff["upserted_nodes"]
+        .as_array()
+        .expect("upserted_nodes array")
+        .iter()
+        .filter_map(|n| n["instance_id"].as_str())
+        .collect();
+    assert!(
+        upserted_ids.contains(&"total_cny")
+            && upserted_ids.contains(&"budget_progress")
+            && upserted_ids.contains(&"amount_slider"),
+        "expected updated Metric, Progress, and Slider in incremental diff, got: {upserted_ids:?}"
+    );
+    // Unchanged sibling nodes (e.g. Table, Chart, Callout) should NOT be resent in the diff!
+    assert!(
+        !upserted_ids.contains(&"rates_table") && !upserted_ids.contains(&"trend_chart"),
+        "unchanged nodes should be omitted from incremental UiChangeSet: {upserted_ids:?}"
+    );
+
+    // 4. Real per-node Error Boundary degrades gracefully when a formula errors
+    //    (e.g. non-numeric input to formatCurrency) without failing the whole surface.
+    let err_boundary_jsx = r#"
+<State>{"ok_val": 42, "bad_val": "not_a_number"}</State>
+<Column id="eb_root" summary="Error Boundary Test">
+  <Metric id="healthy_metric" label="Healthy" value={formatNumber(mul(data.ok_val, 2), 0)} />
+  <Metric id="broken_metric" label="Broken" value={formatCurrency(data.bad_val, "CNY")} />
+</Column>
+"#;
+    let eb_spec = compile_inline_jsx_to_a2ui_spec("error_boundary_surface", err_boundary_jsx, true)
+        .expect("compile error boundary jsx");
+    let eb_owner = UiSurfaceOwner {
+        authority_id: "e2e-authority".into(),
+        conversation_id: conv_id.clone(),
+        participant_id: "assistant".into(),
+        context_id: "conversation".into(),
+        originating_run_id: "run-eb-1".into(),
+        message_id: "msg-eb-1".into(),
+        part_id: String::new(),
+    };
+    let eb_snap = render_ui_surface_for_owner(&store, eb_owner, &eb_spec)
+        .expect("surface with single node formula error must degrade gracefully instead of failing")
+        .expect("snapshot returned");
+    let healthy = &eb_snap.nodes["healthy_metric"];
+    assert_eq!(
+        healthy.props.get("value").and_then(Value::as_str),
+        Some("84"),
+        "healthy sibling node must still evaluate cleanly: {healthy:?}"
+    );
+    assert!(
+        healthy.validation_errors.is_empty(),
+        "healthy sibling node must have no validation errors: {:?}",
+        healthy.validation_errors
+    );
+    let broken = &eb_snap.nodes["broken_metric"];
+    assert_eq!(
+        broken.props.get("value").and_then(Value::as_str),
+        Some("—"),
+        "erroring Metric node must degrade to safe placeholder '—': {broken:?}"
+    );
+    assert!(
+        !broken.validation_errors.is_empty(),
+        "erroring node must record per-node error boundary message: {broken:?}"
+    );
+
+    // 5. Explicit `surface_id` (fence info string + root tag prop) in-place update
+    //    and `<DeleteSurface id="..." />` via live `CoreAgentTurnPump`.
+    let run_inline_turn = |prompt: &str, body: &str| -> Vec<Value> {
+        let p = CoreAgentTurnPump::start(
+            store.clone(),
+            suite.clone(),
+            root.clone(),
+            &json!({
+                "conversation_id": conv_id,
+                "route": {"mode": "local_host", "model": "device"},
+                "prompt": prompt,
+                "mobile_safe_builtins": true,
+                "permission_profile": "workspace_auto",
+                "publish_live_journal": true,
+                "persist_user_message": true,
+                "supports_a2ui": true,
+                "resume": false,
+            }),
+        )
+        .expect("start inline surface turn");
+        let mut events = Vec::new();
+        let dl = Instant::now() + Duration::from_secs(15);
+        let mut sent = false;
+        loop {
+            assert!(Instant::now() < dl, "inline turn timed out");
+            let ev = p.poll(50);
+            match ev["kind"].as_str().unwrap_or("") {
+                "local_model_request" if !sent => {
+                    sent = true;
+                    let rid = ev["request_id"].as_str().unwrap();
+                    let _ = p.respond(&json!({ "request_id": rid, "kind": "text_delta", "delta": body }));
+                    let _ = p.respond(&json!({ "request_id": rid, "kind": "completed", "content": body, "stop_reason": "stop" }));
+                }
+                "ui_surface" => events.push(ev["snapshot"].clone()),
+                "turn_completed" => break,
+                "turn_failed" | "eof" => panic!("unexpected failure in inline turn: {ev}"),
+                _ => {}
+            }
+        }
+        events
+    };
+
+    // 5a. Create surface with fence info string `id="budget"`.
+    let create_snaps = run_inline_turn(
+        "Create budget card",
+        "Creating budget card:\n\n```nola-ui id=\"budget\"\n<Column id=\"b_root\" summary=\"Budget v1\"><Text id=\"b_txt\">Limit: $1000</Text></Column>\n```\n",
+    );
+    let created = create_snaps.last().expect("created budget snapshot");
+    assert_eq!(created["identity"]["surface_id"].as_str(), Some("budget"));
+    let rev1 = created["revision"].as_u64().expect("rev1");
+    assert_eq!(created["phase"].as_str(), Some("ready"));
+
+    // 5b. Update the same surface in place using root tag prop `surface_id="budget"`.
+    let update_snaps = run_inline_turn(
+        "Update budget card",
+        "Updated budget:\n\n```nola-ui\n<Column id=\"b_root\" surface_id=\"budget\" summary=\"Budget v2\"><Text id=\"b_txt\">Limit: $2500</Text></Column>\n```\n",
+    );
+    let updated = update_snaps.last().expect("updated budget snapshot");
+    assert_eq!(updated["identity"]["surface_id"].as_str(), Some("budget"));
+    let rev2 = updated["revision"].as_u64().expect("rev2");
+    assert!(rev2 > rev1, "in-place update must increment revision: {rev1} -> {rev2}");
+    assert_eq!(updated["summary"].as_str(), Some("Budget v2"));
+    assert!(
+        updated["nodes"]["b_root"]["props"].get("surface_id").is_none(),
+        "surface_id prop must not leak into component props"
+    );
+
+    // 5c. Delete the surface using `<DeleteSurface id="budget" />`.
+    let delete_snaps = run_inline_turn(
+        "Remove budget card",
+        "Removed budget card.\n\n```nola-ui\n<DeleteSurface id=\"budget\" />\n```\n",
+    );
+    let deleted = delete_snaps.last().expect("deleted budget snapshot");
+    assert_eq!(deleted["identity"]["surface_id"].as_str(), Some("budget"));
+    assert_eq!(deleted["phase"].as_str(), Some("deleted"));
+    assert!(deleted["revision"].as_u64().unwrap_or(0) > rev2);
+    let persisted_budget = list_conversation_surfaces(&store, &conv_id)
+        .into_iter()
+        .find(|s| s.identity.surface_id == "budget")
+        .expect("persisted budget surface");
+    assert_eq!(persisted_budget.phase, "deleted");
+}
+
+#[test]
+fn real_intelligent_ui_adversarial_edge_cases_and_security_e2e() {
+    use nola_app::core_agent_turn::CoreAgentTurnPump;
+    use nola_modules::a2ui::{
+        commit_ui_interaction, list_conversation_surfaces, render_ui_surface_for_owner,
+        UiActionRef, UiEdit, UiInteraction, UiSurfaceOwner,
+    };
+    use nola_modules::intelligent_ui::compile_inline_jsx_to_a2ui_spec;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let store = nola_store::Store::open(&tmp.path().join("intelligent_ui_adv_e2e.db"))
+        .expect("open real sqlite store");
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        root.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+    let conv_id = format!("conv-iui-adv-{}", nola_types::new_id());
+
+    // Helper that streams a full assistant reply character-by-character (UTF-8 char granularity)
+    // through real CoreAgentTurnPump and collects clean prose + UiSnapshots.
+    let run_char_stream_turn = |prompt: &str, body: &str| -> (String, Vec<Value>) {
+        let pump = CoreAgentTurnPump::start(
+            store.clone(),
+            suite.clone(),
+            root.clone(),
+            &json!({
+                "conversation_id": conv_id,
+                "route": {"mode": "local_host", "model": "device"},
+                "prompt": prompt,
+                "mobile_safe_builtins": true,
+                "permission_profile": "workspace_auto",
+                "publish_live_journal": true,
+                "persist_user_message": true,
+                "supports_a2ui": true,
+                "resume": false,
+            }),
+        )
+        .expect("start adversarial turn");
+        let mut prose = String::new();
+        let mut snaps = Vec::new();
+        let dl = Instant::now() + Duration::from_secs(30);
+        let mut sent = false;
+        loop {
+            assert!(Instant::now() < dl, "adversarial turn timed out");
+            let ev = pump.poll(30);
+            match ev["kind"].as_str().unwrap_or("") {
+                "local_model_request" if !sent => {
+                    sent = true;
+                    let rid = ev["request_id"].as_str().unwrap().to_string();
+                    for ch in body.chars() {
+                        let mut buf = [0u8; 4];
+                        let s = ch.encode_utf8(&mut buf);
+                        let resp = pump.respond(&json!({
+                            "request_id": rid,
+                            "kind": "text_delta",
+                            "delta": s,
+                        }));
+                        assert_eq!(resp["ok"], true);
+                    }
+                    let resp = pump.respond(&json!({
+                        "request_id": rid,
+                        "kind": "completed",
+                        "content": body,
+                        "stop_reason": "stop",
+                    }));
+                    assert_eq!(resp["ok"], true);
+                }
+                "text_delta" => prose.push_str(ev["delta"].as_str().unwrap_or("")),
+                "ui_surface" => snaps.push(ev["snapshot"].clone()),
+                "turn_completed" => break,
+                "turn_failed" | "eof" => panic!("unexpected failure in adversarial turn: {ev}"),
+                _ => {}
+            }
+        }
+        (prose, snaps)
+    };
+
+    // 1 & 2. 1-char UTF-8 streaming with CRLF, Chinese prose, nested ordinary ````markdown
+    //    containing a literal ```nola-ui example (MUST NOT hijack!), followed by a real
+    //    4-backtick case-insensitive ````NOLA-UI block testing:
+    //    - multi-series Chart (P0 #1 depth fix)
+    //    - LineChart data=[...] -> series + chartType="line" (P0 #2 + P1 #10)
+    //    - JSX Fragment <>...</> (P1 #8)
+    //    - inline {expr} child with subtraction `data.revenue-data.cost` (P1 #7 + P1 #9)
+    //    - Heading -> Text(variant="h2"), Button onClick="go", bind={data.note}
+    //    - Progress value={120} max={100} + broken sibling formatDate(data.now, "%Q") (P0 #3 + P0 #4)
+    //    - Math.round, template literal, || fallback, Table auto-columns, Callout/Modal children
+    let adv_reply = concat!(
+        "这是中文说明，先展示一个普通 Markdown 示例：\r\n\r\n",
+        "````markdown\r\n",
+        "```nola-ui id=\"hijack_surface\"\r\n",
+        "<Text id=\"hijack\">FAKE EXAMPLE</Text>\r\n",
+        "```\r\n",
+        "````\r\n\r\n",
+        "下面是真正的实时面板：\r\n\r\n",
+        "````NOLA-UI id=\"adv_live\"\r\n",
+        "<State>{\"revenue\": 1500, \"cost\": 420, \"note\": \"ok\", \"now\": \"2026-12-20T00:00:00Z\", \"emptyTitle\": \"\"}</State>\r\n",
+        "<>\r\n",
+        "  <Heading id=\"adv_title\">标题</Heading>\r\n",
+        "  <Text id=\"net_text\">合计: {formatCurrency(data.revenue-data.cost, \"CNY\")}</Text>\r\n",
+        "  <Text id=\"tpl_text\">{`Fallback: ${data.emptyTitle || \"默认标题\"} / ${Math.round(3.6)}`}</Text>\r\n",
+        "  <Text id=\"bad_date\" text={formatDate(data.now, \"%Q\")} />\r\n",
+        "  <LineChart id=\"cn_line\" data={[{label: '一月', value: 120,}, {label: '二月', value: 180,}]} />\r\n",
+        "  <Chart id=\"multi_chart\" type=\"bar\" series={[{name: \"Sales\", data: [{label: \"Q1\", value: 10}, {label: \"Q2\", value: 25}]}]} />\r\n",
+        "  <Table id=\"auto_tbl\" data={[{\"colA\": 1, \"colB\": \"x\"}]} />\r\n",
+        "  <TextField id=\"note_inp\" label=\"备注\" bind={data.note} />\r\n",
+        "  <Progress id=\"over_prog\" label=\"超额进度\" value={120} max={100} />\r\n",
+        "  <Callout id=\"adv_callout\" title=\"提示\"><Text id=\"callout_inner\">内部文本</Text></Callout>\r\n",
+        "  <Modal id=\"adv_modal\"><Text id=\"modal_inner\">弹窗内容</Text></Modal>\r\n",
+        "  <Button id=\"go_btn\" onClick=\"go\">确认</Button>\r\n",
+        "</>\r\n",
+        "````\r\n\r\n",
+        "流式结束。"
+    );
+
+    let (prose, adv_snaps) = run_char_stream_turn("Run adversarial stream", adv_reply);
+    assert!(
+        prose.contains("这是中文说明") && prose.contains("流式结束。"),
+        "expected Chinese prose preserved: {prose:?}"
+    );
+    assert!(
+        prose.contains("hijack_surface") && prose.contains("FAKE EXAMPLE"),
+        "ordinary markdown code fence containing literal nola-ui example must stay in prose: {prose:?}"
+    );
+    assert!(
+        !prose.contains("adv_live") && !prose.contains("<LineChart"),
+        "real NOLA-UI block must not leak into prose: {prose:?}"
+    );
+    assert!(
+        !adv_snaps.is_empty(),
+        "expected compiled snapshots for adv_live"
+    );
+
+    let persisted = list_conversation_surfaces(&store, &conv_id);
+    assert!(
+        !persisted.iter().any(|s| s.identity.surface_id == "hijack_surface"),
+        "literal nola-ui inside ```markdown MUST NOT be hijacked into a live surface!"
+    );
+    let live = persisted
+        .iter()
+        .find(|s| s.identity.surface_id == "adv_live")
+        .expect("adv_live surface persisted");
+
+    // Verify Heading alias semantic default
+    assert_eq!(live.nodes["adv_title"].component, "Text");
+    assert_eq!(live.nodes["adv_title"].props["variant"], json!("h2"));
+    assert_eq!(live.nodes["adv_title"].props["text"], json!("标题"));
+
+    // Verify inline {expr} child + subtraction `data.revenue-data.cost` = 1080 -> ¥1,080.00
+    assert_eq!(live.nodes["net_text"].props["text"], json!("合计: ¥1,080.00"));
+
+    // Verify template literal + JS truthiness `||` fallback + `Math.round`
+    assert_eq!(
+        live.nodes["tpl_text"].props["text"],
+        json!("Fallback: 默认标题 / 4")
+    );
+
+    // Verify broken formatDate(now, "%Q") did NOT panic and triggered Error Boundary cleanly
+    assert!(
+        !live.nodes["bad_date"].validation_errors.is_empty(),
+        "bad_date must record non-fatal eval diagnostic"
+    );
+
+    // Verify LineChart alias -> Chart(chartType="line") + data -> series preserved
+    assert_eq!(live.nodes["cn_line"].component, "Chart");
+    assert_eq!(live.nodes["cn_line"].props["chartType"], json!("line"));
+    assert_eq!(
+        live.nodes["cn_line"].props["series"].as_array().map(Vec::len),
+        Some(2),
+        "LineChart data must be mapped to series: {:?}",
+        live.nodes["cn_line"].props
+    );
+
+    // Verify multi-series nested Chart parsed without hitting depth limit
+    assert_eq!(live.nodes["multi_chart"].component, "Chart");
+    assert_eq!(live.nodes["multi_chart"].props["chartType"], json!("bar"));
+    assert_eq!(
+        live.nodes["multi_chart"].props["series"][0]["data"][1]["value"],
+        json!(25)
+    );
+
+    // Verify Table auto-inferred columns from rows[0]
+    assert_eq!(live.nodes["auto_tbl"].component, "Table");
+    assert_eq!(
+        live.nodes["auto_tbl"].props["columns"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    // Verify `bind={data.note}` unwrapped to `/note`
+    assert_eq!(
+        live.nodes["note_inp"].bindings.get("value").map(String::as_str),
+        Some("/note")
+    );
+
+    // Verify Progress > 100 has ZERO validation errors
+    assert!(
+        live.nodes["over_prog"].validation_errors.is_empty(),
+        "Progress value > max must NOT emit form-blocking validation errors: {:?}",
+        live.nodes["over_prog"].validation_errors
+    );
+
+    // Verify Callout & Modal children preserved
+    assert!(live.nodes["adv_callout"].slots.contains_key("child"));
+    assert!(live.nodes["adv_modal"].slots.contains_key("content"));
+
+    // Verify Button onClick="go" STILL submits cleanly despite Progress=120/100 and broken formatDate sibling!
+    let committed = commit_ui_interaction(
+        &store,
+        &UiInteraction {
+            identity: live.identity.clone(),
+            expected_surface_revision: live.revision,
+            edits: vec![UiEdit::Set {
+                instance_id: "note_inp".into(),
+                binding: "value".into(),
+                value: json!("updated_note"),
+            }],
+            action: Some(UiActionRef {
+                instance_id: "go_btn".into(),
+                action_id: "go".into(),
+            }),
+        },
+    )
+    .expect("Button submission MUST succeed despite Progress > 100 and display-node formatDate error");
+    assert_eq!(committed.action_id.as_deref(), Some("go"));
+    assert_eq!(committed.data_model["note"], json!("updated_note"));
+
+    // 3. Cross-turn unnamed surface isolation (Turn 1 and Turn 2 unnamed nola-ui blocks
+    //    must get distinct surface_ids and both survive in list_conversation_surfaces).
+    let (_, t1_snaps) = run_char_stream_turn(
+        "Turn 1 unnamed UI",
+        "Turn 1:\n```nola-ui\n<Text id=\"t1_txt\">First Turn Card</Text>\n```\n",
+    );
+    let (_, t2_snaps) = run_char_stream_turn(
+        "Turn 2 unnamed UI",
+        "Turn 2:\n```nola-ui\n<Text id=\"t2_txt\">Second Turn Card</Text>\n```\n",
+    );
+    let sid1 = t1_snaps
+        .last()
+        .expect("t1 snap")["identity"]["surface_id"]
+        .as_str()
+        .expect("sid1")
+        .to_string();
+    let sid2 = t2_snaps
+        .last()
+        .expect("t2 snap")["identity"]["surface_id"]
+        .as_str()
+        .expect("sid2")
+        .to_string();
+    assert_ne!(
+        sid1, sid2,
+        "Turn 1 and Turn 2 unnamed nola-ui blocks MUST have distinct surface_ids"
+    );
+    let all_surfaces = list_conversation_surfaces(&store, &conv_id);
+    assert!(
+        all_surfaces.iter().any(|s| s.identity.surface_id == sid1),
+        "Turn 1 unnamed surface '{sid1}' must survive Turn 2"
+    );
+    assert!(
+        all_surfaces.iter().any(|s| s.identity.surface_id == sid2),
+        "Turn 2 unnamed surface '{sid2}' must be persisted"
+    );
+
+    // 4. Security: formatString billion-laughs DoS guard & dangerous URI scheme sanitization.
+    let sec_owner = UiSurfaceOwner {
+        authority_id: "sec-auth".into(),
+        conversation_id: conv_id.clone(),
+        participant_id: "assistant".into(),
+        context_id: "conversation".into(),
+        originating_run_id: "sec-run".into(),
+        message_id: "sec-msg".into(),
+        part_id: String::new(),
+    };
+    let big_chunk = "X".repeat(20_000);
+    let sec_spec = json!({
+        "surface_id": "sec_guard",
+        "summary": "Security Guard",
+        "root_id": "sec_root",
+        "data": { "big": big_chunk },
+        "components": [
+            {
+                "id": "sec_root",
+                "component": "Column",
+                "children": ["laughs_txt", "overflow_txt", "uri_node"]
+            },
+            {
+                "id": "laughs_txt",
+                "component": "Text",
+                "text": {
+                    "call": "formatString",
+                    "args": {
+                        "template": "{a}",
+                        "params": {
+                            "a": "{b}{b}{b}{b}",
+                            "b": "{c}{c}{c}{c}",
+                            "c": "BOOM"
+                        }
+                    }
+                }
+            },
+            {
+                "id": "overflow_txt",
+                "component": "Text",
+                "text": {
+                    "call": "formatString",
+                    "args": {
+                        "template": "${big}${big}${big}${big}"
+                    }
+                }
+            },
+            {
+                "id": "uri_node",
+                "component": "Text",
+                "props": {
+                    "text": "Links",
+                    "href": "javascript:alert(1)",
+                    "url": "  java\tscript:evil()",
+                    "src": "data:text/html,<script>alert(1)</script>",
+                    "link": "https://example.com/safe"
+                }
+            }
+        ]
+    });
+    let sec_snap = render_ui_surface_for_owner(&store, sec_owner, &sec_spec)
+        .expect("security surface must render cleanly")
+        .expect("security snapshot");
+
+    // Single-pass substitution must NOT recursively expand `{b}` from `{a}`!
+    assert_eq!(
+        sec_snap.nodes["laughs_txt"].props["text"],
+        json!("{b}{b}{b}{b}"),
+        "formatString must be single-pass and never recursively expand substituted placeholders"
+    );
+    // 80 KiB > 64 KiB cap must fail safely at Error Boundary
+    assert!(
+        !sec_snap.nodes["overflow_txt"].validation_errors.is_empty(),
+        "formatString > 64 KiB must be rejected at Error Boundary"
+    );
+    // Dangerous URI schemes must be stripped while https:// is preserved
+    let uri_props = &sec_snap.nodes["uri_node"].props;
+    assert_eq!(uri_props["href"], json!(""));
+    assert_eq!(uri_props["url"], json!(""));
+    assert_eq!(uri_props["src"], json!(""));
+    assert_eq!(uri_props["link"], json!("https://example.com/safe"));
+
+    // Sanity check compile_inline_jsx_to_a2ui_spec directly on JS comments & Progress clamping
+    let direct_spec = compile_inline_jsx_to_a2ui_spec(
+        "direct_check",
+        "<Column {/* attr comment */}>\n  <Progress id=\"p_zero\" value={/* inline */ 50} max={0} />\n</Column>",
+        true,
+    )
+    .expect("compile with comments");
+    let direct_snap = render_ui_surface_for_owner(
+        &store,
+        UiSurfaceOwner {
+            authority_id: "sec-auth".into(),
+            conversation_id: conv_id.clone(),
+            participant_id: "assistant".into(),
+            context_id: "conversation".into(),
+            originating_run_id: "sec-run-2".into(),
+            message_id: "sec-msg-2".into(),
+            part_id: String::new(),
+        },
+        &direct_spec,
+    )
+    .expect("render direct")
+    .expect("direct snap");
+    assert_eq!(
+        direct_snap.nodes["p_zero"].props["max"],
+        json!(100),
+        "Progress max <= 0 must clamp/default to 100"
+    );
+}
+
+#[test]
+fn real_intelligent_ui_france_trip_session_regression_e2e() {
+    use nola_app::core_agent_turn::CoreAgentTurnPump;
+    use nola_modules::a2ui::{
+        commit_ui_interaction, list_conversation_surfaces, preview_ui_surface, StoredUiSurface,
+        UiActionRef, UiDraftPreviewInput, UiEdit, UiInteraction, KIND_UI_SURFACE,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let store = nola_store::Store::open(&tmp.path().join("france_trip_regression_e2e.db"))
+        .expect("open real sqlite store");
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        root.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+
+    let conv_id = format!("conv-france-trip-{}", nola_types::new_id());
+    let pump = CoreAgentTurnPump::start(
+        store.clone(),
+        suite.clone(),
+        root.clone(),
+        &json!({
+            "conversation_id": conv_id,
+            "route": {"mode": "local_host", "model": "device"},
+            "prompt": "帮我规划一次法国之旅，包含路线对比、季节建议、预算拆解和定制表单",
+            "mobile_safe_builtins": true,
+            "permission_profile": "workspace_auto",
+            "publish_live_journal": true,
+            "persist_user_message": true,
+            "supports_a2ui": true,
+            "resume": false,
+        }),
+    )
+    .expect("start CoreAgentTurnPump");
+
+    // Exact 4 nola-ui blocks mirroring the real GPT-6.3-astra "法国之旅" macOS session
+    let full_reply = concat!(
+        "为你整理了一份法国经典深度游规划，涵盖路线方案、出行季节、预算拆解与定制偏好：\n\n",
+        "### 一、经典路线方案对比\n\n",
+        "```nola-ui id=\"france_routes\"\n",
+        "<Card summary=\"法国经典路线对比\">\n",
+        "  <Column gap=\"md\">\n",
+        "    <Row gap=\"sm\" align=\"center\">\n",
+        "      <Text id=\"route_title\" variant=\"title\" weight=\"bold\">巴黎 + 卢瓦尔河谷 + 普罗旺斯 + 蔚蓝海岸</Text>\n",
+        "      <Badge id=\"route_badge\" color=\"success\">首推</Badge>\n",
+        "    </Row>\n",
+        "    <Tabs id=\"route_tabs\">\n",
+        "      <Tab title=\"12天全景经典\">\n",
+        "        <Column id=\"tab1_col\" gap=\"sm\">\n",
+        "          <Text variant=\"subtitle\">巴黎(4天) → 卢瓦尔河谷(2天) → 普罗旺斯(3天) → 尼斯/摩纳哥(3天)</Text>\n",
+        "          <Text>首次赴法最均衡的艺术、古堡与地中海组合。</Text>\n",
+        "        </Column>\n",
+        "      </Tab>\n",
+        "      <Tab title=\"10天巴黎+南法\">\n",
+        "        <Column id=\"tab2_col\" gap=\"sm\">\n",
+        "          <Text variant=\"subtitle\">巴黎(5天) → 阿维尼翁(2天) → 尼斯(3天)</Text>\n",
+        "          <Text>TGV高铁直连，节奏更从容。</Text>\n",
+        "        </Column>\n",
+        "      </Tab>\n",
+        "    </Tabs>\n",
+        "  </Column>\n",
+        "</Card>\n",
+        "```\n\n",
+        "### 二、最佳出行季节建议\n\n",
+        "```nola-ui id=\"france_seasons\"\n",
+        "<Column gap=\"md\" summary=\"法国季节建议\">\n",
+        "  <Table id=\"season_table\" columns={[{\"key\":\"season\",\"label\":\"季节\"},{\"key\":\"highlight\",\"label\":\"亮点\"},{\"key\":\"crowd\",\"label\":\"人流\"}]} rows={[{\"season\":\"5-6月\",\"highlight\":\"气候宜人、薰衣草初开\",\"crowd\":\"适中\"},{\"season\":\"9-10月\",\"highlight\":\"葡萄采收、酒庄秋色\",\"crowd\":\"适中\"}]} />\n",
+        "  <Callout id=\"season_callout\" variant=\"info\" title=\"旺季提示\">7-8月普罗旺斯与蔚蓝海岸酒店价格上涨30%-50%，建议提前3个月预订。</Callout>\n",
+        "</Column>\n",
+        "```\n\n",
+        "\n\n",
+        "### 三、人均预算拆解（12天舒适标准）\n\n",
+        "```nola-ui id=\"france_budget\"\n",
+        "<Column gap=\"md\" summary=\"法国12天人均预算\">\n",
+        "  <Table id=\"budget_table\" columns={[{\"key\":\"item\",\"label\":\"项目\"},{\"key\":\"cost\",\"label\":\"预估(CNY)\"}]} rows={[{\"item\":\"国际机票\",\"cost\":7500},{\"item\":\"住宿\",\"cost\":8800},{\"item\":\"餐饮\",\"cost\":4800},{\"item\":\"境内交通\",\"cost\":2800},{\"item\":\"景点门票\",\"cost\":1800},{\"item\":\"签证及保险\",\"cost\":1500}]} />\n",
+        "  <Chart id=\"budget_donut\" type=\"donut\" title=\"预算占比\" labels={[\"国际机票\",\"住宿\",\"餐饮\",\"境内交通\",\"景点门票\",\"签证及保险\"]} values={[7500,8800,4800,2800,1800,1500]} />\n",
+        "</Column>\n",
+        "```\n\n",
+        "### 四、填写偏好，立即定制专属行程\n\n",
+        "```nola-ui id=\"france_custom_form\"\n",
+        "<State>{\"city\":\"北京\",\"date\":\"2026年国庆\",\"days\":\"12天\",\"pace\":\"张弛有度\",\"budget\":\"2.5-3万/人\",\"style\":\"艺术人文+美食\"}</State>\n",
+        "<Card summary=\"定制法国行程表单\">\n",
+        "  <Column gap=\"sm\">\n",
+        "    <TextField id=\"f_city\" label=\"出发城市\" bind=\"/city\" placeholder=\"例如：上海、北京\" />\n",
+        "    <TextField id=\"f_date\" label=\"出发时间\" bind=\"/date\" placeholder=\"例如：2027年五一\" />\n",
+        "    <ChoicePicker id=\"f_days\" label=\"游玩天数\" bind=\"/days\" options={[\"8–10天\",\"12天\",\"14–15天\"]} />\n",
+        "    <ChoicePicker id=\"f_pace\" label=\"旅行节奏\" bind=\"/pace\" options={[\"深度慢游\",\"张弛有度\",\"紧凑打卡\"]} />\n",
+        "    <ChoicePicker id=\"f_budget\" label=\"人均预算\" bind=\"/budget\" options={[\"1.8-2.2万/人\",\"2.5-3万/人\",\"3.5万+/人\"]} />\n",
+        "    <ChoicePicker id=\"f_style\" label=\"旅行偏好\" bind=\"/style\" options={[\"艺术人文+美食\",\"南法小镇+海滩\",\"古堡酒庄+购物\"]} />\n",
+        "    <Button id=\"f_submit\" action=\"sendMessage\" message={concat(\"请帮我定制法国旅行攻略。出发地：\", data.city, \"；出发时间：\", data.date, \"；天数：\", data.days, \"；节奏：\", data.pace, \"；预算：\", data.budget, \"；偏好：\", data.style)}>生成定制法国攻略</Button>\n",
+        "  </Column>\n",
+        "</Card>\n",
+        "```\n\n",
+        "你可以直接在上方表单修改参数并点击提交。"
+    );
+
+    // Split into realistic small ~48-char streaming token deltas to exercise throttle & SQLite bloat prevention.
+    let chars: Vec<char> = full_reply.chars().collect();
+    let chunks: Vec<String> = chars.chunks(48).map(|c| c.iter().collect()).collect();
+
+    let mut streamed_prose = String::new();
+    let mut ui_surface_events: Vec<Value> = Vec::new();
+    let turn_completed_ev: Value;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut req_id_opt: Option<String> = None;
+    let mut chunk_idx = 0usize;
+    let mut sent_completed = false;
+
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "france trip regression stream timed out (chunk_idx={chunk_idx}/{})",
+            chunks.len()
+        );
+        if let Some(ref req_id) = req_id_opt {
+            if chunk_idx < chunks.len() {
+                let chunk = &chunks[chunk_idx];
+                chunk_idx += 1;
+                let resp = pump.respond(&json!({
+                    "request_id": req_id,
+                    "kind": "text_delta",
+                    "delta": chunk,
+                }));
+                assert_eq!(resp["ok"], true, "failed to send chunk: {resp}");
+            } else if !sent_completed {
+                sent_completed = true;
+                let resp = pump.respond(&json!({
+                    "request_id": req_id,
+                    "kind": "completed",
+                    "content": full_reply,
+                    "stop_reason": "stop",
+                }));
+                assert_eq!(resp["ok"], true, "failed to send completed: {resp}");
+            }
+        }
+
+        let ev = pump.poll(50);
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                req_id_opt = ev["request_id"].as_str().map(ToString::to_string);
+            }
+            "text_delta" => {
+                streamed_prose.push_str(ev["delta"].as_str().unwrap_or(""));
+            }
+            "ui_surface" => {
+                ui_surface_events.push(ev["snapshot"].clone());
+            }
+            "turn_completed" => {
+                turn_completed_ev = ev;
+                break;
+            }
+            "turn_failed" | "eof" => {
+                panic!("unexpected terminal event during france trip regression: {ev}");
+            }
+            _ => {}
+        }
+    }
+
+    // 1. Clean prose: no triple newlines (\n\n\n) and no leaked fence/JSX tokens
+    let final_text = turn_completed_ev["final_text"].as_str().unwrap_or("");
+    assert!(
+        !streamed_prose.contains("\n\n\n"),
+        "streamed prose must collapse excess blank lines after stripping nola-ui fences: {streamed_prose:?}"
+    );
+    assert!(
+        !final_text.contains("\n\n\n"),
+        "final_text must collapse excess blank lines after stripping nola-ui fences: {final_text:?}"
+    );
+    for forbidden in ["```", "nola-ui", "<Tabs", "<Chart", "<State", "<ChoicePicker"] {
+        assert!(
+            !streamed_prose.contains(forbidden) && !final_text.contains(forbidden),
+            "raw markup token {forbidden:?} leaked into prose"
+        );
+    }
+
+    // 2. Verify all 4 surfaces persisted cleanly in SQLite
+    let surfaces = list_conversation_surfaces(&store, &conv_id);
+    assert_eq!(
+        surfaces.len(),
+        4,
+        "expected 4 persisted surfaces for france trip session, got {}",
+        surfaces.len()
+    );
+
+    let find_surface = |sid: &str| {
+        surfaces
+            .iter()
+            .find(|s| s.identity.surface_id == sid)
+            .unwrap_or_else(|| panic!("missing surface '{sid}'"))
+    };
+
+    // 3. Surface 1: Badge.tone == "success", Text.variant == "h3", Text.weight == "bold", stored_bytes < 40_000
+    let s1 = find_surface("france_routes");
+    assert_eq!(
+        s1.nodes["route_badge"].props.get("tone"),
+        Some(&json!("success")),
+        "Badge color='success' must normalize to tone='success'"
+    );
+    assert_eq!(
+        s1.nodes["route_title"].props.get("variant"),
+        Some(&json!("h3")),
+        "Text variant='title' must normalize to variant='h3'"
+    );
+    assert_eq!(
+        s1.nodes["route_title"].props.get("weight"),
+        Some(&json!("bold")),
+        "Text weight='bold' must be preserved"
+    );
+    assert_eq!(
+        s1.nodes["tab1_col"].props.get("gap"),
+        Some(&json!("sm")),
+        "Column gap='sm' must be preserved"
+    );
+    let s1_key = format!("{conv_id}::france_routes");
+    let s1_stored: StoredUiSurface = store
+        .get_module_record(KIND_UI_SURFACE, &s1_key)
+        .expect("read s1 stored record")
+        .expect("s1 stored record exists");
+    let s1_stored_bytes = serde_json::to_vec(&s1_stored).unwrap().len();
+    assert!(
+        s1_stored_bytes < 40_000,
+        "expected france_routes stored SQLite record < 40_000 bytes (no revision bloat), got {s1_stored_bytes} bytes (revisions={}, live_revisions={})",
+        s1_stored.revisions.len(),
+        s1_stored.live_revisions.len()
+    );
+    assert!(
+        s1_stored.live_revisions.len() <= 2,
+        "same-run streaming updates must not bloat live_revisions, got {}",
+        s1_stored.live_revisions.len()
+    );
+
+    // 4. Surface 3: Chart labels+values normalized into 6-item series
+    let s3 = find_surface("france_budget");
+    let chart_node = &s3.nodes["budget_donut"];
+    assert_eq!(chart_node.props.get("chartType"), Some(&json!("donut")));
+    let series = chart_node
+        .props
+        .get("series")
+        .and_then(Value::as_array)
+        .expect("Chart must normalize labels+values into series array");
+    assert_eq!(series.len(), 6, "expected 6 normalized Chart series items");
+    assert_eq!(series[0], json!({"label": "国际机票", "value": 7500}));
+    assert_eq!(series[1], json!({"label": "住宿", "value": 8800}));
+    assert_eq!(series[5], json!({"label": "签证及保险", "value": 1500}));
+
+    // 5. Surface 4: sendDataModel == true, ChoicePicker scalar & array edits, Button message={concat(...)}
+    let s4 = find_surface("france_custom_form");
+    let s4_key = format!("{conv_id}::france_custom_form");
+    let s4_stored: StoredUiSurface = store
+        .get_module_record(KIND_UI_SURFACE, &s4_key)
+        .expect("read s4 stored record")
+        .expect("s4 stored record exists");
+    assert!(
+        s4_stored.send_data_model,
+        "Surface 4 with State & value inputs must have sendDataModel == true"
+    );
+
+    // 5a. Preview with scalar string ChoicePicker edit ("14–15天")
+    let preview_scalar = preview_ui_surface(
+        &store,
+        &UiDraftPreviewInput {
+            identity: s4.identity.clone(),
+            expected_surface_revision: s4.revision,
+            edits: vec![
+                UiEdit::Set {
+                    instance_id: "f_city".into(),
+                    binding: "value".into(),
+                    value: json!("上海"),
+                },
+                UiEdit::Set {
+                    instance_id: "f_date".into(),
+                    binding: "value".into(),
+                    value: json!("2027年五一"),
+                },
+                UiEdit::Set {
+                    instance_id: "f_days".into(),
+                    binding: "value".into(),
+                    value: json!("14–15天"),
+                },
+            ],
+            draft_generation: 1,
+        },
+    )
+    .expect("preview with scalar ChoicePicker edit");
+    let preview_msg = preview_scalar.snapshot.nodes["f_submit"]
+        .props
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(
+        preview_msg.contains("请帮我定制法国旅行攻略。出发地：上海；出发时间：2027年五一；天数：14–15天"),
+        "expected Button message concat with scalar ChoicePicker edit, got: {preview_msg:?}"
+    );
+
+    // 5b. Commit with 1-element array ChoicePicker edit (["14–15天"]) and click sendMessage
+    let committed = commit_ui_interaction(
+        &store,
+        &UiInteraction {
+            identity: s4.identity.clone(),
+            expected_surface_revision: s4.revision,
+            edits: vec![
+                UiEdit::Set {
+                    instance_id: "f_city".into(),
+                    binding: "value".into(),
+                    value: json!("上海"),
+                },
+                UiEdit::Set {
+                    instance_id: "f_date".into(),
+                    binding: "value".into(),
+                    value: json!("2027年五一"),
+                },
+                UiEdit::Set {
+                    instance_id: "f_days".into(),
+                    binding: "value".into(),
+                    value: json!(["14–15天"]),
+                },
+            ],
+            action: Some(UiActionRef {
+                instance_id: "f_submit".into(),
+                action_id: "sendMessage".into(),
+            }),
+        },
+    )
+    .expect("commit form submission with array ChoicePicker edit");
+
+    assert_eq!(
+        committed.data_model["days"],
+        json!("14–15天"),
+        "single-select ChoicePicker 1-element array edit must unwrap to scalar string in data_model"
+    );
+    let submission_text = committed
+        .submission_text
+        .as_deref()
+        .expect("expected non-empty submission_text");
+    assert!(
+        submission_text.contains("请帮我定制法国旅行攻略。出发地：上海；出发时间：2027年五一；天数：14–15天"),
+        "expected submission_text to use evaluated Button message prop, got: {submission_text:?}"
+    );
+    assert!(
+        committed.a2ui_client_data_model.is_some(),
+        "expected a2uiClientDataModel when sendDataModel == true"
+    );
+
+    // 6. Turn 2 (6 more surfaces -> 10 total, exceeding the old 8-surface cap) covering:
+    //    - Chart with data=[{name, value}] + xKey/yKey
+    //    - Button with payload={{"text": concat(...)}}
+    //    - 12-arg variadic add(if(data.a,1,0), ..., if(data.l,1,0)) in Progress
+    let turn2_pump = CoreAgentTurnPump::start(
+        store.clone(),
+        suite.clone(),
+        root.clone(),
+        &json!({
+            "conversation_id": conv_id,
+            "route": {"mode": "local_host", "model": "device"},
+            "prompt": "生成我的专属法国旅行攻略、预算分布图和12项行李清单",
+            "mobile_safe_builtins": true,
+            "permission_profile": "workspace_auto",
+            "publish_live_journal": true,
+            "persist_user_message": true,
+            "supports_a2ui": true,
+            "resume": true,
+        }),
+    )
+    .expect("start Turn 2 CoreAgentTurnPump");
+
+    let turn2_reply = concat!(
+        "已为你生成专属法国行程、预算分布、定制提交与行李清单：\n\n",
+        "```nola-ui id=\"france_t2_chart\"\n",
+        "<Card summary=\"预算分布图\">\n",
+        "  <Chart id=\"t2_donut\" type=\"donut\" data={[{\"name\":\"国际机票\",\"value\":8000},{\"name\":\"精品酒店\",\"value\":9600}]} xKey=\"name\" yKey=\"value\" />\n",
+        "</Card>\n",
+        "```\n\n",
+        "```nola-ui id=\"france_t2_payload_form\"\n",
+        "<State>{\"origin\":\"杭州\"}</State>\n",
+        "<Card summary=\"快速出发表单\">\n",
+        "  <Column gap=\"sm\">\n",
+        "    <TextField id=\"t2_origin\" label=\"出发城市\" bind=\"/origin\" />\n",
+        "    <Button id=\"t2_payload_btn\" variant=\"primary\" action=\"sendMessage\" payload={{\"text\": concat(\"出发：\", data.origin)}}>生成我的专属法国旅行攻略</Button>\n",
+        "  </Column>\n",
+        "</Card>\n",
+        "```\n\n",
+        "```nola-ui id=\"france_t2_day1\"\n",
+        "<Card summary=\"Day 1 巴黎经典\"><Text>卢浮宫与塞纳河游船</Text></Card>\n",
+        "```\n\n",
+        "```nola-ui id=\"france_t2_day2\"\n",
+        "<Card summary=\"Day 2 凡尔赛宫\"><Text>镜厅与皇家花园</Text></Card>\n",
+        "```\n\n",
+        "```nola-ui id=\"france_t2_day3\"\n",
+        "<Card summary=\"Day 3 普罗旺斯\"><Text>阿维尼翁教皇宫与薰衣草花田</Text></Card>\n",
+        "```\n\n",
+        "```nola-ui id=\"france_t2_packing_checklist\"\n",
+        "<State>{\"a\":true,\"b\":true,\"c\":true,\"d\":false,\"e\":true,\"f\":false,\"g\":true,\"h\":false,\"i\":true,\"j\":false,\"k\":true,\"l\":false}</State>\n",
+        "<Card summary=\"🧳 我的法国旅行行李清单\">\n",
+        "  <Column gap=\"sm\">\n",
+        "    <Progress id=\"packing_progress\" value={add(if(data.a,1,0), if(data.b,1,0), if(data.c,1,0), if(data.d,1,0), if(data.e,1,0), if(data.f,1,0), if(data.g,1,0), if(data.h,1,0), if(data.i,1,0), if(data.j,1,0), if(data.k,1,0), if(data.l,1,0))} max={12} showPercent={true} />\n",
+        "    <CheckBox id=\"chk_d\" label=\"欧标转换插头\" bind=\"/d\" />\n",
+        "  </Column>\n",
+        "</Card>\n",
+        "```\n"
+    );
+
+    let t2_deadline = Instant::now() + Duration::from_secs(20);
+    let mut t2_req_id: Option<String> = None;
+    let mut t2_sent = false;
+    loop {
+        assert!(Instant::now() < t2_deadline, "turn 2 france trip regression timed out");
+        if let Some(ref req_id) = t2_req_id {
+            if !t2_sent {
+                t2_sent = true;
+                let resp = turn2_pump.respond(&json!({
+                    "request_id": req_id,
+                    "kind": "completed",
+                    "content": turn2_reply,
+                    "stop_reason": "stop",
+                }));
+                assert_eq!(resp["ok"], true, "failed to send turn 2 completed: {resp}");
+            }
+        }
+        let ev = turn2_pump.poll(50);
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                t2_req_id = ev["request_id"].as_str().map(ToString::to_string);
+            }
+            "turn_completed" => break,
+            "turn_failed" | "eof" => {
+                panic!("unexpected terminal event during turn 2 france trip regression: {ev}");
+            }
+            _ => {}
+        }
+    }
+
+    // 6a. All 10 surfaces (4 from Turn 1 + 6 from Turn 2) must persist without hitting old 8-surface cap
+    let all_surfaces = list_conversation_surfaces(&store, &conv_id);
+    assert_eq!(
+        all_surfaces.len(),
+        10,
+        "expected 10 persisted surfaces across 2 turns (exceeding old 8-surface cap), got {}",
+        all_surfaces.len()
+    );
+    let find_t2 = |sid: &str| {
+        all_surfaces
+            .iter()
+            .find(|s| s.identity.surface_id == sid)
+            .unwrap_or_else(|| panic!("missing turn 2 surface '{sid}'"))
+    };
+
+    // 6b. Chart data=[{name, value}] with xKey="name" yKey="value" normalizes to series[0].label == "国际机票"
+    let t2_chart = find_t2("france_t2_chart");
+    let t2_series = t2_chart.nodes["t2_donut"]
+        .props
+        .get("series")
+        .and_then(Value::as_array)
+        .expect("t2_donut must have normalized series");
+    assert_eq!(t2_series.len(), 2);
+    assert_eq!(t2_series[0].get("label"), Some(&json!("国际机票")));
+    assert_eq!(t2_series[0].get("value"), Some(&json!(8000)));
+    assert_eq!(t2_series[1].get("label"), Some(&json!("精品酒店")));
+    assert_eq!(t2_series[1].get("value"), Some(&json!(9600)));
+
+    // 6c. Button payload={{"text": concat("出发：", data.origin)}} sets submission_text == "出发：杭州"
+    let t2_form = find_t2("france_t2_payload_form");
+    assert_eq!(
+        t2_form.nodes["t2_payload_btn"]
+            .props
+            .get("payload")
+            .and_then(|p| p.get("text")),
+        Some(&json!("出发：杭州")),
+        "Button payload.text must evaluate dynamic concat expression"
+    );
+    let t2_committed = commit_ui_interaction(
+        &store,
+        &UiInteraction {
+            identity: t2_form.identity.clone(),
+            expected_surface_revision: t2_form.revision,
+            edits: vec![],
+            action: Some(UiActionRef {
+                instance_id: "t2_payload_btn".into(),
+                action_id: "sendMessage".into(),
+            }),
+        },
+    )
+    .expect("commit Button with payload.text");
+    assert_eq!(
+        t2_committed.submission_text.as_deref(),
+        Some("出发：杭州"),
+        "commit_ui_submission must extract submission_text from Button payload.text"
+    );
+
+    // 6d. 12-argument add(if(data.a,1,0), ..., if(data.l,1,0)) evaluates to exact checked count (7 -> 8)
+    let t2_packing = find_t2("france_t2_packing_checklist");
+    assert_eq!(
+        t2_packing.nodes["packing_progress"].props.get("value"),
+        Some(&json!(7)),
+        "12-arg variadic add(...) must evaluate to exact initial checked count (7)"
+    );
+    let packing_preview = preview_ui_surface(
+        &store,
+        &UiDraftPreviewInput {
+            identity: t2_packing.identity.clone(),
+            expected_surface_revision: t2_packing.revision,
+            edits: vec![UiEdit::Set {
+                instance_id: "chk_d".into(),
+                binding: "value".into(),
+                value: json!(true),
+            }],
+            draft_generation: 1,
+        },
+    )
+    .expect("preview toggling 8th packing item");
+    assert_eq!(
+        packing_preview.snapshot.nodes["packing_progress"]
+            .props
+            .get("value"),
+        Some(&json!(8)),
+        "12-arg variadic add(...) must reactively update to 8 when another item is checked"
+    );
 }

@@ -1637,6 +1637,11 @@
     <string name="reading_font_system">Système</string>
     <string name="reading_font_serif">Serif</string>
     <string name="reading_font_mono">Mono</string>
+    <string name="settings_font_size">Taille du texte</string>
+    <string name="settings_font_size_small">Petit</string>
+    <string name="settings_font_size_standard">Standard</string>
+    <string name="settings_font_size_large">Grand</string>
+    <string name="settings_font_size_xlarge">Très grand</string>
     <string name="chat_thinking_live_seconds">Réflexion · %d s</string>
     <string name="chat_thought_for_seconds">A réfléchi %d s</string>
     <string name="conversations_default_workspace">Espace par défaut</string>
@@ -1650,4 +1655,18 @@
     <string name="chat_queue_send">Mettre en file</string>
     <string name="chat_queue_steer_now">Traiter maintenant</string>
     <string name="chat_queue_remove">Retirer de la file</string>
+    <string name="models_subagent_routing_title">Sous-agents et routage par niveau</string>
+    <string name="models_subagent_routing_subtitle">Modèles facultatifs pour les sous-agents ponctuels et les niveaux rapide/avancé. Laissez vide pour hériter du modèle de la conversation en cours.</string>
+    <string name="models_subagent_routing_auto_summary">Auto / Hériter</string>
+    <string name="models_subagent_routing_configured_summary">%1$d configuré(s)</string>
+    <string name="models_subagent_routing_auto_option">Auto / Hériter du modèle de la conversation en cours</string>
+    <string name="models_subagent_routing_default_label">Modèle de sous-agent par défaut</string>
+    <string name="models_subagent_routing_default_hint">Utilisé par les sous-agents ponctuels lorsqu\'aucun modèle ni niveau n\'est indiqué.</string>
+    <string name="models_subagent_routing_fast_label">Modèle rapide</string>
+    <string name="models_subagent_routing_fast_hint">Utilisé pour les tâches légères de niveau rapide.</string>
+    <string name="models_subagent_routing_strong_label">Modèle avancé</string>
+    <string name="models_subagent_routing_strong_hint">Utilisé pour les tâches complexes de raisonnement et de vérification.</string>
+    <string name="models_subagent_routing_load_failed">Impossible de charger les paramètres de routage des sous-agents.</string>
+    <string name="models_subagent_routing_save_failed">Impossible d\'enregistrer les paramètres de routage des sous-agents.</string>
+    <string name="models_subagent_routing_custom">%1$s (Personnalisé)</string>
 </resources>

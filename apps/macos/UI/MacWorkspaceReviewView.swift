@@ -263,6 +263,7 @@ private enum MacWorkspaceReviewCache {
 }
 
 struct MacWorkspaceReviewView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let route: MacWorkspaceReviewRoute
     @Environment(\.macActivityApplicationClient) private var activityClient
 
@@ -308,22 +309,89 @@ struct MacWorkspaceReviewView: View {
     @State private var changesSectionExpanded = true
     @State private var untrackedSectionExpanded = true
 
-    private struct MacOrchestrationWorkItem: Decodable, Identifiable, Hashable {
+    nonisolated struct MacOrchestrationWorkItem: Decodable, Identifiable, Hashable, Sendable {
         let id: String
         let title: String
         let backend: String
+        let roleKind: String?
         let status: String
         let branch: String?
+        let outputSummary: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case id, title, backend, status, branch
+            case roleKind = "role_kind"
+            case role
+            case outputSummary = "output_summary"
+            case summary
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+            backend = try c.decodeIfPresent(String.self, forKey: .backend) ?? ""
+            roleKind = try c.decodeIfPresent(String.self, forKey: .roleKind)
+                ?? (try c.decodeIfPresent(String.self, forKey: .role))
+            status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+            branch = try c.decodeIfPresent(String.self, forKey: .branch)
+            outputSummary = try c.decodeIfPresent(String.self, forKey: .outputSummary)
+                ?? (try c.decodeIfPresent(String.self, forKey: .summary))
+        }
     }
 
-    private struct MacOrchestrationRun: Decodable, Identifiable, Hashable {
+    nonisolated struct MacOrchestrationRun: Decodable, Identifiable, Hashable, Sendable {
         let id: String
         let title: String
         let status: String
+        let workspaceRoot: String?
+        let mergePolicy: String?
         let work_items: [MacOrchestrationWorkItem]
+
+        private struct NestedRun: Decodable {
+            let id: String
+            let title: String?
+            let status: String?
+            let workspaceRoot: String?
+            let mergePolicy: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case id, title, status
+                case workspaceRoot = "workspace_root"
+                case mergePolicy = "merge_policy"
+            }
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case run, id, title, status
+            case workspaceRoot = "workspace_root"
+            case mergePolicy = "merge_policy"
+            case work_items
+            case workItems
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if let nested = try c.decodeIfPresent(NestedRun.self, forKey: .run) {
+                id = nested.id
+                title = nested.title ?? ""
+                status = nested.status ?? ""
+                workspaceRoot = nested.workspaceRoot
+                mergePolicy = nested.mergePolicy
+            } else {
+                id = try c.decode(String.self, forKey: .id)
+                title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+                status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+                workspaceRoot = try c.decodeIfPresent(String.self, forKey: .workspaceRoot)
+                mergePolicy = try c.decodeIfPresent(String.self, forKey: .mergePolicy)
+            }
+            work_items = try c.decodeIfPresent([MacOrchestrationWorkItem].self, forKey: .work_items)
+                ?? (try c.decodeIfPresent([MacOrchestrationWorkItem].self, forKey: .workItems))
+                ?? []
+        }
     }
 
-    private struct MacOrchestrationListPayload: Decodable {
+    nonisolated struct MacOrchestrationListPayload: Decodable, Sendable {
         let runs: [MacOrchestrationRun]
     }
 
@@ -465,6 +533,7 @@ struct MacWorkspaceReviewView: View {
                             .background(MacDesignColor.brand.opacity(0.16), in: Capsule())
                     }
                     .padding(.horizontal, 8).frame(height: 24)
+                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
                     .background(showsOrchestrationBanner ? MacDesignColor.brand.opacity(0.12) : Color.primary.opacity(0.05), in: Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -632,7 +701,7 @@ struct MacWorkspaceReviewView: View {
                         Button(macWorkspaceReviewText("mac.workspace.filter.clear", "Clear Filter")) {
                             fileFilter = ""
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(MacActionButtonStyle())
                         .controlSize(.small)
                     }
                     .padding(24)
@@ -848,7 +917,7 @@ struct MacWorkspaceReviewView: View {
                                 Button(macWorkspaceReviewText("mac.workspace.discard", "Discard")) {
                                     runMutation(token) { await runOrchestrationCommand("orchestration_discard", key: "work_id", value: item.id) }
                                 }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(MacActionButtonStyle())
                                 .controlSize(.mini)
                                 .disabled(mutationBlocked)
                             }
@@ -1055,6 +1124,11 @@ struct MacWorkspaceReviewView: View {
                 }
             }
             .padding(.horizontal, 6).frame(height: 22)
+            .foregroundStyle(
+                count > 0
+                    ? (colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
+                    : (colorScheme == .dark ? Color.white.opacity(0.42) : Color.secondary)
+            )
             .background(Color.primary.opacity(count > 0 ? 0.08 : 0.03), in: Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
@@ -1754,6 +1828,7 @@ private struct MacGitChangeRow: View {
 // MARK: - Modern Diff Viewer
 
 private struct MacGitDiffDetail: View {
+    @Environment(\.colorScheme) private var colorScheme
     let change: MacGitChange
     let snapshot: MacGitWorkspaceSnapshot
     let rawDiff: String
@@ -1858,6 +1933,7 @@ private struct MacGitDiffDetail: View {
                             .font(.system(size: 11, weight: .medium))
                     }
                     .padding(.horizontal, 8).frame(height: 24)
+                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.92) : Color.primary)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                 }
                 .buttonStyle(.plain).disabled(isBusy)
@@ -1941,13 +2017,13 @@ private struct MacGitDiffDetail: View {
                 Button(macWorkspaceReviewText("mac.workspace.quick_look", "Quick Look")) {
                     MacQuickLookController.shared.preview([fileURL])
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(MacActionButtonStyle())
                 .controlSize(.small)
 
                 Button(macWorkspaceReviewText("mac.workspace.reveal", "Reveal in Finder")) {
                     NSWorkspace.shared.activateFileViewerSelecting([fileURL])
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(MacActionButtonStyle())
                 .controlSize(.small)
             }
             .padding(.top, 4)

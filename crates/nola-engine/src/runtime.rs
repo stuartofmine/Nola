@@ -911,6 +911,10 @@ pub struct ToolCallRecord {
     pub started_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 impl ToolCallRecord {
@@ -927,6 +931,12 @@ impl ToolCallRecord {
         if let Some(finished_at_ms) = self.finished_at_ms {
             record["finished_at_ms"] = json!(finished_at_ms);
         }
+        if let Some(ref stage) = self.stage {
+            record["stage"] = json!(stage);
+        }
+        if let Some(ref title) = self.title {
+            record["title"] = json!(title);
+        }
         if self.status != ToolCallStatus::Running {
             record["ok"] = json!(self.status == ToolCallStatus::Completed && !self.is_error);
         }
@@ -938,6 +948,14 @@ impl ToolCallRecord {
 pub struct LiveTurnSnapshot {
     pub run_id: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_attribution: Option<nola_types::ReplyAttribution>,
     pub text: String,
     pub reasoning: String,
     pub tool_calls: Vec<ToolCallRecord>,
@@ -1427,6 +1445,12 @@ pub struct BackgroundTaskSummary {
     pub worktree_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub updated_at_ms: i64,
 }
@@ -1789,9 +1813,14 @@ impl ConversationRuntime {
         entry.last_error_detail = None;
         entry.committed_text_len = 0;
         entry.committed_reasoning_len = 0;
+        let resolved_model = (!model.trim().is_empty()).then(|| model.clone());
         entry.live_turn = Some(LiveTurnSnapshot {
             run_id,
             model,
+            execution_backend: None,
+            resolved_model,
+            reasoning_effort: None,
+            reply_attribution: None,
             text: String::new(),
             reasoning: String::new(),
             tool_calls: Vec::new(),
@@ -1815,6 +1844,45 @@ impl ConversationRuntime {
         entry.revision
     }
 
+    /// Attach or update authoritative execution routing and attribution metadata on the
+    /// active `LiveTurnSnapshot` immediately after `begin_turn` or backend resolution.
+    pub fn set_turn_routing(
+        &self,
+        conversation_id: &str,
+        execution_backend: Option<String>,
+        reasoning_effort: Option<String>,
+        reply_attribution: Option<nola_types::ReplyAttribution>,
+    ) {
+        let mut map = self.conversations.lock().unwrap();
+        let Some(entry) = map.get_mut(conversation_id) else {
+            return;
+        };
+        if let Some(ref mut turn) = entry.live_turn {
+            if let Some(backend) = execution_backend
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                turn.execution_backend = Some(backend);
+            }
+            if let Some(effort) = reasoning_effort
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                turn.reasoning_effort = Some(effort);
+            }
+            if let Some(attr) = reply_attribution {
+                if let Some(ref model_id) = attr.model_id {
+                    if !model_id.trim().is_empty() {
+                        turn.resolved_model = Some(model_id.clone());
+                    }
+                }
+                turn.reply_attribution = Some(attr);
+            }
+            turn.updated_at_ms = now_ms();
+            entry.touch();
+        }
+    }
+
     /// Deterministically reduce an `AgentEvent` into the conversation's live state.
     pub fn apply_event(&self, conversation_id: &str, event: &AgentEvent) -> u64 {
         let now = now_ms();
@@ -1830,6 +1898,7 @@ impl ConversationRuntime {
                 if let Some(ref mut turn) = entry.live_turn {
                     if !model.is_empty() {
                         turn.model = model.clone();
+                        turn.resolved_model = Some(model.clone());
                     }
                     turn.updated_at_ms = now;
                 }
@@ -1908,10 +1977,20 @@ impl ConversationRuntime {
                         // terminal call or commit text from the subsequent model step.
                         if existing.arguments.is_null() {
                             existing.arguments = arguments.clone();
+                            existing.stage = Some(
+                                nola_types::classify_tool_execution_stage(name, arguments)
+                                    .to_string(),
+                            );
+                            let refreshed_title = format_tool_activity_title(name, arguments);
+                            existing.title =
+                                (!refreshed_title.is_empty()).then_some(refreshed_title);
                             entry.touch();
                         }
                         return entry.revision;
                     } else {
+                        let stage =
+                            nola_types::classify_tool_execution_stage(name, arguments).to_string();
+                        let title = format_tool_activity_title(name, arguments);
                         turn.tool_calls.push(ToolCallRecord {
                             call_id: call_id.clone(),
                             name: name.clone(),
@@ -1921,13 +2000,15 @@ impl ConversationRuntime {
                             summary: String::new(),
                             started_at_ms: now,
                             finished_at_ms: None,
+                            stage: Some(stage),
+                            title: (!title.is_empty()).then_some(title.clone()),
                         });
                         turn.step_count = turn.step_count.saturating_add(1);
                         turn.record_stage_action(
                             TurnActivityStage::from_tool_call(name, arguments),
                             now,
                         );
-                        turn.stage_detail = Some(format_tool_activity_title(name, arguments));
+                        turn.stage_detail = Some(title);
                     }
                     entry.committed_text_len = turn.text.len();
                     entry.committed_reasoning_len = turn.reasoning.len();
@@ -1957,6 +2038,9 @@ impl ConversationRuntime {
                         existing.summary = summary.clone();
                         existing.finished_at_ms = Some(now);
                     } else {
+                        let stage = nola_types::classify_tool_execution_stage(name, &Value::Null)
+                            .to_string();
+                        let title = format_tool_activity_title(name, &Value::Null);
                         turn.tool_calls.push(ToolCallRecord {
                             call_id: call_id.clone(),
                             name: name.clone(),
@@ -1966,6 +2050,8 @@ impl ConversationRuntime {
                             summary: summary.clone(),
                             started_at_ms: now,
                             finished_at_ms: Some(now),
+                            stage: Some(stage),
+                            title: (!title.is_empty()).then_some(title),
                         });
                         turn.step_count = turn.step_count.saturating_add(1);
                     }
@@ -1975,7 +2061,8 @@ impl ConversationRuntime {
                         .rev()
                         .find(|t| t.status == ToolCallStatus::Running)
                     {
-                        let next_stage = TurnActivityStage::from_tool_name(&running.name);
+                        let next_stage =
+                            TurnActivityStage::from_tool_call(&running.name, &running.arguments);
                         turn.record_stage(next_stage, now);
                     } else {
                         turn.record_stage(TurnActivityStage::Thinking, now);

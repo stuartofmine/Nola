@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use nola_engine::{
     register_planning_tools, AgentEngine, AgentEvent, AgentRunConfig, ApprovalCallback,
-    ForceToolSet, HttpModelCaller, ModelCaller, PlanningState,
+    ForceToolSet, ModelCaller, PlanningState,
     UserInputCallback,
 };
 use nola_engine::runtime::ApprovalResolution;
@@ -79,6 +79,7 @@ impl CoreAgentTurnPump {
         workspace_root: PathBuf,
         req_json: &Value,
     ) -> Result<Self, String> {
+        crate::execution_backends::ensure_external_expert_runner_registered();
         let parsed = parse_turn_request(&store, req_json)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>> =
@@ -558,6 +559,7 @@ struct ParsedTurnRequest {
     timeout_secs: u64,
     auto_recall_memory: bool,
     publish_live_journal: bool,
+    supports_a2ui: bool,
     enable_approval_callback: bool,
     enable_user_input_callback: bool,
     network_allowed: bool,
@@ -685,7 +687,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         }
     }
 
-    let disable_builtin_tools = obj.arr_any(&["disable_builtin_tools"])
+    let disable_builtin_tools: Vec<String> = obj.arr_any(&["disable_builtin_tools"])
         .map(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(str::trim))
@@ -730,6 +732,9 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         .clamp(10, 900);
     let auto_recall_memory = turn_policy.auto_recall_memory;
     let publish_live_journal = obj.bool_any(&["publish_live_journal"])
+        .unwrap_or(true);
+    let supports_a2ui = obj
+        .bool_any(&["supports_a2ui", "supportsA2ui"])
         .unwrap_or(true);
     let persist_user_message = obj.bool_any(&["persist_user_message"])
         .unwrap_or(publish_live_journal);
@@ -782,6 +787,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         timeout_secs,
         auto_recall_memory,
         publish_live_journal,
+        supports_a2ui,
         enable_approval_callback,
         enable_user_input_callback,
         network_allowed,
@@ -798,8 +804,9 @@ fn parse_route_config(
 ) -> Result<(bool, ModelRouteConfig), String> {
     let Some(obj) = raw_route.and_then(|v| v.as_object()) else {
         let active_cfg = crate::config::load_active_config(store);
-        let route = crate::config::resolve_model_route(&active_cfg)
+        let mut route = crate::config::resolve_model_route(&active_cfg)
             .map_err(|e| format!("no route supplied and active config route unavailable: {e}"))?;
+        crate::config::ensure_fresh_route_credentials(store, &mut route);
         return Ok((false, route));
     };
 
@@ -830,8 +837,9 @@ fn parse_route_config(
                 .map(|(prefix, _)| prefix.to_string())
                 .unwrap_or_default()
         };
-        let route = crate::model_control::chatgpt_plan::route(store, &source, &model)
+        let mut route = crate::model_control::chatgpt_plan::route(store, &source, &model)
             .map_err(|e| format!("chatgpt_plan route unavailable: {e}"))?;
+        crate::config::ensure_fresh_route_credentials(store, &mut route);
         return Ok((false, route));
     }
     if !is_local_host && endpoint.is_empty() {
@@ -849,6 +857,9 @@ fn parse_route_config(
             .unwrap_or(if is_local_host { "local_host" } else { "core" });
         format!("nola-v2-{id}")
     });
+    if !is_local_host {
+        crate::config::ensure_fresh_route_credentials(store, &mut route);
+    }
     Ok((is_local_host, route))
 }
 
@@ -877,7 +888,7 @@ fn run_agent_turn_worker(
             timeout: Duration::from_secs(req.timeout_secs),
         })
     } else {
-        match HttpModelCaller::new(req.timeout_secs) {
+        match crate::config::http_model_caller(req.timeout_secs) {
             Ok(http_caller) => Arc::new(http_caller.with_generation(req.generation.clone())),
             Err(e) => {
                 let canon = CanonicalError::from(&e);
@@ -894,6 +905,7 @@ fn run_agent_turn_worker(
     };
 
     let mut reg = suite.tool_registry();
+    let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
     crate::orchestrator::tools::register_orchestration_tools(&mut reg, store.clone());
 
     let planning_state = Arc::new(PlanningState::default());
@@ -987,10 +999,18 @@ fn run_agent_turn_worker(
         }
     }
 
-    let user_home = suite
-        .user_home
-        .clone()
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    let user_home = suite.user_home.clone().or_else(|| {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+            .or_else(|| {
+                let drive = std::env::var("HOMEDRIVE").ok()?;
+                let path = std::env::var("HOMEPATH").ok()?;
+                let combined = format!("{drive}{path}");
+                (!combined.trim().is_empty()).then(|| PathBuf::from(combined))
+            })
+    });
     let mut policy = crate::turn_context::hydrate_effective_policy(
         &store,
         &workspace_root,
@@ -1195,17 +1215,144 @@ fn run_agent_turn_worker(
     let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller);
     let run_id_ref = req.run_id.clone();
 
+    let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
+        authority_id: ui_authority_id,
+        conversation_id: req.conversation_id.clone(),
+        participant_id: "assistant".into(),
+        context_id: "conversation".into(),
+        originating_run_id: req.run_id.clone(),
+        message_id: req.assistant_message_id.clone(),
+        part_id: String::new(),
+    };
+    let ui_surface_prefix = format!(
+        "ui_{}",
+        req.run_id
+            .trim_start_matches("run-")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(12)
+            .collect::<String>()
+    );
+    let mut ui_compiler = req.supports_a2ui.then(|| {
+        nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(
+            ui_surface_prefix.clone(),
+        )
+    });
+    let mut visible_text_acc = String::new();
+    let mut committed_visible_text_len: usize = 0;
+
+    let emit_streaming_ui_output =
+        |out: nola_modules::intelligent_ui::StreamingUiOutput,
+         visible_text_acc: &mut String,
+         journal: &mut Option<LiveJournalPublisher>| {
+            if !out.visible_text_delta.is_empty() {
+                visible_text_acc.push_str(&out.visible_text_delta);
+                let filtered = AgentEvent::TextDelta {
+                    delta: out.visible_text_delta,
+                };
+                runtime.apply_event(&req.conversation_id, &filtered);
+                if let Some(j) = journal.as_mut() {
+                    for frame in j.on_agent_event(&store, &filtered) {
+                        let _ = ev_tx.send(json!({
+                            "kind": "journal_committed",
+                            "frame": frame,
+                        }));
+                    }
+                }
+                let _ = ev_tx.send(normalize_agent_event(&filtered, &run_id_ref));
+            }
+            for update in out.updates {
+                let result = if update.is_delete {
+                    nola_modules::a2ui::delete_ui_surface(
+                        &store,
+                        &req.conversation_id,
+                        &update.surface_id,
+                    )
+                } else {
+                    nola_modules::a2ui::render_ui_surface_for_owner(
+                        &store,
+                        ui_owner.clone(),
+                        &update.spec,
+                    )
+                };
+                if let Ok(Some(snapshot)) = result {
+                    if let Ok(val) = serde_json::to_value(&snapshot) {
+                        runtime.record_ui_surface(&req.conversation_id, val.clone());
+                        if let Some(j) = journal.as_mut() {
+                            for frame in j.publish_ui_surface(&store, &snapshot) {
+                                let _ = ev_tx.send(json!({
+                                    "kind": "journal_committed",
+                                    "frame": frame,
+                                }));
+                            }
+                        }
+                        let _ = ev_tx.send(json!({
+                            "kind": "ui_surface",
+                            "snapshot": val,
+                        }));
+                    }
+                }
+            }
+        };
+
     let result = engine.run_identified(
         &ctx,
         &effective_prompt,
         effective_media,
         run_cfg,
         Some(&run_id_ref),
-        |agent_ev| {
+        |mut agent_ev| {
             if runtime.active_run_id(&req.conversation_id).as_deref() != Some(&run_id_ref) {
                 cancel.store(true, Ordering::Release);
                 return;
             }
+            if let Some(compiler) = ui_compiler.as_mut() {
+                match &agent_ev {
+                    AgentEvent::StreamReset => {
+                        *compiler =
+                            nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(
+                                ui_surface_prefix.clone(),
+                            );
+                        visible_text_acc
+                            .truncate(committed_visible_text_len.min(visible_text_acc.len()));
+                    }
+                    AgentEvent::TextDelta { delta } => {
+                        let out = compiler.push_delta(delta);
+                        emit_streaming_ui_output(out, &mut visible_text_acc, &mut journal);
+                        return;
+                    }
+                    AgentEvent::ToolStarted { .. } => {
+                        let tail = compiler.finish();
+                        emit_streaming_ui_output(tail, &mut visible_text_acc, &mut journal);
+                        committed_visible_text_len = visible_text_acc.len();
+                    }
+                    AgentEvent::TurnCompleted { final_text, .. } => {
+                        if visible_text_acc.is_empty()
+                            && compiler.surface_count() == 0
+                            && compiler.active_surface_id().is_none()
+                            && !final_text.is_empty()
+                        {
+                            let pushed = compiler.push_delta(final_text);
+                            emit_streaming_ui_output(pushed, &mut visible_text_acc, &mut journal);
+                        }
+                        let tail = compiler.finish();
+                        emit_streaming_ui_output(tail, &mut visible_text_acc, &mut journal);
+                    }
+                    _ => {}
+                }
+                if let AgentEvent::TurnCompleted { final_text, .. } = &mut agent_ev {
+                    if compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
+                        *final_text = visible_text_acc.clone();
+                    }
+                }
+            } else if let AgentEvent::TextDelta { delta } = &agent_ev {
+                visible_text_acc.push_str(delta);
+            } else if let AgentEvent::StreamReset = &agent_ev {
+                visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
+            } else if let AgentEvent::ToolStarted { .. } = &agent_ev {
+                committed_visible_text_len = visible_text_acc.len();
+            }
+
             runtime.apply_event(&req.conversation_id, &agent_ev);
             if let Some(j) = journal.as_mut() {
                 for frame in j.on_agent_event(&store, &agent_ev) {
@@ -1220,6 +1367,11 @@ fn run_agent_turn_worker(
         },
     );
 
+    if let Some(compiler) = ui_compiler.as_mut() {
+        let tail = compiler.finish();
+        emit_streaming_ui_output(tail, &mut visible_text_acc, &mut journal);
+    }
+
     planning_state.clear_session(&req.conversation_id);
 
     // Consume the runtime's finalized output exactly once. Its reset boundary
@@ -1233,10 +1385,20 @@ fn run_agent_turn_worker(
     let cancelled = cancel.load(Ordering::Acquire)
         || matches!(&result, Ok(res) if res.cancelled)
         || matches!(&result, Err(nola_engine::AgentError::Cancelled));
+    let compiled_inline_ui = ui_compiler
+        .as_ref()
+        .is_some_and(|c| c.surface_count() > 0);
     let artifact = match &result {
-        Ok(res) => runtime.finish_turn_ok(
-            &req.conversation_id, &res.final_text, res.usage.clone(), cancelled,
-        ),
+        Ok(res) => {
+            let clean_final_text = if req.supports_a2ui && (compiled_inline_ui || !visible_text_acc.is_empty()) {
+                visible_text_acc.as_str()
+            } else {
+                res.final_text.as_str()
+            };
+            runtime.finish_turn_ok(
+                &req.conversation_id, clean_final_text, res.usage.clone(), cancelled,
+            )
+        }
         Err(_) if cancelled => runtime.finish_turn_ok(
             &req.conversation_id, "", Default::default(), true,
         ),

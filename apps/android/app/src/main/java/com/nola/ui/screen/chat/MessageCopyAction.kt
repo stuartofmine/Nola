@@ -79,7 +79,11 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
         .then(if (compact) Modifier.size(48.dp) else Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp))
         .then(if (compactDescription != null) Modifier.semantics { contentDescription = compactDescription } else Modifier),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-        colors = ButtonDefaults.textButtonColors(containerColor = Color.Transparent, disabledContainerColor = Color.Transparent)) {
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            disabledContainerColor = Color.Transparent,
+        )) {
         AnimatedContent(
             targetState = copied,
             transitionSpec = {
@@ -93,14 +97,12 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
                     Icons.Filled.Check,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
                 Icon(
                     androidx.compose.ui.res.painterResource(R.drawable.nola_copy),
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -109,7 +111,6 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
             Text(
                 stringResource(if (copied) R.string.chat_message_copied else R.string.chat_message_action_copy),
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

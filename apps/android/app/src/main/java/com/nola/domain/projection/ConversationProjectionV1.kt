@@ -166,6 +166,9 @@ data class ConversationProjectionV1(
             val supportsGuidance: Boolean = false,
             val supportsCancellation: Boolean = false,
             val parentRunId: String? = null,
+            val executionBackend: String? = null,
+            val resolvedModel: String? = null,
+            val reasoningEffort: String? = null,
         ) : Part
 
         data class Skill(
@@ -218,6 +221,7 @@ data class ConversationProjectionV1(
             val code: String,
             val displayKey: String,
             val recoverable: Boolean,
+            val message: String? = null,
         ) : Part
     }
 
@@ -443,7 +447,7 @@ object ConversationProjectionV1Decoder {
                 ConversationProjectionV1.Part.UiSurface(partId, revision, reference, part.requiredString("summary"))
             }
             "tool" -> {
-                part.checkPublicFields(setOf("execution_source", "tool_call_id", "capability_id", "state", "display_key", "title", "summary", "origin", "permission", "input", "output", "output_preview", "full_output", "artifacts", "started_at_ms", "finished_at_ms", "affected_resources"))
+                part.checkPublicFields(setOf("execution_source", "tool_call_id", "capability_id", "state", "display_key", "display_category", "is_plumbing", "execution_stage", "title", "summary", "origin", "permission", "input", "output", "output_preview", "full_output", "artifacts", "started_at_ms", "finished_at_ms", "affected_resources"))
                 val capabilityId = part.requiredString("capability_id")
                 require(capabilityId.isNotBlank()) { "Tool Part $partId has an empty capability_id" }
                 val callId = part.requiredString("tool_call_id")
@@ -509,6 +513,9 @@ object ConversationProjectionV1Decoder {
                 if (part.requiredString("kind") == "task_control") part.requiredBoolean("supports_guidance") else false,
                 if (part.requiredString("kind") == "task_control") part.requiredBoolean("supports_cancellation") else false,
                 part.optionalString("parent_run_id"),
+                (part.optionalString("execution_backend") ?: part.optionalString("executionBackend"))?.trim()?.takeIf { it.isNotEmpty() },
+                (part.optionalString("resolved_model") ?: part.optionalString("resolvedModel") ?: part.optionalString("model"))?.trim()?.takeIf { it.isNotEmpty() },
+                (part.optionalString("reasoning_effort") ?: part.optionalString("reasoningEffort"))?.trim()?.takeIf { it.isNotEmpty() },
             )
             "skill" -> ConversationProjectionV1.Part.Skill(
                 partId, revision, part.requiredString("run_id"), part.requiredString("skill_id"),
@@ -541,7 +548,7 @@ object ConversationProjectionV1Decoder {
             )
             "error" -> ConversationProjectionV1.Part.Error(
                 partId, revision, part.requiredString("code"), part.requiredString("display_key"),
-                part.requiredBoolean("recoverable")
+                part.requiredBoolean("recoverable"), part.optionalString("message")
             )
             else -> error("Unknown conversation Part kind: $kind")
         }

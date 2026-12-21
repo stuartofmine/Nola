@@ -112,6 +112,7 @@ internal object AndroidCoreAgentTurnRunner {
                 putJsonObject("capabilities") {
                     put("toolCalls", cfg.executionCapabilities.toolCalls)
                     put("imageInput", cfg.executionCapabilities.imageInput)
+                    put("imageGeneration", cfg.executionCapabilities.imageGeneration)
                     put("reasoning", cfg.executionCapabilities.reasoning)
                     put("samplingParameters", cfg.executionCapabilities.samplingParameters)
                     put("streamReasoning", true)

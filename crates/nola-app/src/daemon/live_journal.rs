@@ -45,6 +45,7 @@ pub(crate) struct LiveJournalPublisher {
     text_throttle: Duration,
     reasoning_throttle: Duration,
     tool_part_meta: HashMap<String, (u64, String, Value, String)>,
+    ui_surface_ordinals: HashMap<String, u64>,
     bash_ws_snapshots: HashMap<String, HashMap<PathBuf, (u64, SystemTime)>>,
     generated_deliverables: Vec<(PathBuf, String)>,
 }
@@ -77,6 +78,7 @@ impl LiveJournalPublisher {
             text_throttle: Duration::from_millis(80),
             reasoning_throttle: Duration::from_millis(120),
             tool_part_meta: HashMap::new(),
+            ui_surface_ordinals: HashMap::new(),
             bash_ws_snapshots: HashMap::new(),
             generated_deliverables: Vec::new(),
         }
@@ -315,6 +317,8 @@ impl LiveJournalPublisher {
                 );
                 let input_body = json!({"protocol_version": 1, "value": arguments}).to_string();
                 let artifacts_body = json!({"protocol_version": 1, "artifacts": []}).to_string();
+                let tool_meta = nola_types::tool_presentation_meta(name);
+                let execution_stage = nola_types::classify_tool_execution_stage(name, arguments);
                 let cursor = publish_journal_part(
                     store,
                     &mut self.run_state,
@@ -329,7 +333,10 @@ impl LiveJournalPublisher {
                         "title": {"kind": "inline", "value": display_title},
                         "origin": {"kind": "builtin"},
                         "artifacts": "tool_artifacts",
-                        "affected_resources": {"kind": "inline", "value": initial_resources}
+                        "affected_resources": {"kind": "inline", "value": initial_resources},
+                        "display_category": {"kind": "inline", "value": tool_meta.display_category},
+                        "is_plumbing": {"kind": "inline", "value": tool_meta.is_plumbing},
+                        "execution_stage": {"kind": "inline", "value": execution_stage}
                     }),
                     &[
                         ("tool_input", input_body),
@@ -390,7 +397,12 @@ impl LiveJournalPublisher {
                             "mime_type": mime,
                             "operation": op
                         }));
-                        if self.workspace.is_some() && is_deliverable_artifact_path(&p) {
+                        let is_explicit_generated_image = stored_name == "generate_image"
+                            && eff.uri.starts_with("file://")
+                            && mime.starts_with("image/");
+                        if (self.workspace.is_some() && is_deliverable_artifact_path(&p))
+                            || is_explicit_generated_image
+                        {
                             record_deliverable(&mut self.generated_deliverables, p, op);
                         }
                     }
@@ -447,6 +459,10 @@ impl LiveJournalPublisher {
                     json!({"kind": "inline", "value": tool_meta.display_category});
                 tool_data["is_plumbing"] =
                     json!({"kind": "inline", "value": tool_meta.is_plumbing});
+                tool_data["execution_stage"] = json!({
+                    "kind": "inline",
+                    "value": nola_types::classify_tool_execution_stage(&stored_name, &stored_args)
+                });
                 if !summary.is_empty() {
                     tool_data["summary"] = json!({"kind": "inline", "value": summary});
                 }
@@ -465,51 +481,6 @@ impl LiveJournalPublisher {
                     ],
                 );
                 frames.push(self.committed_frame(cursor));
-
-                if !*is_error
-                    && (stored_name == "render_ui_surface" || stored_name == "delete_ui_surface")
-                {
-                    let conv_id = self.conv_id();
-                    let run_id = self.run_id();
-                    let target_sid = nola_modules::a2ui::extract_surface_id_from_args(&stored_args);
-                    let surfaces = nola_modules::a2ui::list_conversation_surfaces(store, &conv_id);
-                    let matched = target_sid
-                        .as_deref()
-                        .and_then(|sid| surfaces.iter().find(|s| s.identity.surface_id == sid))
-                        .or_else(|| {
-                            surfaces
-                                .iter()
-                                .filter(|s| {
-                                    !run_id.is_empty()
-                                        && s.identity.owner.originating_run_id == run_id
-                                })
-                                .last()
-                        });
-                    if let Some(snap) = matched {
-                        let ui_ord = self.alloc_ordinal();
-                        let part_id = if snap.identity.owner.part_id.trim().is_empty() {
-                            format!("part-{}", snap.identity.surface_id)
-                        } else {
-                            snap.identity.owner.part_id.clone()
-                        };
-                        let ui_cursor = publish_journal_part(
-                            store,
-                            &mut self.run_state,
-                            &part_id,
-                            ui_ord,
-                            "ui_surface",
-                            json!({
-                                "surface": {
-                                    "identity": snap.identity,
-                                    "revision": snap.revision
-                                },
-                                "summary": snap.summary
-                            }),
-                            &[],
-                        );
-                        frames.push(self.committed_frame(ui_cursor));
-                    }
-                }
             }
             AgentEvent::Compacted {
                 tokens_before,
@@ -520,6 +491,77 @@ impl LiveJournalPublisher {
             }
             _ => {}
         }
+        frames
+    }
+
+    /// Publish or update a `ui_surface` journal part for an A2UI snapshot (both tool-generated
+    /// and inline streaming-compiled surfaces), preserving a stable ordinal per `part_id` so
+    /// progressive streaming updates overwrite in place without shifting timeline order.
+    pub(crate) fn publish_ui_surface(
+        &mut self,
+        store: &Store,
+        snap: &nola_modules::a2ui::UiSnapshot,
+    ) -> Vec<Value> {
+        let mut frames = Vec::new();
+        let part_id = if snap.identity.owner.part_id.trim().is_empty() {
+            format!("part-{}", snap.identity.surface_id)
+        } else {
+            snap.identity.owner.part_id.clone()
+        };
+        let ui_ord = match self.ui_surface_ordinals.get(&part_id).copied() {
+            Some(ord) => ord,
+            None => {
+                if let Some((r_pid, r_ord, r_text)) = self.active_reasoning_part.take() {
+                    let r_title = nola_engine::runtime::extract_reasoning_headline(&r_text)
+                        .unwrap_or_else(|| "Thinking".to_string());
+                    let cursor = publish_journal_part(
+                        store,
+                        &mut self.run_state,
+                        &r_pid,
+                        r_ord,
+                        "reasoning",
+                        json!({
+                            "state": "completed",
+                            "title": {"kind": "inline", "value": r_title}
+                        }),
+                        &[("reasoning_summary", r_text)],
+                    );
+                    frames.push(self.committed_frame(cursor));
+                }
+                if let Some((t_pid, t_ord, t_text)) = self.active_text_part.take() {
+                    let cursor = publish_journal_part(
+                        store,
+                        &mut self.run_state,
+                        &t_pid,
+                        t_ord,
+                        "text",
+                        json!({"visibility": "public", "is_final": true}),
+                        &[("markdown", t_text)],
+                    );
+                    self.last_published_text_part_id = Some(t_pid);
+                    frames.push(self.committed_frame(cursor));
+                }
+                let ord = self.alloc_ordinal();
+                self.ui_surface_ordinals.insert(part_id.clone(), ord);
+                ord
+            }
+        };
+        let ui_cursor = publish_journal_part(
+            store,
+            &mut self.run_state,
+            &part_id,
+            ui_ord,
+            "ui_surface",
+            json!({
+                "surface": {
+                    "identity": snap.identity,
+                    "revision": snap.revision
+                },
+                "summary": snap.summary
+            }),
+            &[],
+        );
+        frames.push(self.committed_frame(ui_cursor));
         frames
     }
 
@@ -595,6 +637,10 @@ impl LiveJournalPublisher {
         tool_data["display_category"] =
             json!({"kind": "inline", "value": tool_meta.display_category});
         tool_data["is_plumbing"] = json!({"kind": "inline", "value": tool_meta.is_plumbing});
+        tool_data["execution_stage"] = json!({
+            "kind": "inline",
+            "value": nola_types::classify_tool_execution_stage("context.compacted", &Value::Null)
+        });
         let cursor = publish_journal_part(
             store,
             &mut self.run_state,

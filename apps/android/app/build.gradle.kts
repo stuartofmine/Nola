@@ -107,8 +107,8 @@ android {
         applicationId = "com.nola"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.1.2"
+        versionCode = 19
+        versionName = "0.1.3"
         val updateDistribution = providers.gradleProperty("nolaDistribution").getOrElse("direct")
         require(updateDistribution in listOf("direct", "store")) { "nolaDistribution must be direct or store" }
         buildConfigField("boolean", "STORE_MANAGED_UPDATES", (updateDistribution == "store").toString())
@@ -181,6 +181,10 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
         }
     }
+}
+
+composeCompiler {
+    enableStrongSkippingMode = true
 }
 
 // The transport uses reflection so builds without an embedded SDK remain supported.

@@ -3,10 +3,13 @@ package com.nola.ui.generative
 import androidx.compose.ui.res.stringResource
 import com.nola.R
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -15,9 +18,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
@@ -26,6 +33,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.nola.data.local.*
 import kotlinx.serialization.json.*
+
+private val GENERATIVE_UI_CONTAINER_COMPONENTS = setOf("Card", "Row", "Column", "List")
+private const val MAX_REVEALED_GENERATIVE_NODES = 256
+private val revealedGenerativeNodes = object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+        size > MAX_REVEALED_GENERATIVE_NODES
+}
 
 /** All props/slots are resolved by Core. This component has no protocol runtime. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -58,16 +72,83 @@ internal fun GenerativeUiNode(
             GenerativeUiNode(childId, snapshot, false, value, edit, {}, {}, depth + 1, true)
         } }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val revealKey = "${snapshot.identity.surface_id}:$id"
+    val shouldAnimateReveal = remember(revealKey, presentationOnly, node.component) {
+        if (presentationOnly || node.component in GENERATIVE_UI_CONTAINER_COMPONENTS) {
+            false
+        } else {
+            synchronized(revealedGenerativeNodes) {
+                if (revealedGenerativeNodes.containsKey(revealKey)) {
+                    false
+                } else {
+                    revealedGenerativeNodes[revealKey] = true
+                    true
+                }
+            }
+        }
+    }
+    val nodeModifier = if (shouldAnimateReveal) {
+        val revealProgress = remember(revealKey) { Animatable(0f) }
+        LaunchedEffect(revealKey) {
+            if (revealProgress.value < 1f) {
+                revealProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = 380,
+                        easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                    ),
+                )
+            }
+        }
+        if (revealProgress.value < 1f) {
+            val revealOffsetPx = with(LocalDensity.current) { 5.dp.toPx() }
+            Modifier.graphicsLayer {
+                val t = revealProgress.value
+                alpha = 0.08f + 0.92f * t
+                translationY = revealOffsetPx * (1f - t)
+            }
+        } else {
+            Modifier
+        }
+    } else {
+        Modifier
+    }
+    Column(modifier = nodeModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (node.component) {
-            "Text" -> Text(node.text("text"), style = when (node.text("variant")) {
-                "h1" -> MaterialTheme.typography.headlineLarge
-                "h2" -> MaterialTheme.typography.headlineMedium
-                "h3" -> MaterialTheme.typography.headlineSmall
-                "h4", "h5", "h6" -> MaterialTheme.typography.titleMedium
-                "caption" -> MaterialTheme.typography.bodySmall
-                else -> MaterialTheme.typography.bodyLarge
-            })
+            "Text" -> {
+                val variant = node.text("variant")
+                val fontWeight = when (node.text("weight").lowercase()) {
+                    "bold" -> FontWeight.Bold
+                    "semibold", "semi-bold" -> FontWeight.SemiBold
+                    "medium" -> FontWeight.Medium
+                    "normal", "regular" -> FontWeight.Normal
+                    else -> null
+                }
+                val textStyle = when (variant) {
+                    "h1" -> MaterialTheme.typography.headlineLarge
+                    "h2" -> MaterialTheme.typography.headlineMedium
+                    "title" -> MaterialTheme.typography.titleLarge
+                    "heading", "h3" -> MaterialTheme.typography.titleMedium
+                    "subtitle" -> MaterialTheme.typography.titleSmall
+                    "h4", "h5", "h6" -> MaterialTheme.typography.titleSmall
+                    "caption" -> MaterialTheme.typography.bodySmall
+                    else -> MaterialTheme.typography.bodyLarge
+                }
+                val textColor = when (variant) {
+                    "subtitle", "caption", "h6" -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> Color.Unspecified
+                }
+                val defaultWeight = when (variant) {
+                    "title", "heading", "h3" -> FontWeight.SemiBold
+                    else -> null
+                }
+                Text(
+                    text = node.text("text"),
+                    style = textStyle,
+                    fontWeight = fontWeight ?: defaultWeight,
+                    color = textColor,
+                )
+            }
             "Icon" -> GenerativeUiIcon(node.props["name"], node.text("ariaLabel"))
             "Row", "Column", "List" -> GenerativeUiLayout(node, snapshot, child)
             "Card" -> Surface(shape = MaterialTheme.shapes.medium,
@@ -184,64 +265,87 @@ internal fun GenerativeUiNode(
                 }
             }
             "ChoicePicker" -> {
-                if (label.isNotEmpty()) Text(label)
+                if (label.isNotEmpty()) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 val isMultiple = node.text("variant") == "multipleSelection"
+                val isScalarBound = current is JsonPrimitive && current !is JsonNull
                 val selected = when (current) {
                     is JsonArray -> current.toList()
                     is JsonPrimitive -> if (current.contentOrNull.isNullOrEmpty()) emptyList() else listOf(current)
                     else -> emptyList()
                 }
-                (node.props["options"] as? JsonArray).orEmpty().forEachIndexed { index, option ->
-                    val fields = option as? JsonObject
-                    val optionValue = fields?.get("value") ?: (option as? JsonPrimitive)
-                    val optionLabel = (fields?.get("label") as? JsonPrimitive)?.contentOrNull
-                        ?: (optionValue as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    if (optionValue != null) key(index) {
-                        val isSelected = optionValue in selected
-                        val onSelectOption: () -> Unit = {
-                            val next = if (isMultiple) selected.toMutableList() else mutableListOf()
-                            if (optionValue in next) next.remove(optionValue) else next.add(optionValue)
-                            edit(id, "value", JsonArray(next))
-                        }
-                        val selectionModifier = if (isMultiple) {
-                            Modifier.toggleable(
-                                value = isSelected,
-                                enabled = editable,
-                                role = Role.Checkbox,
-                                onValueChange = { onSelectOption() },
-                            )
-                        } else {
-                            Modifier.selectable(
+                val isDark = com.nola.ui.components.NolaColors.isDark
+                val accentColor = if (isDark) Color(0xFF7C9BFF) else Color(0xFF4F6BED)
+                val accentSoft = accentColor.copy(alpha = if (isDark) 0.18f else 0.12f)
+                val hairlineBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.72f else 0.85f)
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    (node.props["options"] as? JsonArray).orEmpty().forEachIndexed { index, option ->
+                        val fields = option as? JsonObject
+                        val optionValue = fields?.get("value") ?: (option as? JsonPrimitive)
+                        val optionLabel = (fields?.get("label") as? JsonPrimitive)?.contentOrNull
+                            ?: (optionValue as? JsonPrimitive)?.contentOrNull.orEmpty()
+                        if (optionValue != null) key(index) {
+                            val optionText = (optionValue as? JsonPrimitive)?.contentOrNull
+                            val isSelected = selected.any { existing ->
+                                existing == optionValue ||
+                                    (optionText != null && (existing as? JsonPrimitive)?.contentOrNull == optionText)
+                            }
+                            FilterChip(
                                 selected = isSelected,
                                 enabled = editable,
-                                role = Role.RadioButton,
-                                onClick = onSelectOption,
-                            )
-                        }
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .then(selectionModifier),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (isMultiple) {
-                                Checkbox(
-                                    checked = isSelected,
+                                onClick = {
+                                    if (isMultiple) {
+                                        val next = selected.toMutableList()
+                                        val existingIdx = next.indexOfFirst { existing ->
+                                            existing == optionValue ||
+                                                (optionText != null && (existing as? JsonPrimitive)?.contentOrNull == optionText)
+                                        }
+                                        if (existingIdx >= 0) next.removeAt(existingIdx) else next.add(optionValue)
+                                        edit(id, "value", JsonArray(next))
+                                    } else {
+                                        if (isScalarBound) {
+                                            edit(id, "value", optionValue)
+                                        } else {
+                                            edit(id, "value", JsonArray(listOf(optionValue)))
+                                        }
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = optionLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                shape = CircleShape,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedContainerColor = accentSoft,
+                                    selectedLabelColor = accentColor,
+                                    disabledContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                    disabledLabelColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                                    disabledSelectedContainerColor = accentSoft.copy(alpha = 0.5f),
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
                                     enabled = editable,
-                                    onCheckedChange = null,
-                                    colors = com.nola.ui.components.nolaCheckboxColors(),
-                                )
-                            } else {
-                                RadioButton(
                                     selected = isSelected,
-                                    enabled = editable,
-                                    onClick = null,
-                                    colors = com.nola.ui.components.nolaRadioButtonColors(),
-                                )
-                            }
-                            Text(optionLabel, Modifier.padding(12.dp))
+                                    borderColor = hairlineBorder,
+                                    selectedBorderColor = accentColor,
+                                    borderWidth = 1.dp,
+                                    selectedBorderWidth = 1.dp,
+                                ),
+                            )
                         }
                     }
                 }
@@ -285,6 +389,13 @@ internal fun GenerativeUiNode(
             "Modal" -> if (presentationOnly) labelSlot("trigger") else TextButton(
                 enabled = interactive, onClick = { present(id) }, modifier = Modifier.heightIn(min = 48.dp)
             ) { labelSlot("trigger") }
+            "Table" -> GenerativeUiTable(node)
+            "Chart" -> GenerativeUiChart(node)
+            "Metric" -> GenerativeUiMetric(node)
+            "Badge" -> GenerativeUiBadge(node)
+            "Progress" -> GenerativeUiProgress(node)
+            "Accordion" -> GenerativeUiAccordion(node) { slot("child") }
+            "Callout" -> GenerativeUiCallout(node)
             else -> Text(stringResource(R.string.ui_component_unavailable, node.component), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         node.validation_errors.forEach { message -> Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }

@@ -740,7 +740,7 @@ nonisolated public enum AgentTraceAdapter {
                 spanId: surfaceID,
                 payload: .init(
                     summary: summary,
-                    toolName: "render_ui_surface",
+                    toolName: "intelligent_ui",
                     callId: surfaceID,
                     result: snapshot
                 )

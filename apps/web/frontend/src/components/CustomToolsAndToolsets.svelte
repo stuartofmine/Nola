@@ -624,28 +624,31 @@
     .ct-desc { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
     .ct-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
     .ct-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--hairline); }
-    .ct-card-actions .ct-btn.small { background: var(--surface-subtle); border-radius: 9px; padding: 4px 9px; min-height: 32px; font-size: 12px; }
-    .ct-card-actions .ct-btn.small:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
+    .ct-card-actions .ct-btn.small { border-radius: 9px; padding: 4px 9px; min-height: 32px; font-size: 12px; }
+    .ct-card-actions .ct-btn.small:not(.danger) { background: var(--control-bg); }
+    .ct-card-actions .ct-btn.small:not(.danger):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .ct-form { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; border: 1px solid var(--glass-rim); background: var(--surface); }
     .ct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
     .ct-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-    .ct-form :is(input[type="text"], input[type="password"], select, textarea) { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-size: 13px; }
+    .ct-form :is(input[type="text"], input[type="password"], select, textarea) { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--control-border); background-color: var(--panel); color: var(--content); font-size: 13px; }
+    .ct-form select { padding-inline-end: 32px; }
     .ct-form input[type="search"] { width: 100%; padding: 9px 12px; background: var(--panel); color: var(--content); border-radius: 10px; border: 1px solid var(--control-border); }
     .ct-form summary { cursor: pointer; }
     .ct-form .tool-catalog { overflow: auto; max-height: 180px; padding: 3px; }
     .ct-form .ct-chip { min-height: 32px; overflow-wrap: anywhere; }
     .ct-check { flex-direction: row !important; align-items: center; gap: 8px !important; color: var(--content) !important; }
     .ct-chip-group { display: flex; flex-wrap: wrap; gap: 6px; }
-    .ct-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-size: 12px; cursor: pointer; }
-    .ct-chip.selected { border-color: var(--primary-border); background: var(--primary-bg); color: var(--on-primary); }
-    .ct-chip.selected:hover:not(:disabled), .ct-chip.selected:active:not(:disabled) { border-color: var(--primary-hover-border); background: var(--primary-hover-bg); color: var(--on-primary); }
+    .ct-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--choice-border); background: var(--choice-bg); color: var(--content); font-size: 12px; cursor: pointer; }
+    .ct-chip.selected { border-color: var(--primary-border); background: var(--primary-bg); color: var(--on-primary-btn, var(--on-primary)); }
+    .ct-chip.selected:hover:not(:disabled), .ct-chip.selected:active:not(:disabled) { border-color: var(--primary-hover-border); background: var(--primary-hover-bg); color: var(--on-primary-btn, var(--on-primary)); }
     .ct-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .ct-btn { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: 12.5px; cursor: pointer; }
-    .ct-btn.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
-    .ct-btn.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary); }
-    .ct-btn.primary:disabled { color: var(--muted); background: var(--panel); border-color: var(--border); box-shadow: none; cursor: not-allowed; }
+    .ct-btn.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
+    .ct-btn.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
+    .ct-btn.primary:disabled { color: var(--content-muted, var(--muted)); background: var(--control-bg); border-color: var(--border); box-shadow: none; cursor: not-allowed; }
     .ct-btn.small { padding: 4px 10px; font-size: 11.5px; }
-    .ct-btn.danger { color: var(--danger); border-color: var(--danger-border); }
+    .ct-btn.danger { color: var(--danger-button-text, var(--danger)); border-color: var(--danger-border); background: var(--danger-bg); }
+    .ct-btn.danger:hover:not(:disabled) { background: var(--danger-hover-bg, var(--danger-bg)); }
     .ct-test-box { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--glass-rim); }
     .ct-test-box textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-family: monospace; font-size: 12px; }
     .ct-pre { margin: 0; padding: 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--glass-rim); font-size: 11.5px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
@@ -654,8 +657,12 @@
     .ct-alert.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
     .ct-alert.ok { color: var(--success); }
     .ct-empty { margin: 0; font-size: 13px; color: var(--muted); }
+    @media (pointer: coarse), (max-width: 760px) {
+        .ct-form .ct-chip,
+        .ct-card-actions .ct-btn.small,
+        .ct-btn.small { min-height: 44px; }
+    }
     @media (max-width: 700px) {
-        .ct-form .ct-chip, .ct-card-actions .ct-btn.small { min-height: 40px; }
-        .ct-form-actions { position: sticky; bottom: calc(80px + env(safe-area-inset-bottom)); padding: 6px; background: var(--surface); border-radius: 14px; }
+        .ct-form-actions { position: sticky; bottom: var(--mobile-navigation-clearance, calc(116px + env(safe-area-inset-bottom, 0px))); padding: 6px; background: var(--surface); border-radius: 14px; }
     }
 </style>

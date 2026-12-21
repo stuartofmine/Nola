@@ -17,6 +17,7 @@ export type RemoteProfileDraft = RemoteProfile & { executionCapabilityDraft?: Mo
 export type ModelExecutionCapabilities = {
     toolCalls: boolean;
     imageInput: boolean;
+    imageGeneration?: boolean;
     reasoning: boolean;
     samplingParameters: boolean;
     samplingRequiresNoReasoning?: boolean;
@@ -24,7 +25,7 @@ export type ModelExecutionCapabilities = {
 };
 
 export const importExecutionCapabilities = (): ModelExecutionCapabilities => ({
-    toolCalls: true, imageInput: true, reasoning: false, samplingParameters: false,
+    toolCalls: true, imageInput: true, imageGeneration: false, reasoning: false, samplingParameters: false,
     samplingRequiresNoReasoning: false,
     chatOutputTokenField: 'auto',
 });
@@ -97,11 +98,30 @@ export function executionParameterValidationError(profile: RemoteProfile): Model
     return null;
 }
 
-export function metadataDraft(profile: RemoteProfileDraft) {
-    return { displayName: profile.displayName, enabled: profile.enabled, priority: profile.priority ?? 50,
+export function metadataDraft(profile: RemoteProfileDraft): {
+    displayName: string;
+    enabled: boolean;
+    priority: number;
+    capabilities: string[];
+    executionCapabilities: ModelExecutionCapabilities;
+    executionCapabilitiesConfirmed: boolean;
+} {
+    const rawExec = (profile.executionCapabilities ?? profile.executionCapabilityDraft) as
+        (ModelExecutionCapabilities & { image_generation?: boolean }) | null | undefined;
+    const baseExec = importExecutionCapabilities();
+    const { image_generation: _ignoredSnakeCase, ...cleanRawExec } = rawExec ?? {};
+    return {
+        displayName: profile.displayName,
+        enabled: profile.enabled,
+        priority: profile.priority ?? 50,
         capabilities: [...(profile.capabilities ?? [])],
-        executionCapabilities: { ...(profile.executionCapabilities ?? profile.executionCapabilityDraft ?? importExecutionCapabilities()) },
-        executionCapabilitiesConfirmed: profile.executionCapabilities != null };
+        executionCapabilities: {
+            ...baseExec,
+            ...cleanRawExec,
+            imageGeneration: Boolean(rawExec?.imageGeneration ?? rawExec?.image_generation ?? baseExec.imageGeneration),
+        },
+        executionCapabilitiesConfirmed: profile.executionCapabilities != null,
+    };
 }
 
 export function metadataChanges(profile: RemoteProfile, draft: ReturnType<typeof metadataDraft>) {

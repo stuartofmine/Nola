@@ -742,7 +742,9 @@ fn extract_sqlite_documents(path: &Path) -> Result<Vec<(String, String)>, String
 }
 
 fn probe_git_repo(path: &Path) -> Result<(String, Vec<String>), String> {
-    let branch_out = std::process::Command::new("git")
+    let mut branch_cmd = std::process::Command::new("git");
+    crate::local_models_plugins::hide_console_window(&mut branch_cmd);
+    let branch_out = branch_cmd
         .arg("-C")
         .arg(path)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -755,7 +757,9 @@ fn probe_git_repo(path: &Path) -> Result<(String, Vec<String>), String> {
         ));
     }
     let branch = String::from_utf8_lossy(&branch_out.stdout).trim().to_string();
-    let log_out = std::process::Command::new("git")
+    let mut log_cmd = std::process::Command::new("git");
+    crate::local_models_plugins::hide_console_window(&mut log_cmd);
+    let log_out = log_cmd
         .arg("-C")
         .arg(path)
         .args(["log", "-n", "5", "--oneline"])
@@ -775,7 +779,9 @@ fn probe_git_repo(path: &Path) -> Result<(String, Vec<String>), String> {
 }
 
 fn extract_git_history_doc(path: &Path) -> Option<(String, String)> {
-    let out = std::process::Command::new("git")
+    let mut cmd = std::process::Command::new("git");
+    crate::local_models_plugins::hide_console_window(&mut cmd);
+    let out = cmd
         .arg("-C")
         .arg(path)
         .args(["log", "-n", "50", "--date=short", "--format=%h %ad %an: %s"])

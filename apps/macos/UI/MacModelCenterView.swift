@@ -2,6 +2,7 @@
 // File Overview:
 // - Purpose: Hosts source-scoped model libraries with a consistent list/detail workspace.
 
+import AppKit
 import Combine
 import SwiftUI
 
@@ -188,6 +189,7 @@ struct MacDefaultChatModelButton: View {
                   : String(localized: "Set as default chat model", table: "ModelCenter"),
                   systemImage: preference.isDefault(profileID) ? "checkmark.circle.fill" : "checkmark.circle")
         }
+        .buttonStyle(MacActionButtonStyle())
         .disabled(preference.isDefault(profileID) || !preference.canSelect(profileID))
         .accessibilityIdentifier("set-default-chat-model-" + profileID)
     }
@@ -322,6 +324,10 @@ struct MacModelCenterView: View {
                 .padding(.bottom, MacDesignTokens.Spacing.sm)
             }
 
+            MacSubagentRoutingSection(preference: preference, style: .card)
+                .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
+                .padding(.bottom, MacDesignTokens.Spacing.sm)
+
             Divider().opacity(0.55)
 
             // Keep visited sources mounted: switching sources must preserve search,
@@ -438,7 +444,7 @@ private struct MacExternalAgentsUsageView: View {
                         .font(.title3.weight(.semibold))
                     Spacer()
                     Button {
-                        Task { await refresh() }
+                        Task { await refresh(forceRefresh: true) }
                     } label: {
                         Label(
                             String(localized: "Refresh External Agents"),
@@ -476,23 +482,42 @@ private struct MacExternalAgentsUsageView: View {
             }
             .padding(MacDesignTokens.Layout.pageGutter)
         }
-        .task { await refresh() }
+        .task { await refresh(forceRefresh: false) }
     }
 
-    private func refresh() async {
+    private func refresh(forceRefresh: Bool) async {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let fetched = try await MacLocalExecutionBackendCatalog.fetch()
+            let fetched = try await MacLocalExecutionBackendCatalog.fetch(forceRefresh: forceRefresh)
             backends = fetched
             MacExternalAgentsCache.backends = fetched
             MacExternalAgentsCache.hasLoadedOnce = true
+        } catch is CancellationError {
+            return
         } catch {
             errorMessage = error.localizedDescription
         }
     }
+}
+
+private func macExternalAgentLocalized(
+    zhHans: String, zhHant: String, en: String,
+    ja: String, ko: String, de: String,
+    es: String, fr: String, ru: String
+) -> String {
+    let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
+    if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") { return zhHant }
+    if lang.hasPrefix("zh") { return zhHans }
+    if lang.hasPrefix("ja") { return ja }
+    if lang.hasPrefix("ko") { return ko }
+    if lang.hasPrefix("de") { return de }
+    if lang.hasPrefix("es") { return es }
+    if lang.hasPrefix("fr") { return fr }
+    if lang.hasPrefix("ru") { return ru }
+    return en
 }
 
 private struct MacExternalAgentCardView: View {
@@ -500,6 +525,16 @@ private struct MacExternalAgentCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
     @State private var isModelsExpanded = false
+    @State private var preferredModelID: String?
+    @State private var preferredEffort: String?
+    @State private var modelSearchText = ""
+    @State private var copiedInstallCommand = false
+
+    init(backend: MacRemoteExecutionBackend) {
+        self.backend = backend
+        _preferredModelID = State(initialValue: MacAssistantPreferences.preferredExternalModelID(for: backend.id))
+        _preferredEffort = State(initialValue: MacAssistantPreferences.preferredExternalReasoningEffort(for: backend.id))
+    }
 
     private var accentColor: Color {
         switch backend.id {
@@ -527,7 +562,19 @@ private struct MacExternalAgentCardView: View {
         }
     }
 
+    private var primaryInk: Color {
+        colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.88)
+    }
+
+    private var secondaryInk: Color {
+        colorScheme == .dark ? Color.white.opacity(0.66) : Color.black.opacity(0.58)
+    }
+
     private var activeModel: MacRemoteExecutionBackend.Model? {
+        if let preferredModelID,
+           let match = backend.models.first(where: { $0.id == preferredModelID }) {
+            return match
+        }
         if let defaultID = backend.defaultModelID,
            let match = backend.models.first(where: { $0.id == defaultID }) {
             return match
@@ -540,12 +587,112 @@ private struct MacExternalAgentCardView: View {
     }
 
     private var activeEffort: String? {
-        backend.defaultReasoningEffort ?? activeModel?.defaultReasoningEffort
+        if let preferredEffort,
+           efforts.contains(where: { $0.caseInsensitiveCompare(preferredEffort) == .orderedSame }) {
+            return preferredEffort
+        }
+        return backend.defaultReasoningEffort ?? activeModel?.defaultReasoningEffort
+    }
+
+    private var filteredModels: [MacRemoteExecutionBackend.Model] {
+        let query = modelSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return backend.models }
+        return backend.models.filter { item in
+            item.displayName.localizedCaseInsensitiveContains(query)
+                || item.id.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private func usageSummaryText(used: Int, remaining: Int) -> String {
+        let format = macExternalAgentLocalized(
+            zhHans: "已用 %d%% · 剩余 %d%%",
+            zhHant: "已用 %d%% · 剩餘 %d%%",
+            en: "%d%% used · %d%% left",
+            ja: "使用済み %d%% · 残り %d%%",
+            ko: "%d%% 사용 · %d%% 남음",
+            de: "%d%% genutzt · %d%% übrig",
+            es: "%d%% usado · %d%% restante",
+            fr: "%d%% utilisé · %d%% restant",
+            ru: "Использовано %d%% · Осталось %d%%"
+        )
+        return String(format: format, used, remaining)
+    }
+
+    private func creditsSummaryText(_ balance: String) -> String {
+        let format = macExternalAgentLocalized(
+            zhHans: "额度：%@",
+            zhHant: "額度：%@",
+            en: "Credits: %@",
+            ja: "クレジット: %@",
+            ko: "크레딧: %@",
+            de: "Guthaben: %@",
+            es: "Créditos: %@",
+            fr: "Crédits : %@",
+            ru: "Кредиты: %@"
+        )
+        return String(format: format, balance)
+    }
+
+    private var modelsPillTitle: String {
+        let label = macExternalAgentLocalized(
+            zhHans: "模型", zhHant: "模型", en: "Models",
+            ja: "モデル", ko: "모델", de: "Modelle",
+            es: "Modelos", fr: "Modèles", ru: "Модели"
+        )
+        return "\(label) · \(backend.models.count)"
+    }
+
+    private var searchPlaceholder: String {
+        macExternalAgentLocalized(
+            zhHans: "搜索模型…", zhHant: "搜尋模型…", en: "Search models…",
+            ja: "モデルを検索…", ko: "모델 검색…", de: "Modelle suchen…",
+            es: "Buscar modelos…", fr: "Rechercher des modèles…", ru: "Поиск моделей…"
+        )
+    }
+
+    private var noMatchingModelsText: String {
+        macExternalAgentLocalized(
+            zhHans: "没有匹配的模型", zhHant: "沒有相符的模型", en: "No matching models",
+            ja: "一致するモデルがありません", ko: "일치하는 모델 없음", de: "Keine passenden Modelle",
+            es: "No hay modelos coincidentes", fr: "Aucun modèle correspondant", ru: "Подходящих моделей нет"
+        )
+    }
+
+    private var copyLabel: String {
+        macExternalAgentLocalized(
+            zhHans: "复制", zhHant: "複製", en: "Copy",
+            ja: "コピー", ko: "복사", de: "Kopieren",
+            es: "Copiar", fr: "Copier", ru: "Копировать"
+        )
+    }
+
+    private var copiedLabel: String {
+        macExternalAgentLocalized(
+            zhHans: "已复制", zhHant: "已複製", en: "Copied",
+            ja: "コピー済み", ko: "복사됨", de: "Kopiert",
+            es: "Copiado", fr: "Copié", ru: "Скопировано"
+        )
+    }
+
+    private func selectModel(_ item: MacRemoteExecutionBackend.Model) {
+        preferredModelID = item.id
+        MacAssistantPreferences.setPreferredExternalModelID(item.id, for: backend.id)
+        if let currentEffort = preferredEffort,
+           !item.reasoningEfforts.isEmpty,
+           !item.reasoningEfforts.contains(where: { $0.caseInsensitiveCompare(currentEffort) == .orderedSame }) {
+            preferredEffort = nil
+            MacAssistantPreferences.setPreferredExternalReasoningEffort(nil, for: backend.id)
+        }
+    }
+
+    private func selectEffort(_ level: String) {
+        preferredEffort = level
+        MacAssistantPreferences.setPreferredExternalReasoningEffort(level, for: backend.id)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 Text(String(backend.displayName.prefix(1)).uppercased())
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(backend.isAvailable ? accentColor : .secondary)
@@ -564,10 +711,14 @@ private struct MacExternalAgentCardView: View {
                     HStack(spacing: 6) {
                         Text(verbatim: backend.displayName)
                             .font(.headline)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         if let version = backend.version, !version.isEmpty {
                             Text(verbatim: "v\(version)")
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(Color.primary.opacity(0.06), in: Capsule())
@@ -585,7 +736,7 @@ private struct MacExternalAgentCardView: View {
                             .lineLimit(2)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 MacStatusBadge(
                     title: backend.isAvailable
                         ? String(localized: "Ready")
@@ -593,6 +744,7 @@ private struct MacExternalAgentCardView: View {
                     tint: backend.isAvailable ? .green : .secondary,
                     symbol: backend.isAvailable ? "checkmark.circle.fill" : "minus.circle"
                 )
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             if let quota = backend.usageQuota, let remaining = quota.remainingPercent {
@@ -611,17 +763,19 @@ private struct MacExternalAgentCardView: View {
                     }
                     .frame(height: 7)
 
-                    HStack {
+                    HStack(spacing: 8) {
                         if let used = quota.usedPercent {
-                            Text(verbatim: "\(used)% used · \(remaining)% left")
+                            Text(verbatim: usageSummaryText(used: used, remaining: remaining))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         if let bal = quota.creditsBalance, !bal.isEmpty, bal != "0" {
-                            Text(verbatim: "Credits: \(bal)")
+                            Text(verbatim: creditsSummaryText(bal))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                 }
@@ -629,84 +783,211 @@ private struct MacExternalAgentCardView: View {
 
             if backend.isAvailable && (activeModel != nil || !efforts.isEmpty || !backend.models.isEmpty) {
                 Divider().opacity(0.75)
-                HStack(alignment: .center, spacing: 8) {
-                    if let activeModelName = activeModel?.displayName ?? backend.defaultModelID, !activeModelName.isEmpty {
-                        Text(verbatim: activeModelName)
-                            .font(.callout.weight(.medium))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(accentColor.opacity(0.12), in: Capsule())
-                            .overlay(Capsule().stroke(accentColor.opacity(0.30), lineWidth: 1))
-                            .lineLimit(1)
-                    }
-                    if !efforts.isEmpty {
-                        HStack(spacing: 4) {
-                            ForEach(efforts, id: \.self) { level in
-                                let isActive = activeEffort?.caseInsensitiveCompare(level) == .orderedSame
-                                Text(verbatim: level)
-                                    .font(.caption.weight(isActive ? .semibold : .regular))
-                                    .foregroundStyle(isActive ? accentColor : .primary.opacity(0.75))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        isActive ? MacDesignColor.surfaceRaised : Color.clear,
-                                        in: Capsule()
-                                    )
-                            }
+                VStack(alignment: .leading, spacing: 8) {
+                    // Row 1: Active model pill + expandable Models count pill
+                    HStack(alignment: .center, spacing: 8) {
+                        if let activeModelName = activeModel?.displayName ?? preferredModelID ?? backend.defaultModelID,
+                           !activeModelName.isEmpty {
+                            Text(verbatim: activeModelName)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(primaryInk)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(accentColor.opacity(0.12), in: Capsule())
+                                .overlay(Capsule().stroke(accentColor.opacity(0.30), lineWidth: 1))
                         }
-                        .padding(3)
-                        .background(Color.primary.opacity(0.07), in: Capsule())
-                    }
-                    Spacer(minLength: 4)
-                    if !backend.models.isEmpty {
-                        Button {
-                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                                isModelsExpanded.toggle()
+                        Spacer(minLength: 8)
+                        if !backend.models.isEmpty {
+                            Button {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                    isModelsExpanded.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(verbatim: modelsPillTitle)
+                                        .font(.caption.weight(.medium).monospacedDigit())
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .rotationEffect(.degrees(isModelsExpanded ? 90 : 0))
+                                }
+                                .foregroundStyle(primaryInk)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                .contentShape(Capsule())
                             }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(verbatim: "\(backend.models.count)")
-                                    .font(.caption.weight(.medium).monospacedDigit())
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .rotationEffect(.degrees(isModelsExpanded ? 90 : 0))
-                            }
-                            .foregroundStyle(.primary.opacity(0.8))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Color.primary.opacity(0.08), in: Capsule())
+                            .buttonStyle(.plain)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
-                        .buttonStyle(.plain)
                     }
-                }
 
-                if isModelsExpanded && !backend.models.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(backend.models.prefix(12)) { item in
-                            HStack(spacing: 8) {
-                                Text(verbatim: item.displayName)
-                                    .font(.callout.weight(item.id == backend.defaultModelID ? .semibold : .regular))
-                                    .lineLimit(1)
-                                Spacer()
-                                if !item.reasoningEfforts.isEmpty {
-                                    Text(verbatim: item.reasoningEfforts.joined(separator: " · "))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                    // Row 2: Interactive reasoning efforts in a horizontal scroll strip
+                    if !efforts.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(efforts, id: \.self) { level in
+                                    let isActive = activeEffort?.caseInsensitiveCompare(level) == .orderedSame
+                                    Button {
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            selectEffort(level)
+                                        }
+                                    } label: {
+                                        Text(verbatim: level)
+                                            .font(.caption.weight(isActive ? .semibold : .regular))
+                                            .foregroundStyle(isActive ? accentColor : secondaryInk)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                isActive ? accentColor.opacity(0.14) : Color.primary.opacity(0.06),
+                                                in: Capsule()
+                                            )
+                                            .overlay(
+                                                Capsule().stroke(
+                                                    isActive ? accentColor.opacity(0.45) : Color.clear,
+                                                    lineWidth: 1
+                                                )
+                                            )
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(
-                                item.id == backend.defaultModelID
-                                    ? accentColor.opacity(0.08)
-                                    : Color.primary.opacity(0.035),
-                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            )
+                            .padding(.vertical, 1)
                         }
                     }
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+
+                    // Row 3: Expandable searchable scrollable model picker
+                    if isModelsExpanded && !backend.models.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if backend.models.count > 10 {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "magnifyingglass")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    TextField(searchPlaceholder, text: $modelSearchText)
+                                        .textFieldStyle(.plain)
+                                        .font(.callout)
+                                    if !modelSearchText.isEmpty {
+                                        Button {
+                                            modelSearchText = ""
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.caption)
+                                                .foregroundStyle(secondaryInk)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                            }
+
+                            if filteredModels.isEmpty {
+                                Text(verbatim: noMatchingModelsText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.vertical, 12)
+                            } else {
+                                ScrollView(.vertical, showsIndicators: true) {
+                                    LazyVStack(alignment: .leading, spacing: 5) {
+                                        ForEach(filteredModels) { item in
+                                            let isSelected = activeModel?.id == item.id
+                                            Button {
+                                                withAnimation(.easeOut(duration: 0.16)) {
+                                                    selectModel(item)
+                                                }
+                                            } label: {
+                                                HStack(spacing: 8) {
+                                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                        .font(.caption)
+                                                        .foregroundStyle(isSelected ? accentColor : secondaryInk.opacity(0.6))
+                                                    Text(verbatim: item.displayName)
+                                                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                                                        .foregroundStyle(isSelected ? accentColor : primaryInk)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.tail)
+                                                    Spacer(minLength: 6)
+                                                    if !item.reasoningEfforts.isEmpty {
+                                                        Text(verbatim: item.reasoningEfforts.joined(separator: " · "))
+                                                            .font(.caption2)
+                                                            .foregroundStyle(secondaryInk)
+                                                            .lineLimit(1)
+                                                    }
+                                                }
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(
+                                                    isSelected
+                                                        ? accentColor.opacity(0.11)
+                                                        : Color.primary.opacity(0.035),
+                                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                )
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                        .stroke(isSelected ? accentColor.opacity(0.36) : Color.clear, lineWidth: 1)
+                                                )
+                                                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.trailing, 2)
+                                }
+                                .frame(maxHeight: 240)
+                            }
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
+            }
+
+            if !backend.isAvailable, let installCommand = backend.installCommands.first, !installCommand.isEmpty {
+                Divider().opacity(0.75)
+                HStack(spacing: 8) {
+                    Text(verbatim: installCommand)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(primaryInk)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(installCommand, forType: .string)
+                        copiedInstallCommand = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copiedInstallCommand ? "checkmark" : "doc.on.doc")
+                                .font(.caption2.weight(.semibold))
+                            Text(verbatim: copiedInstallCommand ? copiedLabel : copyLabel)
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(copiedInstallCommand ? .green : primaryInk)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .task(id: copiedInstallCommand) {
+                        guard copiedInstallCommand else { return }
+                        try? await Task.sleep(for: .seconds(1.8))
+                        copiedInstallCommand = false
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.045),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
             }
         }
         .padding(16)
@@ -728,6 +1009,10 @@ private struct MacExternalAgentCardView: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.82), value: isHovered)
         .onHover { hovering in
             isHovered = hovering
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
+            preferredModelID = MacAssistantPreferences.preferredExternalModelID(for: backend.id)
+            preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: backend.id)
         }
     }
 }

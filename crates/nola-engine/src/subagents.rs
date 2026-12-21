@@ -5,7 +5,7 @@
 //! stall watchdog timeouts, crash/orphan reconciliation, reactive parent inbox delivery,
 //! and full custom `ToolRegistry` inheritance.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,15 +14,21 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nola_store::Store;
+use nola_tools::workspace_isolation::{
+    acquire_isolated_workspace, release_isolated_workspace, repo_git_lock, IsolatedWorkspace,
+    IsolationBackend,
+};
 use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    new_id, now_ms, CapabilityDomain, ExpertPeer, FrozenSystemBlock, HostCapabilities,
-    ModelRouteConfig, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier,
+    new_id, now_ms, CapabilityDomain, ExecutionTargetSpec, ExpertPeer, FrozenSystemBlock,
+    HostCapabilities, ModelRouteConfig, ModelTier, ToolExecutionResult, ToolSchema, ToolSpec,
+    ToolTier,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::catalog::ForceToolSet;
+use crate::cluster_bus::{register_cluster_tools, ClusterBlackboard, ClusterBus};
 use crate::hooks::HookRunner;
 use crate::loop_runner::{
     AgentEngine, AgentEvent, AgentRunConfig, ModelCaller, SourceDeliveryCheck,
@@ -30,9 +36,23 @@ use crate::loop_runner::{
 use crate::middleware::ApprovalCallback;
 use crate::policy::EffectivePolicy;
 
-const MAX_CONCURRENT_SUBAGENTS: usize = 8;
-const MAX_RETAINED_FINISHED_SUBAGENTS: usize = 64;
+const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 64;
+const MAX_RETAINED_FINISHED_SUBAGENTS: usize = 256;
 const DEFAULT_SUBAGENT_TIMEOUT_SECS: u64 = 600;
+const DEFAULT_SUBAGENT_MAX_DEPTH: u8 = 2;
+const HARD_MAX_SUBAGENT_DEPTH: u8 = 3;
+
+fn max_concurrent_subagents() -> usize {
+    std::env::var("NOLA_MAX_CONCURRENT_SUBAGENTS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_MAX_CONCURRENT_SUBAGENTS)
+        .clamp(1, 128)
+}
+
+fn default_subagent_max_depth() -> u8 {
+    DEFAULT_SUBAGENT_MAX_DEPTH
+}
 
 /// Optional factory creating a child subagent's `ToolRegistry` for its workspace
 /// (enabling full inheritance of MCP, memory, and module tools).
@@ -88,15 +108,54 @@ pub struct SubagentTaskSnapshot {
     pub active_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_event_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_id: Option<String>,
+    #[serde(default)]
+    pub depth: u8,
+    #[serde(default = "default_subagent_max_depth")]
+    pub max_depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 /// Optional extended options for spawning a subagent.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SubagentSpawnOptions {
     pub model_override: Option<String>,
+    pub execution_backend: Option<String>,
+    pub model_tier: Option<ModelTier>,
+    pub reasoning_effort: Option<String>,
     pub allowed_tools: Option<Vec<String>>,
     pub worktree: bool,
     pub timeout_secs: Option<u64>,
+    pub cluster_id: Option<String>,
+    pub depth: u8,
+    pub max_depth: u8,
+    pub isolation: Option<String>,
+}
+
+impl Default for SubagentSpawnOptions {
+    fn default() -> Self {
+        Self {
+            model_override: None,
+            execution_backend: None,
+            model_tier: None,
+            reasoning_effort: None,
+            allowed_tools: None,
+            worktree: false,
+            timeout_secs: None,
+            cluster_id: None,
+            depth: 0,
+            max_depth: DEFAULT_SUBAGENT_MAX_DEPTH,
+            isolation: None,
+        }
+    }
 }
 
 /// Per-parent-session execution configuration isolated by `parent_session_id`.
@@ -122,12 +181,15 @@ struct SubagentEntry {
     repo_root: PathBuf,
     worktree_path: Option<PathBuf>,
     branch: Option<String>,
+    isolated_workspace: Option<IsolatedWorkspace>,
 }
 
 /// Manages real child subagent executions backed by `AgentEngine`.
 pub struct SubagentManager {
     store: Store,
     caller: Arc<dyn ModelCaller>,
+    cluster_bus: Arc<ClusterBus>,
+    cluster_blackboard: Arc<ClusterBlackboard>,
     base_route: Mutex<Option<ModelRouteConfig>>,
     base_policy: Mutex<Option<EffectivePolicy>>,
     base_hooks: Mutex<HookRunner>,
@@ -147,9 +209,13 @@ pub struct SubagentManager {
 
 impl SubagentManager {
     pub fn new(store: Store, caller: Arc<dyn ModelCaller>) -> Self {
+        let cluster_bus = Arc::new(ClusterBus::new(store.clone()));
+        let cluster_blackboard = Arc::new(ClusterBlackboard::new(store.clone()));
         Self {
             store,
             caller,
+            cluster_bus,
+            cluster_blackboard,
             base_route: Mutex::new(None),
             base_policy: Mutex::new(None),
             base_hooks: Mutex::new(HookRunner::default()),
@@ -168,8 +234,20 @@ impl SubagentManager {
         }
     }
 
+    /// Access the shared P2P `ClusterBus` for multi-agent cluster messaging.
+    pub fn cluster_bus(&self) -> Arc<ClusterBus> {
+        Arc::clone(&self.cluster_bus)
+    }
+
+    /// Access the shared `ClusterBlackboard` for transactional cluster state and path claims.
+    pub fn cluster_blackboard(&self) -> Arc<ClusterBlackboard> {
+        Arc::clone(&self.cluster_blackboard)
+    }
+
     /// Attach or replace the backing store used to persist durable subagent snapshots.
     pub fn with_store(mut self, store: Store) -> Self {
+        self.cluster_bus = Arc::new(ClusterBus::new(store.clone()));
+        self.cluster_blackboard = Arc::new(ClusterBlackboard::new(store.clone()));
         self.store = store;
         self
     }
@@ -361,8 +439,7 @@ impl SubagentManager {
             SubagentSpawnOptions {
                 model_override,
                 allowed_tools,
-                worktree: false,
-                timeout_secs: None,
+                ..SubagentSpawnOptions::default()
             },
         )
     }
@@ -460,15 +537,32 @@ impl SubagentManager {
                     tool_factory,
                 )
             };
-        let caller = crate::expert_executor::resolve(
-            &self.caller, &self.store, &mut route, expert_settings, options.model_override.as_deref(),
+        let is_ad_hoc_subagent = expert_settings.is_none();
+        let expert_model = expert_settings.and_then(expert_model_override);
+        let expert_effort = reasoning_effort.or_else(|| expert_settings.and_then(expert_reasoning_effort));
+        let call_spec = ExecutionTargetSpec {
+            execution_backend: options.execution_backend.clone(),
+            model_tier: options.model_tier,
+            model: options.model_override.clone(),
+            reasoning_effort: options.reasoning_effort.clone(),
+        };
+        let has_call_spec = call_spec.execution_backend.is_some()
+            || call_spec.model_tier.is_some()
+            || call_spec.model.is_some()
+            || call_spec.reasoning_effort.is_some();
+        let resolved_target = crate::expert_executor::resolve_execution_target(
+            &self.caller,
+            &self.store,
+            &mut route,
+            has_call_spec.then_some(&call_spec),
+            expert_settings,
+            expert_model,
+            expert_effort,
             &ctx.workspace_root,
             ctx.network_allowed && policy.network_allowed,
+            is_ad_hoc_subagent,
         )?;
-        if let Some(effort) = reasoning_effort {
-            route.reasoning_effort = Some(effort.to_owned());
-            route.capabilities.reasoning = true;
-        }
+        let caller = resolved_target.caller;
         let notify_parent_inboxes = Arc::clone(&self.parent_inboxes);
         let notify_default_inbox = Arc::clone(&self.default_parent_inbox);
 
@@ -484,15 +578,55 @@ impl SubagentManager {
             }
         }
 
+        let parent_session_id = if ctx.session_id.trim().is_empty() {
+            None
+        } else {
+            Some(ctx.session_id.clone())
+        };
+        let parent_task_id = parent_session_id
+            .as_deref()
+            .and_then(|sid| sid.strip_prefix("sub_"))
+            .filter(|id| id.starts_with("task_"))
+            .map(ToOwned::to_owned);
+        let parent_snap = parent_task_id
+            .as_deref()
+            .and_then(|pid| self.read(pid).ok());
+        if parent_task_id.is_some() && parent_snap.is_none() {
+            return Err("parent subagent task no longer exists; cannot spawn nested subagent".into());
+        }
+        let requested_max_depth = if options.max_depth == 0 {
+            DEFAULT_SUBAGENT_MAX_DEPTH
+        } else {
+            options.max_depth
+        }
+        .min(HARD_MAX_SUBAGENT_DEPTH);
+        let (child_depth, effective_max_depth) = if let Some(ref psnap) = parent_snap {
+            let parent_cap = if psnap.max_depth == 0 {
+                DEFAULT_SUBAGENT_MAX_DEPTH
+            } else {
+                psnap.max_depth
+            };
+            let max_d = parent_cap.min(requested_max_depth).min(HARD_MAX_SUBAGENT_DEPTH);
+            (psnap.depth.saturating_add(1), max_d)
+        } else {
+            (options.depth, requested_max_depth)
+        };
+        if child_depth >= effective_max_depth {
+            return Err(format!(
+                "maximum subagent recursion depth ({effective_max_depth}) reached"
+            ));
+        }
+
+        let max_concurrent = max_concurrent_subagents();
         let (mut slot_guard, task_id) = {
             let tasks_guard = self.tasks.lock().unwrap();
             let active_count = tasks_guard
                 .values()
                 .filter(|e| e.snapshot.lock().unwrap().status == TaskStatus::Running)
                 .count();
-            if active_count + self.reserved_slots.load(Ordering::SeqCst) >= MAX_CONCURRENT_SUBAGENTS {
+            if active_count + self.reserved_slots.load(Ordering::SeqCst) >= max_concurrent {
                 return Err(format!(
-                    "maximum {MAX_CONCURRENT_SUBAGENTS} concurrent subagents reached"
+                    "maximum {max_concurrent} concurrent subagents reached"
                 ));
             }
             self.reserved_slots.fetch_add(1, Ordering::SeqCst);
@@ -524,27 +658,33 @@ impl SubagentManager {
                 .map_err(|e| format!("Could not bind expert conversation: {e}"))?;
         }
 
-        // Optional isolated Git worktree creation when workspace is a git repo
-        let (worktree_path, branch) = if options.worktree && is_git_repo(&ctx.workspace_root) {
-            let (wt_path, br) = create_task_worktree(&ctx.workspace_root, &task_id)?;
-            (Some(wt_path), Some(br))
+        // Prevent cross-conversation cluster_id spoofing:
+        // - Nested subagents ALWAYS inherit their parent's cluster_id.
+        // - Root sessions ALWAYS namespace under `cluster_{parent_session_id}`.
+        let resolved_cluster_id = if let Some(ref psnap) = parent_snap {
+            psnap
+                .cluster_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("cluster_{}", psnap.task_id))
+        } else if let Some(sid) = parent_session_id.as_deref() {
+            format!("cluster_{sid}")
         } else {
-            (None, None)
+            format!("cluster_{task_id}")
         };
+
+        // Optional isolated workspace provisioning (Git worktree, CoW reflink, or LayerFS)
+        let (worktree_path, branch, isolated_workspace, effective_isolation) =
+            acquire_task_isolation(
+                &ctx.workspace_root,
+                &task_id,
+                options.worktree,
+                options.isolation.as_deref(),
+            )?;
 
         let cancel = Arc::new(AtomicBool::new(false));
         let timed_out = Arc::new(AtomicBool::new(false));
         let inbox = Arc::new(Mutex::new(Vec::new()));
-        let parent_session_id = if ctx.session_id.trim().is_empty() {
-            None
-        } else {
-            Some(ctx.session_id.clone())
-        };
-        let parent_task_id = parent_session_id
-            .as_deref()
-            .and_then(|sid| sid.strip_prefix("sub_"))
-            .filter(|id| id.starts_with("task_"))
-            .map(ToOwned::to_owned);
         let prompt_summary = {
             let compact: String = task_prompt
                 .split_whitespace()
@@ -560,6 +700,7 @@ impl SubagentManager {
                 Some(truncated)
             }
         };
+        let check_parent_task_id = parent_task_id.clone();
         let initial_snap = SubagentTaskSnapshot {
             task_id: task_id.clone(),
             role: role.clone(),
@@ -576,17 +717,20 @@ impl SubagentManager {
             parent_session_id,
             parent_task_id,
             prompt_summary,
-            model: Some(route.model.clone()),
+            model: Some(resolved_target.resolved_model.clone()),
             active_tool: None,
             last_event_summary: Some("Starting".into()),
+            cluster_id: Some(resolved_cluster_id.clone()),
+            depth: child_depth,
+            max_depth: effective_max_depth,
+            isolation: effective_isolation,
+            execution_backend: Some(resolved_target.execution_backend.clone()),
+            resolved_model: Some(resolved_target.resolved_model.clone()),
+            reasoning_effort: resolved_target.reasoning_effort.clone(),
         };
-        let _ = self
-            .store
-            .put_module_record("durable_task", &task_id, &initial_snap);
-        self.emit_observer_snapshot(&initial_snap);
         let live_observer = self.observer.lock().unwrap().clone();
         let entry = Arc::new(SubagentEntry {
-            snapshot: Mutex::new(initial_snap),
+            snapshot: Mutex::new(initial_snap.clone()),
             cancel: Arc::clone(&cancel),
             deleted: Arc::new(AtomicBool::new(false)),
             timed_out: Arc::clone(&timed_out),
@@ -595,9 +739,26 @@ impl SubagentManager {
             repo_root: ctx.workspace_root.clone(),
             worktree_path: worktree_path.clone(),
             branch: branch.clone(),
+            isolated_workspace,
         });
         {
             let mut tasks_guard = self.tasks.lock().unwrap();
+            if let Some(ref pid) = check_parent_task_id {
+                let parent_still_running = tasks_guard.get(pid).is_some_and(|pe| {
+                    let ps = pe.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                    ps.status == TaskStatus::Running
+                        && !ps.cancelling
+                        && !pe.cancel.load(Ordering::SeqCst)
+                });
+                if !parent_still_running {
+                    drop(tasks_guard);
+                    cleanup_worktree_if_terminal(&entry, &TaskStatus::Stopped);
+                    return Err(
+                        "parent subagent task is stopping or no longer running; cannot spawn nested subagent"
+                            .into(),
+                    );
+                }
+            }
             tasks_guard.insert(task_id.clone(), Arc::clone(&entry));
             slot_guard.active = false;
             self.reserved_slots.fetch_sub(1, Ordering::SeqCst);
@@ -617,6 +778,10 @@ impl SubagentManager {
                 }
             }
         }
+        let _ = self
+            .store
+            .put_module_record("durable_task", &task_id, &initial_snap);
+        self.emit_observer_snapshot(&initial_snap);
 
         // Stall-aware watchdog thread waiting on the shared Condvar (zero busy-wait polling)
         let last_activity = Arc::new(Mutex::new(Instant::now()));
@@ -699,6 +864,22 @@ impl SubagentManager {
         if !parent_sid_trimmed.is_empty() {
             policy.apply_durable_grants(&self.store, parent_sid_trimmed, &child_ctx.workspace_root);
         }
+        let allow_nested_spawn = child_depth.saturating_add(1) < effective_max_depth;
+        if allow_nested_spawn {
+            self.configure_parent_for(
+                &session_id,
+                ParentSessionConfig {
+                    route: route.clone(),
+                    policy: policy.clone(),
+                    hooks: hooks.clone(),
+                    parent_cancel: Some(Arc::clone(&cancel)),
+                    approval_callback: approval_callback.clone(),
+                    tool_factory: tool_factory.clone(),
+                },
+            );
+            self.set_parent_inbox_for(&session_id, Arc::clone(&inbox));
+        }
+
         let child_entry = Arc::clone(&entry);
         let panic_entry = Arc::clone(&entry);
         let ev_last_activity = Arc::clone(&last_activity);
@@ -715,6 +896,15 @@ impl SubagentManager {
             )
         });
         let expert_sets = expert_settings.map(crate::toolsets::expert_toolset_ids).unwrap_or_default();
+        let cluster_bus = Arc::clone(&self.cluster_bus);
+        let cluster_blackboard = Arc::clone(&self.cluster_blackboard);
+        let child_cluster_id = resolved_cluster_id.clone();
+        let cleanup_cluster_id = resolved_cluster_id;
+        let child_agent_id = task_id.clone();
+        let cleanup_task_id = task_id.clone();
+        let mgr_for_child = Arc::clone(self);
+        let mgr_for_cleanup = Arc::clone(self);
+        let cleanup_session_id = session_id.clone();
         let run_child = move || {
             let done_observer = live_observer.clone();
             let unwind_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -728,6 +918,9 @@ impl SubagentManager {
                     Some(names) if !names.iter().any(|name| name == "*") => ForceToolSet::All,
                     _ => ForceToolSet::Auto,
                 };
+                let allow_nested_by_filter = allowed_tools.as_ref().is_none_or(|allow| {
+                    allow.iter().any(|a| a == "*" || a == "spawn_agent")
+                });
                 if let Some(allow) = allowed_tools {
                     let mut filtered = ToolRegistry::default();
                     for spec in reg.all_specs() {
@@ -740,6 +933,24 @@ impl SubagentManager {
                     reg = filtered;
                 }
                 crate::toolsets::apply_active_toolsets(&store, &mut reg, &expert_sets);
+                // Every child in a cluster receives P2P messaging and shared blackboard tools.
+                register_cluster_tools(
+                    cluster_bus,
+                    cluster_blackboard,
+                    child_cluster_id,
+                    child_agent_id,
+                    &mut reg,
+                );
+                // Superagent hierarchical recursion: leads below `max_depth - 1` can spawn
+                // and control their own child workers.
+                if allow_nested_spawn && allow_nested_by_filter {
+                    reg.register(Arc::new(SpawnAgentTool {
+                        mgr: Arc::clone(&mgr_for_child),
+                    }));
+                    reg.register(Arc::new(TaskControlTool {
+                        mgr: Arc::clone(&mgr_for_child),
+                    }));
+                }
                 let child_registry = Arc::new(reg);
                 let mut engine = AgentEngine::new(store, child_registry, caller);
                 if let Some(check) = source_delivery_check {
@@ -857,7 +1068,8 @@ impl SubagentManager {
                             touch_activity();
                             if let Ok(mut snap) = ev_entry.snapshot.lock() {
                                 if !model.is_empty() {
-                                    snap.model = Some(model);
+                                    snap.model = Some(model.clone());
+                                    snap.resolved_model = Some(model);
                                 }
                                 snap.last_event_summary = Some("Thinking".into());
                                 updated_snap = Some(snap.clone());
@@ -1009,6 +1221,14 @@ impl SubagentManager {
                 }
             }
 
+            if allow_nested_spawn {
+                mgr_for_cleanup.clear_parent_for(&cleanup_session_id);
+            }
+
+            let _ = mgr_for_cleanup
+                .cluster_blackboard
+                .release_all_for_owner(&cleanup_cluster_id, &cleanup_task_id);
+
             cleanup_worktree_if_terminal(&panic_entry, &completed_snap.status);
 
             if let Some(ref obs) = done_observer {
@@ -1048,12 +1268,117 @@ impl SubagentManager {
         items
     }
 
-    /// List all subagent task snapshots belonging to `parent_session_id`.
+    /// Collect `parent_session_id`, all descendant child `session_id`s, and all
+    /// `SubagentTaskSnapshot`s in that subtree using the indexed
+    /// `idx_module_durable_task_parent` SQLite index merged with live in-memory `self.tasks`.
+    fn collect_subtree_tasks_and_sessions(
+        &self,
+        parent_session_id: &str,
+    ) -> (HashSet<String>, Vec<SubagentTaskSnapshot>) {
+        let mem_snaps: Vec<SubagentTaskSnapshot> = {
+            let guard = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .values()
+                .map(|entry| entry.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .collect()
+        };
+
+        let mut visited_sessions = HashSet::new();
+        visited_sessions.insert(parent_session_id.to_string());
+        let mut frontier: Vec<String> = vec![parent_session_id.to_string()];
+        let mut by_id: BTreeMap<String, SubagentTaskSnapshot> = BTreeMap::new();
+
+        while !frontier.is_empty() && visited_sessions.len() < 10_000 {
+            let owner_refs: Vec<&str> = frontier.iter().map(String::as_str).collect();
+            let frontier_set: HashSet<&str> = owner_refs.iter().copied().collect();
+            let db_children = self
+                .store
+                .list_module_records_matching::<SubagentTaskSnapshot>(
+                    "durable_task",
+                    "$.parent_session_id",
+                    &owner_refs,
+                )
+                .unwrap_or_default();
+
+            let mut next_frontier = Vec::new();
+            for snap in db_children {
+                if !snap.session_id.is_empty() && visited_sessions.insert(snap.session_id.clone()) {
+                    next_frontier.push(snap.session_id.clone());
+                }
+                by_id.insert(snap.task_id.clone(), snap);
+            }
+            for snap in &mem_snaps {
+                if snap
+                    .parent_session_id
+                    .as_deref()
+                    .is_some_and(|pid| frontier_set.contains(pid))
+                {
+                    if !snap.session_id.is_empty()
+                        && visited_sessions.insert(snap.session_id.clone())
+                    {
+                        next_frontier.push(snap.session_id.clone());
+                    }
+                    by_id.insert(snap.task_id.clone(), snap.clone());
+                }
+            }
+            frontier = next_frontier;
+        }
+
+        let mut items: Vec<SubagentTaskSnapshot> = by_id.into_values().collect();
+        items.sort_by(|a, b| {
+            a.started_at_ms
+                .cmp(&b.started_at_ms)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        (visited_sessions, items)
+    }
+
+    /// List all subagent task snapshots belonging to `parent_session_id` (including
+    /// nested descendants in its parent chain / cluster subtree).
     pub fn list_for_parent(&self, parent_session_id: &str) -> Vec<SubagentTaskSnapshot> {
-        self.list()
-            .into_iter()
-            .filter(|s| s.parent_session_id.as_deref() == Some(parent_session_id))
-            .collect()
+        self.collect_subtree_tasks_and_sessions(parent_session_id).1
+    }
+
+    /// Returns true if `caller_session` is the direct parent or an ancestor in the
+    /// parent chain / cluster of `target`.
+    pub fn is_ancestor_or_owner(&self, caller_session: &str, target: &SubagentTaskSnapshot) -> bool {
+        if target.parent_session_id.as_deref() == Some(caller_session) {
+            return true;
+        }
+        // Walk up the parent_session_id chain (bounded to prevent any cycle).
+        let mut cursor_parent = target.parent_session_id.clone();
+        let mut visited = HashSet::new();
+        for _ in 0..8 {
+            let Some(psid) = cursor_parent.take() else {
+                break;
+            };
+            if psid == caller_session {
+                return true;
+            }
+            if !visited.insert(psid.clone()) {
+                break;
+            }
+            let Some(ptask_id) = psid.strip_prefix("sub_") else {
+                break;
+            };
+            if let Ok(psnap) = self.read(ptask_id) {
+                if psnap.parent_session_id.as_deref() == Some(caller_session) {
+                    return true;
+                }
+                cursor_parent = psnap.parent_session_id;
+            }
+        }
+        // Cluster-scoped root-session check: a root session (non-subagent) owns tasks in its
+        // own `cluster_{caller_session}` namespace; nested subagents rely strictly on the
+        // parent-chain walk above (no sibling takeover by depth).
+        if !caller_session.starts_with("sub_") {
+            if let Some(target_cid) = target.cluster_id.as_deref() {
+                if target_cid == format!("cluster_{caller_session}") {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn read(&self, task_id: &str) -> Result<SubagentTaskSnapshot, String> {
@@ -1179,6 +1504,13 @@ impl SubagentManager {
                                 model: None,
                                 active_tool: None,
                                 last_event_summary: None,
+                                cluster_id: None,
+                                depth: 0,
+                                max_depth: DEFAULT_SUBAGENT_MAX_DEPTH,
+                                isolation: None,
+                                execution_backend: None,
+                                resolved_model: None,
+                                reasoning_effort: None,
                             });
                         // No live in-memory worker exists for this task; if SQLite still says
                         // Running (orphaned after restart/crash), mark Interrupted immediately
@@ -1251,6 +1583,8 @@ impl SubagentManager {
         if let Some(ref snap) = cancelling_snap {
             self.emit_observer_snapshot(snap);
         }
+        // Recursively stop any background child/grandchild subagents spawned by this task.
+        let _ = self.stop_all_for_parent(&format!("sub_{task_id}"));
         // Wait briefly (up to 300ms) on the Condvar for the worker thread to observe cancellation
         // and seal TaskStatus::Stopped without prematurely overwriting status while still running.
         let deadline = Instant::now() + Duration::from_millis(300);
@@ -1292,50 +1626,100 @@ impl SubagentManager {
         Ok(snap)
     }
 
-    /// Stop every running subagent task belonging to `parent_session_id`, clear its per-parent
-    /// config and inbox, and mark any remaining `Running` SQLite `durable_task` records for
-    /// that parent as `Stopped`.
+    /// Stop every running subagent task in the descendant subtree of `parent_session_id`
+    /// (direct children, grandchildren, etc.), clear their per-parent configs and inboxes,
+    /// cancel all running workers in parallel with a single bounded wait (max 500ms), and
+    /// mark any remaining `Running` SQLite `durable_task` records in the subtree as `Stopped`.
     pub fn stop_all_for_parent(&self, parent_session_id: &str) -> usize {
-        self.clear_parent_for(parent_session_id);
+        let (subtree_sessions, _) = self.collect_subtree_tasks_and_sessions(parent_session_id);
+        for sid in &subtree_sessions {
+            self.clear_parent_for(sid);
+        }
 
         let running_entries: Vec<(String, Arc<SubagentEntry>)> = {
-            let guard = self.tasks.lock().unwrap();
+            let guard = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .iter()
                 .filter_map(|(id, entry)| {
-                    let snap = entry.snapshot.lock().unwrap();
-                    (snap.parent_session_id.as_deref() == Some(parent_session_id)
-                        && snap.status == TaskStatus::Running)
+                    let snap = entry.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                    let in_subtree = snap
+                        .parent_session_id
+                        .as_deref()
+                        .is_some_and(|pid| subtree_sessions.contains(pid));
+                    (in_subtree && snap.status == TaskStatus::Running)
                         .then_some((id.clone(), Arc::clone(entry)))
                 })
                 .collect()
         };
 
-        // Signal all matching running children to cancel concurrently before waiting.
+        // Pass 1 (non-blocking): set ALL cancel flags immediately and mark cancelling.
+        let mut observer_snaps = Vec::with_capacity(running_entries.len());
         if !running_entries.is_empty() {
-            for (_, entry) in &running_entries {
+            for (task_id, entry) in &running_entries {
                 entry.cancel.store(true, Ordering::SeqCst);
+                let mut snap = entry.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                if snap.status == TaskStatus::Running && snap.ended_at_ms.is_none() {
+                    snap.cancelling = true;
+                    snap.last_event_summary = Some("Stopping…".into());
+                    if !entry.deleted.load(Ordering::SeqCst) {
+                        let _ = self
+                            .store
+                            .put_module_record("durable_task", task_id, &*snap);
+                    }
+                    observer_snaps.push(snap.clone());
+                }
             }
+            // Wake all watchdogs & waiters in one broadcast.
             self.notify_completion();
-        }
-
-        let mut stopped_ids = std::collections::HashSet::new();
-        for (task_id, _) in &running_entries {
-            if self.stop(task_id).is_ok() {
-                stopped_ids.insert(task_id.clone());
+            for snap in &observer_snaps {
+                self.emit_observer_snapshot(snap);
             }
+
+            // Pass 2: wait in parallel with a single bounded timeout (max 500ms total).
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let (lock, cvar) = &*self.completion_signal;
+            let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let all_stopped = running_entries.iter().all(|(_, entry)| {
+                    let snap = entry.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                    snap.ended_at_ms.is_some() || snap.status != TaskStatus::Running
+                });
+                let now = Instant::now();
+                if all_stopped || now >= deadline {
+                    break;
+                }
+                let (guard, _) = cvar
+                    .wait_timeout(seq, deadline - now)
+                    .unwrap_or_else(|e| e.into_inner());
+                seq = guard;
+            }
+            drop(seq);
         }
 
-        // Mark any remaining `Running` SQLite `durable_task` records for this parent as `Stopped`.
+        let mut stopped_ids = HashSet::new();
+        for (task_id, entry) in &running_entries {
+            let status = entry
+                .snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .status
+                .clone();
+            cleanup_worktree_if_terminal(entry, &status);
+            stopped_ids.insert(task_id.clone());
+        }
+
+        // Mark any remaining `Running` SQLite `durable_task` records in the subtree as `Stopped`.
+        let owner_refs: Vec<&str> = subtree_sessions.iter().map(String::as_str).collect();
         let persisted = self
             .store
-            .list_module_records::<SubagentTaskSnapshot>("durable_task")
+            .list_module_records_matching::<SubagentTaskSnapshot>(
+                "durable_task",
+                "$.parent_session_id",
+                &owner_refs,
+            )
             .unwrap_or_default();
         for mut snap in persisted {
-            if snap.parent_session_id.as_deref() == Some(parent_session_id)
-                && snap.status == TaskStatus::Running
-                && !stopped_ids.contains(&snap.task_id)
-            {
+            if snap.status == TaskStatus::Running && !stopped_ids.contains(&snap.task_id) {
                 mark_snapshot_stopped(&mut snap);
                 if self
                     .store
@@ -1353,9 +1737,18 @@ impl SubagentManager {
 
     /// Evict workers only after the store has committed deletion of the session tree.
     pub fn forget_deleted_parent(&self, parent: &str) {
-        self.clear_parent_for(parent);
+        let (subtree_sessions, _) = self.collect_subtree_tasks_and_sessions(parent);
+        for sid in &subtree_sessions {
+            self.clear_parent_for(sid);
+        }
         self.tasks.lock().unwrap().retain(|_, entry| {
-            let owned = entry.snapshot.lock().unwrap().parent_session_id.as_deref() == Some(parent);
+            let owned = entry
+                .snapshot
+                .lock()
+                .unwrap()
+                .parent_session_id
+                .as_deref()
+                .is_some_and(|pid| subtree_sessions.contains(pid));
             if owned {
                 entry.deleted.store(true, Ordering::SeqCst);
                 entry.cancel.store(true, Ordering::SeqCst);
@@ -1363,16 +1756,28 @@ impl SubagentManager {
             !owned
         });
         self.notify_completion();
+        if !parent.starts_with("sub_") {
+            let cid = format!("cluster_{parent}");
+            self.cluster_bus.cleanup_cluster(&cid);
+            self.cluster_blackboard.cleanup_cluster(&cid);
+        }
     }
 
-    /// Stop all running subagent tasks for `parent_session_id`, remove them from memory,
-    /// and delete all `durable_task` records and child `sub_*` sessions belonging to that parent.
+    /// Stop all running subagent tasks in the descendant subtree of `parent_session_id`,
+    /// remove them from memory, and delete all `durable_task` records and child `sub_*`
+    /// sessions belonging to that subtree.
     pub fn cleanup_parent_session(&self, parent_session_id: &str) -> usize {
+        let (subtree_sessions, _) = self.collect_subtree_tasks_and_sessions(parent_session_id);
         {
             let guard = self.tasks.lock().unwrap();
             for entry in guard.values() {
-                if entry.snapshot.lock().unwrap().parent_session_id.as_deref()
-                    == Some(parent_session_id)
+                if entry
+                    .snapshot
+                    .lock()
+                    .unwrap()
+                    .parent_session_id
+                    .as_deref()
+                    .is_some_and(|pid| subtree_sessions.contains(pid))
                 {
                     entry.deleted.store(true, Ordering::SeqCst);
                     entry.cancel.store(true, Ordering::SeqCst);
@@ -1388,7 +1793,10 @@ impl SubagentManager {
                 .iter()
                 .filter_map(|(id, entry)| {
                     let snap = entry.snapshot.lock().unwrap();
-                    let owned = snap.parent_session_id.as_deref() == Some(parent_session_id);
+                    let owned = snap
+                        .parent_session_id
+                        .as_deref()
+                        .is_some_and(|pid| subtree_sessions.contains(pid));
                     if owned {
                         entry.deleted.store(true, Ordering::SeqCst);
                         entry.cancel.store(true, Ordering::SeqCst);
@@ -1402,14 +1810,17 @@ impl SubagentManager {
             }
         }
 
+        let owner_refs: Vec<&str> = subtree_sessions.iter().map(String::as_str).collect();
         let persisted = self
             .store
-            .list_module_records::<SubagentTaskSnapshot>("durable_task")
+            .list_module_records_matching::<SubagentTaskSnapshot>(
+                "durable_task",
+                "$.parent_session_id",
+                &owner_refs,
+            )
             .unwrap_or_default();
         for snap in persisted {
-            if snap.parent_session_id.as_deref() == Some(parent_session_id) {
-                to_remove.entry(snap.task_id).or_insert(snap.session_id);
-            }
+            to_remove.entry(snap.task_id).or_insert(snap.session_id);
         }
 
         let removed_count = to_remove.len();
@@ -1418,6 +1829,11 @@ impl SubagentManager {
             if child_sid.starts_with("sub_") {
                 let _ = self.store.delete_session(&child_sid);
             }
+        }
+        if !parent_session_id.starts_with("sub_") {
+            let cid = format!("cluster_{parent_session_id}");
+            self.cluster_bus.cleanup_cluster(&cid);
+            self.cluster_blackboard.cleanup_cluster(&cid);
         }
         removed_count
     }
@@ -1454,9 +1870,59 @@ fn mark_snapshot_stopped(snap: &mut SubagentTaskSnapshot) {
     snap.last_event_summary = Some("Stopped".into());
 }
 
+fn has_deleted_files_in_sandbox(base_root: &Path, work_path: &Path) -> bool {
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel_dir) = stack.pop() {
+        let cur_dir = if rel_dir.as_os_str().is_empty() {
+            base_root.to_path_buf()
+        } else {
+            base_root.join(&rel_dir)
+        };
+        let Ok(entries) = std::fs::read_dir(&cur_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if matches!(
+                name.to_str(),
+                Some(".git" | ".nola" | ".nola-worktrees" | "target" | "node_modules")
+            ) {
+                continue;
+            }
+            let rel_path = if rel_dir.as_os_str().is_empty() {
+                PathBuf::from(&name)
+            } else {
+                rel_dir.join(&name)
+            };
+            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            let ft = meta.file_type();
+            if ft.is_dir() {
+                if !work_path.join(&rel_path).exists() {
+                    return true;
+                }
+                stack.push(rel_path);
+            } else if ft.is_file() && std::fs::symlink_metadata(work_path.join(&rel_path)).is_err() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn cleanup_worktree_if_terminal(entry: &SubagentEntry, status: &TaskStatus) {
     if matches!(status, TaskStatus::Stopped | TaskStatus::Completed | TaskStatus::Failed) {
-        if let (Some(ref wt_path), Some(ref branch)) = (&entry.worktree_path, &entry.branch) {
+        if let Some(ref iso) = entry.isolated_workspace {
+            entry.worktree_cleaned.call_once(|| {
+                if iso.work_path.exists()
+                    && iso.collect_modified_files().is_ok_and(|files| files.is_empty())
+                    && !has_deleted_files_in_sandbox(&iso.base_root, &iso.work_path)
+                {
+                    let _ = release_isolated_workspace(iso);
+                }
+            });
+        } else if let (Some(ref wt_path), Some(ref branch)) = (&entry.worktree_path, &entry.branch) {
             entry.worktree_cleaned.call_once(|| {
                 if wt_path.exists() && is_worktree_unmodified(&entry.repo_root, wt_path, branch) {
                     let _ = remove_task_worktree(&entry.repo_root, wt_path, branch);
@@ -1466,8 +1932,98 @@ fn cleanup_worktree_if_terminal(entry: &SubagentEntry, status: &TaskStatus) {
     }
 }
 
+fn isolation_backend_label(backend: IsolationBackend) -> &'static str {
+    match backend {
+        IsolationBackend::LayerFs => "layerfs",
+        IsolationBackend::CowReflink => "cow",
+        IsolationBackend::GitWorktree => "worktree",
+    }
+}
+
+fn acquire_task_isolation(
+    workspace_root: &Path,
+    task_id: &str,
+    worktree: bool,
+    isolation_opt: Option<&str>,
+) -> Result<
+    (
+        Option<PathBuf>,
+        Option<String>,
+        Option<IsolatedWorkspace>,
+        Option<String>,
+    ),
+    String,
+> {
+    let iso_req = isolation_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    match iso_req.as_deref() {
+        Some("cow" | "reflink" | "cow_reflink") => {
+            let iso = acquire_isolated_workspace(
+                workspace_root,
+                task_id,
+                Some(IsolationBackend::CowReflink),
+            )?;
+            let path = iso.work_path.clone();
+            let label = isolation_backend_label(iso.backend).to_string();
+            Ok((Some(path), None, Some(iso), Some(label)))
+        }
+        Some("layerfs" | "layer_fs") => {
+            let iso = acquire_isolated_workspace(
+                workspace_root,
+                task_id,
+                Some(IsolationBackend::LayerFs),
+            )?;
+            let path = iso.work_path.clone();
+            let label = isolation_backend_label(iso.backend).to_string();
+            Ok((Some(path), None, Some(iso), Some(label)))
+        }
+        Some("worktree" | "git_worktree" | "git") => {
+            if is_git_repo(workspace_root) {
+                let (wt_path, br) = create_task_worktree(workspace_root, task_id)?;
+                Ok((Some(wt_path), Some(br), None, Some("worktree".to_string())))
+            } else {
+                Err("git worktree isolation requested on a non-Git workspace".to_string())
+            }
+        }
+        Some("auto") => {
+            if is_git_repo(workspace_root) {
+                let (wt_path, br) = create_task_worktree(workspace_root, task_id)?;
+                Ok((Some(wt_path), Some(br), None, Some("worktree".to_string())))
+            } else {
+                let iso = acquire_isolated_workspace(workspace_root, task_id, None)?;
+                let path = iso.work_path.clone();
+                let label = isolation_backend_label(iso.backend).to_string();
+                Ok((Some(path), None, Some(iso), Some(label)))
+            }
+        }
+        Some(other) => Err(format!(
+            "unsupported isolation mode '{other}' (expected auto, worktree, cow, or layerfs)"
+        )),
+        None => {
+            if worktree {
+                if is_git_repo(workspace_root) {
+                    let (wt_path, br) = create_task_worktree(workspace_root, task_id)?;
+                    Ok((Some(wt_path), Some(br), None, Some("worktree".to_string())))
+                } else {
+                    let iso = acquire_isolated_workspace(workspace_root, task_id, None)?;
+                    let path = iso.work_path.clone();
+                    let label = isolation_backend_label(iso.backend).to_string();
+                    Ok((Some(path), None, Some(iso), Some(label)))
+                }
+            } else {
+                Ok((None, None, None, None))
+            }
+        }
+    }
+}
+
 fn run_git_stdout(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
+    let mut cmd = Command::new("git");
+    nola_tools::hide_console_window(&mut cmd);
+    let out = cmd
         .current_dir(dir)
         .args(args)
         .output()
@@ -1485,6 +2041,8 @@ fn is_git_repo(workspace_root: &Path) -> bool {
 }
 
 fn create_task_worktree(workspace_root: &Path, task_id: &str) -> Result<(PathBuf, String), String> {
+    let lock = repo_git_lock(workspace_root);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let wt_parent = workspace_root.join(".nola").join("worktrees");
     std::fs::create_dir_all(&wt_parent)
         .map_err(|e| format!("failed to create worktree parent dir: {e}"))?;
@@ -1493,7 +2051,7 @@ fn create_task_worktree(workspace_root: &Path, task_id: &str) -> Result<(PathBuf
     let wt_str = wt_path.to_string_lossy().into_owned();
     run_git_stdout(workspace_root, &["worktree", "add", "-b", &branch, "--", &wt_str])
         .map_err(|e| format!("git worktree add failed: {e}"))?;
-    Ok((std::fs::canonicalize(&wt_path).unwrap_or(wt_path), branch))
+    Ok((nola_tools::canonicalize_clean(&wt_path).unwrap_or(wt_path), branch))
 }
 
 fn is_worktree_unmodified(repo_root: &Path, wt_path: &Path, branch: &str) -> bool {
@@ -1503,6 +2061,8 @@ fn is_worktree_unmodified(repo_root: &Path, wt_path: &Path, branch: &str) -> boo
 }
 
 fn remove_task_worktree(repo_root: &Path, wt_path: &Path, branch: &str) -> Result<(), String> {
+    let lock = repo_git_lock(repo_root);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let wt_str = wt_path.to_string_lossy().into_owned();
     run_git_stdout(repo_root, &["worktree", "remove", "--", &wt_str])?;
     run_git_stdout(repo_root, &["branch", "-d", branch])?;
@@ -1553,6 +2113,7 @@ pub fn register_subagent_tools(mgr: &Arc<SubagentManager>, registry: &mut ToolRe
     registry.register(Arc::new(ListExpertsTool {
         mgr: Arc::clone(mgr),
     }));
+    registry.register(Arc::new(ListExecutionTargetsTool::new(mgr.store.clone())));
     registry.register(Arc::new(DelegateExpertTool {
         mgr: Arc::clone(mgr),
     }));
@@ -1627,7 +2188,7 @@ fn resolve_effective_expert_tools(expert: &ExpertPeer, raw: &Value) -> Option<Ve
     }
 }
 
-fn expert_model_override(raw: &Value) -> Option<&str> {
+pub fn expert_model_override(raw: &Value) -> Option<&str> {
     [raw.get("model_override"), raw.pointer("/defaults/modelSelectionID")]
         .into_iter()
         .flatten()
@@ -1636,9 +2197,56 @@ fn expert_model_override(raw: &Value) -> Option<&str> {
         .find(|value| !value.is_empty())
 }
 
+fn parse_reasoning_effort_arg(args: &Value) -> Result<Option<String>, ToolExecutionResult> {
+    let Some(raw) = first_str_arg(args, &["reasoning_effort"]) else {
+        return Ok(None);
+    };
+    let normalized = raw.to_ascii_lowercase();
+    match normalized.as_str() {
+        "low" | "medium" | "high" | "max" => Ok(Some(normalized)),
+        _ => Err(ToolExecutionResult::err_structured(
+            "invalid_param",
+            format!("invalid reasoning_effort '{raw}'; expected one of: low, medium, high, max"),
+            None,
+        )),
+    }
+}
+
 pub fn expert_reasoning_effort(raw: &Value) -> Option<&str> {
     let configured = raw.pointer("/defaults/expertReasoningEffort").and_then(Value::as_str);
     nola_llm::normalized_wire_reasoning_effort(configured)
+}
+
+/// Resolve a saved `expert_peer` by `id` or `name` (case-insensitively) and return
+/// `Some(backend)` when it is bound to a non-`"nola"` external execution backend.
+pub fn lookup_expert_backend(store: &Store, expert_ref: &str) -> Option<String> {
+    let normalized = expert_ref.trim().trim_start_matches('@');
+    if normalized.is_empty() {
+        return None;
+    }
+    let non_nola = |raw: &Value| -> Option<String> {
+        let backend = crate::expert_executor::read_expert_backend(raw);
+        let trimmed = backend.trim();
+        (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("nola"))
+            .then(|| trimmed.to_string())
+    };
+    if let Ok(Some(exact)) = store.get_module_record::<Value>("expert_peer", normalized) {
+        return non_nola(&exact);
+    }
+    let records = store.list_module_records::<Value>("expert_peer").ok()?;
+    records
+        .iter()
+        .filter(|record| {
+            record
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(normalized))
+                || record
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(normalized))
+        })
+        .find_map(non_nola)
 }
 
 pub fn find_callable_expert(store: &Store, target: &str) -> Result<Option<(ExpertPeer, Value)>, String> {
@@ -1690,8 +2298,15 @@ impl ToolHandler for SpawnAgentTool {
                         "allowed_tools": { "type": "array", "items": { "type": "string" }, "description": "Optional allowlist to narrow the saved expert tool suite. Omit or pass an empty list to inherit the configured suite." },
                         "background": { "type": "boolean", "description": "Run asynchronously (default false)" },
                         "max_steps": { "type": "integer", "description": "Step cap (default 24)" },
-                        "worktree": { "type": "boolean", "description": "Isolate execution in a dedicated git worktree (default false)" },
-                        "timeout_secs": { "type": "integer", "description": "Watchdog timeout in seconds (default 600)" }
+                        "worktree": { "type": "boolean", "description": "Isolate execution in a dedicated git worktree or CoW sandbox (default false)" },
+                        "isolation": { "type": "string", "enum": ["auto", "worktree", "cow", "layerfs"], "description": "Optional workspace isolation backend: auto, worktree, cow (APFS/Btrfs reflink), or layerfs" },
+                        "cluster_id": { "type": "string", "description": "Optional cluster ID to group peer agents on the shared ClusterBus and ClusterBlackboard" },
+                        "max_depth": { "type": "integer", "minimum": 1, "maximum": 3, "description": "Maximum recursion depth for nested superagent spawning (default 2, max 3)" },
+                        "timeout_secs": { "type": "integer", "description": "Watchdog timeout in seconds (default 600)" },
+                        "execution_backend": { "type": "string", "enum": ["inherit", "nola", "codex", "claude_code", "antigravity", "opencode", "dsh"], "description": "Execution backend. Defaults to inherit (parent/expert). Explicit external backends are strictly isolated and never fall back to Nola." },
+                        "model": { "type": "string", "description": "Optional explicit model ID, connection:model, profile ID, or external agent model override." },
+                        "model_tier": { "type": "string", "enum": ["inherit", "fast", "balanced", "strong"], "description": "Semantic model tier for Nola subagents (use fast for high-volume read-only fan-out, strong for complex planning/review)." },
+                        "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "Optional reasoning effort override for the subagent." }
                     },
                     "required": ["prompt"]
                 }),
@@ -1707,6 +2322,37 @@ impl ToolHandler for SpawnAgentTool {
         let role_arg = first_str_arg(&args, &["role", "name", "agent"]);
         let Some(prompt) = first_str_arg(&args, &["prompt", "task", "instructions", "message"]) else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'prompt'", None);
+        };
+        let execution_backend = match first_str_arg(&args, &["execution_backend"]) {
+            Some(raw) if raw.eq_ignore_ascii_case("inherit") => Some("inherit".to_string()),
+            Some(raw) if raw.eq_ignore_ascii_case("nola") => Some("nola".to_string()),
+            Some(raw) => match nola_types::ExternalAgentId::parse(raw) {
+                Some(ext) => Some(ext.as_str().to_string()),
+                None => {
+                    return ToolExecutionResult::err_structured(
+                        "invalid_param",
+                        format!(
+                            "unsupported execution_backend '{raw}'; expected one of: inherit, nola, codex, claude_code, antigravity, opencode, dsh"
+                        ),
+                        None,
+                    );
+                }
+            },
+            None => None,
+        };
+        let model_tier = match first_str_arg(&args, &["model_tier"]) {
+            Some(raw) => match ModelTier::parse_strict(raw) {
+                Ok(tier) => Some(tier),
+                Err(err) => {
+                    return ToolExecutionResult::err_structured("invalid_param", err, None);
+                }
+            },
+            None => None,
+        };
+        let explicit_model = first_str_arg(&args, &["model"]).map(ToString::to_string);
+        let explicit_effort = match parse_reasoning_effort_arg(&args) {
+            Ok(v) => v,
+            Err(err) => return err,
         };
         let explicit_sys = first_str_arg(&args, &["system_prompt"]).map(ToString::to_string);
         let explicit_tools: Option<Vec<String>> = args
@@ -1745,7 +2391,7 @@ impl ToolHandler for SpawnAgentTool {
         };
 
         let effort = resolved_expert.as_ref().and_then(|(_, raw)| expert_reasoning_effort(raw));
-        let (role, sys, model_override, allowed_tools) = if let Some((expert, raw)) = resolved_expert.as_ref() {
+        let (role, sys, allowed_tools) = if let Some((expert, raw)) = resolved_expert.as_ref() {
             let eff_sys = explicit_sys.unwrap_or_else(|| resolve_effective_expert_prompt(expert, raw));
             let configured = resolve_effective_expert_tools(expert, raw);
             let eff_tools = match (configured, explicit_tools) {
@@ -1756,13 +2402,20 @@ impl ToolHandler for SpawnAgentTool {
                 }
                 (saved, requested) => requested.or(saved),
             };
-            (expert.name.clone(), eff_sys, expert_model_override(raw).map(str::to_owned), eff_tools)
+            (expert.name.clone(), eff_sys, eff_tools)
         } else {
-            (role_arg.unwrap_or("Subagent").to_string(), explicit_sys.unwrap_or_default(), None, explicit_tools)
+            (role_arg.unwrap_or("Subagent").to_string(), explicit_sys.unwrap_or_default(), explicit_tools)
         };
         let bg = args.get("background").and_then(Value::as_bool).unwrap_or(false);
         let max_steps = args.get("max_steps").and_then(Value::as_u64).filter(|&n| n > 0).unwrap_or(24) as usize;
         let worktree = args.get("worktree").and_then(Value::as_bool).unwrap_or(false);
+        let isolation = first_str_arg(&args, &["isolation"]).map(ToString::to_string);
+        let cluster_id = first_str_arg(&args, &["cluster_id"]).map(ToString::to_string);
+        let max_depth = args
+            .get("max_depth")
+            .and_then(Value::as_u64)
+            .map(|n| (n as u8).clamp(1, HARD_MAX_SUBAGENT_DEPTH))
+            .unwrap_or(DEFAULT_SUBAGENT_MAX_DEPTH);
         let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64).filter(|&n| n > 0);
         match self.mgr.spawn_with_reasoning(
             ctx,
@@ -1771,7 +2424,19 @@ impl ToolHandler for SpawnAgentTool {
             prompt.to_string(),
             bg,
             max_steps,
-            SubagentSpawnOptions { model_override, allowed_tools, worktree, timeout_secs },
+            SubagentSpawnOptions {
+                model_override: explicit_model,
+                execution_backend,
+                model_tier,
+                reasoning_effort: explicit_effort,
+                allowed_tools,
+                worktree,
+                timeout_secs,
+                cluster_id,
+                depth: 0,
+                max_depth,
+                isolation,
+            },
             effort,
             resolved_expert.as_ref().map(|(_, raw)| raw),
         ) {
@@ -1839,6 +2504,7 @@ impl ToolHandler for ListExpertsTool {
                     "has_system_prompt": !system_prompt.trim().is_empty(),
                     "allowed_tools": allowed_tools,
                     "subagent_callable": true,
+                    "execution_backend": crate::expert_executor::read_expert_backend(&v),
                     "reasoning_effort": expert_reasoning_effort(&v),
                     "model_override": expert_model_override(&v),
                 })
@@ -1856,6 +2522,60 @@ impl ToolHandler for ListExpertsTool {
         ToolExecutionResult::ok_structured(
             json!({ "count": experts.len(), "experts": experts }),
             summary,
+        )
+    }
+}
+
+/// Read-only discovery tool listing available execution backends, model tiers, and saved experts.
+pub struct ListExecutionTargetsTool {
+    store: Store,
+}
+
+impl ListExecutionTargetsTool {
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
+impl ToolHandler for ListExecutionTargetsTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            schema: ToolSchema {
+                name: "list_execution_targets".into(),
+                description: "Discover available execution backends (Nola native and installed external CLI agents), configured model tiers (fast/balanced/strong), and saved callable experts so you can pick the right target for spawn_agent or delegate_expert.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }),
+            },
+            tier: ToolTier::Deferred,
+            domain: CapabilityDomain::System,
+            read_only: true,
+        }
+    }
+
+    fn execute(&self, _ctx: &ToolContext, _args: Value) -> ToolExecutionResult {
+        let payload = crate::expert_executor::list_execution_targets(&self.store);
+        let backend_count = payload
+            .get("backends")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or_else(|| {
+                usize::from(payload.get("nola").is_some())
+                    + payload
+                        .get("external_backends")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+            });
+        let expert_count = payload
+            .get("experts")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        ToolExecutionResult::ok_structured(
+            payload,
+            format!("Listed {backend_count} execution backend(s) and {expert_count} callable expert(s)"),
         )
     }
 }
@@ -1878,8 +2598,11 @@ impl ToolHandler for DelegateExpertTool {
                         "prompt": { "type": "string", "description": "Actionable subtask prompt for the expert" },
                         "task": { "type": "string", "description": "Optional alias for prompt" },
                         "background": { "type": "boolean", "description": "Run asynchronously (default false)" },
-                        "worktree": { "type": "boolean", "description": "Isolate execution in a dedicated git worktree (default false)" },
-                        "timeout_secs": { "type": "integer", "description": "Watchdog timeout in seconds (default 600)" }
+                        "worktree": { "type": "boolean", "description": "Isolate execution in a dedicated git worktree or CoW sandbox (default false)" },
+                        "isolation": { "type": "string", "enum": ["auto", "worktree", "cow", "layerfs"], "description": "Optional workspace isolation backend: auto, worktree, cow, or layerfs" },
+                        "timeout_secs": { "type": "integer", "description": "Watchdog timeout in seconds (default 600)" },
+                        "model": { "type": "string", "description": "Optional explicit model ID, connection:model, profile ID, or external agent model override." },
+                        "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "max"], "description": "Optional reasoning effort override for the delegated expert." }
                     },
                     "required": ["expert_name", "prompt"]
                 }),
@@ -1896,6 +2619,11 @@ impl ToolHandler for DelegateExpertTool {
         };
         let Some(prompt) = first_str_arg(&args, &["prompt", "task", "instructions", "message"]) else {
             return ToolExecutionResult::err_structured("missing_param", "missing 'prompt'", None);
+        };
+        let explicit_model = first_str_arg(&args, &["model"]).map(ToString::to_string);
+        let explicit_effort = match parse_reasoning_effort_arg(&args) {
+            Ok(v) => v,
+            Err(err) => return err,
         };
         let (expert, raw) = match find_callable_expert(&self.mgr.store, name) {
             Ok(Some(pair)) => pair,
@@ -1921,6 +2649,7 @@ impl ToolHandler for DelegateExpertTool {
         };
         let bg = args.get("background").and_then(Value::as_bool).unwrap_or(false);
         let worktree = args.get("worktree").and_then(Value::as_bool).unwrap_or(false);
+        let isolation = first_str_arg(&args, &["isolation"]).map(ToString::to_string);
         let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64).filter(|&n| n > 0);
         match self.mgr.spawn_with_reasoning(
             ctx,
@@ -1930,10 +2659,13 @@ impl ToolHandler for DelegateExpertTool {
             bg,
             24,
             SubagentSpawnOptions {
-                model_override: expert_model_override(&raw).map(str::to_owned),
+                model_override: explicit_model,
+                reasoning_effort: explicit_effort,
                 allowed_tools: resolve_effective_expert_tools(&expert, &raw),
                 worktree,
                 timeout_secs,
+                isolation,
+                ..SubagentSpawnOptions::default()
             },
             expert_reasoning_effort(&raw),
             Some(&raw),
@@ -1988,7 +2720,7 @@ impl ToolHandler for TaskControlTool {
         let verify_owner = |id: &str| -> Result<SubagentTaskSnapshot, String> {
             let snap = self.mgr.read(id)?;
             if let Some(sid) = caller_session {
-                if snap.parent_session_id.as_deref() != Some(sid) {
+                if !self.mgr.is_ancestor_or_owner(sid, &snap) {
                     return Err(format!("unknown task '{id}'"));
                 }
             }

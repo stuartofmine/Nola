@@ -5,8 +5,9 @@ use crate::ModelCaller;
 use nola_llm::{CallParams, LlmError, PrivacyRedactor};
 use nola_store::Store;
 use nola_types::{
-    new_id, ModelCapabilities, ModelRouteConfig, ModelStopReason, ModelStreamDelta, ModelToolCall,
-    NormalizedModelResponse, StructuredModelRequest, TokenUsage,
+    new_id, ExecutionTargetSpec, ModelCapabilities, ModelRouteConfig, ModelStopReason,
+    ModelStreamDelta, ModelTier, ModelToolCall, NormalizedModelResponse, StructuredModelRequest,
+    TokenUsage,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -50,20 +51,116 @@ pub type ExternalExpertRunnerFn = Arc<
 
 static EXTERNAL_EXPERT_RUNNER: OnceLock<ExternalExpertRunnerFn> = OnceLock::new();
 
-/// Register Core's external execution backend runner so `delegate_expert` and
-/// room/peer expert calls execute external-backend experts directly through
+/// Hook resolving semantic model tiers (`fast`, `balanced`, `strong`) or the user's
+/// `default_subagent_model` for ad-hoc subagents without coupling `nola-engine` to `nola-app`.
+pub type TierRouteResolverFn = Arc<
+    dyn Fn(&Store, &ModelRouteConfig, Option<ModelTier>, bool) -> Result<Option<ModelRouteConfig>, String>
+        + Send
+        + Sync,
+>;
+
+static TIER_ROUTE_RESOLVER: OnceLock<TierRouteResolverFn> = OnceLock::new();
+
+/// Hook listing available execution backends, model tiers, and callable experts for
+/// `list_execution_targets`.
+pub type ExecutionTargetsProviderFn = Arc<dyn Fn(&Store) -> Value + Send + Sync>;
+
+static EXECUTION_TARGETS_PROVIDER: OnceLock<ExecutionTargetsProviderFn> = OnceLock::new();
+
+/// Register Core's external execution backend runner so `delegate_expert`, `spawn_agent`,
+/// and room/peer expert calls execute external-backend targets directly through
 /// `execution_backends.rs` without ever falling back to Nola's chat model.
 pub fn register_external_runner(runner: ExternalExpertRunnerFn) {
     let _ = EXTERNAL_EXPERT_RUNNER.set(runner);
+}
+
+/// Register Core's tier/default-subagent route resolver.
+pub fn register_tier_route_resolver(resolver: TierRouteResolverFn) {
+    let _ = TIER_ROUTE_RESOLVER.set(resolver);
+}
+
+/// Register Core's execution-targets catalog provider for `list_execution_targets`.
+pub fn register_execution_targets_provider(provider: ExecutionTargetsProviderFn) {
+    let _ = EXECUTION_TARGETS_PROVIDER.set(provider);
+}
+
+/// Discover available execution backends, configured model tiers, and saved callable experts.
+pub fn list_execution_targets(store: &Store) -> Value {
+    if let Some(provider) = EXECUTION_TARGETS_PROVIDER.get() {
+        return provider(store);
+    }
+    let experts: Vec<Value> = store
+        .list_module_records::<Value>("expert_peer")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(crate::subagents::is_callable_expert_record)
+        .map(|v| {
+            let id = v.get("id").and_then(Value::as_str).unwrap_or("");
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+            let role = v.get("role").and_then(Value::as_str).unwrap_or("specialist");
+            json!({
+                "id": id,
+                "name": name,
+                "role": role,
+                "execution_backend": read_expert_backend(&v),
+                "model_override": crate::subagents::expert_model_override(&v),
+                "reasoning_effort": crate::subagents::expert_reasoning_effort(&v),
+            })
+        })
+        .collect();
+    json!({
+        "backends": [
+            {
+                "id": "nola",
+                "name": "Nola",
+                "available": true,
+                "kind": "native",
+            }
+        ],
+        "experts": experts,
+        "tiers": ["inherit", "fast", "balanced", "strong"],
+    })
+}
+
+/// Extract the canonical execution backend ID from a saved expert record (defaults to `"nola"`).
+pub fn read_expert_backend(raw: &Value) -> String {
+    let raw_backend = raw
+        .pointer("/defaults/expertExecutor/backend")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            raw.get("execution_backend")
+                .or_else(|| raw.get("executionBackend"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    match raw_backend {
+        Some(b) if b.eq_ignore_ascii_case("nola") => "nola".to_string(),
+        Some(b) => nola_types::ExternalAgentId::parse(b)
+            .map(|id| id.as_str().to_string())
+            .unwrap_or_else(|| b.to_string()),
+        None => "nola".to_string(),
+    }
 }
 
 fn external_runner() -> Option<&'static ExternalExpertRunnerFn> {
     EXTERNAL_EXPERT_RUNNER.get()
 }
 
+/// Fully resolved execution target returned by `resolve_execution_target`.
+pub struct ResolvedExecutionTarget {
+    pub caller: Arc<dyn ModelCaller>,
+    pub execution_backend: String,
+    pub resolved_model: String,
+    pub reasoning_effort: Option<String>,
+}
+
 fn build_external_expert_caller(
     ext: nola_types::ExternalAgentId,
     model: Option<String>,
+    reasoning_effort: Option<String>,
     workspace: &std::path::Path,
     route: &mut ModelRouteConfig,
     network_allowed: bool,
@@ -84,7 +181,7 @@ fn build_external_expert_caller(
         .clone()
         .unwrap_or_else(|| ext.as_str().to_string());
     route.connection_id = ext.as_str().to_string();
-    route.reasoning_effort = None;
+    route.reasoning_effort = reasoning_effort;
     route.capabilities = ModelCapabilities::default();
     Ok(Arc::new(ExternalAgentExecutor {
         backend: ext.as_str().to_string(),
@@ -101,6 +198,190 @@ struct Binding {
     model_provider: Option<String>,
 }
 
+/// Unified 5-tier execution target resolver shared across `spawn_agent`, `delegate_expert`,
+/// and room/peer expert invocations.
+///
+/// Precedence:
+/// 1. Backend selection: `call_spec.execution_backend` (`"inherit"` falls through; `"nola"` forces
+///    Nola native even when an expert has an external binding) > expert binding / `execution_backend` > `"nola"`.
+///    External backends are strictly isolated and NEVER fall back to Nola's chat model.
+/// 2. Nola native model selection:
+///    `call_spec.model` > `call_spec.model_tier` (when != `Inherit`) > `expert_model_override`
+///    > `default_subagent_model` (when `is_ad_hoc_subagent` and no explicit model/tier/expert override)
+///    > inherited parent `route`.
+/// 3. Reasoning effort: `call_spec.reasoning_effort` > `expert_reasoning_effort` > `route.reasoning_effort`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_execution_target(
+    parent: &Arc<dyn ModelCaller>,
+    store: &Store,
+    route: &mut ModelRouteConfig,
+    call_spec: Option<&ExecutionTargetSpec>,
+    expert_settings: Option<&Value>,
+    expert_model_override: Option<&str>,
+    expert_reasoning_effort: Option<&str>,
+    workspace_root: &std::path::Path,
+    network_allowed: bool,
+    is_ad_hoc_subagent: bool,
+) -> Result<ResolvedExecutionTarget, String> {
+    let call_backend = call_spec
+        .and_then(|s| s.execution_backend.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"));
+    let call_model = call_spec
+        .and_then(|s| s.model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let call_tier = call_spec.and_then(|s| s.model_tier);
+    let call_reasoning = nola_llm::normalized_wire_reasoning_effort(
+        call_spec.and_then(|s| s.reasoning_effort.as_deref()),
+    );
+    let expert_model = expert_model_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let expert_reasoning = nola_llm::normalized_wire_reasoning_effort(expert_reasoning_effort);
+
+    let force_nola = call_backend.is_some_and(|b| b.eq_ignore_ascii_case("nola"));
+
+    let parsed_binding: Option<Binding> = if force_nola {
+        None
+    } else if let Some(binding_val) = expert_settings
+        .and_then(|s| s.pointer("/defaults/expertExecutor"))
+        .filter(|v| !v.is_null())
+    {
+        Some(serde_json::from_value(binding_val.clone()).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+
+    let expert_top_backend = if force_nola {
+        None
+    } else {
+        expert_settings
+            .and_then(|s| s.get("execution_backend").or_else(|| s.get("executionBackend")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("nola"))
+    };
+
+    let selected_external_raw: Option<&str> = if force_nola {
+        None
+    } else if let Some(b) = call_backend {
+        Some(b)
+    } else if let Some(ref binding) = parsed_binding {
+        let raw = binding.backend.trim();
+        if raw.is_empty() {
+            expert_top_backend
+        } else if raw.eq_ignore_ascii_case("nola") {
+            None
+        } else {
+            Some(raw)
+        }
+    } else {
+        expert_top_backend
+    };
+
+    if let Some(raw_backend) = selected_external_raw {
+        let Some(ext) = nola_types::ExternalAgentId::parse(raw_backend) else {
+            return Err(format!("unsupported_expert_executor: {raw_backend}"));
+        };
+        if !network_allowed {
+            return Err("network_denied".into());
+        }
+        let matching_binding = parsed_binding
+            .as_ref()
+            .filter(|b| nola_types::ExternalAgentId::parse(b.backend.trim()) == Some(ext));
+        let binding_model = matching_binding
+            .and_then(|b| b.model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let eff_model = call_model
+            .or(binding_model)
+            .or(expert_model)
+            .map(ToString::to_string);
+        let eff_reasoning = call_reasoning
+            .or(expert_reasoning)
+            .map(ToString::to_string)
+            .or_else(|| route.reasoning_effort.clone());
+
+        let caller: Arc<dyn ModelCaller> = if external_runner().is_some() {
+            build_external_expert_caller(
+                ext,
+                eff_model,
+                eff_reasoning,
+                workspace_root,
+                route,
+                network_allowed,
+            )?
+        } else if ext == nola_types::ExternalAgentId::Codex {
+            let executor = CodexExecutor::new(Binding {
+                backend: ext.as_str().to_string(),
+                model: eff_model,
+                model_provider: matching_binding.and_then(|b| b.model_provider.clone()),
+            })?;
+            route.model = executor.model.clone().unwrap_or_else(|| "codex".into());
+            route.connection_id = "codex".into();
+            route.reasoning_effort = eff_reasoning;
+            route.capabilities = ModelCapabilities::default();
+            Arc::new(executor)
+        } else {
+            return build_external_expert_caller(
+                ext,
+                eff_model,
+                eff_reasoning,
+                workspace_root,
+                route,
+                network_allowed,
+            )
+            .map(|caller| ResolvedExecutionTarget {
+                caller,
+                execution_backend: ext.as_str().to_string(),
+                resolved_model: route.model.clone(),
+                reasoning_effort: route.reasoning_effort.clone(),
+            });
+        };
+
+        return Ok(ResolvedExecutionTarget {
+            caller,
+            execution_backend: ext.as_str().to_string(),
+            resolved_model: route.model.clone(),
+            reasoning_effort: route.reasoning_effort.clone(),
+        });
+    }
+
+    // Nola native resolution (5-tier precedence):
+    // 1. call_spec.model -> 2. call_spec.model_tier (!= Inherit) -> 3. expert_model_override
+    // -> 4. default_subagent_model (ad-hoc only) -> 5. inherit parent route.
+    if let Some(model) = call_model {
+        *route = parent.expert_route(store, route, model)?;
+    } else if let Some(tier) = call_tier.filter(|t| *t != ModelTier::Inherit) {
+        if let Some(resolver) = TIER_ROUTE_RESOLVER.get() {
+            if let Some(resolved_route) = resolver(store, route, Some(tier), is_ad_hoc_subagent)? {
+                *route = resolved_route;
+            }
+        }
+    } else if let Some(model) = expert_model {
+        *route = parent.expert_route(store, route, model)?;
+    } else if is_ad_hoc_subagent && call_tier.is_none() {
+        if let Some(resolver) = TIER_ROUTE_RESOLVER.get() {
+            if let Some(resolved_route) = resolver(store, route, None, true)? {
+                *route = resolved_route;
+            }
+        }
+    }
+
+    if let Some(effort) = call_reasoning.or(expert_reasoning) {
+        route.reasoning_effort = Some(effort.to_string());
+        route.capabilities.reasoning = true;
+    }
+
+    Ok(ResolvedExecutionTarget {
+        caller: Arc::clone(parent),
+        execution_backend: "nola".to_string(),
+        resolved_model: route.model.clone(),
+        reasoning_effort: route.reasoning_effort.clone(),
+    })
+}
+
 pub fn resolve(
     parent: &Arc<dyn ModelCaller>,
     store: &Store,
@@ -110,106 +391,69 @@ pub fn resolve(
     workspace: &std::path::Path,
     network_allowed: bool,
 ) -> Result<Arc<dyn ModelCaller>, String> {
-    let explicit_top_backend = settings
-        .and_then(|s| s.get("execution_backend").or_else(|| s.get("executionBackend")))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("nola"));
-    let binding = settings
-        .and_then(|s| s.pointer("/defaults/expertExecutor"))
-        .filter(|v| !v.is_null());
-    if let Some(binding) = binding {
-        let binding: Binding =
-            serde_json::from_value(binding.clone()).map_err(|e| e.to_string())?;
-        let raw_backend = binding.backend.trim();
-        if raw_backend.eq_ignore_ascii_case("nola") {
-            // Fall through to parent Nola caller.
-        } else {
-            match nola_types::ExternalAgentId::parse(raw_backend) {
-                Some(nola_types::ExternalAgentId::Codex) => {
-                    if !network_allowed {
-                        return Err("network_denied".into());
-                    }
-                    let executor = CodexExecutor::new(binding)?;
-                    route.model = executor.model.clone().unwrap_or_else(|| "codex".into());
-                    route.connection_id = "codex".into();
-                    route.reasoning_effort = None;
-                    route.capabilities = ModelCapabilities::default();
-                    return Ok(Arc::new(executor));
-                }
-                // External-agent isolation: run via Core external execution_backends, never Nola chat fallback.
-                Some(ext) => {
-                    return build_external_expert_caller(
-                        ext,
-                        binding.model.or_else(|| selection.map(ToString::to_string)),
-                        workspace,
-                        route,
-                        network_allowed,
-                    );
-                }
-                None => return Err(format!("unsupported_expert_executor: {}", binding.backend)),
-            }
-        }
-    } else if let Some(raw_backend) = explicit_top_backend {
-        match nola_types::ExternalAgentId::parse(raw_backend) {
-            Some(nola_types::ExternalAgentId::Codex) => {
-                if !network_allowed {
-                    return Err("network_denied".into());
-                }
-                let executor = CodexExecutor::new(Binding {
-                    backend: raw_backend.to_string(),
-                    model: selection.map(ToString::to_string),
-                    model_provider: None,
-                })?;
-                route.model = executor.model.clone().unwrap_or_else(|| "codex".into());
-                route.connection_id = "codex".into();
-                route.reasoning_effort = None;
-                route.capabilities = ModelCapabilities::default();
-                return Ok(Arc::new(executor));
-            }
-            Some(ext) => {
-                return build_external_expert_caller(
-                    ext,
-                    selection.map(ToString::to_string),
-                    workspace,
-                    route,
-                    network_allowed,
-                );
-            }
-            None => return Err(format!("unsupported_expert_executor: {raw_backend}")),
-        }
-    }
-    if let Some(model) = selection.filter(|s| !s.trim().is_empty()) {
-        *route = parent.expert_route(store, route, model)?;
-    }
-    Ok(Arc::clone(parent))
+    let resolved = resolve_execution_target(
+        parent,
+        store,
+        route,
+        None,
+        settings,
+        selection,
+        None,
+        workspace,
+        network_allowed,
+        false,
+    )?;
+    Ok(resolved.caller)
 }
 
 fn resolve_codex_binary() -> std::path::PathBuf {
+    let probe_dir = |dir: &std::path::Path| -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            for name in ["codex.exe", "codex.cmd", "codex.bat", "codex"] {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+            None
+        }
+        #[cfg(not(windows))]
+        {
+            let cand = dir.join("codex");
+            cand.is_file().then_some(cand)
+        }
+    };
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("codex");
-            if cand.is_file() {
-                return cand;
+            if let Some(found) = probe_dir(&dir) {
+                return found;
             }
         }
     }
     let home = std::env::var_os("NOLA_REAL_HOME")
         .or_else(|| std::env::var_os("HOME"))
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(std::path::PathBuf::from);
-    let mut extras = vec![
-        std::path::PathBuf::from("/opt/homebrew/bin/codex"),
-        std::path::PathBuf::from("/usr/local/bin/codex"),
-    ];
-    if let Some(h) = home {
-        extras.push(h.join(".local/bin/codex"));
-        extras.push(h.join(".npm-global/bin/codex"));
-        extras.push(h.join(".bun/bin/codex"));
-        extras.push(h.join(".cargo/bin/codex"));
+    let mut extra_dirs: Vec<PathBuf> = Vec::new();
+    #[cfg(not(windows))]
+    {
+        extra_dirs.push(std::path::PathBuf::from("/opt/homebrew/bin"));
+        extra_dirs.push(std::path::PathBuf::from("/usr/local/bin"));
     }
-    for cand in extras {
-        if cand.is_file() {
-            return cand;
+    if let Some(h) = home {
+        extra_dirs.push(h.join(".local").join("bin"));
+        extra_dirs.push(h.join(".npm-global").join("bin"));
+        extra_dirs.push(h.join(".bun").join("bin"));
+        extra_dirs.push(h.join(".cargo").join("bin"));
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+        extra_dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+    }
+    for dir in extra_dirs {
+        if let Some(found) = probe_dir(&dir) {
+            return found;
         }
     }
     std::path::PathBuf::from("codex")
@@ -395,11 +639,7 @@ impl CodexExecutor {
         if let Some(model) = &self.model {
             cmd.arg("--model").arg(model);
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        nola_tools::process_util::configure_process_group(&mut cmd);
         if params
             .cancel
             .as_ref()
@@ -436,9 +676,7 @@ impl CodexExecutor {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }
                 #[cfg(windows)]
-                let _ = Command::new("taskkill")
-                    .args(["/T", "/F", "/PID", &child.id().to_string()])
-                    .status();
+                nola_tools::process_util::kill_windows_process_tree(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(if cancelled {

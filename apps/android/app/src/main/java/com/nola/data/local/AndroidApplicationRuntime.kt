@@ -703,6 +703,24 @@ class AndroidApplicationRuntime(
         exec("get_product_setting") { put("key", key) }
             .takeUnless { it == JsonNull }?.jsonObject?.toCanonicalProductSetting()
 
+    fun subagentRoutingConfig(): SubagentRoutingConfig {
+        val setting = productSetting(PRODUCT_SETTING_SUBAGENT_ROUTING) ?: return SubagentRoutingConfig()
+        return SubagentRoutingConfig.fromValueJson(setting.valueJson)
+    }
+
+    fun saveSubagentRoutingConfig(
+        config: SubagentRoutingConfig,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ): SubagentRoutingConfig {
+        val normalized = config.normalized()
+        val saved = putProductSetting(
+            key = PRODUCT_SETTING_SUBAGENT_ROUTING,
+            valueJson = normalized.toValueJson(),
+            updatedAtMs = updatedAtMs,
+        )
+        return SubagentRoutingConfig.fromValueJson(saved.valueJson)
+    }
+
     fun deleteProductSetting(key: String): Boolean =
         mutate("delete_product_setting") { put("key", key) }.extractOkBoolean()
 

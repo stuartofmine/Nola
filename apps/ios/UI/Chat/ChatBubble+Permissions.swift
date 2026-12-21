@@ -171,7 +171,7 @@ struct HostPermissionDecisionCard: View {
                         Spacer(minLength: 6)
                         Image(systemName: "chevron.right")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white.opacity(0.45))
+                            .foregroundStyle(Color.white.opacity(0.62))
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
@@ -187,6 +187,7 @@ struct HostPermissionDecisionCard: View {
                             .strokeBorder(colorScheme == .dark ? Color.white.opacity(0.18) : Color.clear, lineWidth: 1)
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .opacity(request.canApprove ? 1 : 0.45)
                 }
                 .buttonStyle(.nolaTactileControl)
                 .frame(maxWidth: .infinity)

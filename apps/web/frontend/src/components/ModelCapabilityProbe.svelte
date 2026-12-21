@@ -14,9 +14,16 @@
     const credentialBinding = $derived(snapshot.probe_credential_bindings?.[model.protocol]);
     const verified = $derived(assessment?.evidence?.text_generation === true &&
         assessment.evidence.account_revision === accountRevision && assessment.evidence.credential_binding === credentialBinding);
-    const defaults: ExecutionCapabilities = {toolCalls:true,imageInput:true,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'};
+    const defaults: ExecutionCapabilities = {toolCalls:true,imageInput:true,imageGeneration:false,reasoning:false,samplingParameters:false,samplingRequiresNoReasoning:false,chatOutputTokenField:'auto'};
     let override = $state({...defaults});
-    $effect(() => { override = {...defaults, ...assessment?.user_override}; });
+    $effect(() => {
+        const saved = assessment?.user_override as (ExecutionCapabilities & { image_generation?: boolean }) | null | undefined;
+        override = {
+            ...defaults,
+            ...saved,
+            imageGeneration: saved?.imageGeneration ?? saved?.image_generation ?? defaults.imageGeneration,
+        };
+    });
     $effect(() => {
         if ((!override.reasoning || !override.samplingParameters) && override.samplingRequiresNoReasoning) {
             override.samplingRequiresNoReasoning = false;

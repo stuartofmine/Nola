@@ -363,26 +363,37 @@ final class MacRealModelE2ETests: XCTestCase {
         )
         try capturePNG(chatHosting, to: evidenceDir.appendingPathComponent("mac-09-chat-real-tool.png"))
 
+        workspaceModel.draft = """
+        请只输出一个 ```nola-ui id="paris" 代码块（不要额外解释），包含：
+        <State>{"days": 5, "budget": 150}</State>
+        <Column>
+          <Slider id="days" label="天数" bind="/days" min={1} max={20} />
+          <Slider id="budget" label="每日预算(EUR)" bind="/budget" min={50} max={500} />
+          <Button id="go" label="按所选天数和每日欧元预算给出简短的巴黎逐日行程，注明天数和预算" action="plan_paris" />
+        </Column>
+        """
+        workspaceModel.send()
+        let uiDeadline = ContinuousClock.now + .seconds(120)
+        while workspaceModel.isRunning && ContinuousClock.now < uiDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+        }
         let client = try MacApplicationServiceClient(databaseURL: databaseURL)
-        let command: [String: Any] = [
-            "type": "render_ui_surface", "conversation_id": try XCTUnwrap(workspaceModel.selectedConversationID),
-            "surface_id": "paris", "sendDataModel": true, "root_id": "root",
-            "data_model": ["days": 5, "budget": 150],
-            "components": [
-                ["id": "root", "component": "Column", "children": ["days", "budget", "go"]],
-                ["id": "days", "component": "Slider", "bind": "/days", "min": 1, "max": 20],
-                ["id": "budget", "component": "Slider", "bind": "/budget", "min": 50, "max": 500],
-                ["id": "go", "component": "Button", "child": "caption"],
-                ["id": "caption", "component": "Text", "text": "按所选天数和每日欧元预算给出简短的巴黎逐日行程，注明天数和预算"]
-            ]
+        let listCommand: [String: Any] = [
+            "type": "list_ui_surfaces",
+            "conversation_id": try XCTUnwrap(workspaceModel.selectedConversationID)
         ]
-        let result = try client.execute(commandData: JSONSerialization.data(withJSONObject: command))
-        let formSnapshot = try JSONDecoder().decode(AppleUISnapshot<MacCanonicalJSONValue>.self, from: result)
-        let action = try XCTUnwrap(formSnapshot.nodes["go"]?.actions.values.first)
+        let listResult = try client.execute(commandData: JSONSerialization.data(withJSONObject: listCommand))
+        struct ListSurfacesEnvelope: Decodable { let surfaces: [AppleUISnapshot<MacCanonicalJSONValue>] }
+        let surfaces = try JSONDecoder().decode(ListSurfacesEnvelope.self, from: listResult).surfaces
+        let formSnapshot = try XCTUnwrap(surfaces.first(where: { $0.identity.surface_id == "paris" }) ?? surfaces.last)
+        let sliderNodes = formSnapshot.nodes.values.filter { $0.component == "Slider" }
+        let daysNode = try XCTUnwrap(sliderNodes.first)
+        let budgetNode = try XCTUnwrap(sliderNodes.last)
+        let action = try XCTUnwrap(formSnapshot.nodes.values.compactMap { $0.actions.values.first }.first)
         let submission = AppleUISubmission(interaction: AppleUIInteraction<MacCanonicalJSONValue>(
             identity: formSnapshot.identity, expected_surface_revision: formSnapshot.revision,
-            edits: [.set(instanceID: "days", binding: "value", value: .number(10)),
-                    .set(instanceID: "budget", binding: "value", value: .number(260))], action: action),
+            edits: [.set(instanceID: daysNode.instance_id, binding: "value", value: .number(10)),
+                    .set(instanceID: budgetNode.instance_id, binding: "value", value: .number(260))], action: action),
             submission_id: UUID().uuidString, submitted_at_ms: Int64(Date().timeIntervalSince1970 * 1000))
         guard case .committed = await workspaceModel.submitUIInteraction(submission) else {
             return XCTFail("Mac rejected the form action")

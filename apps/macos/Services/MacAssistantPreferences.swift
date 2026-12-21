@@ -221,6 +221,64 @@ enum MacAssistantPreferences {
         set(section.isEmpty ? "chat" : section, for: MacProductSettingKeys.initialSection, in: store)
     }
 
+    private static func externalModelDefaultsKey(for backendID: String) -> String {
+        let normalized = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "nola.mac.external_backend.model.\(normalized)"
+    }
+
+    private static func externalReasoningEffortDefaultsKey(for backendID: String) -> String {
+        let normalized = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "nola.mac.external_backend.reasoning_effort.\(normalized)"
+    }
+
+    static func preferredExternalModelID(for backendID: String) -> String? {
+        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBackend.isEmpty else { return nil }
+        guard let stored = UserDefaults.standard.string(forKey: externalModelDefaultsKey(for: trimmedBackend))?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !stored.isEmpty else {
+            return nil
+        }
+        return stored
+    }
+
+    static func setPreferredExternalModelID(_ modelID: String?, for backendID: String) {
+        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBackend.isEmpty else { return }
+        let key = externalModelDefaultsKey(for: trimmedBackend)
+        let normalized = modelID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if normalized.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(normalized, forKey: key)
+        }
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
+    static func preferredExternalReasoningEffort(for backendID: String) -> String? {
+        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBackend.isEmpty else { return nil }
+        guard let stored = UserDefaults.standard.string(forKey: externalReasoningEffortDefaultsKey(for: trimmedBackend))?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !stored.isEmpty else {
+            return nil
+        }
+        return stored
+    }
+
+    static func setPreferredExternalReasoningEffort(_ effort: String?, for backendID: String) {
+        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBackend.isEmpty else { return }
+        let key = externalReasoningEffortDefaultsKey(for: trimmedBackend)
+        let normalized = effort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if normalized.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(normalized, forKey: key)
+        }
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
     nonisolated private final class Cache: @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [String: String?] = [:]
@@ -261,10 +319,16 @@ enum MacAssistantPreferences {
             }
         }
         guard let rawJSON,
-              let data = rawJSON.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(Setting<Value>.self, from: data),
-              decoded.schemaVersion == 1 else { return defaultValue }
-        return decoded.value
+              let data = rawJSON.data(using: .utf8) else { return defaultValue }
+        let decoder = JSONDecoder()
+        if let decoded = try? decoder.decode(Setting<Value>.self, from: data),
+           decoded.schemaVersion == 1 {
+            return decoded.value
+        }
+        if let bare = try? decoder.decode(Value.self, from: data) {
+            return bare
+        }
+        return defaultValue
     }
 
     private static func set<Value: Codable>(

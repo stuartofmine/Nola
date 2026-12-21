@@ -2793,3 +2793,25 @@
 "settings.about.platform" = "平台";
 "settings.about.me" = "關於我";
 "settings.about.created_by" = "由 Gao 創造。";
+
+
+"model.subagent_routing.title" = "子代理與分層路由";
+"model.subagent_routing.subtitle" = "為子代理以及快速/強力層級指定專用模型。保持自動時將繼承目前對話模型。";
+"model.subagent_routing.default_subagent" = "預設子代理模型";
+"model.subagent_routing.fast_model" = "快速模型";
+"model.subagent_routing.strong_model" = "強力模型";
+"model.subagent_routing.default_subagent_hint" = "未明確指定模型或層級時，臨時子代理預設使用的模型。";
+"model.subagent_routing.fast_model_hint" = "用於輕量級、快速層級的子代理任務。";
+"model.subagent_routing.strong_model_hint" = "用於複雜推理與驗證類強力層級子代理任務。";
+"model.subagent_routing.auto_inherit" = "自動（繼承目前對話模型）";
+"model.subagent_routing.custom_value_format" = "%@（自訂）";
+"model.subagent_routing.configured_count_format" = "已設定 %d 項";
+"model.subagent_routing.load_failed" = "無法載入子代理路由設定。";
+"model.subagent_routing.save_failed" = "無法儲存子代理路由設定。";
+"model.subagent_routing.retry" = "重試";
+"task.detail.execution_route" = "執行路由";
+"task.detail.reasoning_effort" = "推理強度";
+"settings.navigation.about" = "關於";
+"a2ui.table.search" = "篩選列…";
+"a2ui.table.empty" = "沒有相符的列";
+"a2ui.chart.total" = "總計";

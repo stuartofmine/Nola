@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use nola_store::{Store, Vault};
 use nola_types::{FrozenSystemBlock, ModelCapabilities, ModelProtocol, ModelRouteConfig};
@@ -17,6 +18,8 @@ use serde_json::{json, Value};
 pub use nola_modules::tool_policy::KV_APPLIED_CONFIG;
 pub const KV_VAULT_PATH: &str = "nola_vault_path";
 pub const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024; // 1 MiB
+pub const PRODUCT_SETTING_SUBAGENT_ROUTING: &str = "chat.subagent_routing";
+pub const PRODUCT_SETTING_IMAGE_MODEL: &str = "chat.default_image_model";
 
 /// Optional fallback route declaration accepted on `llm.fallbacks`, top-level `fallbacks`,
 /// or per-connection `fallbacks`.
@@ -91,6 +94,14 @@ pub struct AppliedConfig {
 pub struct LlmSection {
     #[serde(default)]
     pub default_model: Option<DefaultModelSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_image_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_subagent_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strong_model: Option<String>,
     #[serde(default)]
     pub connections: Vec<ConnectionConfig>,
 }
@@ -202,9 +213,9 @@ pub(crate) fn resolve_vault_path_for_store(store: &Store) -> PathBuf {
     default_vault_path(&default_db_path())
 }
 
-pub(crate) fn open_vault_for_store(store: &Store) -> Result<Vault, String> {
+pub(crate) fn open_vault_for_store(store: &Store) -> Result<Arc<Vault>, String> {
     let vault_path = resolve_vault_path_for_store(store);
-    Vault::open(vault_path).map_err(|e| format!("failed to open secret vault: {e}"))
+    Vault::open_shared(&vault_path).map_err(|e| format!("failed to open secret vault: {e}"))
 }
 
 /// Bind an explicit Vault file path to `store` (useful for isolated tests or custom DB dirs).
@@ -555,15 +566,25 @@ pub fn parse_applied_config_json(clean_json: &str) -> Result<AppliedConfig, Stri
     Ok(cfg)
 }
 
-/// Save `AppliedConfig` into `store`, extracting every non-empty literal `api_key` into the
-/// AES-256-GCM `Vault` under `model_conn_key:<conn.id>` and NEVER writing plaintext keys to SQLite `kv`.
-pub fn save_applied_config(store: &Store, cfg: &AppliedConfig) -> Result<(), String> {
+/// Persist `AppliedConfig` into SQLite `kv` without mirroring derived product settings
+/// (used internally when mirroring back from `put_product_setting` to avoid redundant writes).
+pub(crate) fn save_applied_config_raw(store: &Store, cfg: &AppliedConfig) -> Result<(), String> {
     let val = prepare_applied_config(store, cfg)?;
     store.set_kv(KV_APPLIED_CONFIG, &val).map_err(|e| e.to_string())
 }
 
+/// Save `AppliedConfig` into `store`, extracting every non-empty literal `api_key` into the
+/// AES-256-GCM `Vault` under `model_conn_key:<conn.id>` and NEVER writing plaintext keys to SQLite `kv`.
+pub fn save_applied_config(store: &Store, cfg: &AppliedConfig) -> Result<(), String> {
+    save_applied_config_raw(store, cfg)?;
+    sync_subagent_routing_setting(store, &cfg.llm);
+    sync_image_model_setting(store, &cfg.llm);
+    Ok(())
+}
+
 pub(crate) fn prepare_applied_config(store: &Store, cfg: &AppliedConfig) -> Result<Value, String> {
-    prepare_config_with_vault(&open_vault_for_store(store)?, cfg)
+    let vault = open_vault_for_store(store)?;
+    prepare_config_with_vault(&vault, cfg)
 }
 
 pub(crate) fn prepare_config_with_vault(vault: &Vault, cfg: &AppliedConfig) -> Result<Value, String> {
@@ -758,14 +779,173 @@ pub fn load_config_from_file(path: &Path, store: &Store) -> Result<AppliedConfig
     Ok(cfg)
 }
 
-pub fn load_applied_config(store: &Store) -> AppliedConfig {
-    if let Ok(Some(val)) = store.get_kv(KV_APPLIED_CONFIG) {
-        if let Ok(mut cfg) = serde_json::from_value::<AppliedConfig>(val.clone()) {
-            harvest_config_extras(&val, &mut cfg);
-            hydrate_runtime_config(store, &mut cfg);
-            return cfg;
+pub fn subagent_routing_setting_value(llm: &LlmSection) -> Value {
+    json!({
+        "default_subagent_model": llm.default_subagent_model,
+        "fast_model": llm.fast_model,
+        "strong_model": llm.strong_model,
+    })
+}
+
+pub fn image_model_setting_value(llm: &LlmSection) -> Value {
+    json!({
+        "default_image_model": llm.default_image_model,
+    })
+}
+
+fn overlay_optional_model_field(
+    obj: &serde_json::Map<String, Value>,
+    keys: &[&str],
+    target: &mut Option<String>,
+) {
+    for key in keys {
+        if let Some(val) = obj.get(*key) {
+            *target = val
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            return;
         }
     }
+}
+
+pub(crate) fn apply_subagent_routing_object(
+    obj: &serde_json::Map<String, Value>,
+    llm: &mut LlmSection,
+) {
+    overlay_optional_model_field(
+        obj,
+        &["default_subagent_model", "defaultSubagentModel"],
+        &mut llm.default_subagent_model,
+    );
+    overlay_optional_model_field(obj, &["fast_model", "fastModel"], &mut llm.fast_model);
+    overlay_optional_model_field(obj, &["strong_model", "strongModel"], &mut llm.strong_model);
+}
+
+pub(crate) fn apply_image_model_value(val: &Value, llm: &mut LlmSection) {
+    match val {
+        Value::Null => llm.default_image_model = None,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            llm.default_image_model = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        Value::Object(obj) => {
+            overlay_optional_model_field(
+                obj,
+                &["default_image_model", "defaultImageModel", "model"],
+                &mut llm.default_image_model,
+            );
+        }
+        _ => {}
+    }
+}
+
+fn extract_product_setting_value(raw: &Value) -> Option<Value> {
+    if raw.bool_any(&["__nola_setting"]) == Some(true) {
+        if raw.bool_any(&["deleted"]) == Some(true) {
+            return None;
+        }
+        if let Some(v) = raw.get("value") {
+            if !v.is_null() {
+                return Some(v.clone());
+            }
+            if let Some(parsed) = raw
+                .str_any(&["value_json"])
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            {
+                return Some(parsed);
+            }
+            return Some(Value::Null);
+        }
+        raw.str_any(&["value_json"])
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+    } else {
+        Some(raw.clone())
+    }
+}
+
+fn overlay_subagent_routing_setting(store: &Store, cfg: &mut AppliedConfig) {
+    let kv_key = format!("product_setting:{PRODUCT_SETTING_SUBAGENT_ROUTING}");
+    let Ok(Some(raw)) = store.get_kv(&kv_key) else {
+        return;
+    };
+    if let Some(Value::Object(obj)) = extract_product_setting_value(&raw) {
+        apply_subagent_routing_object(&obj, &mut cfg.llm);
+    }
+}
+
+fn overlay_image_model_setting(store: &Store, llm: &mut LlmSection) {
+    let kv_key = format!("product_setting:{PRODUCT_SETTING_IMAGE_MODEL}");
+    let Ok(Some(raw)) = store.get_kv(&kv_key) else {
+        return;
+    };
+    if let Some(val) = extract_product_setting_value(&raw) {
+        apply_image_model_value(&val, llm);
+    }
+}
+
+fn write_product_setting_envelope(store: &Store, key: &str, existing: Option<&Value>, val: Value) {
+    let kv_key = format!("product_setting:{key}");
+    let stored_rev = match existing {
+        Some(v) if v.bool_any(&["__nola_setting"]) == Some(true) => {
+            v.u64_any(&["revision"]).unwrap_or(0)
+        }
+        Some(_) => 1,
+        None => 0,
+    };
+    let val_json_str = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
+    let next_rev = stored_rev.saturating_add(1);
+    let ts = nola_types::now_ms();
+    let _ = store.set_kv(
+        &kv_key,
+        &json!({
+            "__nola_setting": true,
+            "key": key,
+            "value": val,
+            "value_json": val_json_str,
+            "revision": next_rev,
+            "updated_at_ms": ts,
+        }),
+    );
+}
+
+pub fn sync_subagent_routing_setting(store: &Store, llm: &LlmSection) {
+    let kv_key = format!("product_setting:{PRODUCT_SETTING_SUBAGENT_ROUTING}");
+    let existing = store.get_kv(&kv_key).ok().flatten();
+    let val = subagent_routing_setting_value(llm);
+    if let Some(ref raw) = existing {
+        if extract_product_setting_value(raw).as_ref() == Some(&val) {
+            return;
+        }
+    } else if llm.default_subagent_model.is_none()
+        && llm.fast_model.is_none()
+        && llm.strong_model.is_none()
+    {
+        return;
+    }
+    write_product_setting_envelope(store, PRODUCT_SETTING_SUBAGENT_ROUTING, existing.as_ref(), val);
+}
+
+pub fn sync_image_model_setting(store: &Store, llm: &LlmSection) {
+    let kv_key = format!("product_setting:{PRODUCT_SETTING_IMAGE_MODEL}");
+    let existing = store.get_kv(&kv_key).ok().flatten();
+    if let Some(ref raw) = existing {
+        if let Some(cur_val) = extract_product_setting_value(raw) {
+            let mut probe = LlmSection::default();
+            apply_image_model_value(&cur_val, &mut probe);
+            if probe.default_image_model == llm.default_image_model {
+                return;
+            }
+        }
+    } else if llm.default_image_model.is_none() {
+        return;
+    }
+    let val = image_model_setting_value(llm);
+    write_product_setting_envelope(store, PRODUCT_SETTING_IMAGE_MODEL, existing.as_ref(), val);
+}
+
+fn load_discovered_or_default_config(store: &Store) -> AppliedConfig {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     if let Some(discovered) = discover_config_path(&cwd) {
         if let Ok(raw) = read_config_file_safe(&discovered) {
@@ -779,6 +959,23 @@ pub fn load_applied_config(store: &Store) -> AppliedConfig {
         let _ = ensure_default_config_template();
     }
     AppliedConfig::default()
+}
+
+pub fn load_applied_config(store: &Store) -> AppliedConfig {
+    let mut cfg = if let Ok(Some(val)) = store.get_kv(KV_APPLIED_CONFIG) {
+        if let Ok(mut parsed) = serde_json::from_value::<AppliedConfig>(val.clone()) {
+            harvest_config_extras(&val, &mut parsed);
+            hydrate_runtime_config(store, &mut parsed);
+            parsed
+        } else {
+            load_discovered_or_default_config(store)
+        }
+    } else {
+        load_discovered_or_default_config(store)
+    };
+    overlay_subagent_routing_setting(store, &mut cfg);
+    overlay_image_model_setting(store, &mut cfg.llm);
+    cfg
 }
 
 /// Backward-compatible alias for `load_applied_config`.
@@ -893,7 +1090,14 @@ pub fn redacted_llm_config(llm: &LlmSection) -> Value {
             "hasApiKey": configured, "apiKeyConfigured": configured, "models": conn.models
         })
     }).collect();
-    json!({"default_model": llm.default_model, "connections": connections})
+    json!({
+        "default_model": llm.default_model,
+        "default_image_model": llm.default_image_model,
+        "default_subagent_model": llm.default_subagent_model,
+        "fast_model": llm.fast_model,
+        "strong_model": llm.strong_model,
+        "connections": connections
+    })
 }
 
 pub fn redacted_applied_llm_config(cfg: &AppliedConfig) -> Value {
@@ -987,6 +1191,13 @@ impl AppliedConfig {
             caps.sampling_requires_no_reasoning = value["samplingRequiresNoReasoning"] == true;
             caps.tool_calls = value["toolCalls"] == true;
             caps.image_input = value["imageInput"] == true;
+            if let Some(img_gen) = value
+                .get("imageGeneration")
+                .or_else(|| value.get("image_generation"))
+                .and_then(Value::as_bool)
+            {
+                caps.image_generation = img_gen;
+            }
             caps.sampling_parameters = value["samplingParameters"] == true;
             caps.reasoning = value["reasoning"] == true;
             caps.stream_reasoning = caps.reasoning;
@@ -1059,6 +1270,20 @@ impl AppliedConfig {
 
 pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, String> {
     cfg.selected_route(None, None)
+}
+
+/// Proactively refresh expiring/expired OAuth credentials (currently SIWC `siwc_responses`)
+/// on a resolved `ModelRouteConfig` before executing a turn.
+pub(crate) fn ensure_fresh_route_credentials(store: &Store, route: &mut ModelRouteConfig) {
+    if route.protocol == ModelProtocol::SiwcResponses {
+        if let Some(fresh) = crate::cli::model_siwc::ensure_fresh_siwc_access_token(
+            store,
+            &route.connection_id,
+            &route.api_key,
+        ) {
+            route.api_key = fresh;
+        }
+    }
 }
 
 /// A run keeps its config snapshot, but the active connection may change within it.
@@ -1138,7 +1363,14 @@ pub(crate) fn resolve_requested_model_selection(
     if let Some(rt) = running.iter().find(|r| {
         let rid = r.str_any(&["id"]).unwrap_or("");
         let rmodel = r.str_any(&["model"]).unwrap_or("");
-        rid == mid || rid == stripped_local || rmodel == mid
+        !rid.is_empty()
+            && (rid == mid
+                || rid == stripped_local
+                || rmodel == mid
+                || format!("{rid}:{rmodel}") == stripped_local
+                || stripped_local
+                    .split_once(':')
+                    .is_some_and(|(id, m)| id == rid && (m == rmodel || m.is_empty())))
     }) {
         if let Some(rid) = rt.str_any(&["id"])
             .filter(|s| !s.is_empty())
@@ -1177,31 +1409,419 @@ pub(crate) fn shared_llm_client(timeout: u64) -> Result<nola_llm::LlmClient, nol
     nola_llm::LlmClient::new(timeout)
 }
 
-pub(crate) fn http_model_caller(timeout: u64) -> Result<nola_engine::HttpModelCaller, nola_llm::LlmError> {
+pub fn http_model_caller(timeout: u64) -> Result<nola_engine::HttpModelCaller, nola_llm::LlmError> {
     Ok(
         nola_engine::HttpModelCaller::from_client(shared_llm_client(timeout)?)
             .with_expert_route_resolver(resolve_expert_route),
     )
 }
 
-fn resolve_expert_route(store: &Store, parent: &ModelRouteConfig, selection: &str) -> Result<ModelRouteConfig, String> {
-    if selection == parent.model {
+fn resolve_chatgpt_plan_selection(
+    store: &Store,
+    trimmed: &str,
+) -> Result<ModelRouteConfig, &'static str> {
+    if let Some((source, _)) = trimmed.split_once('/') {
+        crate::model_control::chatgpt_plan::route(store, source, trimmed)
+    } else if let Some((sub, slug)) = trimmed
+        .strip_prefix(crate::model_control::chatgpt_plan::SOURCE_PREFIX)
+        .and_then(|rest| rest.split_once(':'))
+    {
+        let source = format!(
+            "{}{sub}",
+            crate::model_control::chatgpt_plan::SOURCE_PREFIX
+        );
+        crate::model_control::chatgpt_plan::route(store, &source, slug)
+    } else {
+        crate::model_control::chatgpt_plan::route(store, trimmed, trimmed)
+    }
+}
+
+fn resolve_expert_route(
+    store: &Store,
+    parent: &ModelRouteConfig,
+    selection: &str,
+) -> Result<ModelRouteConfig, String> {
+    let trimmed = selection.trim();
+    if trimmed == parent.model
+        || trimmed == format!("{}:{}", parent.connection_id, parent.model)
+        || trimmed == format!("{}/{}", parent.connection_id, parent.model)
+    {
         return Ok(parent.clone());
     }
+    if crate::model_control::chatgpt_plan::is_plan_reference(trimmed) {
+        return resolve_chatgpt_plan_selection(store, trimmed)
+            .map_err(|err| format!("unavailable expert ChatGPT plan model '{trimmed}': {err}"));
+    }
     let cfg = load_active_config(store);
-    let (connection, model) = resolve_requested_model_selection(store, &cfg, selection)
+    let (connection, model) = resolve_requested_model_selection(store, &cfg, trimmed)
         .ok_or_else(|| format!("unknown expert model: {selection}"))?;
     if let Some(local) = connection.strip_prefix("local:") {
         let conn = crate::model_control::routing::local_connection(store, &cfg, Some(local))?;
-        return Ok(cfg.configured_route(&conn, &conn.models[0].id));
+        let first_id = conn
+            .models
+            .first()
+            .map(|m| m.id.as_str())
+            .ok_or_else(|| format!("unavailable local expert model: {selection}"))?;
+        return Ok(cfg.configured_route(&conn, first_id));
     }
-    let config = cfg.llm.connections.iter()
+    let config = cfg
+        .llm
+        .connections
+        .iter()
         .find(|c| c.id == connection && c.models.iter().any(|m| m.id == model))
         .ok_or_else(|| format!("unavailable expert model: {selection}"))?;
     if connection == parent.connection_id && model == parent.model {
         return Ok(parent.clone());
     }
     Ok(cfg.configured_route(config, &model))
+}
+
+pub(crate) fn disabled_connections_and_models(
+    store: &Store,
+) -> (HashSet<String>, HashSet<(String, String)>) {
+    let mut disabled_conns = HashSet::new();
+    let mut disabled_models = HashSet::new();
+    for rec in store
+        .list_module_records::<Value>("model_connection")
+        .unwrap_or_default()
+    {
+        if rec.bool_any(&["enabled"]) == Some(false) {
+            if let Some(id) = rec.str_non_empty(&["id"]) {
+                disabled_conns.insert(id.to_string());
+            }
+        }
+    }
+    if let Ok(Some(Value::Array(profiles))) = store.get_kv("web_model_profiles") {
+        for prof in profiles {
+            let ep_id = prof
+                .pointer("/endpoint/id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if prof.pointer("/endpoint/enabled") == Some(&Value::Bool(false)) {
+                if let Some(id) = ep_id {
+                    disabled_conns.insert(id.to_string());
+                }
+            }
+            if prof["enabled"] == false {
+                if let (Some(cid), Some(mid)) = (
+                    ep_id,
+                    prof.str_non_empty(&["modelName", "model_name", "modelId"]),
+                ) {
+                    disabled_models.insert((cid.to_string(), mid.to_string()));
+                }
+            }
+        }
+    }
+    (disabled_conns, disabled_models)
+}
+
+fn is_fast_tier_model_id(model_id: &str) -> bool {
+    let lower = model_id.to_ascii_lowercase();
+    if lower.contains("image")
+        || lower.contains("dall-e")
+        || lower.contains("imagen")
+        || lower.contains("embed")
+    {
+        return false;
+    }
+    const FAST_TOKENS: &[&str] = &[
+        "4o-mini",
+        "deepseek-chat",
+        "deepseek-flash",
+        "mini",
+        "flash",
+        "haiku",
+        "nano",
+        "small",
+        "lite",
+        "fast",
+    ];
+    FAST_TOKENS.iter().any(|tok| lower.contains(tok))
+}
+
+fn resolve_configured_slot_route(
+    store: &Store,
+    cfg: &AppliedConfig,
+    base_route: &ModelRouteConfig,
+    slot_name: &str,
+    selection: &str,
+    disabled_conns: &HashSet<String>,
+    disabled_models: &HashSet<(String, String)>,
+) -> Option<ModelRouteConfig> {
+    let trimmed = selection.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == base_route.model
+        || trimmed == format!("{}:{}", base_route.connection_id, base_route.model)
+        || trimmed == format!("{}/{}", base_route.connection_id, base_route.model)
+    {
+        return Some(base_route.clone());
+    }
+    if crate::model_control::chatgpt_plan::is_plan_reference(trimmed) {
+        return match resolve_chatgpt_plan_selection(store, trimmed) {
+            Ok(route) => Some(route),
+            Err(err) => {
+                eprintln!(
+                    "[nola-config] warning: configured {slot_name} '{trimmed}' ChatGPT plan model unavailable ({err}); falling back"
+                );
+                None
+            }
+        };
+    }
+    let Some((connection, model)) = resolve_requested_model_selection(store, cfg, trimmed) else {
+        eprintln!(
+            "[nola-config] warning: configured {slot_name} '{trimmed}' could not be resolved; falling back"
+        );
+        return None;
+    };
+    if let Some(local) = connection.strip_prefix("local:") {
+        match crate::model_control::routing::local_connection(store, cfg, Some(local)) {
+            Ok(conn) => {
+                if let Some(first) = conn.models.first() {
+                    return Some(cfg.configured_route(&conn, &first.id));
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "[nola-config] warning: configured {slot_name} '{trimmed}' local model unavailable ({err}); falling back"
+                );
+                return None;
+            }
+        }
+        return None;
+    }
+    if disabled_conns.contains(&connection)
+        || disabled_models.contains(&(connection.clone(), model.clone()))
+    {
+        eprintln!(
+            "[nola-config] warning: configured {slot_name} '{trimmed}' is disabled; falling back"
+        );
+        return None;
+    }
+    let Some(conn) = cfg.llm.connections.iter().find(|c| {
+        c.id == connection && (c.models.is_empty() || c.models.iter().any(|m| m.id == model))
+    }) else {
+        eprintln!(
+            "[nola-config] warning: configured {slot_name} '{trimmed}' not found in active connections; falling back"
+        );
+        return None;
+    };
+    if connection == base_route.connection_id && model == base_route.model {
+        return Some(base_route.clone());
+    }
+    Some(cfg.configured_route(conn, &model))
+}
+
+fn discover_fast_tier_route(
+    store: &Store,
+    cfg: &AppliedConfig,
+    base_route: &ModelRouteConfig,
+    disabled_conns: &HashSet<String>,
+    disabled_models: &HashSet<(String, String)>,
+) -> Option<ModelRouteConfig> {
+    let mut best: Option<((u8, usize, usize), ModelRouteConfig)> = None;
+    for (c_idx, conn) in cfg.llm.connections.iter().enumerate() {
+        if disabled_conns.contains(&conn.id) {
+            continue;
+        }
+        let rank = if conn.id == base_route.connection_id {
+            0u8
+        } else if conn.model_protocol() == base_route.protocol {
+            1u8
+        } else {
+            2u8
+        };
+        for (m_idx, entry) in conn.models.iter().enumerate() {
+            if disabled_models.contains(&(conn.id.clone(), entry.id.clone())) {
+                continue;
+            }
+            if !is_fast_tier_model_id(&entry.id) {
+                continue;
+            }
+            let route = cfg.configured_route(conn, &entry.id);
+            if !route.capabilities.tool_calls || route.capabilities.image_generation {
+                continue;
+            }
+            let key = (rank, c_idx, m_idx);
+            if best.as_ref().is_none_or(|(best_key, _)| key < *best_key) {
+                best = Some((key, route));
+            }
+        }
+    }
+    if let Some((_, route)) = best {
+        return Some(route);
+    }
+
+    let running = nola_modules::LocalModelProcessManager::global().list_running_models();
+    for rt in running {
+        let Some(rid) = rt.str_non_empty(&["id"]) else {
+            continue;
+        };
+        let rmodel = rt.str_non_empty(&["model"]).unwrap_or(rid);
+        if !is_fast_tier_model_id(rmodel) && !is_fast_tier_model_id(rid) {
+            continue;
+        }
+        if let Ok(conn) = crate::model_control::routing::local_connection(store, cfg, Some(rid)) {
+            if let Some(first) = conn.models.first() {
+                let route = cfg.configured_route(&conn, &first.id);
+                if route.capabilities.tool_calls && !route.capabilities.image_generation {
+                    return Some(route);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_subagent_tier_route(
+    store: &Store,
+    base_route: &ModelRouteConfig,
+    tier: Option<nola_types::ModelTier>,
+    is_ad_hoc_subagent: bool,
+) -> Result<Option<ModelRouteConfig>, String> {
+    let cfg = load_active_config(store);
+    let (disabled_conns, disabled_models) = disabled_connections_and_models(store);
+    match (tier, is_ad_hoc_subagent) {
+        (Some(nola_types::ModelTier::Fast), _) => {
+            if let Some(sel) = cfg
+                .llm
+                .fast_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(route) = resolve_configured_slot_route(
+                    store,
+                    &cfg,
+                    base_route,
+                    "fast_model",
+                    sel,
+                    &disabled_conns,
+                    &disabled_models,
+                ) {
+                    return Ok(Some(route));
+                }
+            }
+            Ok(discover_fast_tier_route(
+                store,
+                &cfg,
+                base_route,
+                &disabled_conns,
+                &disabled_models,
+            ))
+        }
+        (Some(nola_types::ModelTier::Strong), _) => {
+            if let Some(sel) = cfg
+                .llm
+                .strong_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(route) = resolve_configured_slot_route(
+                    store,
+                    &cfg,
+                    base_route,
+                    "strong_model",
+                    sel,
+                    &disabled_conns,
+                    &disabled_models,
+                ) {
+                    return Ok(Some(route));
+                }
+            }
+            let can_boost = base_route.capabilities.reasoning
+                && matches!(
+                    base_route
+                        .reasoning_effort
+                        .as_deref()
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .as_deref(),
+                    None | Some("") | Some("low") | Some("medium")
+                );
+            if can_boost {
+                let mut boosted = base_route.clone();
+                boosted.reasoning_effort = Some("high".into());
+                return Ok(Some(boosted));
+            }
+            Ok(None)
+        }
+        (Some(nola_types::ModelTier::Balanced | nola_types::ModelTier::Inherit), _) => Ok(None),
+        (None, true) => {
+            if let Some(sel) = cfg
+                .llm
+                .default_subagent_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Ok(resolve_configured_slot_route(
+                    store,
+                    &cfg,
+                    base_route,
+                    "default_subagent_model",
+                    sel,
+                    &disabled_conns,
+                    &disabled_models,
+                ));
+            }
+            Ok(None)
+        }
+        (None, false) => Ok(None),
+    }
+}
+
+pub fn execution_targets_prompt_summary(store: &Store) -> String {
+    let cfg = load_active_config(store);
+    let mut tier_parts = vec!["inherit (default)".to_string()];
+    if let Some(m) = cfg
+        .llm
+        .fast_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        tier_parts.push(format!("fast={m}"));
+    }
+    if let Some(m) = cfg
+        .llm
+        .strong_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        tier_parts.push(format!("strong={m}"));
+    }
+    if let Some(m) = cfg
+        .llm
+        .default_subagent_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        tier_parts.push(format!("subagent={m}"));
+    }
+    let installed_ext: Vec<String> = crate::execution_backends::execution_backend_catalog()
+        .into_iter()
+        .filter(|b| {
+            b.str_any(&["kind"]) == Some("external_cli") && b.bool_any(&["installed"]) == Some(true)
+        })
+        .filter_map(|b| b.str_non_empty(&["id"]).map(ToString::to_string))
+        .collect();
+    let ext_line = if installed_ext.is_empty() {
+        "none".to_string()
+    } else {
+        installed_ext.join(", ")
+    };
+    format!(
+        "[Subagent Execution Targets]\n\
+         Model tiers: {}.\n\
+         Installed external CLIs: {ext_line}.\n\
+         Default `spawn_agent` to `inherit`; use `model_tier=\"fast\"` for high-volume read-only fan-out; use `execution_backend` for isolated external coding CLIs; call `list_execution_targets` before choosing specific models or checking external agent quotas.",
+        tier_parts.join(", ")
+    )
 }
 
 /// Build the immutable Turn-0 frozen system prompt prefix (NEVER mutated mid-session).
@@ -1222,7 +1842,7 @@ pub(crate) fn frozen_system_blocks_for_run(
 
 pub(crate) const VISUAL_DIAGRAM_GUIDANCE: &str =
     "- Visual diagrams (priority: A2UI > Mermaid > SVG): Nola natively renders `mermaid` (v11 Neo) and fenced `svg` blocks across web, macOS, iOS, and Android.\n\
-      1) Interactive controls, forms, checklists, or comparisons -> use `render_ui_surface` (A2UI).\n\
+      1) Interactive controls, forms, calculators, dashboards, sortable tables, charts, checklists, or comparisons -> stream an inline ```` ```nola-ui ```` JSX block (A2UI).\n\
       2) Flowcharts, architecture diagrams, sequence/state/ER/Gantt diagrams -> prefer a fenced `mermaid` block. Keep node IDs concise and consistent, and DO NOT add `classDef` or `style` lines with hardcoded fill/stroke/color values — Nola's built-in Mermaid v11 Neo theme styles nodes automatically for both light and dark modes.\n\
       3) Custom vector illustrations, icons, or compact conceptual graphics (<=6 elements) or when the user explicitly requests SVG -> use a fenced `svg` block with an explicit `viewBox`, generous padding, and pure static SVG only (no `<script>`, `<foreignObject>`, `on*` handlers, or external URLs).\n";
 
@@ -1234,7 +1854,7 @@ pub(crate) fn frozen_system_blocks_with_options(
 ) -> Vec<FrozenSystemBlock> {
     let ui_guidance = if supports_a2ui {
         format!(
-            "- Interactive UI (A2UI): You can render native interactive UI cards directly inside the conversation with `render_ui_surface` (auto-allowed, no confirmation prompt). Proactively call `render_ui_surface` instead of plain-text questionnaires or static bullet lists whenever interactive controls make the reply faster and clearer — e.g. multi-field forms, trip/schedule/budget planners, preference or parameter configurators (sliders, choice pickers, checkboxes, date/time pickers), tabbed side-by-side comparisons when comparing 2+ options/tools/plans for the user to pick, interactive checklists, quizzes, or actionable decision cards. Once rendered, do NOT duplicate the form or option table in markdown text — write only a concise 1-2 sentence intro. Use plain text for simple Q&A or explanations.\n{VISUAL_DIAGRAM_GUIDANCE}"
+            "- Interactive Intelligent UI (A2UI): Render native interactive UI cards directly inside the conversation by streaming an inline ```` ```nola-ui ```` JSX block for instant progressive rendering (optionally pass `surface_id=\"...\"` on the fence or root tag to update an existing surface in place, or `<DeleteSurface id=\"...\" />` inside a ```` ```nola-ui ```` block to remove one). Available 22-component catalog: layout (`Card`, `Column`, `Row`, `Tabs`, `Modal`, `List`, `Divider`, `Accordion`, `Icon`), rich data & status (`Table`, `Chart` [bar/line/pie/donut], `Metric`, `Badge`, `Progress`, `Callout`), text (`Text`), and interactive controls (`Button`, `TextField`, `CheckBox`, `ChoicePicker`, `Slider`, `DateTimeInput`). Seed reactive state with `<State>{{\"key\": value}}</State>` and bind live calculations with `data.key` + pure formulas (`add`, `sub`, `mul`, `div`, `round`, `min`, `max`, `clamp`, `percent`, `sum`, `avg`, `count`, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `if`, `concat`, `formatCurrency`, `formatNumber`, `formatString`, `formatDate`). NEVER dump long narrative prose, multi-day itineraries, or ordinary bullet lists into `nola-ui` `<Text>` stacks. Write narrative text and schedules in normal Markdown (which streams with smooth ink-wave prose and native text selection), and reserve `nola-ui` strictly for genuine interactive or visual widgets: interactive forms/planners (`TextField`, `ChoicePicker`, `Slider`, `Button`), tabbed comparisons (`Tabs`), sortable/searchable data tables (`Table`), native charts (`Chart`), KPI metric strips (`Metric` in a `Row`), progress/status dashboards (`Progress`, `Badge`), and collapsible detail panels (`Accordion`). Keep each `nola-ui` block focused and concise. Once rendered, do NOT duplicate the widget content in markdown text — write only a concise 1-2 sentence intro. Use plain text for simple Q&A or explanations.\n{VISUAL_DIAGRAM_GUIDANCE}"
         )
     } else {
         "- Terminal interaction: This terminal client does NOT render graphical UI cards. When asking the user to choose among options or answer a clarifying question, use `request_user_input` (interactive terminal selector) or concise numbered text options.\n".to_string()

@@ -1547,8 +1547,26 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             guard case .ready(let info) = server.state else { return XCTFail("Local sharing failed: \(server.state)") }
             XCTAssertTrue(defaults.bool(forKey: MacManagedNolaServer.enabledKey))
             XCTAssertEqual(info.origin.host, "127.0.0.1")
-            let (_, response) = try await URLSession.shared.data(from: info.origin.appendingPathComponent("api/health"))
+            let (healthData, response) = try await URLSession.shared.data(from: info.origin.appendingPathComponent("api/health"))
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            struct ManagedHealthPayload: Decodable {
+                struct HostInfo: Decodable {
+                    let id: String
+                    let permissionProtocolVersion: Int
+                }
+                let ok: Bool
+                let version: String
+                let service: String
+                let mode: String
+                let host: HostInfo
+            }
+            let health = try JSONDecoder().decode(ManagedHealthPayload.self, from: healthData)
+            XCTAssertTrue(health.ok)
+            XCTAssertEqual(health.version, "2.0.0")
+            XCTAssertEqual(health.service, "nola-v2")
+            XCTAssertEqual(health.mode, "web")
+            XCTAssertEqual(health.host.id, info.hostID)
+            XCTAssertEqual(health.host.permissionProtocolVersion, 1)
             // Capture the settled sharing panel, after the startup indicator fades.
             try await Task.sleep(for: .milliseconds(500))
         }
@@ -2244,12 +2262,27 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertFalse(info.accessToken.isEmpty)
         XCTAssertTrue(info.clientAPI.path.hasPrefix("/api/mobile"))
 
-        // Verify live HTTP reachability using the handshake origin + bearer token.
+        // Verify live HTTP reachability and typed contract decoding using the handshake origin + bearer token.
         var request = URLRequest(url: info.clientAPI.appendingPathComponent("agent/settings"))
         request.setValue("Bearer \(info.accessToken)", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (settingsData, response) = try await URLSession.shared.data(for: request)
         let http = try XCTUnwrap(response as? HTTPURLResponse)
         XCTAssertEqual(http.statusCode, 200, "Live MacManagedNolaServer must serve /api/mobile/agent/settings")
+        struct ManagedSettingsPayload: Decodable {
+            struct HostIdentity: Decodable {
+                let id: String
+                let permission_protocol_version: Int
+            }
+            let host_identity: HostIdentity
+            let execution_backends: [MacRemoteExecutionBackend]
+        }
+        let decodedSettings = try JSONDecoder().decode(ManagedSettingsPayload.self, from: settingsData)
+        XCTAssertEqual(decodedSettings.host_identity.id, info.hostID)
+        XCTAssertEqual(decodedSettings.host_identity.permission_protocol_version, 1)
+        XCTAssertTrue(
+            decodedSettings.execution_backends.contains(where: { $0.id == "nola" }),
+            "Live /api/mobile/agent/settings must decode production MacRemoteExecutionBackend array including nola"
+        )
 
         // 2. Clean stop and second startup (restart lifecycle).
         server.stop()
@@ -2263,5 +2296,561 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(restartedInfo.hostID, info.hostID)
         server.stop()
         XCTAssertEqual(server.state, .stopped)
+    }
+
+    // MARK: - 13. Real-Core Contract Lockstep Across All Production Decoders
+
+    @MainActor
+    func testRealCoreContractLockstepAllProductionDecoders() async throws {
+        guard let executable = MacAgentHostExecutableLocator.resolve() else {
+            XCTFail("Bundled nola-runtime executable must be resolvable for real Core contract-lockstep E2E")
+            return
+        }
+        let root = try makeTempDirectory("real-core-contract-lockstep")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("contract-lockstep.db"))
+        let defaultsSuite = "com.nola.tests.contract-lockstep.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuite))
+        defer { defaults.removePersistentDomain(forName: defaultsSuite) }
+
+        let environment = MacAppEnvironment(applicationSupportRoot: root, cachesRoot: root)
+        let server = MacManagedNolaServer(
+            environment: environment,
+            executable: executable,
+            bindAddress: "127.0.0.1",
+            port: 0,
+            startupTimeout: .seconds(15),
+            defaults: defaults
+        )
+        defer { server.stop() }
+
+        // 1. Real in-process Core FFI executionBackendsList(withUsage: true) -> [MacRemoteExecutionBackend]
+        let ffiBackends = try port.executionBackendsList(withUsage: true)
+        XCTAssertFalse(ffiBackends.isEmpty, "Real Core executionBackendsList must return non-empty backends")
+        XCTAssertTrue(ffiBackends.contains(where: { $0.id == "nola" }), "Backends must include built-in nola")
+        let ffiExternalBackends = ffiBackends.filter { $0.id != "nola" }
+        XCTAssertFalse(ffiExternalBackends.isEmpty, "Backends must include external execution backends")
+        XCTAssertTrue(
+            ffiExternalBackends.contains(where: { !$0.installCommands.isEmpty }),
+            "External backends must decode non-empty installCommands strings from Rust's [{command, via}] objects"
+        )
+        XCTAssertTrue(
+            ffiExternalBackends.contains(where: { $0.usageQuota != nil }),
+            "External backends with withUsage: true must decode AppleExecutionBackendUsageQuota"
+        )
+
+        // 2. Real MacRemoteHostService + direct HTTP /api/execution-backends against live MacManagedNolaServer
+        await server.start()
+        guard case .ready(let info) = server.state else {
+            XCTFail("Expected MacManagedNolaServer .ready, got \(server.state)")
+            return
+        }
+        let configStore = MacRemoteHostConfigurationStore(
+            applicationPort: port,
+            userDefaults: defaults,
+            usesEphemeralCredentials: true
+        )
+        let hostConfig = MacRemoteHostConfiguration(
+            baseURL: info.origin,
+            token: info.accessToken,
+            expectedHostID: info.hostID
+        )
+        try configStore.upsertHost(hostConfig, displayName: "Contract Lockstep Host", makeActive: true)
+        let remoteHost = MacRemoteHostService(configurationStore: configStore)
+
+        let remoteSettingsBackends = try await remoteHost.fetchExecutionBackends()
+        XCTAssertTrue(remoteSettingsBackends.contains(where: { $0.id == "nola" }))
+        XCTAssertTrue(
+            remoteSettingsBackends.filter({ $0.id != "nola" }).contains(where: { !$0.installCommands.isEmpty }),
+            "MacRemoteHostService.fetchExecutionBackends() must decode non-empty installCommands over HTTP"
+        )
+
+        let remoteUsageBackends = try await remoteHost.fetchExecutionBackendsUsage(configuration: hostConfig)
+        XCTAssertFalse(remoteUsageBackends.isEmpty)
+        XCTAssertTrue(
+            remoteUsageBackends.contains(where: { $0.usageQuota != nil }),
+            "MacRemoteHostService.fetchExecutionBackendsUsage() must decode usageQuota over HTTP"
+        )
+
+        var httpBackendsComponents = try XCTUnwrap(
+            URLComponents(url: info.origin.appendingPathComponent("api/execution-backends"), resolvingAgainstBaseURL: false)
+        )
+        httpBackendsComponents.queryItems = [URLQueryItem(name: "with_usage", value: "true")]
+        var httpBackendsReq = URLRequest(url: try XCTUnwrap(httpBackendsComponents.url))
+        httpBackendsReq.setValue("Bearer \(info.accessToken)", forHTTPHeaderField: "Authorization")
+        let (httpBackendsData, httpBackendsResp) = try await URLSession.shared.data(for: httpBackendsReq)
+        XCTAssertEqual((httpBackendsResp as? HTTPURLResponse)?.statusCode, 200)
+        struct HTTPExecutionBackendsEnvelope: Decodable {
+            let backends: [MacRemoteExecutionBackend]
+        }
+        let httpBackends = try JSONDecoder().decode(HTTPExecutionBackendsEnvelope.self, from: httpBackendsData).backends
+        XCTAssertTrue(httpBackends.contains(where: { $0.id == "nola" }))
+        XCTAssertTrue(
+            httpBackends.filter({ $0.id != "nola" }).contains(where: { !$0.installCommands.isEmpty && $0.usageQuota != nil }),
+            "GET /api/execution-backends?with_usage=true must decode installCommands and usageQuota via MacRemoteExecutionBackend"
+        )
+
+        // 3. Real Core security_policy_get -> AppleSecurityPolicyState (decodes Snapshot.dataBoundary & Snapshot.toolPolicy)
+        let securityPolicyReq = try JSONSerialization.data(withJSONObject: ["type": "security_policy_get"])
+        let securityPolicyData = try port.executeRawCommand(securityPolicyReq)
+        let securityPolicy = try XCTUnwrap(
+            AppleSecurityPolicyState.decode(from: securityPolicyData),
+            "Real Core security_policy_get must decode via AppleSecurityPolicyState.decode(from:)"
+        )
+        XCTAssertFalse(securityPolicy.usingLocalFallback)
+        XCTAssertEqual(securityPolicy.domainDecisions.count, AppleToolCapabilityDomain.allCases.count)
+        XCTAssertTrue(AppleUnifiedPermissionProfile.allCases.contains(securityPolicy.defaultPermissionProfile))
+        XCTAssertTrue(ApplePiiRedactionMode.allCases.contains(securityPolicy.piiRedactionMode))
+
+        // 4. Real Core conversation_queue_enqueue & conversation_queue_steer_now -> AppleConversationQueueResponse
+        let queueConvID = "contract-queue-\(UUID().uuidString.lowercased())"
+        let enqueued = try port.enqueueConversationMessage(
+            conversationID: queueConvID,
+            content: "Contract lockstep queued prompt",
+            mode: "queue"
+        )
+        let enqueuedItem = try XCTUnwrap(enqueued.item, "conversation_queue_enqueue must decode item")
+        XCTAssertEqual(enqueuedItem.content, "Contract lockstep queued prompt")
+        XCTAssertEqual(enqueuedItem.mode, "queue")
+        XCTAssertTrue(enqueued.queuedMessages.contains(where: { $0.id == enqueuedItem.id }))
+        XCTAssertFalse(enqueued.cancelledActiveRun)
+
+        let steered = try port.steerQueuedMessageNow(conversationID: queueConvID, itemID: enqueuedItem.id)
+        let steeredItem = try XCTUnwrap(steered.item, "conversation_queue_steer_now must decode item")
+        XCTAssertEqual(steeredItem.id, enqueuedItem.id)
+        XCTAssertEqual(steeredItem.mode, "steer")
+        XCTAssertEqual(steered.queuedMessages.first?.id, enqueuedItem.id)
+        XCTAssertFalse(steered.cancelledActiveRun, "cancelled_active must decode cleanly via AppleConversationQueueResponse")
+        _ = try port.removeQueuedMessage(conversationID: queueConvID, itemID: enqueuedItem.id)
+
+        // 5. Real Core orchestration_list -> MacWorkspaceReviewView.MacOrchestrationListPayload
+        let orchestrationReq = try JSONSerialization.data(withJSONObject: ["type": "orchestration_list"])
+        let orchestrationData = try port.executeRawCommand(orchestrationReq)
+        let orchestrationObj = try XCTUnwrap(JSONSerialization.jsonObject(with: orchestrationData) as? [String: Any])
+        XCTAssertEqual(orchestrationObj["ok"] as? Bool, true)
+        let orchestrationPayload = try JSONDecoder().decode(
+            MacWorkspaceReviewView.MacOrchestrationListPayload.self,
+            from: orchestrationData
+        )
+        XCTAssertGreaterThanOrEqual(orchestrationPayload.runs.count, 0)
+
+        // 6. MacModelExecutionCapabilities: camelCase + snake_case imageGeneration + forward-compatible keys (no closed-key rejection)
+        let camelCapabilitiesJSON = Data(#"""
+        {
+            "toolCalls": true,
+            "imageInput": true,
+            "reasoning": true,
+            "samplingParameters": true,
+            "samplingRequiresNoReasoning": false,
+            "chatOutputTokenField": "max_completion_tokens",
+            "imageGeneration": true,
+            "futureForwardCompatibleFlag": true
+        }
+        """#.utf8)
+        let camelCaps = try JSONDecoder().decode(MacModelExecutionCapabilities.self, from: camelCapabilitiesJSON)
+        XCTAssertTrue(camelCaps.toolCalls)
+        XCTAssertEqual(camelCaps.imageGeneration, true)
+        XCTAssertEqual(camelCaps.chatOutputTokenField, .maxCompletionTokens)
+
+        let snakeCapabilitiesJSON = Data(#"""
+        {
+            "toolCalls": true,
+            "imageInput": false,
+            "reasoning": false,
+            "samplingParameters": false,
+            "image_generation": true,
+            "unknown_future_capability": "v3"
+        }
+        """#.utf8)
+        let snakeCaps = try JSONDecoder().decode(MacModelExecutionCapabilities.self, from: snakeCapabilitiesJSON)
+        XCTAssertEqual(snakeCaps.imageGeneration, true)
+
+        // 7. plugin_page_read response structure via MacPluginPageDocument (including a2ui support)
+        let installedPages = try port.listPluginPages()
+        if let firstPage = installedPages.first {
+            let liveDoc = try port.readPluginPageDocument(id: firstPage.id)
+            XCTAssertEqual(liveDoc.id, firstPage.id)
+        }
+        let pluginPageJSON = Data(#"""
+        {
+            "id": "demo-plugin:dashboard",
+            "plugin_id": "demo-plugin",
+            "title": "Demo A2UI Dashboard",
+            "render_mode": "a2ui",
+            "html": null,
+            "url": null,
+            "dsh_cli_available": false,
+            "a2ui": {
+                "version": "1.0",
+                "surfaceId": "demo-surface",
+                "components": [{"id": "root", "type": "card"}]
+            }
+        }
+        """#.utf8)
+        let pluginPageDoc = try JSONDecoder().decode(MacPluginPageDocument.self, from: pluginPageJSON)
+        XCTAssertEqual(pluginPageDoc.id, "demo-plugin:dashboard")
+        XCTAssertEqual(pluginPageDoc.pluginId, "demo-plugin")
+        XCTAssertEqual(pluginPageDoc.renderMode, "a2ui")
+        XCTAssertEqual(pluginPageDoc.dshCliAvailable, false)
+        XCTAssertNotNil(pluginPageDoc.a2ui, "MacPluginPageDocument must preserve a2ui payload from plugin_page_read")
+    }
+
+    func testIntelligentUINativeComponentsLightAndDarkVisualQA() async throws {
+        let snapshotJSON = #"""
+        {
+            "identity": {
+                "owner": {
+                    "authority_id": "local",
+                    "conversation_id": "conv-nola-ui-visual-qa",
+                    "participant_id": "assistant",
+                    "context_id": "ctx-budget",
+                    "originating_run_id": "run-visual-qa",
+                    "message_id": "msg-visual-qa",
+                    "part_id": "part-visual-qa"
+                },
+                "surface_id": "surface-budget-dashboard",
+                "generation": 1
+            },
+            "revision": 1,
+            "catalog_id": "nola.a2ui.v1",
+            "catalog_digest": "sha256:visual-qa",
+            "phase": "ready",
+            "root_instance_id": "root_col",
+            "summary": "预算分析交互面板",
+            "nodes": {
+                "root_col": {
+                    "instance_id": "root_col",
+                    "component_id": "root_col",
+                    "component": "Column",
+                    "props": {
+                        "align": "stretch"
+                    },
+                    "slots": {
+                        "children": [
+                            "header_row",
+                            "months_slider",
+                            "budget_progress",
+                            "charts_row",
+                            "details_table",
+                            "calc_accordion",
+                            "tip_callout",
+                            "confirm_button"
+                        ]
+                    },
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "header_row": {
+                    "instance_id": "header_row",
+                    "component_id": "header_row",
+                    "component": "Row",
+                    "props": {
+                        "align": "center",
+                        "justify": "spaceBetween"
+                    },
+                    "slots": {
+                        "children": ["total_metric", "status_badge"]
+                    },
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "total_metric": {
+                    "instance_id": "total_metric",
+                    "component_id": "total_metric",
+                    "component": "Metric",
+                    "props": {
+                        "label": "总预算",
+                        "value": "¥12,000.00",
+                        "delta": "+12.5%",
+                        "trend": "up",
+                        "caption": "实时联动计算",
+                        "weight": 1
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "status_badge": {
+                    "instance_id": "status_badge",
+                    "component_id": "status_badge",
+                    "component": "Badge",
+                    "props": {
+                        "text": "进行中",
+                        "tone": "success"
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "months_slider": {
+                    "instance_id": "months_slider",
+                    "component_id": "months_slider",
+                    "component": "Slider",
+                    "props": {
+                        "label": "周期（月）",
+                        "min": 1,
+                        "max": 12,
+                        "steps": 11,
+                        "value": 6
+                    },
+                    "slots": {},
+                    "bindings": {
+                        "value": "/months"
+                    },
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "budget_progress": {
+                    "instance_id": "budget_progress",
+                    "component_id": "budget_progress",
+                    "component": "Progress",
+                    "props": {
+                        "label": "预算占用",
+                        "value": 50,
+                        "max": 100,
+                        "showPercent": true,
+                        "tone": "accent"
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "charts_row": {
+                    "instance_id": "charts_row",
+                    "component_id": "charts_row",
+                    "component": "Row",
+                    "props": {
+                        "align": "stretch",
+                        "justify": "start"
+                    },
+                    "slots": {
+                        "children": ["bar_chart", "donut_chart"]
+                    },
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "bar_chart": {
+                    "instance_id": "bar_chart",
+                    "component_id": "bar_chart",
+                    "component": "Chart",
+                    "props": {
+                        "chartType": "bar",
+                        "title": "季度支出",
+                        "unit": "元",
+                        "showLegend": false,
+                        "weight": 1,
+                        "series": [
+                            { "label": "Q1", "value": 2400 },
+                            { "label": "Q2", "value": 3200 },
+                            { "label": "Q3", "value": 2900 },
+                            { "label": "Q4", "value": 3500 }
+                        ]
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "donut_chart": {
+                    "instance_id": "donut_chart",
+                    "component_id": "donut_chart",
+                    "component": "Chart",
+                    "props": {
+                        "chartType": "donut",
+                        "title": "成本构成",
+                        "unit": "元",
+                        "showLegend": true,
+                        "weight": 1,
+                        "series": [
+                            { "label": "研发", "value": 6000 },
+                            { "label": "云资源", "value": 3600 },
+                            { "label": "运营", "value": 2400 }
+                        ]
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "details_table": {
+                    "instance_id": "details_table",
+                    "component_id": "details_table",
+                    "component": "Table",
+                    "props": {
+                        "sortable": true,
+                        "searchable": true,
+                        "compact": false,
+                        "caption": "明细对比",
+                        "columns": [
+                            { "key": "item", "label": "项目", "align": "leading", "sortable": true },
+                            { "key": "monthly", "label": "月均 (元)", "align": "trailing", "sortable": true },
+                            { "key": "total", "label": "小计 (元)", "align": "trailing", "sortable": true },
+                            { "key": "status", "label": "状态", "align": "center", "sortable": false }
+                        ],
+                        "rows": [
+                            { "item": "核心研发", "monthly": 1000, "total": 6000, "status": "已锁价" },
+                            { "item": "弹性云主机", "monthly": 600, "total": 3600, "status": "按量" },
+                            { "item": "渠道推广", "monthly": 400, "total": 2400, "status": "待审批" }
+                        ]
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "calc_accordion": {
+                    "instance_id": "calc_accordion",
+                    "component_id": "calc_accordion",
+                    "component": "Accordion",
+                    "props": {
+                        "title": "计算说明",
+                        "subtitle": "点击展开",
+                        "defaultExpanded": true
+                    },
+                    "slots": {
+                        "child": ["calc_markdown_text"]
+                    },
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "calc_markdown_text": {
+                    "instance_id": "calc_markdown_text",
+                    "component_id": "calc_markdown_text",
+                    "component": "Text",
+                    "props": {
+                        "text": "按 **月预算 × 周期** 实时估算。"
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "tip_callout": {
+                    "instance_id": "tip_callout",
+                    "component_id": "tip_callout",
+                    "component": "Callout",
+                    "props": {
+                        "tone": "info",
+                        "title": "提示",
+                        "text": "拖动上方滑块可即时预览总预算与进度条变化。"
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                },
+                "confirm_button": {
+                    "instance_id": "confirm_button",
+                    "component_id": "confirm_button",
+                    "component": "Button",
+                    "props": {
+                        "variant": "primary"
+                    },
+                    "slots": {
+                        "child": ["confirm_button_label"]
+                    },
+                    "bindings": {},
+                    "actions": {
+                        "action": {
+                            "instance_id": "confirm_button",
+                            "action_id": "confirm_budget"
+                        }
+                    },
+                    "validation_errors": []
+                },
+                "confirm_button_label": {
+                    "instance_id": "confirm_button_label",
+                    "component_id": "confirm_button_label",
+                    "component": "Text",
+                    "props": {
+                        "text": "确认预算方案"
+                    },
+                    "slots": {},
+                    "bindings": {},
+                    "actions": {},
+                    "validation_errors": []
+                }
+            }
+        }
+        """#
+
+        let snapshot = try JSONDecoder().decode(
+            AppleUISnapshot<MacCanonicalJSONValue>.self,
+            from: Data(snapshotJSON.utf8)
+        )
+        XCTAssertEqual(snapshot.root_instance_id, "root_col")
+        XCTAssertEqual(snapshot.nodes.count, 15)
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let evidenceDir = repoRoot.appendingPathComponent("build/e2e-evidence/macos", isDirectory: true)
+        try FileManager.default.createDirectory(at: evidenceDir, withIntermediateDirectories: true)
+
+        let surfaceView = AppleUISurfaceView(
+            snapshot: snapshot,
+            submit: { _ in .rejected("visual QA dry run") },
+            accepted: { _ in }
+        )
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(MacDesignColor.canvas)
+
+        let renderSize = NSSize(width: 680, height: 1000)
+        let lightPNG = try await renderHostedView(
+            surfaceView,
+            label: "nola-ui-mac",
+            size: renderSize,
+            colorScheme: .light
+        )
+        let lightURL = evidenceDir.appendingPathComponent("nola-ui-mac-light.png")
+        try lightPNG.write(to: lightURL)
+        XCTAssertGreaterThan(lightPNG.count, 4096)
+
+        let darkPNG = try await renderHostedView(
+            surfaceView,
+            label: "nola-ui-mac",
+            size: renderSize,
+            colorScheme: .dark
+        )
+        let darkURL = evidenceDir.appendingPathComponent("nola-ui-mac-dark.png")
+        try darkPNG.write(to: darkURL)
+        XCTAssertGreaterThan(darkPNG.count, 4096)
+
+        // Also render any real exported session surfaces from /tmp/france_surface_*.json when present
+        let realFiles = [
+            ("france-card1-itinerary", "/tmp/france_surface_ui_9614755D97FD_1.json", NSSize(width: 680, height: 1120)),
+            ("france-card2-budget", "/tmp/france_surface_ui_9614755D97FD_2.json", NSSize(width: 680, height: 680)),
+            ("france-card4-form", "/tmp/france_surface_ui_9614755D97FD_4.json", NSSize(width: 680, height: 820)),
+            ("france-turn2-day", "/tmp/france_surface_ui_EBB2C21CCE71_3.json", NSSize(width: 680, height: 900)),
+        ]
+        for (name, path, sz) in realFiles {
+            guard FileManager.default.fileExists(atPath: path),
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                  let snap = try? JSONDecoder().decode(AppleUISnapshot<MacCanonicalJSONValue>.self, from: data) else {
+                continue
+            }
+            let view = AppleUISurfaceView(
+                snapshot: snap,
+                submit: { _ in .rejected("dry run") },
+                accepted: { _ in }
+            )
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(MacDesignColor.canvas)
+
+            let lpng = try await renderHostedView(view, label: "\(name)-light", size: sz, colorScheme: .light)
+            try lpng.write(to: evidenceDir.appendingPathComponent("\(name)-light.png"))
+            let dpng = try await renderHostedView(view, label: "\(name)-dark", size: sz, colorScheme: .dark)
+            try dpng.write(to: evidenceDir.appendingPathComponent("\(name)-dark.png"))
+        }
     }
 }

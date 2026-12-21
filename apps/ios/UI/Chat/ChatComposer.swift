@@ -27,12 +27,16 @@ struct ChatAttachmentImportResult: Sendable {
 
 @MainActor
 enum ChatComposerAccessibility {
-    static func configure(_ view: UITextView, readingFont: AppleReadingFontPreference = .current) {
+    static func configure(
+        _ view: UITextView,
+        readingFont: AppleReadingFontPreference = .current,
+        fontScale: CGFloat = AppleFontScalePreference.current.multiplier
+    ) {
         view.adjustsFontForContentSizeCategory = true
         view.accessibilityLabel = L10n.chatInputPlaceholder
         let base = UIFont.preferredFont(forTextStyle: .body, compatibleWith: view.traitCollection)
         let descriptor = base.fontDescriptor.withDesign(readingFont.uiFontDesign) ?? base.fontDescriptor
-        let font = UIFont(descriptor: descriptor, size: 0)
+        let font = UIFont(descriptor: descriptor, size: base.pointSize * fontScale)
         if view.font != font {
             view.font = font
             view.typingAttributes[.font] = font
@@ -178,9 +182,14 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
     var onMarkedTextChange: (Bool) -> Void = { _ in }
     var onCommandSend: () -> Void = {}
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
 
     private var readingFont: AppleReadingFontPreference {
         AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system
+    }
+
+    private var fontScale: CGFloat {
+        (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -189,7 +198,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
         let view = ChatPasteAwareTextView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
-        ChatComposerAccessibility.configure(view, readingFont: readingFont)
+        ChatComposerAccessibility.configure(view, readingFont: readingFont, fontScale: fontScale)
         view.textColor = UIColor(DesignTokens.contentColor)
         view.tintColor = UIColor(DesignTokens.actionColor)
         view.textContainerInset = UIEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
@@ -205,7 +214,7 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
         view.mentionCommand = mentionCommand
         view.onCommandSend = onCommandSend
         view.pastedText = mentionEditor.pasted
-        ChatComposerAccessibility.configure(view, readingFont: readingFont)
+        ChatComposerAccessibility.configure(view, readingFont: readingFont, fontScale: fontScale)
         let inkColor = UIColor(DesignTokens.contentColor)
         if view.textColor != inkColor { view.textColor = inkColor }
         let tint = UIColor(DesignTokens.actionColor)
@@ -518,6 +527,7 @@ struct ChatAttachmentMessagePayload: Codable, Equatable, Sendable {
 
 struct ChatComposer<AccessControl: View>: View {
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+    @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.iosOpenAttachmentPreview) private var openAttachmentInInspector
@@ -681,8 +691,10 @@ struct ChatComposer<AccessControl: View>: View {
     private var messageEditor: some View {
         ZStack(alignment: .topLeading) {
             if inputText.isEmpty && !hasMarkedText {
+                let promptFontScale = (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
+                let promptSize = UIFont.preferredFont(forTextStyle: .body).pointSize * promptFontScale
                 composerPrompt
-                    .font(.system(.body, design: (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign))
+                    .font(.system(size: promptSize, design: (AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system).swiftUIDesign))
                     .padding(.top, 10)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)

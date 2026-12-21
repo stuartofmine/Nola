@@ -305,7 +305,6 @@ pub fn tool_presentation_meta(raw_name: &str) -> ToolPresentationMeta {
         "sop" | "sop_invoke" | "sop_run_update" => ("sop", false),
         "goal_complete" => ("goal_complete", false),
         "request_user_input" | "ask_user_question" => ("ask_user", false),
-        "render_ui_surface" | "delete_ui_surface" => ("ui_surface", false),
         _ => ("generic", false),
     };
     ToolPresentationMeta {

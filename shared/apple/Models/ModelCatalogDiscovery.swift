@@ -391,6 +391,7 @@ nonisolated enum AppleModelCatalogDiscovery {
         var summarySupported: Bool? = nil
         var toolCalls: Bool? = nil
         var samplingParameters: Bool? = nil
+        var imageGeneration: Bool? = nil
 
         /// Preserve observed metadata at the Core boundary; merely listing a
         /// model never enables it or invents an inference control.
@@ -403,15 +404,19 @@ nonisolated enum AppleModelCatalogDiscovery {
                 "summary_supported": summarySupported.map { $0 as Any } ?? NSNull(),
                 "execution_capabilities": NSNull()
             ]
-            if reasoningSupported != nil || !reasoningLevels.isEmpty || toolCalls != nil || samplingParameters != nil {
+            if reasoningSupported != nil || !reasoningLevels.isEmpty || toolCalls != nil || samplingParameters != nil || imageGeneration != nil {
                 // Only treat image input as unsupported when the catalog explicitly declares
                 // non-empty modalities omitting "image"; absent modality metadata stays optimistic.
-                entry["execution_capabilities"] = [
+                var caps: [String: Any] = [
                     "toolCalls": toolCalls ?? true,
                     "imageInput": modalities.isEmpty ? true : modalities.contains("image"),
                     "reasoning": reasoningSupported ?? !reasoningLevels.isEmpty,
                     "samplingParameters": samplingParameters ?? false
                 ]
+                if let imageGeneration {
+                    caps["imageGeneration"] = imageGeneration
+                }
+                entry["execution_capabilities"] = caps
             }
             return try JSONSerialization.data(withJSONObject: entry)
         }
@@ -516,7 +521,8 @@ nonisolated enum AppleModelCatalogDiscovery {
                             reasoningSupported: caps?["reasoning"] as? Bool,
                             summarySupported: entry["summary_supported"] as? Bool,
                             toolCalls: caps?["toolCalls"] as? Bool,
-                            samplingParameters: caps?["samplingParameters"] as? Bool
+                            samplingParameters: caps?["samplingParameters"] as? Bool,
+                            imageGeneration: (caps?["imageGeneration"] as? Bool) ?? (caps?["image_generation"] as? Bool)
                         )
                     }
                 }
@@ -673,7 +679,8 @@ nonisolated enum AppleModelCatalogDiscovery {
                                 reasoningSupported: (caps?["reasoning"] as? Bool) ?? orig.reasoningSupported,
                                 summarySupported: (entry["summary_supported"] as? Bool) ?? orig.summarySupported,
                                 toolCalls: (caps?["toolCalls"] as? Bool) ?? orig.toolCalls,
-                                samplingParameters: (caps?["samplingParameters"] as? Bool) ?? orig.samplingParameters
+                                samplingParameters: (caps?["samplingParameters"] as? Bool) ?? orig.samplingParameters,
+                                imageGeneration: (caps?["imageGeneration"] as? Bool) ?? (caps?["image_generation"] as? Bool) ?? orig.imageGeneration
                             )
                         }
                     }

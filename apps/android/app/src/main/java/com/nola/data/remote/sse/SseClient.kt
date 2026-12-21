@@ -341,7 +341,7 @@ private fun decodeLegacyHostEvent(envelope: JsonObject, json: Json): SseEvent {
         "assistant_journal_committed_v1" -> return SseEvent.AssistantJournal(envelope)
         "assistant_run_terminal_committed_v1" -> return SseEvent.AssistantTerminal(envelope)
     }
-    if (type != "permission_request") {
+    if (type != "permission_request" && type != "device_tool_request") {
         envelope.obj("trace")?.let { traceObj ->
             return SseEvent.Trace(json.decodeFromJsonElement<AgentTraceEvent>(traceObj))
         }

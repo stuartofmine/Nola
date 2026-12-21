@@ -519,4 +519,10 @@
         color: var(--danger);
         font-size: 12px;
     }
+    @media (pointer: coarse), (max-width: 760px) {
+        .bp-btn,
+        .bp-link-btn {
+            min-height: 44px;
+        }
+    }
 </style>

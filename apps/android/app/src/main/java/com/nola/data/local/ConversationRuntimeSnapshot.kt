@@ -105,6 +105,8 @@ data class RuntimeToolCallRecord(
     val summary: String = "",
     val startedAtMs: Long = 0L,
     val finishedAtMs: Long? = null,
+    val stage: String? = null,
+    val title: String? = null,
 )
 
 data class RuntimeTokenUsage(
@@ -137,6 +139,10 @@ data class LiveTurnSnapshot(
     val startedAtMs: Long,
     val updatedAtMs: Long,
     val replyAttribution: ReplyAttribution? = null,
+    val executionBackend: String? = null,
+    val resolvedModel: String? = null,
+    val reasoningEffort: String? = null,
+    val stepCount: Int? = null,
 )
 
 data class BackgroundTaskSummary(
@@ -153,6 +159,9 @@ data class BackgroundTaskSummary(
     val worktreePath: String? = null,
     val branch: String? = null,
     val updatedAtMs: Long = 0L,
+    val executionBackend: String? = null,
+    val resolvedModel: String? = null,
+    val reasoningEffort: String? = null,
 )
 
 data class QueuedMessageItem(
@@ -224,6 +233,8 @@ internal object ConversationRuntimeSnapshotDecoder {
                         summary = tc.str("summary").orEmpty(),
                         startedAtMs = tc.long("started_at_ms") ?: 0L,
                         finishedAtMs = tc.long("finished_at_ms"),
+                        stage = tc.str("stage"),
+                        title = tc.str("title"),
                     )
                 }
             val usage = (it["usage"] as? JsonObject)?.let { u ->
@@ -265,6 +276,10 @@ internal object ConversationRuntimeSnapshotDecoder {
                     messageObj = it,
                     fallbackExecutionBackend = obj.str("execution_backend"),
                 ),
+                executionBackend = it.str("execution_backend"),
+                resolvedModel = it.str("resolved_model"),
+                reasoningEffort = it.str("reasoning_effort"),
+                stepCount = it.int("step_count"),
             )
         }
         val pending = (obj["pending_interactions"] as? JsonArray)
@@ -316,6 +331,9 @@ internal object ConversationRuntimeSnapshotDecoder {
                     worktreePath = t.str("worktree_path"),
                     branch = t.str("branch"),
                     updatedAtMs = t.long("updated_at_ms") ?: 0L,
+                    executionBackend = (t.str("execution_backend") ?: t.str("executionBackend"))?.trim()?.takeIf { it.isNotEmpty() },
+                    resolvedModel = (t.str("resolved_model") ?: t.str("resolvedModel") ?: t.str("model"))?.trim()?.takeIf { it.isNotEmpty() },
+                    reasoningEffort = (t.str("reasoning_effort") ?: t.str("reasoningEffort"))?.trim()?.takeIf { it.isNotEmpty() },
                 )
             }
         val queuedMessages = decodeQueuedMessages(obj["queued_messages"])

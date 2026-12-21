@@ -447,6 +447,7 @@ fn complete_composer_input(
             .unwrap_or("")
             .to_ascii_lowercase();
         let sub_options: Vec<String> = match cmd.as_str() {
+            "/model" => ["stop"].iter().map(|s| (*s).to_string()).collect(),
             "/plan" => ["on", "off", "show", "approve"]
                 .iter()
                 .map(|s| (*s).to_string())
@@ -732,6 +733,44 @@ impl ComposerState {
         self.buffer.drain(new_cursor..self.cursor);
         self.cursor = new_cursor;
         self.history_idx = None;
+    }
+
+    fn move_word_left(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let before = &self.buffer[..self.cursor];
+        let trimmed_end = before.trim_end_matches(char::is_whitespace).len();
+        self.cursor = if trimmed_end == 0 {
+            0
+        } else {
+            before[..trimmed_end]
+                .rfind(char::is_whitespace)
+                .map(|idx| idx + before[idx..].chars().next().map_or(1, char::len_utf8))
+                .unwrap_or(0)
+        };
+    }
+
+    fn move_word_right(&mut self) {
+        if self.cursor >= self.buffer.len() {
+            return;
+        }
+        let rest = &self.buffer[self.cursor..];
+        let mut iter = rest.char_indices().peekable();
+        while let Some(&(_, ch)) = iter.peek() {
+            if !ch.is_whitespace() {
+                break;
+            }
+            iter.next();
+        }
+        while let Some(&(idx, ch)) = iter.peek() {
+            if ch.is_whitespace() {
+                self.cursor += idx;
+                return;
+            }
+            iter.next();
+        }
+        self.cursor = self.buffer.len();
     }
 
     /// Readline Ctrl+U: delete from the start of the current line up to the cursor.
@@ -1229,13 +1268,26 @@ fn truncate_with_ellipsis(s: &str, max_width: usize) -> String {
     format!("{clipped}…")
 }
 
+fn resolve_user_home_string() -> Option<String> {
+    std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            let drive = std::env::var("HOMEDRIVE").ok()?;
+            let path = std::env::var("HOMEPATH").ok()?;
+            let combined = format!("{drive}{path}");
+            (!combined.trim().is_empty()).then_some(combined)
+        })
+}
+
 /// Abbreviate a filesystem path by collapsing `$HOME` to `~` and middle-truncating with `…`.
 fn abbreviate_path_with_ellipsis(path: &Path, max_width: usize) -> String {
     let raw = path.display().to_string();
-    let display = if let Ok(home) = std::env::var("HOME") {
+    let display = if let Some(home) = resolve_user_home_string() {
         if !home.is_empty() && raw.starts_with(&home) {
             let rest = &raw[home.len()..];
-            if rest.is_empty() || rest.starts_with('/') {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
                 format!("~{rest}")
             } else {
                 raw
@@ -1468,6 +1520,30 @@ fn parse_ordered_list_prefix(trimmed: &str) -> Option<(&str, &str)> {
     }
 }
 
+fn style_code_block_line(lang: &str, line: &str) -> String {
+    let is_diff = lang.eq_ignore_ascii_case("diff") || lang.eq_ignore_ascii_case("patch");
+    if is_diff {
+        let sgr = if line.starts_with("+++") || line.starts_with("---") {
+            "\x1b[1;36m"
+        } else if line.starts_with("@@") {
+            "\x1b[38;5;141m"
+        } else if line.starts_with('+') {
+            "\x1b[38;5;114m"
+        } else if line.starts_with('-') {
+            "\x1b[38;5;203m"
+        } else {
+            "\x1b[38;5;248m"
+        };
+        return format!("{sgr}{line}\x1b[0m");
+    }
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("-- ") {
+        format!("\x1b[38;5;244m{line}\x1b[0m")
+    } else {
+        format!("\x1b[38;5;252m{line}\x1b[0m")
+    }
+}
+
 fn render_markdown_ansi(markdown: &str, width: usize) -> Vec<String> {
     let safe_w = width.max(20);
     let mut lines = Vec::new();
@@ -1495,7 +1571,7 @@ fn render_markdown_ansi(markdown: &str, width: usize) -> Vec<String> {
                 let inner_w = safe_w.saturating_sub(4).max(16);
                 let mut wrapped_code = Vec::new();
                 for cl in &code_lines {
-                    for wline in wrap_ansi_line(&format!("\x1b[38;5;252m{cl}\x1b[0m"), inner_w) {
+                    for wline in wrap_ansi_line(&style_code_block_line(&code_lang, cl), inner_w) {
                         wrapped_code.push(wline);
                     }
                 }
@@ -1591,7 +1667,7 @@ fn render_markdown_ansi(markdown: &str, width: usize) -> Vec<String> {
         let inner_w = safe_w.saturating_sub(4).max(16);
         let mut wrapped_code = Vec::new();
         for cl in &code_lines {
-            for wline in wrap_ansi_line(&format!("\x1b[38;5;252m{cl}\x1b[0m"), inner_w) {
+            for wline in wrap_ansi_line(&style_code_block_line(&code_lang, cl), inner_w) {
                 wrapped_code.push(wline);
             }
         }
@@ -1680,8 +1756,11 @@ struct PendingAttachment {
 
 fn resolve_attachment_path(workspace: &Path, raw: &str) -> PathBuf {
     let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        if let Some(home) = resolve_user_home_string() {
             return PathBuf::from(home).join(rest);
         }
     }
@@ -2061,6 +2140,7 @@ struct ActiveToolCall {
     preview: String,
     started: Instant,
     arguments: String,
+    diff_badge: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -2129,6 +2209,7 @@ struct TuiApp {
     spinner_idx: usize,
     transcript: Vec<TranscriptEntry>,
     entry_render_cache: Vec<Option<(usize, bool, Vec<String>)>>,
+    streaming_render_cache: Option<(usize, String, Vec<String>)>,
     streaming_text: String,
     streaming_reasoning: String,
     scroll_offset: usize,
@@ -2136,6 +2217,7 @@ struct TuiApp {
     last_rendered_line_count: usize,
     last_frame_rows: Vec<String>,
     last_frame_size: (usize, usize),
+    last_cursor_pos: Option<(u16, u16)>,
     pending_subagent_wakeup: bool,
     composer: ComposerState,
     slash_menu_selected: usize,
@@ -2843,6 +2925,7 @@ impl TuiApp {
             self.active_expert = None;
             self.pending_subagent_wakeup = false;
             self.last_frame_rows.clear();
+            self.last_cursor_pos = None;
         }
     }
 
@@ -2862,8 +2945,13 @@ impl TuiApp {
                 target.clone(),
                 self.suite.user_home.clone(),
             ));
-            self.registry =
-                workspace_registry(&self.suite, &self.db_path, &self.subagents, &self.planning);
+            self.registry = workspace_registry(
+                &self.suite,
+                &self.db_path,
+                &self.subagents,
+                &self.planning,
+                &self.session_id,
+            );
             self.engine = Arc::new(AgentEngine::new(
                 self.store.clone(),
                 self.registry.clone(),
@@ -3358,7 +3446,12 @@ impl TuiApp {
             match msg {
                 WorkerMsg::AgentEvent(ev) => match ev {
                     AgentEvent::ReasoningDelta { delta } => self.streaming_reasoning.push_str(&delta),
-                    AgentEvent::TextDelta { delta } => self.streaming_text.push_str(&delta),
+                    AgentEvent::TextDelta { delta } => {
+                        if !self.streaming_reasoning.is_empty() {
+                            self.flush_streaming_reasoning();
+                        }
+                        self.streaming_text.push_str(&delta);
+                    }
                     AgentEvent::StreamReset => {
                         self.streaming_text.clear();
                         self.streaming_reasoning.clear();
@@ -3371,23 +3464,34 @@ impl TuiApp {
                             self.transcript.push(TranscriptEntry { kind: TranscriptKind::Assistant, title, body });
                         }
                         let preview = summarize_tool_args(&name, &arguments);
+                        let diff_badge = summarize_file_change_badge(&name, &arguments);
                         self.active_tools.push(ActiveToolCall {
                             call_id,
                             name,
                             preview,
                             started: Instant::now(),
                             arguments: clip_restore_body(&PrivacyRedactor::redact_text(&arguments.to_string())),
+                            diff_badge,
                         });
                     }
                     AgentEvent::ToolFinished { call_id, name, is_error, summary, .. } => {
                         let active = self.active_tools.iter().position(|c| c.call_id == call_id).map(|i| self.active_tools.remove(i));
                         let arg_preview = active.as_ref().map_or("", |c| c.preview.as_str());
+                        let diff_suffix = if is_error {
+                            String::new()
+                        } else {
+                            active
+                                .as_ref()
+                                .and_then(|c| c.diff_badge.as_deref())
+                                .map(|b| format!("  {b}"))
+                                .unwrap_or_default()
+                        };
                         let body = if arg_preview.is_empty() {
-                            summary
+                            format!("{summary}{diff_suffix}")
                         } else if is_error {
                             format!("{arg_preview} — {summary}")
                         } else {
-                            format!("{arg_preview} · {summary}")
+                            format!("{arg_preview} · {summary}{diff_suffix}")
                         };
                         let refresh_plan = matches!(name.as_str(), "todo_write" | "plan_write" | "plan_enter" | "plan_exit");
                         self.transcript.push(TranscriptEntry {
@@ -3758,6 +3862,45 @@ impl TuiApp {
 
         let mut arg_parts = trimmed_arg.split_whitespace();
         let arg = arg_parts.next().unwrap_or(trimmed_arg);
+        if arg.eq_ignore_ascii_case("stop") {
+            let target = arg_parts.next();
+            match crate::model_control::local::stop_local_models_everywhere(&self.store, target) {
+                Ok(res) => {
+                    let count = res.u64_any(&["stopped_count"]).unwrap_or(0);
+                    if count == 0 {
+                        self.push_system(self.locale.pick([
+                            "No running local model process found.",
+                            "未发现正在运行的本地模型进程。",
+                            "未發現正在執行的本機模型進程。",
+                            "実行中のローカルモデルプロセスは見つかりませんでした。",
+                            "실행 중인 로컬 모델 프로세스를 찾을 수 없습니다.",
+                            "Kein laufender lokaler Modellprozess gefunden.",
+                            "No se encontró ningún proceso de modelo local en ejecución.",
+                            "Aucun processus de modèle local en cours d'exécution.",
+                            "Запущенные процессы локальных моделей не найдены.",
+                        ]));
+                    } else {
+                        let count_str = count.to_string();
+                        self.push_system(self.locale.fmt(
+                            [
+                                "Stopped {0} local model process(es).",
+                                "已停止 {0} 个本地模型进程。",
+                                "已停止 {0} 個本機模型進程。",
+                                "{0} 件のローカルモデルプロセスを停止しました。",
+                                "로컬 모델 프로세스 {0}개를 중지했습니다.",
+                                "{0} lokale(n) Modellprozess(e) gestoppt.",
+                                "Se detuvieron {0} proceso(s) de modelo local.",
+                                "{0} processus de modèle local arrêté(s).",
+                                "Остановлено процессов локальных моделей: {0}.",
+                            ],
+                            &[("0", count_str.as_str())],
+                        ));
+                    }
+                }
+                Err(err) => self.push_error(err),
+            }
+            return;
+        }
         let inline_effort = arg_parts.next().map(|s| s.to_ascii_lowercase());
         let prev_effort = route.reasoning_effort.clone();
         let mut matched = false;
@@ -5689,7 +5832,10 @@ impl TuiApp {
                 out.push(String::new());
             }
             TranscriptKind::Assistant => {
-                out.push(format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m", entry.title));
+                out.push(truncate_to_width(
+                    &format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m", entry.title),
+                    width,
+                ));
                 out.extend(render_markdown_ansi(&entry.body, width));
                 out.push(String::new());
             }
@@ -5700,12 +5846,25 @@ impl TuiApp {
                 }
             }
             TranscriptKind::Reasoning => {
-                out.push(format!(
-                    "\x1b[38;5;242m  ◦ {} · {} {}\x1b[0m",
-                    locale.t("Thought", "已思考"),
-                    entry.body.chars().count(),
-                    locale.t("chars", "字")
-                ));
+                let thought_label = locale.pick([
+                    "Thought",
+                    "已思考",
+                    "已思考",
+                    "思考済み",
+                    "생각 완료",
+                    "Gedacht",
+                    "Pensó",
+                    "Réfléchi",
+                    "Обдумано",
+                ]);
+                let chars_unit = locale.pick([
+                    "chars", "字", "字", "文字", "자", "Zeichen", "car.", "car.", "симв.",
+                ]);
+                let line = format!(
+                    "\x1b[38;5;242m  ◦ {thought_label} · {} {chars_unit}\x1b[0m",
+                    entry.body.chars().count()
+                );
+                out.push(truncate_to_width(&line, width));
             }
             TranscriptKind::Tool { is_error, ref arguments } => {
                 let is_sub = matches!(
@@ -5786,13 +5945,34 @@ impl TuiApp {
             ));
         }
         if !self.streaming_reasoning.is_empty() {
-            let wrapped: Vec<String> = self
-                .streaming_reasoning
-                .lines()
-                .flat_map(|l| wrap_ansi_line(&format!("\x1b[38;5;244m  │ {l}\x1b[0m"), width))
-                .collect();
-            let skip = if verbose { 0 } else { wrapped.len().saturating_sub(5) };
-            lines.extend(wrapped.into_iter().skip(skip));
+            if verbose {
+                let wrapped: Vec<String> = self
+                    .streaming_reasoning
+                    .lines()
+                    .flat_map(|l| wrap_ansi_line(&format!("\x1b[38;5;244m  │ {l}\x1b[0m"), width))
+                    .collect();
+                lines.extend(wrapped);
+            } else {
+                let thinking_label = locale.pick([
+                    "Thinking",
+                    "思考中",
+                    "思考中",
+                    "思考中",
+                    "생각 중",
+                    "Denkt nach",
+                    "Pensando",
+                    "Réflexion",
+                    "Думает",
+                ]);
+                let chars_unit = locale.pick([
+                    "chars", "字", "字", "文字", "자", "Zeichen", "car.", "car.", "симв.",
+                ]);
+                let line = format!(
+                    "\x1b[38;5;242m  ◦ {thinking_label} · {} {chars_unit} (^T)\x1b[0m",
+                    self.streaming_reasoning.chars().count()
+                );
+                lines.push(truncate_to_width(&line, width));
+            }
         }
         for call in &self.active_tools {
             let secs = call.started.elapsed().as_secs_f32();
@@ -5807,12 +5987,26 @@ impl TuiApp {
             lines.extend(wrap_ansi_line(&live_line, width));
         }
         if !self.streaming_text.is_empty() {
-            lines.push(format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m", self.route_snapshot().model));
-            let mut rendered = render_markdown_ansi(&self.streaming_text, width);
-            if let Some(last) = rendered.last_mut().filter(|l| !l.ends_with('╯') && !l.ends_with('┘')) {
-                last.push_str("\x1b[38;5;110m▍\x1b[0m");
+            lines.push(truncate_to_width(
+                &format!("\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m", self.route_snapshot().model),
+                width,
+            ));
+            let cache_hit = self
+                .streaming_render_cache
+                .as_ref()
+                .is_some_and(|(cw, cached_text, _)| *cw == width && cached_text == &self.streaming_text);
+            if !cache_hit {
+                let mut rendered = render_markdown_ansi(&self.streaming_text, width);
+                if let Some(last) = rendered.last_mut().filter(|l| !l.ends_with('╯') && !l.ends_with('┘')) {
+                    last.push_str("\x1b[38;5;110m▍\x1b[0m");
+                }
+                self.streaming_render_cache = Some((width, self.streaming_text.clone(), rendered));
             }
-            lines.extend(rendered);
+            if let Some((_, _, ref rendered)) = self.streaming_render_cache {
+                lines.extend(rendered.iter().cloned());
+            }
+        } else {
+            self.streaming_render_cache = None;
         }
         lines
     }
@@ -5964,7 +6158,8 @@ impl TuiApp {
                 let padded_left = pad_ansi_to_width(raw_left, left_text_budget);
                 frame_rows.push(format!(" {padded_left}{sb_glyph}"));
             } else if !raw_left.is_empty() {
-                frame_rows.push(format!(" {raw_left}\x1b[0m"));
+                let clipped_left = truncate_to_width(raw_left, left_text_budget);
+                frame_rows.push(format!(" {clipped_left}\x1b[0m"));
             } else {
                 frame_rows.push(String::new());
             }
@@ -6136,24 +6331,49 @@ impl TuiApp {
         }
 
         let size_changed = self.last_frame_size != (cols, rows);
-        let mut out = io::stdout().lock();
-        let _ = write!(out, "\x1b[?2026h");
-        out.queue(Hide)?;
-        for (y, line) in frame_rows.iter().enumerate() {
-            if !size_changed && self.last_frame_rows.get(y).map(String::as_str) == Some(line.as_str()) {
-                continue;
-            }
-            out.queue(MoveTo(0, y as u16))?;
-            if !line.is_empty() {
-                write!(out, "{line}\x1b[0m")?;
-            }
-            out.queue(Clear(ClearType::UntilNewLine))?;
+        let cursor_changed = self.last_cursor_pos != cursor_pos_xy;
+        let has_row_changes = size_changed
+            || self.last_frame_rows.len() != frame_rows.len()
+            || frame_rows
+                .iter()
+                .enumerate()
+                .any(|(y, line)| self.last_frame_rows.get(y).map(String::as_str) != Some(line.as_str()));
+
+        if !has_row_changes && !cursor_changed {
+            return Ok(());
         }
-        if let Some((cx, cy)) = cursor_pos_xy { out.queue(MoveTo(cx, cy))?.queue(Show)?; }
-        let _ = write!(out, "\x1b[?2026l");
+
+        let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
+        let _ = buf.write_all(b"\x1b[?2026h");
+        if has_row_changes || cursor_pos_xy.is_none() {
+            buf.queue(Hide)?;
+        }
+        if has_row_changes {
+            for (y, line) in frame_rows.iter().enumerate() {
+                if !size_changed && self.last_frame_rows.get(y).map(String::as_str) == Some(line.as_str()) {
+                    continue;
+                }
+                buf.queue(MoveTo(0, y as u16))?;
+                if !line.is_empty() {
+                    write!(buf, "{line}\x1b[0m")?;
+                }
+                buf.queue(Clear(ClearType::UntilNewLine))?;
+            }
+        }
+        if let Some((cx, cy)) = cursor_pos_xy {
+            buf.queue(MoveTo(cx, cy))?;
+            if has_row_changes || self.last_cursor_pos.is_none() {
+                buf.queue(Show)?;
+            }
+        }
+        let _ = buf.write_all(b"\x1b[?2026l");
+
+        let mut out = io::stdout().lock();
+        out.write_all(&buf)?;
         out.flush()?;
         self.last_frame_rows = frame_rows;
         self.last_frame_size = (cols, rows);
+        self.last_cursor_pos = cursor_pos_xy;
         Ok(())
     }
 
@@ -6406,6 +6626,9 @@ impl TuiApp {
             match key.code {
                 KeyCode::Char('u' | 'U') => { self.scroll_transcript_up(10); return; }
                 KeyCode::Char('d' | 'D') => { self.scroll_transcript_down(10); return; }
+                KeyCode::Left | KeyCode::Char('b' | 'B') => { self.composer.move_word_left(); return; }
+                KeyCode::Right | KeyCode::Char('f' | 'F') => { self.composer.move_word_right(); return; }
+                KeyCode::Backspace => { self.composer.delete_word_backward(); self.reset_slash_menu(); return; }
                 _ => {}
             }
         }
@@ -6445,6 +6668,11 @@ impl TuiApp {
                 KeyCode::Char('j' | 'J') => { self.ensure_sidebar_open(); self.cycle_focus_target(true); return; }
                 KeyCode::Char('p' | 'P') => { self.ensure_sidebar_open(); self.cycle_focus_target(false); return; }
                 KeyCode::Char('x' | 'X') => { self.stop_focused_subagent(); return; }
+                KeyCode::Char('t' | 'T') => {
+                    self.verbose_tools = !self.verbose_tools;
+                    self.entry_render_cache.clear();
+                    return;
+                }
                 KeyCode::Char('l' | 'L') => { self.clear_transcript(); return; }
                 KeyCode::Char('o' | 'O') => {
                     if !self.running {
@@ -6656,11 +6884,9 @@ fn workspace_registry(
     db_path: &Path,
     subagents: &Arc<SubagentManager>,
     planning: &Arc<PlanningState>,
+    _session_id: &str,
 ) -> Arc<ToolRegistry> {
     let mut registry = suite.tool_registry();
-    // Terminal TUI cannot render graphical A2UI cards; use `request_user_input` instead.
-    registry.unregister("render_ui_surface");
-    registry.unregister("delete_ui_surface");
 
     // Wire enabled MCP servers into TUI tool registry using the active db's isolated vault.
     let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path);
@@ -6671,6 +6897,22 @@ fn workspace_registry(
         Vec::new(),
     )));
     register_subagent_tools(subagents, &mut registry);
+
+    let mut img_tool =
+        crate::image_gen_tool::ImageGenerationTool::new(Arc::new(suite.store.clone()));
+    if let Some(dir) = db_path.parent() {
+        img_tool = img_tool.with_store_dir(dir.to_path_buf());
+    }
+    registry.register(Arc::new(img_tool));
+    let cluster_bus = subagents.cluster_bus();
+    let cluster_blackboard = subagents.cluster_blackboard();
+    nola_engine::register_cluster_tools(
+        cluster_bus,
+        cluster_blackboard,
+        "",
+        String::new(),
+        &mut registry,
+    );
 
     register_planning_tools(suite.store.clone(), planning, &mut registry);
     Arc::new(registry)
@@ -6702,6 +6944,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
     let cfg = load_active_config(&store);
     let mut route = cfg.selected_route(None, launch.model.as_deref())?;
     if let Some(endpoint) = launch.endpoint.as_deref() { route = cfg.endpoint_route(endpoint, &route.model, None); }
+    crate::config::ensure_fresh_route_credentials(&store, &mut route);
 
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerMsg>();
@@ -6768,7 +7011,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
             ans
         })));
     }
-    let registry = workspace_registry(&suite, &launch.db_path, &subagents, &planning);
+    let registry = workspace_registry(&suite, &launch.db_path, &subagents, &planning, &session_id);
     let engine = Arc::new(AgentEngine::new(store.clone(), Arc::clone(&registry), Arc::clone(&caller)).with_source_delivery_check(crate::check_source_delivery));
 
     let mut ctx = ToolContext::new(workspace);
@@ -6805,8 +7048,9 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         active_turn_session_id, first_turn, cancel, session_grants: Arc::new(Mutex::new(BTreeSet::new())),
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
-        transcript: Vec::new(), entry_render_cache: Vec::new(), streaming_text: String::new(), streaming_reasoning: String::new(),
+        transcript: Vec::new(), entry_render_cache: Vec::new(), streaming_render_cache: None, streaming_text: String::new(), streaming_reasoning: String::new(),
         scroll_offset: 0, auto_follow: true, last_rendered_line_count: 0, last_frame_rows: Vec::new(), last_frame_size: (0, 0),
+        last_cursor_pos: None,
         pending_subagent_wakeup: false, composer: ComposerState::default(),
         slash_menu_selected: 0, slash_menu_dismissed: false, completion_hint: None, active_modal: None,
         pending_modals: VecDeque::new(), worker_tx, worker_rx, last_usage: None, last_reply_usage: None,
@@ -6847,8 +7091,11 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
 fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
     let mut guard = InteractiveTerminalGuard::enter_with_mouse(app.mouse_capture_enabled)
         .map_err(|e| e.to_string())?;
+    const STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(33);
     let mut last_tick = Instant::now();
+    let mut last_draw = Instant::now() - STREAM_FRAME_INTERVAL;
     let mut dirty = true;
+    let mut immediate_redraw = true;
     let mut draft_text = app.composer.buffer.clone();
     let mut draft_owner = app.session_id.clone();
     let mut draft_changed_at = None;
@@ -6866,9 +7113,13 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
         }
         if app.drain_worker_messages() {
             dirty = true;
+            if !app.running || app.active_modal.is_some() {
+                immediate_redraw = true;
+            }
         }
         if app.maybe_trigger_subagent_wakeup() {
             dirty = true;
+            immediate_redraw = true;
         }
 
         // Slash commands may contain credentials and are never saved as a draft.
@@ -6907,12 +7158,18 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             dirty = true;
         }
 
-        if dirty {
+        if dirty && (immediate_redraw || !any_active || last_draw.elapsed() >= STREAM_FRAME_INTERVAL) {
             app.draw_screen().map_err(|e| e.to_string())?;
             dirty = false;
+            immediate_redraw = false;
+            last_draw = Instant::now();
         }
 
-        let poll_timeout = if any_active {
+        let poll_timeout = if dirty && any_active {
+            STREAM_FRAME_INTERVAL
+                .saturating_sub(last_draw.elapsed())
+                .max(Duration::from_millis(4))
+        } else if any_active {
             Duration::from_millis(16)
         } else {
             Duration::from_millis(50)
@@ -6922,6 +7179,7 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
                 Ok(Event::Key(key)) => {
                     app.handle_key_event(key);
                     dirty = true;
+                    immediate_redraw = true;
                 }
                 Ok(Event::Mouse(mouse)) => match mouse.kind {
                     MouseEventKind::ScrollUp => {
@@ -6930,6 +7188,7 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
                             _ => app.scroll_transcript_up(3),
                         }
                         dirty = true;
+                        immediate_redraw = true;
                     }
                     MouseEventKind::ScrollDown => {
                         match app.active_modal {
@@ -6937,15 +7196,18 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
                             _ => app.scroll_transcript_down(3),
                         }
                         dirty = true;
+                        immediate_redraw = true;
                     }
                     _ => {}
                 },
                 Ok(Event::Paste(text)) => {
                     app.handle_paste(&text);
                     dirty = true;
+                    immediate_redraw = true;
                 }
                 Ok(Event::Resize(_, _)) => {
                     dirty = true;
+                    immediate_redraw = true;
                 }
                 Ok(_) => {}
                 Err(_) => break,
@@ -7948,6 +8210,27 @@ fn strip_leading_cd_prefix(cmd: &str) -> &str {
         }
     }
     trimmed
+}
+
+fn summarize_file_change_badge(tool_name: &str, args: &Value) -> Option<String> {
+    match tool_name {
+        "edit_file" => {
+            let old_s = args.str_any(&["old_string", "old_text", "oldString"]).unwrap_or("");
+            let new_s = args.str_any(&["new_string", "new_text", "newString"]).unwrap_or("");
+            if old_s.is_empty() && new_s.is_empty() {
+                return None;
+            }
+            let removed = if old_s.is_empty() { 0 } else { old_s.lines().count().max(1) };
+            let added = if new_s.is_empty() { 0 } else { new_s.lines().count().max(1) };
+            Some(format!("\x1b[38;5;114m+{added}\x1b[0m \x1b[38;5;203m-{removed}\x1b[0m"))
+        }
+        "write_file" => {
+            let content = args.str_any(&["content", "text"])?;
+            let added = if content.is_empty() { 0 } else { content.lines().count().max(1) };
+            Some(format!("\x1b[38;5;114m+{added}\x1b[0m"))
+        }
+        _ => None,
+    }
 }
 
 fn summarize_tool_args(tool_name: &str, args: &Value) -> String {

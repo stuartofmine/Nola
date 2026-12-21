@@ -39,6 +39,7 @@ final class MacTranscriptScrollController {
     private(set) var generation: UInt64 = 0
     @ObservationIgnored private weak var scrollView: NSScrollView?
     @ObservationIgnored private var pendingLayout: DispatchWorkItem?
+    @ObservationIgnored private var pendingViewportSave: DispatchWorkItem?
     @ObservationIgnored private var userInteracting = false
     @ObservationIgnored private var observedUserScroll = false
     @ObservationIgnored private var conversationID = ""
@@ -76,8 +77,9 @@ final class MacTranscriptScrollController {
     }
 
     func saveViewport() {
-        guard let viewportStore, !conversationID.isEmpty else { return }
+        cancelPendingViewportSave()
         if intent == .reading { captureReadingAnchor() }
+        guard let viewportStore, !conversationID.isEmpty else { return }
         // A locating request is transient; preserve the previously saved reading intent.
         guard intent != .locating else { return }
         var snapshot = viewportStore.snapshot(for: conversationID) ?? .init()
@@ -85,6 +87,23 @@ final class MacTranscriptScrollController {
         snapshot.offset = readingAnchor?.offset ?? 0
         snapshot.followsLatest = followsLatest
         viewportStore.save(snapshot, for: conversationID)
+    }
+
+    private func scheduleViewportSave() {
+        pendingViewportSave?.cancel()
+        let generation = generation
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == generation else { return }
+            self.pendingViewportSave = nil
+            self.saveViewport()
+        }
+        pendingViewportSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: work)
+    }
+
+    private func cancelPendingViewportSave() {
+        pendingViewportSave?.cancel()
+        pendingViewportSave = nil
     }
 
     func attach(_ scrollView: NSScrollView) {
@@ -118,6 +137,7 @@ final class MacTranscriptScrollController {
         animatesNextReconcile = false
         programmaticAnimationGeneration = nil
         intent = .reading
+        cancelPendingViewportSave()
         invalidateLayout()
     }
 
@@ -135,7 +155,6 @@ final class MacTranscriptScrollController {
         // Ending a gesture must not reinterpret that reflow as user intent.
         // Discrete wheels have no didLiveScroll event, so sample their endpoint.
         if !observedUserScroll { userScrolled(distanceFromBottom: distanceFromBottom) }
-        if intent == .reading { captureReadingAnchor() }
         userInteracting = false
         saveViewport()
         contentChanged()
@@ -172,6 +191,7 @@ final class MacTranscriptScrollController {
         animatesNextReconcile = false
         programmaticAnimationGeneration = nil
         intent = .locating
+        cancelPendingViewportSave()
         invalidateLayout()
         return generation
     }
@@ -286,16 +306,14 @@ final class MacTranscriptScrollController {
                 programmaticAnimationGeneration = nil
                 intent = .reading
                 invalidateLayout()
-                captureReadingAnchor()
-                saveViewport()
+                scheduleViewportSave()
             }
         case .reading:
             if distance <= 2 {
                 intent = .latest
-                saveViewport()
+                scheduleViewportSave()
             } else {
-                captureReadingAnchor()
-                saveViewport()
+                scheduleViewportSave()
             }
         case .locating:
             break
@@ -327,7 +345,8 @@ final class MacTranscriptScrollController {
                 targetY = document.isFlipped ? maximumY : minimumY
             }
         case .reading:
-            guard let anchor = readingAnchor, let view = markers[anchor.messageID]?.view,
+            guard pendingViewportSave == nil,
+                  let anchor = readingAnchor, let view = markers[anchor.messageID]?.view,
                   view.isDescendant(of: document) else { return }
             let frame = view.convert(view.bounds, to: document)
             targetY = max(minimumY, min(maximumY,

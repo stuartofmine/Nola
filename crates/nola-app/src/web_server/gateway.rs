@@ -33,19 +33,42 @@ pub(super) fn is_inbound_webhook_path(path: &str) -> bool {
         || path.starts_with("/api/v1/channels/webhook/")
 }
 
+fn has_enabled_native_im_channel(store: &Store) -> bool {
+    let channels: Vec<Value> = store
+        .list_module_records("messaging_channel")
+        .unwrap_or_default();
+    channels.iter().any(|ch| {
+        let enabled = ch.bool_any(&["enabled"]).unwrap_or(false);
+        let kind = ch.str_or(&["kind"], "").trim().to_ascii_lowercase();
+        enabled && matches!(kind.as_str(), "telegram" | "feishu" | "lark" | "weixin" | "wechat")
+    })
+}
+
 pub(super) fn reconcile_messaging_worker(
     worker_slot: &Mutex<Option<Arc<AtomicBool>>>,
     store: &Store,
     workspace_root: &Path,
 ) -> bool {
     let snap = load_messaging_worker_snapshot(store);
-    let enabled = snap.bool_any(&["enabled"])
-        .unwrap_or(false);
-    let mut guard = worker_slot.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(prev) = guard.take() {
-        prev.store(true, Ordering::Relaxed);
+    let explicitly_enabled = snap.bool_any(&["enabled"]).unwrap_or(false);
+    let has_native_im = has_enabled_native_im_channel(store);
+    let should_run = explicitly_enabled || has_native_im;
+
+    if has_native_im && !explicitly_enabled {
+        let mut updated = snap;
+        if let Some(obj) = updated.as_object_mut() {
+            obj.insert("enabled".into(), json!(true));
+        }
+        let _ = store.set_kv("messaging_channel_worker", &updated);
     }
-    if enabled {
+
+    let mut guard = worker_slot.lock().unwrap_or_else(|e| e.into_inner());
+    if should_run {
+        // Keep existing worker alive so ImGatewaySupervisor hot-reconciles channel
+        // additions/removals without dropping already-connected WS/long-poll sessions.
+        if guard.is_some() {
+            return true;
+        }
         let stop_flag = Arc::new(AtomicBool::new(false));
         let vault_arc = Vault::open(resolve_vault_path_for_store(store))
             .ok()
@@ -64,6 +87,9 @@ pub(super) fn reconcile_messaging_worker(
         *guard = Some(stop_flag);
         true
     } else {
+        if let Some(prev) = guard.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
         false
     }
 }
@@ -104,13 +130,26 @@ pub(super) fn handle_gateway_route(
         return;
     }
 
-    let suffix = path.trim_start_matches("/gateway/v1");
+    let Some(suffix) = path.strip_prefix("/gateway/v1") else {
+        let _ = respond_json(
+            req,
+            400,
+            &json!({"error": {"message": "invalid gateway path"}}),
+        );
+        return;
+    };
     let decoded_suffix = percent_decode_path(suffix);
-    if suffix.contains("..")
+    if !suffix.starts_with('/')
+        || suffix.starts_with("//")
+        || decoded_suffix.starts_with("//")
+        || suffix.contains("..")
         || decoded_suffix.contains("..")
         || suffix.contains('\\')
         || decoded_suffix.contains('\\')
+        || suffix.contains('\0')
         || decoded_suffix.contains('\0')
+        || suffix.contains('@')
+        || decoded_suffix.contains('@')
     {
         let _ = respond_json(
             req,
@@ -175,7 +214,7 @@ pub(super) fn handle_gateway_route(
         }
     }
 
-    let route = match resolve_model_route(&cfg) {
+    let mut route = match resolve_model_route(&cfg) {
         Ok(r) => r,
         Err(e) => {
             let attempt_id = new_id();
@@ -197,17 +236,49 @@ pub(super) fn handle_gateway_route(
             return;
         }
     };
+    crate::config::ensure_fresh_route_credentials(store, &mut route);
 
+    let Ok(endpoint_url) = url::Url::parse(&route.endpoint) else {
+        let _ = respond_json(
+            req,
+            502,
+            &json!({"error": {"message": "invalid configured upstream endpoint"}}),
+        );
+        return;
+    };
     let base = route.endpoint.trim_end_matches('/');
     let upstream_url = if query.is_empty() {
         format!("{base}{suffix}")
     } else {
         format!("{base}{suffix}?{query}")
     };
+    let Ok(parsed_upstream) = url::Url::parse(&upstream_url) else {
+        let _ = respond_json(
+            req,
+            400,
+            &json!({"error": {"message": "invalid gateway upstream url"}}),
+        );
+        return;
+    };
+    if parsed_upstream.scheme() != endpoint_url.scheme()
+        || parsed_upstream.host_str() != endpoint_url.host_str()
+        || parsed_upstream.port_or_known_default() != endpoint_url.port_or_known_default()
+        || parsed_upstream.username() != endpoint_url.username()
+        || parsed_upstream.password() != endpoint_url.password()
+    {
+        let _ = respond_json(
+            req,
+            400,
+            &json!({"error": {"message": "gateway upstream host mismatch"}}),
+        );
+        return;
+    }
     let wire_proto = route.protocol.as_str();
     let catalog_key = format!("{wire_proto}:{}", route.model);
     let profile_id = format!("{}:{catalog_key}", route.connection_id);
-    let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(120));
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::none());
     if is_loopback_url(&upstream_url) {
         builder = builder.no_proxy();
     }

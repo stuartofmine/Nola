@@ -2104,6 +2104,9 @@ fn is_readonly_safe_git_args(args: &[String], workspace_root: &Path) -> bool {
 /// Returns true when a tool call performs an outbound external send/mutation over the network.
 pub fn is_external_send(spec: &ToolSpec, args: &Value) -> bool {
     let tool_name = spec.schema.name.as_str();
+    if tool_name == "generate_image" {
+        return false;
+    }
     if is_read_only_multi_action_tool(tool_name, args) {
         return false;
     }
@@ -2140,7 +2143,7 @@ fn default_true() -> bool {
 }
 
 fn canonical_ws_string(workspace_root: &Path) -> String {
-    std::fs::canonicalize(workspace_root)
+    nola_tools::canonicalize_clean(workspace_root)
         .unwrap_or_else(|_| workspace_root.to_path_buf())
         .display()
         .to_string()
@@ -2333,8 +2336,8 @@ fn rule_beats(candidate: &PermissionRule, prev: &PermissionRule) -> bool {
         || (candidate.scope == prev.scope && action_strictness(candidate.action) > action_strictness(prev.action))
 }
 
-const WRITE_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "source", "destination", "target", "worktree_path"];
-const ALL_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "source", "destination", "target", "cwd", "worktree_path"];
+const WRITE_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "output_path", "source", "destination", "target", "worktree_path"];
+const ALL_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "output_path", "reference_paths", "source", "destination", "target", "cwd", "worktree_path"];
 
 impl EffectivePolicy {
     pub fn load(
@@ -2518,6 +2521,19 @@ impl EffectivePolicy {
 
     /// Evaluate whether a tool call is Allowed, Ask, or Denied.
     pub fn evaluate(&self, spec: &ToolSpec, args: &Value, workspace_root: &Path) -> PermissionDecision {
+        self.evaluate_with_store(spec, args, workspace_root, None)
+    }
+
+    /// Evaluate whether a tool call is Allowed, Ask, or Denied, resolving saved expert
+    /// external-backend bindings from `store` so `delegate_expert` / `spawn_agent` calls
+    /// targeting external-bound experts cannot bypass Plan Mode, network policy, or Cautious approval.
+    pub fn evaluate_with_store(
+        &self,
+        spec: &ToolSpec,
+        args: &Value,
+        workspace_root: &Path,
+        store: Option<&Store>,
+    ) -> PermissionDecision {
         let tool_name = spec.schema.name.as_str();
         let domain = spec.domain;
         let decide = |action: PermissionAction, reason: String| PermissionDecision { action, reason, domain };
@@ -2529,7 +2545,17 @@ impl EffectivePolicy {
         let raw_action_lc = arg_action_lc(args);
         let is_git_read_only = tool_name == "git" && matches!(raw_action_lc.as_str(), "status" | "diff" | "log" | "show" | "blame" | "worktree_list");
         let is_git_worktree_write = tool_name == "git" && matches!(raw_action_lc.as_str(), "worktree_create" | "worktree_remove" | "worktree_integrate");
-        let is_safe_subagent_delegation = matches!(tool_name, "spawn_agent" | "delegate_expert") && !arg_bool(args, "worktree");
+        let is_external_backend_arg = resolve_external_backend_policy_flag(tool_name, args, store);
+        if is_external_backend_arg && !self.network_allowed {
+            return decide(
+                PermissionAction::Deny,
+                "network policy forbids outbound external agent delegation".into(),
+            );
+        }
+        let is_safe_subagent_delegation = matches!(tool_name, "spawn_agent" | "delegate_expert")
+            && !arg_bool(args, "worktree")
+            && arg_str(args, "isolation").is_none()
+            && !is_external_backend_arg;
         let is_read_only_action = is_read_only_multi_action_tool(tool_name, args);
         let is_reversible_coordination = is_reversible_internal_action(tool_name, args);
         let is_dry_run_preview = matches!(tool_name, "write_file" | "edit_file") && arg_bool(args, "dry_run");
@@ -2551,7 +2577,7 @@ impl EffectivePolicy {
 
         let is_builtin_safe_tool = matches!(
             tool_name,
-            "code_exec" | "propose_agent_plan" | "update_agent_todos" | "request_user_input" | "render_ui_surface" | "delete_ui_surface"
+            "code_exec" | "propose_agent_plan" | "update_agent_todos" | "request_user_input"
         );
         let is_plan_mode_allowed = spec.read_only || is_git_read_only || is_read_only_action
             || is_dry_run_preview || is_readonly_safe_shell || is_safe_subagent_delegation || is_builtin_safe_tool;
@@ -2561,8 +2587,13 @@ impl EffectivePolicy {
             return decide(PermissionAction::Deny, format!("Plan Mode is active: mutating/execution tool '{tool_name}' is blocked until the plan is approved (approve_agent_plan) or Plan Mode is disabled"));
         }
 
-        let requires_write_boundary = (domain == CapabilityDomain::FilesWrite && !is_read_only_action) || is_git_worktree_write;
-        let write_paths = if requires_write_boundary { extract_write_target_paths(tool_name, args, workspace_root) } else { Vec::new() };
+        let base_write_boundary = (domain == CapabilityDomain::FilesWrite && !is_read_only_action) || is_git_worktree_write;
+        let write_paths = if base_write_boundary || tool_name == "generate_image" {
+            extract_write_target_paths(tool_name, args, workspace_root)
+        } else {
+            Vec::new()
+        };
+        let requires_write_boundary = base_write_boundary || (tool_name == "generate_image" && !write_paths.is_empty());
         let protected_meta_reason = write_paths.iter().find_map(|p| is_protected_workspace_meta_path(p, workspace_root));
 
         if tool_name == "set_workspace" {
@@ -2728,6 +2759,9 @@ impl EffectivePolicy {
                 if domain == CapabilityDomain::Mcp || tool_name.starts_with("mcp__") || tool_name.starts_with("mcp_") {
                     return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for mutating MCP tool {tool_name}"));
                 }
+                if tool_name == "generate_image" {
+                    return decide(PermissionAction::Allow, "workspace_auto profile allows image generation via generate_image".into());
+                }
                 if domain == CapabilityDomain::Network {
                     return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for network tool {tool_name}"));
                 }
@@ -2779,6 +2813,78 @@ impl EffectivePolicy {
     }
 }
 
+/// Determine whether an orchestration or delegation tool call targets a non-`"nola"` external
+/// execution backend — either via explicit `execution_backend`/`backend` arguments, via a saved
+/// `expert_peer` bound to an external backend in `store`, or via external orchestration followups.
+fn resolve_external_backend_policy_flag(
+    tool_name: &str,
+    args: &Value,
+    store: Option<&Store>,
+) -> bool {
+    if tool_name == "send_external_followup" {
+        // Followups resume previously dispatched orchestration work items; fail closed unless
+        // a known local-only `"nola"` backend is guaranteed.
+        return true;
+    }
+    if tool_name == "dispatch_external_work" {
+        let Some(items) = args.get("items").and_then(Value::as_array) else {
+            return false;
+        };
+        return items.iter().any(|item| {
+            let explicit_backend = arg_str(item, "backend")
+                .or_else(|| arg_str(item, "execution_backend"));
+            // Omitted backend defaults to "auto", which may route to an external CLI agent.
+            let targets_non_nola_backend = match explicit_backend {
+                Some(b) => !b.eq_ignore_ascii_case("nola"),
+                None => true,
+            };
+            if targets_non_nola_backend {
+                return true;
+            }
+            let expert_ref = ["expert_id", "expert", "expert_name"]
+                .iter()
+                .find_map(|k| arg_str(item, k));
+            if let Some(eref) = expert_ref {
+                return match store {
+                    Some(s) => crate::subagents::lookup_expert_backend(s, eref).is_some(),
+                    None => true,
+                };
+            }
+            let is_expert_role = arg_str(item, "role")
+                .or_else(|| arg_str(item, "role_kind"))
+                .is_some_and(|r| r.eq_ignore_ascii_case("expert"));
+            is_expert_role && store.is_none()
+        });
+    }
+    if !matches!(tool_name, "spawn_agent" | "delegate_expert") {
+        return false;
+    }
+    let explicit_backend = arg_str(args, "execution_backend");
+    if explicit_backend.is_some_and(|b| !b.eq_ignore_ascii_case("inherit") && !b.eq_ignore_ascii_case("nola")) {
+        return true;
+    }
+    let Some(store) = store else {
+        return false;
+    };
+    if tool_name == "spawn_agent" {
+        if explicit_backend.is_some_and(|b| b.eq_ignore_ascii_case("nola")) {
+            return false;
+        }
+        let expert_ref = ["expert", "expert_id", "expert_name"]
+            .iter()
+            .find_map(|k| arg_str(args, k))
+            .or_else(|| ["role", "name", "agent"].iter().find_map(|k| arg_str(args, k)));
+        return expert_ref
+            .is_some_and(|r| crate::subagents::lookup_expert_backend(store, r).is_some());
+    }
+    // `delegate_expert` always executes via the saved expert's configured backend (even if a
+    // caller passes a spurious `execution_backend: "nola"` argument).
+    let expert_ref = ["expert_name", "expert_id", "expert", "name", "role"]
+        .iter()
+        .find_map(|k| arg_str(args, k));
+    expert_ref.is_some_and(|r| crate::subagents::lookup_expert_backend(store, r).is_some())
+}
+
 /// Returns true for read-only actions on multi-action tools (list/read/search/inspect/diagnostics)
 /// that do not mutate files, system state, or external services.
 fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
@@ -2787,6 +2893,8 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
         ("pty_exec", &["list", "read", "screenshot", "resize", "status", "wait", "poll", "get"]),
         ("workspace_checkpoint", &["list", "diff", "status", "show", "get"]),
         ("task_control", &["", "list", "read", "status", "get", "wait"]),
+        ("agent_message", &["inbox", "wait"]),
+        ("cluster_blackboard", &["get", "list"]),
         ("bash_control", &["", "status", "wait", "wait_any", "list", "read", "output", "tail", "logs"]),
         (
             "data_source_manage",
@@ -2885,6 +2993,8 @@ fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
         "task_control" => {
             matches!(action.as_str(), "stop" | "send_message") && has_non_empty(&["task_id", "id"])
         }
+        "agent_message" => matches!(action.as_str(), "send" | "broadcast"),
+        "cluster_blackboard" => matches!(action.as_str(), "set" | "claim_paths" | "release_paths"),
         "goal_manage" => {
             matches!(action.as_str(), "create" | "add" | "new" | "update" | "edit" | "resume")
         }
@@ -3119,6 +3229,12 @@ fn iter_arg_paths<'a>(args: &'a Value, keys: &'a [&'a str]) -> Vec<(&'a str, &'a
     for &key in keys {
         if let Some(p) = arg_str(args, key) {
             out.push((key, p));
+        } else if let Some(arr) = args.get(key).and_then(Value::as_array) {
+            for item in arr {
+                if let Some(p) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    out.push((key, p));
+                }
+            }
         }
     }
     if let Some(arr) = args.get("paths").and_then(Value::as_array) {
@@ -3132,8 +3248,9 @@ fn iter_arg_paths<'a>(args: &'a Value, keys: &'a [&'a str]) -> Vec<(&'a str, &'a
 }
 
 fn is_enclosing_git_root(workspace_root: &Path, target: &Path) -> bool {
-    let ws = std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
-    let tgt = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let ws = nola_tools::canonicalize_clean(workspace_root)
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let tgt = nola_tools::canonicalize_clean(target).unwrap_or_else(|_| target.to_path_buf());
     ws != tgt && ws.starts_with(&tgt) && tgt.join(".git").exists()
 }
 

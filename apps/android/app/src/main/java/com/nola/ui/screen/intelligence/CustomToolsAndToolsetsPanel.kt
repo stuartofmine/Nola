@@ -29,10 +29,12 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -322,8 +324,12 @@ private fun ToolsetCard(
                 Text(stringResource(R.string.custom_tools_export_json))
             }
             if (!toolset.builtinPreset) {
-                IconButton(onClick = onDelete, enabled = !isBusy) {
-                    Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.common_delete), modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                IconButton(
+                    onClick = onDelete,
+                    enabled = !isBusy,
+                    colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.common_delete), modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -399,10 +405,15 @@ private fun CustomToolCard(
                 Spacer(Modifier.width(4.dp))
                 Text(stringResource(R.string.custom_tools_test_action))
             }
-            TextButton(onClick = onDelete, enabled = !isBusy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
-                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+            TextButton(
+                onClick = onDelete,
+                enabled = !isBusy,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.common_delete))
             }
         }
     }

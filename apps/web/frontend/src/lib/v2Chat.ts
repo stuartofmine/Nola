@@ -23,6 +23,7 @@ import {
     type ReplyAttribution,
     type ReplyAttributionKind,
 } from './replyAttribution';
+import { safeExternalHttpUrl } from './safeUrl';
 
 export {
     parseReplyAttribution,
@@ -241,10 +242,59 @@ export function parseV2ToolCalls(raw: unknown, prefix: string): V2ToolCall[] {
 }
 
 export interface V2Attachment {
+    id?: string;
     name: string;
     mimeType: string;
     text?: string;
     dataUrl?: string;
+    url?: string;
+    uri?: string;
+}
+
+const SAFE_RASTER_IMAGE_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,/i;
+
+function sanitizeAttachmentUrl(raw: string | undefined): string | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed || /[\u0000-\u0020\u007f]/.test(trimmed)) return undefined;
+    if (trimmed.startsWith('/api/chat/')) {
+        if (trimmed.startsWith('//') || trimmed.includes('..') || trimmed.includes('\\')) return undefined;
+        return trimmed;
+    }
+    return safeExternalHttpUrl(trimmed) ?? undefined;
+}
+
+function sanitizeAttachmentDataUrl(raw: string | undefined): string | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+    return SAFE_RASTER_IMAGE_DATA_URL_RE.test(trimmed) ? trimmed : undefined;
+}
+
+export function parseV2Attachments(raw: unknown): V2Attachment[] {
+    if (!Array.isArray(raw)) return [];
+    const out: V2Attachment[] = [];
+    for (const item of raw) {
+        const obj = asObj(item);
+        if (!obj) continue;
+        const mimeType = pickStr(obj, 'mimeType', 'mime_type') ?? 'application/octet-stream';
+        const name = pickStr(obj, 'name', 'filename', 'title') ?? 'attachment';
+        const id = pickStr(obj, 'id', 'artifact_id', 'attachment_id');
+        const url = sanitizeAttachmentUrl(pickStr(obj, 'url'));
+        const uri = pickStr(obj, 'uri');
+        const dataUrl = sanitizeAttachmentDataUrl(pickStr(obj, 'dataUrl', 'data_url'));
+        const text = typeof obj.text === 'string' ? obj.text : undefined;
+        out.push({
+            ...(id ? { id } : {}),
+            name,
+            mimeType,
+            ...(text !== undefined ? { text } : {}),
+            ...(dataUrl ? { dataUrl } : {}),
+            ...(url ? { url } : {}),
+            ...(uri ? { uri } : {}),
+        });
+    }
+    return out;
 }
 
 export interface V2PermissionPrompt {
@@ -510,6 +560,30 @@ export interface V2SubagentTask {
     activeTool?: string;
     steps?: number;
     updatedAtMs?: number;
+    executionBackend?: string;
+    resolvedModel?: string;
+    reasoningEffort?: string;
+}
+
+export function formatTaskExecutionTarget(
+    task: {
+        executionBackend?: string | null;
+        execution_backend?: string | null;
+        resolvedModel?: string | null;
+        resolved_model?: string | null;
+        reasoningEffort?: string | null;
+        reasoning_effort?: string | null;
+    } | null | undefined,
+): string {
+    if (!task) return '';
+    const backend = (task.executionBackend ?? task.execution_backend ?? '').trim();
+    const model = (task.resolvedModel ?? task.resolved_model ?? '').trim();
+    const effort = (task.reasoningEffort ?? task.reasoning_effort ?? '').trim();
+    const parts: string[] = [];
+    if (backend) parts.push(backend);
+    if (model && model.toLowerCase() !== backend.toLowerCase()) parts.push(model);
+    if (effort && effort.toLowerCase() !== 'automatic') parts.push(effort);
+    return parts.join(' · ');
 }
 
 export interface V2GitWorktree {
@@ -785,7 +859,7 @@ export interface V2StreamCallbacks {
     onStatusNotice?: (notice: V2StatusNotice) => void;
     onExpertReply?: (reply: V2ExpertReply) => void;
     onCompacted?: (summary: string) => void;
-    onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome) => void;
+    onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome, attachments?: V2Attachment[]) => void;
     onError?: (message: string) => void;
 }
 
@@ -923,7 +997,7 @@ export async function loadV2MessagesWithUsage(
                   m.role === 'user' || m.role === 'assistant' || m.role === 'system' ? m.role : 'assistant';
               const toolCalls = parseV2ToolCalls(m.toolCalls ?? m.tool_calls, `tool-${idx}`);
               const uiSurfaces = Array.isArray(m.uiSurfaces) ? (m.uiSurfaces as UiSnapshot[]) : [];
-              const attachments = Array.isArray(m.attachments) ? (m.attachments as V2Attachment[]) : [];
+              const attachments = parseV2Attachments(m.attachments);
               const expertReplies = parseV2ExpertReplies(
                   pickArr(m, 'expertReplies', 'expert_replies', 'roomReplies', 'room_replies'),
               );
@@ -1208,12 +1282,17 @@ export async function submitV2UiInteraction(
             outcome: { status: 'rejected', message: res.error || 'UI interaction rejected' },
         };
     } catch (cause) {
-        if (cause instanceof ApiError && cause.status === 409) {
-            return { outcome: { status: 'conflict', message: cause.message } };
+        if (cause instanceof ApiError) {
+            if (cause.status === 409) {
+                return { outcome: { status: 'conflict', message: cause.message } };
+            }
+            if (cause.status >= 400 && cause.status < 500) {
+                return { outcome: { status: 'rejected', message: cause.message } };
+            }
         }
         return {
             outcome: {
-                status: 'rejected',
+                status: 'unknown',
                 message: cause instanceof Error ? cause.message : String(cause),
             },
         };
@@ -1384,13 +1463,16 @@ export function dispatchV2StreamFrame(
             }
             break;
         }
-        case 'turn_completed':
+        case 'turn_completed': {
+            const turnAttachments = parseV2Attachments(ev.attachments);
             callbacks.onTurnCompleted?.(
                 typeof ev.final_text === 'string' ? ev.final_text : undefined,
                 parseV2TokenUsage(ev.usage ?? ev.token_usage) ?? undefined,
                 parseTurnOutcome(ev),
+                turnAttachments.length ? turnAttachments : undefined,
             );
             break;
+        }
         case 'turn_failed':
         case 'error': {
             const canonical = parseCanonicalError(ev.error_detail) ?? parseCanonicalError(ev);
@@ -1503,9 +1585,9 @@ export async function streamV2ChatMessage(
 
     const trackedCallbacks: V2StreamCallbacks = {
         ...callbacks,
-        onTurnCompleted: (finalText, usage, outcome) => {
+        onTurnCompleted: (finalText, usage, outcome, turnAttachments) => {
             sawTerminalEvent = true;
-            callbacks.onTurnCompleted?.(finalText, usage, outcome);
+            callbacks.onTurnCompleted?.(finalText, usage, outcome, turnAttachments);
         },
         onError: msg => {
             sawTerminalEvent = true;
@@ -1898,6 +1980,9 @@ function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null {
         activeTool: pickNonBlank(o, 'active_tool', 'activeTool'),
         steps: pickNum(o, 'steps'),
         updatedAtMs,
+        executionBackend: pickTrim(o, 'execution_backend', 'executionBackend'),
+        resolvedModel: pickTrim(o, 'resolved_model', 'resolvedModel', 'model'),
+        reasoningEffort: pickTrim(o, 'reasoning_effort', 'reasoningEffort'),
     };
 }
 
@@ -2446,6 +2531,20 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
               };
           })()
         : null;
+    const queued_messages = mapObjList<V2QueuedMessageItem>(
+        pickArr(raw, 'queued_messages', 'queuedMessages'),
+        o => {
+            const id = pickStr(o, 'id')?.trim();
+            const content = pickStr(o, 'content');
+            if (!id || content === undefined) return null;
+            return {
+                id,
+                content,
+                mode: pickStr(o, 'mode') ?? 'queue',
+                created_at_ms: pickNum(o, 'created_at_ms', 'createdAtMs') ?? 0,
+            };
+        },
+    );
     const lastErrorDetail = parseCanonicalError(raw.last_error_detail) ?? null;
     return {
         schema_version: Number(raw.schema_version ?? 1),
@@ -2473,6 +2572,7 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
                 : [],
             updated_at_ms: Number(ctrlRaw.updated_at_ms ?? 0),
         },
+        queued_messages,
         background_tasks: parseTaskList(pickArr(raw, 'background_tasks', 'backgroundTasks') ?? []),
         last_error: pickStr(raw, 'last_error') ?? lastErrorDetail?.user_message ?? null,
         last_error_detail: lastErrorDetail,
@@ -2514,54 +2614,142 @@ export function deduplicateSeededDelta(
 export interface OrchestrationWorkItem {
     id: string;
     run_id: string;
-    key: string;
     title: string;
-    role: 'subagent' | 'expert';
+    prompt?: string;
+    role_kind: 'subagent' | 'expert';
+    role?: 'subagent' | 'expert';
     expert_id?: string | null;
     expert_name?: string | null;
     backend: string;
+    model?: string | null;
     status: string;
     workspace_mode: 'inherit' | 'worktree';
     branch?: string | null;
     worktree_path?: string | null;
     verify_cmd?: string | null;
-    verify_passed?: boolean | null;
+    verify_output?: string | null;
+    output_summary?: string | null;
     summary?: string | null;
     error?: string | null;
+    created_at_ms?: number;
+    started_at_ms?: number | null;
+    finished_at_ms?: number | null;
     updated_at_ms: number;
 }
 
 export interface OrchestrationRun {
     id: string;
-    conversation_id: string;
+    conversation_id?: string | null;
     title: string;
-    repo_root: string;
-    base_ref: string;
+    workspace_root: string;
+    merge_policy: 'cautious' | 'allow_all' | string;
+    max_concurrency?: number | null;
     status: string;
+    work_item_ids?: string[];
     work_items: OrchestrationWorkItem[];
     created_at_ms: number;
     updated_at_ms: number;
 }
 
 export interface OrchestrationWorkDiff {
-    ok: boolean;
+    ok?: boolean;
     work_id: string;
-    branch?: string;
-    base_ref?: string;
+    branch?: string | null;
+    worktree_path?: string | null;
+    status?: string;
+    git_status?: string;
+    diff_stat?: string;
+    diff_patch?: string;
+    verify_output?: string | null;
     stat?: string;
     diff?: string;
-    changed_files?: string[];
     error?: string;
+}
+
+function parseOrchestrationWorkItem(o: Obj): OrchestrationWorkItem | null {
+    const id = pickStr(o, 'id')?.trim() ?? '';
+    if (!id) return null;
+    const rawRole = (pickStr(o, 'role_kind', 'role') ?? 'subagent').trim().toLowerCase();
+    const role_kind: 'subagent' | 'expert' = rawRole === 'expert' ? 'expert' : 'subagent';
+    const rawWorkspaceMode = (pickStr(o, 'workspace_mode') ?? 'worktree').trim().toLowerCase();
+    const output_summary = pickStr(o, 'output_summary', 'summary') ?? null;
+    return {
+        id,
+        run_id: pickStr(o, 'run_id') ?? '',
+        title: pickStr(o, 'title') ?? id,
+        prompt: pickStr(o, 'prompt'),
+        role_kind,
+        role: role_kind,
+        expert_id: pickStr(o, 'expert_id') ?? null,
+        expert_name: pickStr(o, 'expert_name') ?? null,
+        backend: pickStr(o, 'backend') ?? 'nola',
+        model: pickStr(o, 'model') ?? null,
+        status: pickStr(o, 'status') ?? 'queued',
+        workspace_mode: rawWorkspaceMode === 'inherit' ? 'inherit' : 'worktree',
+        branch: pickStr(o, 'branch') ?? null,
+        worktree_path: pickStr(o, 'worktree_path') ?? null,
+        verify_cmd: pickStr(o, 'verify_cmd') ?? null,
+        verify_output: pickStr(o, 'verify_output') ?? null,
+        output_summary,
+        summary: output_summary,
+        error: pickStr(o, 'error') ?? null,
+        created_at_ms: pickNum(o, 'created_at_ms'),
+        started_at_ms: pickNum(o, 'started_at_ms') ?? null,
+        finished_at_ms: pickNum(o, 'finished_at_ms') ?? null,
+        updated_at_ms: pickNum(o, 'updated_at_ms') ?? 0,
+    };
+}
+
+function parseOrchestrationRun(raw: Obj): OrchestrationRun | null {
+    const runObj = pickObj(raw, 'run') ?? raw;
+    const id = pickStr(runObj, 'id')?.trim() ?? '';
+    if (!id) return null;
+    const rawItems = pickArr(raw, 'work_items') ?? pickArr(runObj, 'work_items') ?? [];
+    const work_items = mapObjList(rawItems, parseOrchestrationWorkItem);
+    const rawItemIds = pickArr(runObj, 'work_item_ids');
+    return {
+        id,
+        conversation_id: pickStr(runObj, 'conversation_id') ?? null,
+        title: pickStr(runObj, 'title') ?? id,
+        workspace_root: pickStr(runObj, 'workspace_root', 'repo_root') ?? '',
+        merge_policy: pickStr(runObj, 'merge_policy') ?? 'cautious',
+        max_concurrency: pickNum(runObj, 'max_concurrency') ?? null,
+        status: pickStr(runObj, 'status') ?? 'running',
+        work_item_ids: rawItemIds
+            ? rawItemIds.filter((item): item is string => typeof item === 'string')
+            : work_items.map(item => item.id),
+        work_items,
+        created_at_ms: pickNum(runObj, 'created_at_ms') ?? 0,
+        updated_at_ms: pickNum(runObj, 'updated_at_ms') ?? 0,
+    };
 }
 
 export async function fetchOrchestrationRuns(conversationId?: string, signal?: AbortSignal): Promise<OrchestrationRun[]> {
     const query = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : '';
     const res = await api<Obj>(`/api/orchestration/runs${query}`, { signal });
-    return (Array.isArray(res.runs) ? res.runs : []) as OrchestrationRun[];
+    return mapObjList(pickArr(res, 'runs') ?? [], parseOrchestrationRun);
 }
 
-export const fetchOrchestrationWorkDiff = (workId: string, signal?: AbortSignal) =>
-    api<OrchestrationWorkDiff>(`/api/orchestration/work/${encodeURIComponent(workId)}/diff`, { signal });
+export async function fetchOrchestrationWorkDiff(workId: string, signal?: AbortSignal): Promise<OrchestrationWorkDiff> {
+    const raw = await api<Obj>(`/api/orchestration/work/${encodeURIComponent(workId)}/diff`, { signal });
+    const diff_patch = pickStr(raw, 'diff_patch', 'diff') ?? '';
+    const diff_stat = pickStr(raw, 'diff_stat', 'stat') ?? '';
+    const error = pickStr(raw, 'error');
+    return {
+        ok: pickBool(raw, 'ok') ?? !error,
+        work_id: pickStr(raw, 'work_id') ?? workId,
+        branch: pickStr(raw, 'branch') ?? null,
+        worktree_path: pickStr(raw, 'worktree_path') ?? null,
+        status: pickStr(raw, 'status'),
+        git_status: pickStr(raw, 'git_status') ?? '',
+        diff_stat,
+        diff_patch,
+        verify_output: pickStr(raw, 'verify_output') ?? null,
+        stat: diff_stat,
+        diff: diff_patch,
+        error,
+    };
+}
 
 export const mergeOrchestrationWork = (workId: string, signal?: AbortSignal) =>
     postJson<{ ok: boolean; error?: string }>(`/api/orchestration/work/${encodeURIComponent(workId)}/merge`, {}, signal);

@@ -21,9 +21,9 @@
 		flex-direction: column;
 		min-width: 0;
 		margin: var(--a2ui-space-leaf);
-		padding: var(--a2ui-space-inset);
+		padding: 18px;
 		border: 1px solid var(--border, var(--a2ui-color-border));
-		border-radius: var(--a2ui-radius);
+		border-radius: 16px;
 		background: var(--surface-elevated, var(--canvas, var(--a2ui-color-surface)));
 		box-shadow: var(--a2ui-elevation);
 	}

@@ -1648,6 +1648,11 @@
     <string name="reading_font_system">System</string>
     <string name="reading_font_serif">Serif</string>
     <string name="reading_font_mono">Mono</string>
+    <string name="settings_font_size">Font size</string>
+    <string name="settings_font_size_small">Small</string>
+    <string name="settings_font_size_standard">Standard</string>
+    <string name="settings_font_size_large">Large</string>
+    <string name="settings_font_size_xlarge">Extra Large</string>
     <string name="chat_thinking_live_seconds">Thinking · %ds</string>
     <string name="chat_thought_for_seconds">Thought for %ds</string>
     <string name="conversations_default_workspace">Default Workspace</string>
@@ -1661,4 +1666,18 @@
     <string name="chat_queue_send">Queue message</string>
     <string name="chat_queue_steer_now">Send now</string>
     <string name="chat_queue_remove">Remove from queue</string>
+    <string name="models_subagent_routing_title">Subagent &amp; Tiered Routing</string>
+    <string name="models_subagent_routing_subtitle">Optional model overrides for ad-hoc subagents and fast/strong routing tiers. Leave unset to inherit the current conversation model.</string>
+    <string name="models_subagent_routing_auto_summary">Auto / Inherit</string>
+    <string name="models_subagent_routing_configured_summary">%1$d configured</string>
+    <string name="models_subagent_routing_auto_option">Auto / Inherit current conversation model</string>
+    <string name="models_subagent_routing_default_label">Default Subagent Model</string>
+    <string name="models_subagent_routing_default_hint">Used by ad-hoc subagents when no explicit model or tier is specified.</string>
+    <string name="models_subagent_routing_fast_label">Fast Model</string>
+    <string name="models_subagent_routing_fast_hint">Used for lightweight, fast-tier subagent tasks.</string>
+    <string name="models_subagent_routing_strong_label">Strong Model</string>
+    <string name="models_subagent_routing_strong_hint">Used for complex, strong-tier reasoning and verification tasks.</string>
+    <string name="models_subagent_routing_load_failed">Could not load subagent routing settings.</string>
+    <string name="models_subagent_routing_save_failed">Could not save subagent routing settings.</string>
+    <string name="models_subagent_routing_custom">%1$s (Custom)</string>
 </resources>

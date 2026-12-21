@@ -242,6 +242,7 @@ struct MacModelConnectionsView: View {
                             }
                         } label: {
                             Label(String(localized: "API Models", table: "ModelCenter"), systemImage: "chevron.left")
+                                .foregroundStyle(Color("NolaTextPrimary"))
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("api-model-back")
@@ -404,6 +405,7 @@ struct MacModelConnectionsView: View {
                         } label: {
                             Label(String(localized: "Import from this Mac", table: "ModelCenter"), systemImage: "square.and.arrow.down")
                         }
+                        .buttonStyle(MacActionButtonStyle())
                         .accessibilityIdentifier("model.add.import")
                         .disabled(isEditorBusy)
 
@@ -412,6 +414,7 @@ struct MacModelConnectionsView: View {
                         } label: {
                             Label(String(localized: "ChatGPT authorization on this Mac", table: "ModelCenter"), systemImage: "person.crop.circle")
                         }
+                        .buttonStyle(MacActionButtonStyle())
                         .accessibilityIdentifier("model.add.chatgpt")
                         .disabled(isEditorBusy)
                     }
@@ -490,6 +493,7 @@ struct MacModelConnectionsView: View {
                     } label: {
                         Label(String(localized: "Import", table: "ModelCenter"), systemImage: "square.and.arrow.down")
                             .font(.caption.weight(.medium))
+                            .foregroundStyle(Color("NolaTextPrimary"))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5)
                             .background(
@@ -507,6 +511,7 @@ struct MacModelConnectionsView: View {
                     } label: {
                         Label(String(localized: "ChatGPT", table: "ModelCenter"), systemImage: "person.crop.circle")
                             .font(.caption.weight(.medium))
+                            .foregroundStyle(Color("NolaTextPrimary"))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5)
                             .background(
@@ -737,6 +742,7 @@ struct MacModelConnectionsView: View {
                                 openURL(url)
                             }
                         }
+                        .buttonStyle(MacActionButtonStyle())
                         .controlSize(.small)
                     }
                 }
@@ -886,6 +892,7 @@ struct MacModelConnectionsView: View {
                             Button(String(localized: "Cancel", table: "ModelCenter")) {
                                 operationTask?.cancel()
                             }
+                            .buttonStyle(MacActionButtonStyle())
                             .controlSize(.small)
                         }
                     } else {
@@ -908,6 +915,7 @@ struct MacModelConnectionsView: View {
                     } label: {
                         Label(String(localized: "Edit", table: "ModelCenter"), systemImage: "pencil")
                     }
+                    .buttonStyle(MacActionButtonStyle())
                     .disabled(busy)
                     .accessibilityIdentifier("model-connection-edit")
                 }
@@ -922,6 +930,7 @@ struct MacModelConnectionsView: View {
                         systemImage: connection.enabled ? "pause.circle" : "play.circle"
                     )
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .disabled(busy)
                 .accessibilityIdentifier("model-connection-toggle-enabled")
 
@@ -933,6 +942,7 @@ struct MacModelConnectionsView: View {
                     Label(String(localized: "Delete", table: "ModelCenter"), systemImage: "trash")
                         .foregroundStyle(MacDesignColor.danger)
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .disabled(busy)
                 .accessibilityIdentifier("model-connection-delete")
             }
@@ -1134,6 +1144,7 @@ struct MacModelConnectionsView: View {
                 Button(String(localized: "Revert", table: "ModelCenter")) {
                     enabled[connection.id] = savedEnabled[connection.id, default: []]
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .disabled(busy)
                 Button(String(localized: "Apply enabled models", table: "ModelCenter")) {
                     let chosen = enabled[connection.id, default: []]
@@ -1165,6 +1176,7 @@ struct MacModelConnectionsView: View {
                 Button(String(localized: "Close", table: "ModelCenter")) {
                     if !isEditorBusy { activeSheet = nil }
                 }
+                .buttonStyle(MacActionButtonStyle())
                 .keyboardShortcut(.cancelAction)
                 .disabled(isEditorBusy)
                 .accessibilityIdentifier("model-editor-close")
@@ -1212,6 +1224,7 @@ struct MacModelConnectionsView: View {
                         ProgressView().controlSize(.small)
                         if importBridge != nil {
                             Button(String(localized: "Cancel import", table: "ModelCenter")) { cancelImport() }
+                                .buttonStyle(MacActionButtonStyle())
                         }
                     }
                     .padding(10)
@@ -1388,6 +1401,7 @@ struct MacModelConnectionsView: View {
                     } label: {
                         Label(String(localized: "Delete Connection…", table: "ModelCenter"), systemImage: "trash")
                     }
+                    .buttonStyle(MacActionButtonStyle())
                     Spacer()
                     Button(String(localized: "Save changes", table: "ModelCenter")) {
                         let newName = editName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1642,6 +1656,7 @@ struct MacModelConnectionsView: View {
                         status = String(localized: "Continue on the selected Host. Its accounts are not copied into this Mac.", table: "ModelCenter")
                     }
                 }
+                .buttonStyle(MacActionButtonStyle())
             } else {
                 Text(String(localized: "Pair a Nola Host in Server settings first. For source login on this computer, pair an explicitly configured loopback Host. Nola will not launch Codex or Kimi automatically.", table: "ModelCenter"))
                     .font(.callout).foregroundStyle(.secondary)
@@ -1679,6 +1694,7 @@ struct MacModelConnectionsView: View {
                     } catch { bridge.cancel(); probeBridge = nil; throw error }
                 }
             }
+            .buttonStyle(MacActionButtonStyle())
             MacModelCapabilityOverrideEditor(
                 connection: connection,
                 model: model,
@@ -1715,6 +1731,7 @@ struct MacModelConnectionsView: View {
             HStack {
                 Spacer()
                 Button(probeRunning ? String(localized: "Stop test", table: "ModelCenter") : String(localized: "Cancel", table: "ModelCenter")) { cancelProbe() }
+                    .buttonStyle(MacActionButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 Button(String(localized: "Send one test request", table: "ModelCenter")) { confirmProbe(confirmation) }
                     .buttonStyle(.nolaProminent).disabled(probeRunning)
@@ -1784,6 +1801,7 @@ struct MacModelConnectionsView: View {
                 invalidateImport(); sourceURL = nil; credentialURL = nil
             }
             Button(String(localized: "Choose configuration file…", table: "ModelCenter")) { chooseSourceFile(credential: false) }
+                .buttonStyle(MacActionButtonStyle())
                 .accessibilityIdentifier("model.import.choose-source")
             if let sourceURL { Text(sourceURL.lastPathComponent).font(.caption).textSelection(.enabled).help(sourceURL.path) }
             Toggle(String(localized: "Import API keys from the selected source", table: "ModelCenter"), isOn: $includeCredentials)
@@ -1794,12 +1812,14 @@ struct MacModelConnectionsView: View {
                 }
             if includeCredentials {
                 Button(String(localized: "Choose a separate credentials file…", table: "ModelCenter")) { chooseSourceFile(credential: true) }
+                    .buttonStyle(MacActionButtonStyle())
                 if let credentialURL {
                     HStack {
                         Text(credentialURL.lastPathComponent)
                         Button(String(localized: "Remove selection", table: "ModelCenter")) {
                             self.credentialURL = nil; invalidateImport()
                         }
+                        .buttonStyle(MacActionButtonStyle())
                     }
                 }
                 Toggle(String(localized: "Allow explicitly named environment variables", table: "ModelCenter"), isOn: $allowEnvironment)
@@ -1812,11 +1832,14 @@ struct MacModelConnectionsView: View {
                 Button(String(localized: "Sign in with ChatGPT", table: "ModelCenter")) {
                     cancelImport(); openSiwcSheet(account: nil)
                 }
+                .buttonStyle(MacActionButtonStyle())
                 Button(String(localized: "Source login on a Nola Host", table: "ModelCenter")) {
                     cancelImport(); activeSheet = .host
                 }
+                .buttonStyle(MacActionButtonStyle())
             }
             Button(String(localized: "Preview import", table: "ModelCenter")) { previewImport() }
+                .buttonStyle(MacActionButtonStyle())
                 .disabled(sourceURL == nil)
                 .accessibilityIdentifier("model.import.preview")
             if busy {
@@ -1865,6 +1888,7 @@ struct MacModelConnectionsView: View {
                         .disabled(importSelection.isEmpty || plan.candidates.contains { importSelection.contains($0.id) && $0.existing_revision != nil && !importUpdates.contains($0.id) })
                         .accessibilityIdentifier("model.import.confirm")
                     Button(String(localized: "Discard preview", table: "ModelCenter")) { invalidateImport() }
+                        .buttonStyle(MacActionButtonStyle())
                 }
             }
             ForEach(importResults) { result in
@@ -2201,8 +2225,12 @@ private struct MacModelCapabilityOverrideEditor: View {
                 }
                 .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
                 HStack {
-                    Button(String(localized: "Save explicit settings", table: "ModelCenter")) { save(clear: false) }.disabled(declarationError)
-                    Button(String(localized: "Clear settings", table: "ModelCenter")) { save(clear: true) }.disabled(saved == nil)
+                    Button(String(localized: "Save explicit settings", table: "ModelCenter")) { save(clear: false) }
+                        .buttonStyle(.nolaProminent)
+                        .disabled(declarationError)
+                    Button(String(localized: "Clear settings", table: "ModelCenter")) { save(clear: true) }
+                        .buttonStyle(MacActionButtonStyle())
+                        .disabled(saved == nil)
                 }
             }.padding(.vertical, 8)
         }

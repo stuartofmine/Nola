@@ -17,6 +17,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -1626,250 +1627,511 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
     }
 });
 
-test('Native Browser Bridge extension: real DOM findTargetPoint, background click, and Chrome Nola Tab Group', async () => {
-    const vm = await import('node:vm');
-    const bgPath = path.join(REPO_ROOT, 'apps/web/native_browser/extension/background.js');
-    const manifestPath = path.join(REPO_ROOT, 'apps/web/native_browser/extension/manifest.json');
-    const bgSource = fs.readFileSync(bgPath, 'utf8');
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-
-    assert.ok(manifest.permissions.includes('tabGroups'), 'Extension manifest must declare tabGroups permission');
-    assert.ok(!bgSource.includes('requestAnimationFrame'), 'background.js must not rely on requestAnimationFrame (throttled in background tabs)');
-
-    // 1. Run background.js in a clean VM context with real chrome.* API recorder to verify
-    //    openPage (active:false + Nola Tab Group), listPages (group_id/group_title),
-    //    and interact('click', ...) (selector + raw (x,y) + Emulation.setFocusEmulationEnabled).
-    const tabsState = new Map();
-    const groupsState = new Map();
-    const sessionStore = {};
-    const debuggerCalls = [];
-    let nextTabId = 100;
-    let nextGroupId = 10;
-
-    const chromeMock = {
-        runtime: {
-            getManifest() { return manifest; },
-            onInstalled: { addListener() {} },
-            onStartup: { addListener() {} },
-            onMessage: { addListener() {} },
-            connectNative() {
-                return {
-                    onMessage: { addListener() {} },
-                    onDisconnect: { addListener() {} },
-                    postMessage() {},
-                };
-            },
-            lastError: null,
-        },
-        action: {
-            onClicked: { addListener() {} },
-            setBadgeText() { return Promise.resolve(); },
-            setBadgeBackgroundColor() { return Promise.resolve(); },
-            setTitle() { return Promise.resolve(); },
-        },
-        alarms: {
-            create() {},
-            onAlarm: { addListener() {} },
-        },
-        storage: {
-            session: {
-                async get(key) {
-                    return typeof key === 'string' ? { [key]: sessionStore[key] } : { ...sessionStore };
-                },
-                async set(obj) { Object.assign(sessionStore, obj); },
-                async remove(key) { delete sessionStore[key]; },
-            },
-            local: {
-                async get() { return {}; },
-                async set() {},
-            },
-        },
-        tabs: {
-            onUpdated: { addListener() {}, removeListener() {} },
-            onRemoved: { addListener() {}, removeListener() {} },
-            async create(opts) {
-                const id = nextTabId++;
-                const tab = {
-                    id,
-                    windowId: 1,
-                    index: tabsState.size,
-                    active: Boolean(opts.active),
-                    highlighted: Boolean(opts.active),
-                    pinned: false,
-                    groupId: -1,
-                    title: 'Test Tab',
-                    url: opts.url || 'about:blank',
-                    status: 'complete',
-                };
-                tabsState.set(id, tab);
-                return tab;
-            },
-            async update(id, opts) {
-                const tab = tabsState.get(id);
-                if (!tab) throw new Error('Tab not found');
-                Object.assign(tab, opts);
-                return tab;
-            },
-            async get(id) {
-                const tab = tabsState.get(id);
-                if (!tab) throw new Error('Tab not found');
-                return tab;
-            },
-            async query() {
-                return Array.from(tabsState.values());
-            },
-            async group({ groupId, tabIds, createProperties }) {
-                let gid = groupId;
-                if (gid == null) {
-                    gid = nextGroupId++;
-                    groupsState.set(gid, { id: gid, windowId: createProperties?.windowId ?? 1, title: '', color: 'grey', collapsed: false });
+async function startLoopbackOpenAiSseServer(replyText, options = {}) {
+    const chunkSize = options.chunkSize || 0;
+    const chunkDelayMs = options.chunkDelayMs ?? 10;
+    const requests = [];
+    const server = http.createServer((req, res) => {
+        const urlPath = (req.url || '').split('?')[0];
+        if (req.method === 'GET' && (urlPath === '/v1/models' || urlPath === '/models')) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                object: 'list',
+                data: [{ id: 'nola-e2e-stream-model', object: 'model', owned_by: 'nola-e2e' }],
+            }));
+            return;
+        }
+        if (req.method === 'POST' && (urlPath === '/v1/chat/completions' || urlPath === '/chat/completions')) {
+            let rawBody = '';
+            req.on('data', (chunk) => { rawBody += chunk.toString(); });
+            req.on('end', () => {
+                let body = {};
+                try { body = JSON.parse(rawBody || '{}'); } catch {}
+                requests.push({ url: urlPath, stream: body.stream !== false, model: body.model });
+                const model = body.model || 'nola-e2e-stream-model';
+                if (body.stream === false) {
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({
+                        id: 'chatcmpl-e2e-sync',
+                        object: 'chat.completion',
+                        created: 1700000000,
+                        model,
+                        choices: [{
+                            index: 0,
+                            message: { role: 'assistant', content: replyText },
+                            finish_reason: 'stop',
+                        }],
+                        usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 },
+                    }));
+                    return;
                 }
-                for (const tid of tabIds) {
-                    const tab = tabsState.get(tid);
-                    if (tab) tab.groupId = gid;
-                }
-                return gid;
-            },
-        },
-        tabGroups: {
-            TAB_GROUP_ID_NONE: -1,
-            async query(filter = {}) {
-                return Array.from(groupsState.values()).filter((g) => {
-                    if (filter.windowId != null && g.windowId !== filter.windowId) return false;
-                    if (filter.title != null && g.title !== filter.title) return false;
-                    return true;
+                res.writeHead(200, {
+                    'Content-Type': 'text/event-stream',
+                    'Cache-Control': 'no-cache',
+                    'Connection': 'keep-alive',
                 });
-            },
-            async update(gid, props) {
-                const g = groupsState.get(gid);
-                if (!g) throw new Error('Group not found');
-                Object.assign(g, props);
-                return g;
-            },
-        },
-        windows: {
-            async update() { return {}; },
-        },
-        webNavigation: {
-            async getFrame() { return { documentId: 'doc-1' }; },
-        },
-        scripting: {
-            async executeScript({ func, args = [] }) {
-                if (func.name === 'findTargetPoint') {
-                    return [{ result: { ok: true, x: 120, y: 80, tag: 'button' } }];
+                const writeChunk = (delta, finishReason = null) => {
+                    res.write(`data: ${JSON.stringify({
+                        id: 'chatcmpl-e2e-stream',
+                        object: 'chat.completion.chunk',
+                        created: 1700000000,
+                        model,
+                        choices: [{ index: 0, delta, finish_reason: finishReason }],
+                    })}\n\n`);
+                };
+                if (chunkSize > 0) {
+                    const parts = [];
+                    for (let i = 0; i < replyText.length; i += chunkSize) {
+                        parts.push(replyText.slice(i, i + chunkSize));
+                    }
+                    let idx = 0;
+                    const pump = () => {
+                        if (idx === 0) {
+                            writeChunk({ role: 'assistant', content: parts[idx++] || '' });
+                        } else if (idx < parts.length) {
+                            writeChunk({ content: parts[idx++] });
+                        } else {
+                            writeChunk({}, 'stop');
+                            res.write('data: [DONE]\n\n');
+                            res.end();
+                            return;
+                        }
+                        setTimeout(pump, chunkDelayMs);
+                    };
+                    pump();
+                    return;
                 }
-                return [{ result: { ok: true, url: 'https://example.com', title: 'Example', visible_text: 'ok', interactive_elements: [] } }];
-            },
-        },
-        debugger: {
-            onDetach: { addListener() {} },
-            async attach() {},
-            async detach() {},
-            async sendCommand(_target, method, params) {
-                debuggerCalls.push({ method, params });
-                return {};
-            },
-        },
+                const mid = Math.max(1, Math.floor(replyText.length / 2));
+                const part1 = replyText.slice(0, mid);
+                const part2 = replyText.slice(mid);
+                writeChunk({ role: 'assistant', content: part1 });
+                setTimeout(() => {
+                    writeChunk({ content: part2 });
+                    writeChunk({}, 'stop');
+                    res.write('data: [DONE]\n\n');
+                    res.end();
+                }, 40);
+            });
+            return;
+        }
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: `Unhandled loopback route: ${req.method} ${urlPath}` } }));
+    });
+    await new Promise((resolve, reject) => {
+        server.listen(0, '127.0.0.1', () => resolve());
+        server.on('error', reject);
+    });
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    return {
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        requests,
+        close: () => new Promise((resolve) => server.close(() => resolve())),
     };
+}
 
-    const activeTimers = new Set();
-    const bgDir = path.dirname(bgPath);
-    const sandbox = {
-        chrome: chromeMock,
-        console,
-        URL,
-        Set,
-        Map,
-        importScripts: (...files) => {
-            for (const file of files) {
-                const scriptSrc = fs.readFileSync(path.join(bgDir, file), 'utf8');
-                vm.runInContext(scriptSrc, sandbox);
-            }
-        },
-        setTimeout: (fn, ms, ...rest) => {
-            const handle = setTimeout(() => {
-                activeTimers.delete(handle);
-                fn(...rest);
-            }, ms);
-            activeTimers.add(handle);
-            return handle;
-        },
-        clearTimeout: (handle) => {
-            activeTimers.delete(handle);
-            clearTimeout(handle);
-        },
-        Promise,
-    };
-    vm.createContext(sandbox);
-    vm.runInContext(
-        `${bgSource}\nglobalThis.__testExports = { openPage, listPages, interact, findTargetPoint };`,
-        sandbox,
-    );
-    const { openPage, listPages, interact, findTargetPoint } = sandbox.__testExports;
+test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reload, Stdio MCP, external backends & workspace review', { timeout: 120000 }, async (t) => {
+    if (!fs.existsSync(CHROME_BIN)) {
+        t.skip('Google Chrome not installed');
+        return;
+    }
 
-    // 1a. openPage creates background tab (active:false) and groups it into blue "Nola" Tab Group
-    const opened = await openPage({ nola_owner_id: 'sess-1', url: 'https://example.com', new_tab: true, screenshot: false });
-    assert.equal(opened.action_receipt.state, 'executed');
-    assert.ok(Number.isInteger(opened.action_receipt.group_id), 'openPage must assign a Chrome Tab Group ID');
-    const createdTab = tabsState.get(opened.action_receipt.tab_id);
-    assert.equal(createdTab.active, false, 'openPage must not steal window focus when focus is omitted');
-    const group = groupsState.get(opened.action_receipt.group_id);
-    assert.equal(group.title, 'Nola');
-    assert.equal(group.color, 'blue');
+    const expectedReply = 'Live SSE populated E2E reply OK!';
+    const queuedFollowup = 'Queued follow-up message survives reload';
+    const loopbackLlm = await startLoopbackOpenAiSseServer(expectedReply);
 
-    // 1b. listPages exposes group_id, group_title, group_color
-    const listed = await listPages({ nola_owner_id: 'sess-1' });
-    assert.equal(listed.pages[0].group_id, group.id);
-    assert.equal(listed.pages[0].group_title, 'Nola');
-    assert.equal(listed.pages[0].group_color, 'blue');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nola-populated-e2e-'));
+    const dbPath = path.join(tmpDir, 'populated-e2e.db');
+    const wsDir = path.join(tmpDir, 'ws');
+    const chromeProfile = path.join(tmpDir, 'chrome-profile');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(chromeProfile, { recursive: true });
+    initRealGitWorkspace(wsDir);
 
-    // 1c. interact('click', { x, y }) sends Emulation.setFocusEmulationEnabled + buttons:1
-    debuggerCalls.length = 0;
-    await interact('click', { nola_owner_id: 'sess-1', x: 240, y: 160, screenshot: false });
-    assert.ok(
-        debuggerCalls.some((c) => c.method === 'Emulation.setFocusEmulationEnabled' && c.params?.enabled === true),
-        'interact(click) must enable background focus emulation',
-    );
-    assert.ok(
-        debuggerCalls.some((c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mousePressed' && c.params?.x === 240 && c.params?.y === 160 && c.params?.buttons === 1),
-        'interact(click) must dispatch raw (x, y) mousePressed with buttons=1',
-    );
-
-    // 2. Execute the REAL findTargetPoint function inside real Headless Chrome DOM
-    //    (guarantees zero ReferenceError from uninlined helpers and accurate coordinates).
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nola-ext-e2e-'));
+    const webPort = await getFreePort();
     const cdpPort = await getFreePort();
-    const chromeProc = spawn(CHROME_BIN, [
-        `--remote-debugging-port=${cdpPort}`,
-        `--user-data-dir=${path.join(tmpDir, 'chrome')}`,
-        '--headless=new',
-        '--disable-gpu',
-        '--no-first-run',
-        '--use-mock-keychain',
-        '--window-size=1024,768',
-        'about:blank',
-    ], { stdio: 'ignore' });
+    const baseUrl = `http://127.0.0.1:${webPort}`;
+
+    const nolaProc = spawn(
+        findNolaBin(),
+        ['web', '--host', '127.0.0.1', '--port', String(webPort), '--web-root', path.join(REPO_ROOT, 'apps/web')],
+        {
+            env: {
+                ...process.env,
+                NOLA_DB_PATH: dbPath,
+                NOLA_PROJECT_ROOT: wsDir,
+                NOLA_CLI_PROJECT_ROOT: wsDir,
+            },
+            stdio: ['ignore', 'ignore', 'pipe'],
+        },
+    );
+
+    const chromeProc = spawn(
+        CHROME_BIN,
+        [
+            '--headless=new',
+            '--disable-gpu',
+            '--no-first-run',
+            '--no-default-browser-check',
+            `--user-data-dir=${chromeProfile}`,
+            `--remote-debugging-port=${cdpPort}`,
+            'about:blank',
+        ],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+    );
+
     let cdp = null;
     try {
-        await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 15000);
-        const pages = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
-        const page = pages.find((p) => p.type === 'page' && p.webSocketDebuggerUrl);
-        cdp = await CdpClient.connect(page.webSocketDebuggerUrl);
-        await cdp.send('Runtime.enable');
-        const html = encodeURIComponent('<button id="pay-btn" style="position:fixed;left:80px;top:60px;width:120px;height:40px;">Pay Now</button>');
-        await cdp.send('Page.enable');
-        await cdp.send('Page.navigate', { url: `data:text/html,${html}` });
-        await new Promise((r) => setTimeout(r, 300));
-        const res = await cdp.evalJson(`(${findTargetPoint.toString()})({ selector: '#pay-btn', text: '' })`);
-        assert.equal(res.ok, true, `Real DOM findTargetPoint must succeed without ReferenceError: ${JSON.stringify(res)}`);
-        assert.ok(res.x >= 80 && res.x <= 200 && res.y >= 60 && res.y <= 100, `Unexpected target point: ${JSON.stringify(res)}`);
-        assert.deepEqual(cdp.exceptions, [], `findTargetPoint threw runtime exception in real Chrome: ${cdp.exceptions.join('; ')}`);
+        await waitForHttp(`${baseUrl}/api/health`);
+
+        // =========================================================================
+        // 1. Pre-seed REAL non-empty Core state via live HTTP APIs
+        // =========================================================================
+        const mutatingHeaders = {
+            'Content-Type': 'application/json',
+            Origin: baseUrl,
+        };
+        // 1a. Seed a Stdio MCP server (endpoint: null, protocolVersion: "2025-03-26")
+        const mcpSeedRes = await fetch(`${baseUrl}/api/mcp`, {
+            method: 'POST',
+            headers: mutatingHeaders,
+            body: JSON.stringify({
+                id: 'e2e-stdio-mcp',
+                display_name: 'E2E Stdio MCP',
+                transport: 'stdio',
+                command: 'echo',
+                args: ['nola-e2e-stdio'],
+                endpoint: null,
+                protocolVersion: '2025-03-26',
+                enabled: true,
+            }),
+        });
+        assert.equal(mcpSeedRes.status, 200, `POST /api/mcp failed: ${await mcpSeedRes.clone().text()}`);
+        const mcpSeedJson = await mcpSeedRes.json();
+        assert.equal(mcpSeedJson.ok, true, 'POST /api/mcp must return ok: true');
+
+        // 1b. Seed a model connection pointing to our real loopback OpenAI SSE server
+        //     with capabilities: { imageGeneration: true }
+        const cfgSeedRes = await fetch(`${baseUrl}/api/models/config`, {
+            method: 'POST',
+            headers: mutatingHeaders,
+            body: JSON.stringify({
+                connection_id: 'e2e-loopback',
+                endpoint: loopbackLlm.baseUrl,
+                protocol: 'chat_completions',
+                model: 'nola-e2e-stream-model',
+                api_key: 'e2e-local-api-key',
+            }),
+        });
+        assert.equal(cfgSeedRes.status, 200, `POST /api/models/config failed: ${await cfgSeedRes.clone().text()}`);
+        const cfgProfilesRes = await fetch(`${baseUrl}/api/models/config`);
+        const cfgProfiles = await cfgProfilesRes.json();
+        const expectedRevisions = {};
+        for (const p of cfgProfiles.profiles || []) {
+            if (p.provider === 'openai-compatible' && (p.connectionId === null || p.connectionId === undefined)) {
+                expectedRevisions[p.id] = p.revision;
+            }
+        }
+        const catalogReplaceRes = await fetch(`${baseUrl}/api/model-profiles/catalog/replace`, {
+            method: 'POST',
+            headers: mutatingHeaders,
+            body: JSON.stringify({
+                expectedRevisions,
+                endpoints: [{
+                    id: 'e2e-loopback',
+                    name: 'E2E Loopback SSE',
+                    baseURL: loopbackLlm.baseUrl,
+                    wireProtocol: 'chat_completions',
+                    enabled: true,
+                    models: [{
+                        id: 'e2e-loopback:nola-e2e-stream-model',
+                        modelName: 'nola-e2e-stream-model',
+                        displayName: 'Nola E2E Stream Model',
+                        enabled: true,
+                        priority: 100,
+                        capabilities: ['chat', 'image_generation'],
+                        executionCapabilities: {
+                            toolCalls: true,
+                            imageInput: true,
+                            imageGeneration: true,
+                            reasoning: false,
+                            samplingParameters: true,
+                        },
+                    }],
+                }],
+            }),
+        });
+        assert.equal(
+            catalogReplaceRes.status,
+            200,
+            `POST /api/model-profiles/catalog/replace failed: ${await catalogReplaceRes.clone().text()}`,
+        );
+
+        // 1c. Verify live populated Core contracts before opening Chrome
+        const settingsRes = await fetch(`${baseUrl}/api/agent/settings?refresh=1`);
+        assert.equal(settingsRes.status, 200, 'GET /api/agent/settings must return 200');
+        const settings = await settingsRes.json();
+        assert.equal(typeof settings.is_scratch_workspace, 'boolean', 'agent/settings must expose boolean is_scratch_workspace');
+        assert.ok(Array.isArray(settings.mcp_servers), 'agent/settings must expose mcp_servers array');
+        const seededMcp = settings.mcp_servers.find((s) => s.server_id === 'e2e-stdio-mcp' || s.id === 'e2e-stdio-mcp');
+        assert.ok(seededMcp, `Expected seeded Stdio MCP server in agent/settings (got ${JSON.stringify(settings.mcp_servers)})`);
+        assert.equal(seededMcp.endpoint, null, 'Stdio MCP server must project endpoint: null');
+        assert.ok(Array.isArray(settings.model_profiles), 'agent/settings must expose model_profiles array');
+        const seededModel = settings.model_profiles.find(
+            (m) => m.id === 'e2e-loopback:nola-e2e-stream-model' || m.modelName === 'nola-e2e-stream-model',
+        );
+        assert.ok(seededModel, 'Expected seeded model profile in agent/settings');
+        assert.equal(
+            seededModel.executionCapabilities?.imageGeneration ?? seededModel.imageGeneration,
+            true,
+            'Seeded model profile must expose imageGeneration: true',
+        );
+
+        const backendsRes = await fetch(`${baseUrl}/api/execution-backends`);
+        assert.equal(backendsRes.status, 200, 'GET /api/execution-backends must return 200');
+        const backendsPayload = await backendsRes.json();
+        assert.ok(Array.isArray(backendsPayload.backends) && backendsPayload.backends.length >= 5, 'execution-backends must return nola + 4 external backends');
+        for (const extId of ['codex', 'claude_code', 'antigravity', 'opencode']) {
+            const entry = backendsPayload.backends.find((b) => b.id === extId);
+            assert.ok(entry, `Expected external backend "${extId}" in GET /api/execution-backends`);
+            assert.ok(
+                Array.isArray(entry.install_commands) &&
+                    entry.install_commands.length >= 1 &&
+                    entry.install_commands.every((c) => c && typeof c === 'object' && typeof c.via === 'string' && typeof c.command === 'string'),
+                `External backend "${extId}" must expose install_commands objects (got ${JSON.stringify(entry.install_commands)})`,
+            );
+        }
+
+        const policyRes = await fetch(`${baseUrl}/api/security/policy`);
+        assert.equal(policyRes.status, 200, 'GET /api/security/policy must return 200');
+        const policy = await policyRes.json();
+        assert.equal(typeof policy.tool_policy?.is_scratch_workspace, 'boolean', 'security/policy must expose tool_policy.is_scratch_workspace');
+        assert.equal(typeof policy.data_boundary?.memory_host_allowed, 'boolean', 'security/policy must expose data_boundary.memory_host_allowed');
+
+        // =========================================================================
+        // 2. Connect Headless Chrome via CDP against the live populated `nola web`
+        // =========================================================================
+        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
+        const targets = await targetsRes.json();
+        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        assert.ok(pageTarget, 'Expected an open headless Chrome page target');
+
+        cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width: 1440,
+            height: 960,
+            deviceScaleFactor: 1,
+            mobile: false,
+        });
+
+        // 2a. Chat live SSE streaming turn + queued_messages survival across Page.reload()
+        await cdp.navigate(`${baseUrl}/`);
+        const chatReady = await cdp.waitFor(
+            `(() => {
+                const ta = document.querySelector('#chat-composer');
+                const newBtn = document.querySelector('#chat-sidebar-panel button.new-conversation');
+                return { hasTextarea: !!ta && !ta.disabled, hasNewBtn: !!newBtn };
+            })()`,
+            (v) => v && v.hasTextarea && v.hasNewBtn,
+            10000,
+        );
+        assert.equal(chatReady.hasTextarea, true, 'Chat composer must be ready on populated server');
+
+        await cdp.evalJson(`document.querySelector('#chat-sidebar-panel button.new-conversation')?.click(); true`);
+        const convId = await cdp.waitFor(
+            `new URL(location.href).searchParams.get('conversation') || ''`,
+            (v) => typeof v === 'string' && v.length > 0,
+            8000,
+        );
+        assert.ok(convId, 'Expected live conversation ID after creating conversation');
+
+        await cdp.evalJson(`(() => {
+            const ta = document.querySelector('#chat-composer');
+            ta.focus();
+            return document.activeElement === ta;
+        })()`);
+        await cdp.send('Input.insertText', { text: 'Ping loopback SSE model' });
+        await cdp.evalJson(`(() => {
+            const btn = document.querySelector('.composer-send-btn');
+            if (btn) btn.click();
+            return !!btn;
+        })()`);
+
+        const streamedReplyState = await cdp.waitFor(
+            `(() => {
+                const transcript = document.querySelector('.transcript')?.innerText || document.body.innerText;
+                const stopBtn = document.querySelector('.composer-stop-btn');
+                return {
+                    hasReply: transcript.includes(${JSON.stringify(expectedReply)}),
+                    stillStreaming: !!stopBtn,
+                };
+            })()`,
+            (v) => v && v.hasReply && !v.stillStreaming,
+            20000,
+            200,
+        );
+        assert.equal(
+            streamedReplyState.hasReply,
+            true,
+            `Expected live SSE reply "${expectedReply}" to render in Chat DOM`,
+        );
+        assert.ok(loopbackLlm.requests.length >= 1, 'Expected nola web to issue a real HTTP request to the loopback OpenAI SSE server');
+
+        // Enqueue a message via live HTTP API and reload the page; verify parseRuntimeSnapshot() hydrates queued_messages
+        const enqueueRes = await fetch(`${baseUrl}/api/chat/conversations/${encodeURIComponent(convId)}/queue`, {
+            method: 'POST',
+            headers: mutatingHeaders,
+            body: JSON.stringify({ content: queuedFollowup, mode: 'queue' }),
+        });
+        assert.equal(enqueueRes.status, 200, `POST /queue failed: ${await enqueueRes.clone().text()}`);
+        const enqueueJson = await enqueueRes.json();
+        assert.equal(enqueueJson.ok, true, 'Queue enqueue must return ok: true');
+
+        await cdp.reload();
+
+        const snapAfterReloadRes = await fetch(`${baseUrl}/api/chat/conversations/${encodeURIComponent(convId)}/runtime-snapshot`);
+        assert.equal(snapAfterReloadRes.status, 200, 'GET /runtime-snapshot after reload must return 200');
+        const snapAfterReload = await snapAfterReloadRes.json();
+        assert.ok(
+            Array.isArray(snapAfterReload.queued_messages) &&
+                snapAfterReload.queued_messages.some((q) => q.content === queuedFollowup),
+            `Expected runtime-snapshot queued_messages to contain "${queuedFollowup}" after reload`,
+        );
+
+        const queueTrayState = await cdp.waitFor(
+            `(() => {
+                const tray = document.querySelector('[data-testid="queued-messages-tray"]');
+                return {
+                    hasTray: !!tray,
+                    text: tray ? tray.innerText : '',
+                };
+            })()`,
+            (v) => v && v.hasTray && v.text.includes(queuedFollowup),
+            10000,
+        );
+        assert.equal(queueTrayState.hasTray, true, 'Reloaded Chat UI must render queued-messages-tray via parseRuntimeSnapshot()');
+        assert.ok(
+            queueTrayState.text.includes(queuedFollowup),
+            `Queued tray must display "${queuedFollowup}" after Page.reload() (got "${queueTrayState.text}")`,
+        );
+
+        // 2b. Model Center (/models & External Agents tab)
+        await cdp.navigate(`${baseUrl}/models`);
+        const seededModelUi = await cdp.waitFor(
+            `(() => {
+                const text = document.body.innerText;
+                return {
+                    hasConnection: text.includes('E2E Loopback SSE') || text.includes('e2e-loopback'),
+                    hasModel: text.includes('Nola E2E Stream Model') || text.includes('nola-e2e-stream-model'),
+                };
+            })()`,
+            (v) => v && (v.hasConnection || v.hasModel),
+            10000,
+        );
+        assert.ok(
+            seededModelUi.hasConnection || seededModelUi.hasModel,
+            'Model Center (/models) must render the seeded loopback model connection',
+        );
+
+        await cdp.navigate(`${baseUrl}/models?tab=external`);
+        const externalTabUi = await cdp.waitFor(
+            `(() => {
+                const text = document.body.innerText;
+                return {
+                    hasCodex: text.includes('Codex'),
+                    hasClaude: text.includes('Claude Code'),
+                    hasAntigravity: text.includes('Antigravity'),
+                    hasOpenCode: text.includes('OpenCode'),
+                };
+            })()`,
+            (v) => v && v.hasCodex && v.hasClaude && v.hasAntigravity && v.hasOpenCode,
+            10000,
+        );
+        assert.equal(externalTabUi.hasCodex, true, 'External Agents tab must render Codex card');
+        assert.equal(externalTabUi.hasClaude, true, 'External Agents tab must render Claude Code card');
+        assert.equal(externalTabUi.hasAntigravity, true, 'External Agents tab must render Antigravity card');
+        assert.equal(externalTabUi.hasOpenCode, true, 'External Agents tab must render OpenCode card');
+
+        // 2c. Capabilities (/capabilities -> MCP tab with seeded Stdio MCP server endpoint: null)
+        await cdp.navigate(`${baseUrl}/capabilities`);
+        await cdp.waitFor(
+            `!!document.querySelector(${JSON.stringify(qId('capability-mcp'))})`,
+            (v) => v === true,
+            10000,
+        );
+        await cdp.evalJson(`document.querySelector(${JSON.stringify(qId('capability-mcp'))})?.click(); true`);
+        const mcpUi = await cdp.waitFor(
+            `(() => {
+                const panel = document.querySelector(${JSON.stringify(qId('capability-panel'))});
+                const text = panel ? panel.innerText : '';
+                return {
+                    hasStdioMcp: text.includes('E2E Stdio MCP') || text.includes('e2e-stdio-mcp'),
+                    textLen: text.trim().length,
+                };
+            })()`,
+            (v) => v && v.hasStdioMcp,
+            10000,
+        );
+        assert.equal(mcpUi.hasStdioMcp, true, 'Capabilities MCP tab must render seeded Stdio MCP server (endpoint: null) cleanly');
+
+        // 2d. Settings (/settings -> Permissions & Data renders security_policy cleanly)
+        await cdp.navigate(`${baseUrl}/settings`);
+        await cdp.waitFor(
+            `!!document.querySelector('#settings-tab-permissions, [data-workspace-id="settings-tab-permissions"]')`,
+            (v) => v === true,
+            10000,
+        );
+        await cdp.evalJson(`document.querySelector('#settings-tab-permissions, [data-workspace-id="settings-tab-permissions"]')?.click(); true`);
+        const permsUi = await cdp.waitFor(
+            `(() => {
+                const center = document.querySelector('#settings-panel-permissions .security-center, [data-workspace-id="settings-panel-permissions"] .security-center');
+                return {
+                    hasCenter: !!center,
+                    sectionCount: center ? center.querySelectorAll('.policy-section').length : 0,
+                };
+            })()`,
+            (v) => v && v.hasCenter && v.sectionCount >= 1,
+            10000,
+        );
+        assert.equal(permsUi.hasCenter, true, 'Settings Permissions & Data must render .security-center');
+        assert.ok(permsUi.sectionCount >= 1, 'Settings Permissions & Data must render live security_policy sections');
+
+        // 2e. Workspace Review (/workspace-review?conversation=<id>) renders Git diff without errors
+        await cdp.navigate(`${baseUrl}/workspace-review?conversation=${encodeURIComponent(convId)}`);
+        const reviewUi = await cdp.waitFor(
+            `(() => {
+                const bar = document.querySelector('.summary-bar');
+                const kind = document.querySelector('.workspace-kind-tag')?.textContent?.trim() || '';
+                const text = document.body.innerText;
+                return {
+                    hasBar: !!bar,
+                    kind,
+                    hasDemoFile: text.includes('demo.txt'),
+                    hasDiffLine: text.includes('updated in real e2e') || text.includes('added line'),
+                };
+            })()`,
+            (v) => v && v.hasBar && v.kind === 'Git' && v.hasDemoFile && v.hasDiffLine,
+            10000,
+        );
+        assert.equal(reviewUi.hasBar, true, 'Workspace Review must render .summary-bar');
+        assert.equal(reviewUi.kind, 'Git', 'Workspace Review must detect real Git repository');
+        assert.equal(reviewUi.hasDemoFile, true, 'Workspace Review must list demo.txt');
+        assert.equal(reviewUi.hasDiffLine, true, 'Workspace Review must render real diff hunks');
+
+        // 2f. Zero uncaught exceptions, zero console errors, zero HTTP 5xx across the entire populated session
+        assert.deepEqual(cdp.exceptions, [], `Uncaught runtime exceptions in Chrome: ${cdp.exceptions.join('; ')}`);
+        assert.deepEqual(cdp.consoleErrors, [], `Console errors in Chrome: ${cdp.consoleErrors.join('; ')}`);
+        assert.deepEqual(cdp.http5xx, [], `HTTP 5xx responses observed in Chrome: ${cdp.http5xx.join('; ')}`);
     } finally {
-        for (const handle of activeTimers) clearTimeout(handle);
-        activeTimers.clear();
         if (cdp) cdp.close();
+        nolaProc.kill('SIGKILL');
         chromeProc.kill('SIGKILL');
-        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+        await loopbackLlm.close();
+        try {
+            fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        } catch {
+            // Chrome helper processes may still be flushing profile files briefly after SIGKILL.
+        }
     }
 });
 
@@ -1921,18 +2183,422 @@ test('Real nola server 0.0.0.0 handshake & mobile pairing API roundtrip E2E', { 
         assert.ok(typeof hs.client_api === 'string' && hs.client_api.endsWith('/api/mobile'), `unexpected client_api: ${hs.client_api}`);
         assert.ok(hs.host_id && hs.access_token, 'handshake must include host_id and access_token');
 
-        // Authenticated mobile pairing probe must return 200 with model_profiles & host_identity.
-        const resp = await fetch(`${hs.client_api}/agent/settings`, {
+        // Seed a Stdio MCP server (endpoint: null, protocolVersion: "2025-03-26") via authenticated mobile API
+        const authHeaders = {
+            Authorization: `Bearer ${hs.access_token}`,
+            'Content-Type': 'application/json',
+        };
+        const seedMcpResp = await fetch(`${hs.client_api}/mcp`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+                id: 'mobile-e2e-stdio-mcp',
+                display_name: 'Mobile E2E Stdio MCP',
+                transport: 'stdio',
+                command: 'echo',
+                args: ['mobile-e2e'],
+                endpoint: null,
+                protocolVersion: '2025-03-26',
+                enabled: true,
+            }),
+        });
+        assert.equal(seedMcpResp.status, 200, `POST ${hs.client_api}/mcp failed with ${seedMcpResp.status}: ${await seedMcpResp.clone().text()}`);
+
+        // Authenticated mobile pairing probe must return 200 with populated mcp_servers & model_profiles.
+        const resp = await fetch(`${hs.client_api}/agent/settings?refresh=1`, {
             headers: { Authorization: `Bearer ${hs.access_token}` },
         });
         assert.equal(resp.status, 200, `GET ${hs.client_api}/agent/settings failed with ${resp.status}`);
         const settings = await resp.json();
         assert.ok(settings && typeof settings === 'object');
         assert.ok(Array.isArray(settings.model_profiles), 'agent/settings must include model_profiles array');
+        assert.ok(Array.isArray(settings.mcp_servers), 'agent/settings must include mcp_servers array');
+        const mobileMcp = settings.mcp_servers.find(
+            (s) => s.server_id === 'mobile-e2e-stdio-mcp' || s.id === 'mobile-e2e-stdio-mcp',
+        );
+        assert.ok(mobileMcp, `Expected seeded Stdio MCP server in mobile agent/settings (got ${JSON.stringify(settings.mcp_servers)})`);
+        assert.equal(mobileMcp.endpoint, null, 'Seeded Stdio MCP server in mobile agent/settings must have endpoint: null');
+        assert.equal(typeof settings.is_scratch_workspace, 'boolean', 'mobile agent/settings must expose boolean is_scratch_workspace');
+
+        // Authenticated execution-backends probe must return nola + external agents with install_commands objects.
+        const backendsResp = await fetch(`${hs.client_api}/execution-backends`, {
+            headers: { Authorization: `Bearer ${hs.access_token}` },
+        });
+        assert.equal(backendsResp.status, 200, `GET ${hs.client_api}/execution-backends failed with ${backendsResp.status}`);
+        const backendsJson = await backendsResp.json();
+        assert.ok(Array.isArray(backendsJson.backends) && backendsJson.backends.length >= 5, 'mobile execution-backends must include nola + external agents');
+        for (const extId of ['codex', 'claude_code', 'antigravity', 'opencode']) {
+            const entry = backendsJson.backends.find((b) => b.id === extId);
+            assert.ok(entry, `mobile execution-backends must include "${extId}"`);
+            assert.ok(
+                Array.isArray(entry.install_commands) &&
+                    entry.install_commands.length >= 1 &&
+                    entry.install_commands.every((c) => c && typeof c === 'object' && typeof c.via === 'string' && typeof c.command === 'string'),
+                `mobile execution-backends "${extId}" must expose install_commands objects (got ${JSON.stringify(entry.install_commands)})`,
+            );
+        }
+
+        // Authenticated security/policy probe must return valid populated schema.
+        const policyResp = await fetch(`${hs.client_api}/security/policy`, {
+            headers: { Authorization: `Bearer ${hs.access_token}` },
+        });
+        assert.equal(policyResp.status, 200, `GET ${hs.client_api}/security/policy failed with ${policyResp.status}`);
+        const policyJson = await policyResp.json();
+        assert.equal(typeof policyJson.tool_policy?.is_scratch_workspace, 'boolean', 'mobile security/policy must expose tool_policy.is_scratch_workspace');
+        assert.equal(typeof policyJson.data_boundary?.memory_host_allowed, 'boolean', 'mobile security/policy must expose data_boundary.memory_host_allowed');
     } finally {
         proc.kill('SIGTERM');
         await new Promise((r) => setTimeout(r, 200));
         try { proc.kill('SIGKILL'); } catch {}
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
+});
+
+test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive preview, table/accordion interactions & Light/Dark screenshots', { timeout: 120000 }, async (t) => {
+    if (!fs.existsSync(CHROME_BIN)) {
+        t.skip('Google Chrome not installed');
+        return;
+    }
+
+    const introProse = '以下是为你生成的交互式预算看板，可拖动滑块实时预览：';
+    const nolaUiReply = [
+        introProse,
+        '',
+        '```nola-ui id="budget_dash"',
+        '<State>{"months": 6, "monthly": 2000}</State>',
+        '<Column>',
+        '  <Row>',
+        '    <Metric label="总预算" value={formatCurrency(mul(data.months, data.monthly), "CNY")} delta="+12.5%" trend="up" caption="实时联动计算" />',
+        '    <Badge text="进行中" tone="success" />',
+        '  </Row>',
+        '  <Slider id="months" label="周期（月）" bind="/months" min={1} max={12} />',
+        '  <Progress label="预算占用" value={percent(mul(data.months, data.monthly), 24000)} max={100} tone="accent" />',
+        '  <Chart chartType="bar" title="季度支出" unit="元" series={[{"label":"Q1","value":4200},{"label":"Q2","value":5800},{"label":"Q3","value":5100},{"label":"Q4","value":6400}]} />',
+        '  <Table sortable searchable caption="明细对比" columns={[{"key":"item","label":"项目"},{"key":"cost","label":"费用","align":"right"}]} rows={[{"item":"云服务","cost":3200},{"item":"域名","cost":180},{"item":"存储","cost":950}]} />',
+        '  <Accordion title="计算说明" subtitle="点击展开"><Text>按 **月预算 × 周期** 实时估算。</Text></Accordion>',
+        '  <Callout tone="info" title="提示" text="拖动上方滑块可即时预览总预算与进度条变化。" />',
+        '  <Button label="确认预算方案" action="confirm_budget" variant="primary" />',
+        '</Column>',
+        '```',
+    ].join('\n');
+
+    const loopbackLlm = await startLoopbackOpenAiSseServer(nolaUiReply, { chunkSize: 44, chunkDelayMs: 6 });
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nola-ui-e2e-'));
+    const dbPath = path.join(tmpDir, 'nola-ui-e2e.db');
+    const wsDir = path.join(tmpDir, 'ws');
+    const chromeProfile = path.join(tmpDir, 'chrome-profile');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(chromeProfile, { recursive: true });
+    initRealGitWorkspace(wsDir);
+
+    const evidenceDir = path.join(REPO_ROOT, 'build/e2e-evidence/web');
+    fs.mkdirSync(evidenceDir, { recursive: true });
+
+    const webPort = await getFreePort();
+    const cdpPort = await getFreePort();
+    const baseUrl = `http://127.0.0.1:${webPort}`;
+
+    const nolaProc = spawn(
+        findNolaBin(),
+        ['web', '--host', '127.0.0.1', '--port', String(webPort), '--web-root', path.join(REPO_ROOT, 'apps/web')],
+        {
+            env: {
+                ...process.env,
+                NOLA_DB_PATH: dbPath,
+                NOLA_PROJECT_ROOT: wsDir,
+                NOLA_CLI_PROJECT_ROOT: wsDir,
+            },
+            stdio: ['ignore', 'ignore', 'pipe'],
+        },
+    );
+
+    const chromeProc = spawn(
+        CHROME_BIN,
+        [
+            '--headless=new',
+            '--disable-gpu',
+            '--no-first-run',
+            '--no-default-browser-check',
+            `--user-data-dir=${chromeProfile}`,
+            `--remote-debugging-port=${cdpPort}`,
+            'about:blank',
+        ],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+    );
+
+    let cdp = null;
+    try {
+        await waitForHttp(`${baseUrl}/api/health`);
+
+        const mutatingHeaders = {
+            'Content-Type': 'application/json',
+            Origin: baseUrl,
+        };
+        const cfgSeedRes = await fetch(`${baseUrl}/api/models/config`, {
+            method: 'POST',
+            headers: mutatingHeaders,
+            body: JSON.stringify({
+                connection_id: 'e2e-nola-ui',
+                endpoint: loopbackLlm.baseUrl,
+                protocol: 'chat_completions',
+                model: 'nola-e2e-stream-model',
+                api_key: 'e2e-local-api-key',
+            }),
+        });
+        assert.equal(cfgSeedRes.status, 200, `POST /api/models/config failed: ${await cfgSeedRes.clone().text()}`);
+
+        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
+        const targets = await targetsRes.json();
+        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        assert.ok(pageTarget, 'Expected an open headless Chrome page target');
+
+        cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width: 1280,
+            height: 1500,
+            deviceScaleFactor: 2,
+            mobile: false,
+        });
+
+        // Track live /ui-surface-preview network responses
+        let previewHits = 0;
+        cdp.ws.addEventListener('message', (ev) => {
+            const msg = JSON.parse(String(ev.data));
+            if (msg.method === 'Network.responseReceived') {
+                const url = msg.params?.response?.url ?? '';
+                const status = msg.params?.response?.status ?? 0;
+                if (url.includes('/ui-surface-preview') && status === 200) {
+                    previewHits += 1;
+                }
+            }
+        });
+
+        await cdp.navigate(`${baseUrl}/`);
+        await cdp.waitFor(
+            `(() => {
+                const ta = document.querySelector('#chat-composer');
+                const newBtn = document.querySelector('#chat-sidebar-panel button.new-conversation');
+                return !!ta && !ta.disabled && !!newBtn;
+            })()`,
+            (v) => v === true,
+            10000,
+        );
+
+        await cdp.evalJson(`document.querySelector('#chat-sidebar-panel button.new-conversation')?.click(); true`);
+        await cdp.waitFor(
+            `Boolean(new URL(location.href).searchParams.get('conversation'))`,
+            (v) => v === true,
+            8000,
+        );
+
+        await cdp.evalJson(`(() => {
+            const ta = document.querySelector('#chat-composer');
+            ta.focus();
+            return document.activeElement === ta;
+        })()`);
+        await cdp.send('Input.insertText', { text: '请生成预算看板' });
+        await cdp.evalJson(`document.querySelector('.composer-send-btn')?.click(); true`);
+
+        // Wait for streaming to finish and the budget_dash surface to render
+        const rendered = await cdp.waitFor(
+            `(() => {
+                const surface = document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"]');
+                const stopBtn = document.querySelector('.composer-stop-btn');
+                const proseEls = Array.from(document.querySelectorAll('.message-body'));
+                const proseText = proseEls.map((el) => el.innerText).join('\\n');
+                if (!surface || stopBtn) return null;
+                return {
+                    proseText,
+                    surfaceText: surface.innerText,
+                    hasMetric: !!surface.querySelector('.a2ui-metric'),
+                    metricValue: surface.querySelector('.a2ui-metric .metric-value')?.textContent?.trim() || '',
+                    metricDelta: surface.querySelector('.a2ui-metric .metric-delta')?.textContent?.trim() || '',
+                    hasBadge: !!surface.querySelector('.a2ui-badge'),
+                    badgeText: surface.querySelector('.a2ui-badge')?.textContent?.trim() || '',
+                    hasSlider: !!surface.querySelector('.a2ui-slider input[type="range"]'),
+                    sliderValue: surface.querySelector('.a2ui-slider input[type="range"]')?.value || '',
+                    hasProgress: !!surface.querySelector('.a2ui-progress'),
+                    progressPct: surface.querySelector('.a2ui-progress .progress-percent')?.textContent?.trim() || '',
+                    progressNow: surface.querySelector('.a2ui-progress [role="progressbar"]')?.getAttribute('aria-valuenow') || '',
+                    hasChart: !!surface.querySelector('.a2ui-chart'),
+                    chartBars: surface.querySelectorAll('.a2ui-chart svg rect').length,
+                    hasTable: !!surface.querySelector('table.a2ui-table'),
+                    tableRows: surface.querySelectorAll('table.a2ui-table tbody tr').length,
+                    hasAccordion: !!surface.querySelector('.a2ui-accordion'),
+                    accordionExpanded: surface.querySelector('.a2ui-accordion .accordion-trigger')?.getAttribute('aria-expanded') || '',
+                    hasCallout: !!surface.querySelector('.a2ui-callout'),
+                    hasButton: Array.from(surface.querySelectorAll('button')).some((b) => b.textContent?.includes('确认预算方案')),
+                };
+            })()`,
+            (v) => v && v.hasMetric && v.hasTable && v.hasChart && v.hasCallout && v.hasAccordion,
+            25000,
+            200,
+        );
+
+        assert.ok(rendered, 'Expected budget_dash nola-ui surface to render after live SSE stream');
+
+        // 1. Zero raw ```nola-ui or <Metric markup leaked into the chat prose bubble
+        assert.equal(rendered.proseText.includes('```nola-ui'), false, `Raw \`\`\`nola-ui leaked into prose: ${rendered.proseText}`);
+        assert.equal(rendered.proseText.includes('<Metric'), false, `Raw <Metric markup leaked into prose: ${rendered.proseText}`);
+        assert.equal(rendered.proseText.includes('<State>'), false, `Raw <State> markup leaked into prose: ${rendered.proseText}`);
+        assert.ok(rendered.proseText.includes(introProse), `Expected intro prose in message body, got: ${rendered.proseText}`);
+
+        // 2. All 7 new primitives render natively (zero "Component unavailable" fallback text)
+        assert.equal(rendered.surfaceText.includes('Component unavailable'), false, 'No component may fall back to "Component unavailable"');
+        assert.equal(rendered.hasMetric, true, 'Metric must render natively');
+        assert.ok(rendered.metricValue.includes('12,000'), `Expected initial Metric value to contain 12,000, got "${rendered.metricValue}"`);
+        assert.ok(rendered.metricDelta.includes('+12.5%'), `Expected Metric delta +12.5%, got "${rendered.metricDelta}"`);
+        assert.equal(rendered.hasBadge, true, 'Badge must render natively');
+        assert.equal(rendered.badgeText, '进行中', `Expected Badge text "进行中", got "${rendered.badgeText}"`);
+        assert.equal(rendered.hasSlider, true, 'Slider must render natively');
+        assert.equal(rendered.sliderValue, '6', `Expected initial Slider value "6", got "${rendered.sliderValue}"`);
+        assert.equal(rendered.hasProgress, true, 'Progress must render natively');
+        assert.equal(rendered.progressPct, '50%', `Expected initial Progress 50%, got "${rendered.progressPct}"`);
+        assert.equal(rendered.hasChart, true, 'Chart must render natively');
+        assert.ok(rendered.chartBars >= 4, `Expected Chart to render >= 4 SVG bars for Q1-Q4, got ${rendered.chartBars}`);
+        assert.equal(rendered.hasTable, true, 'Table must render natively');
+        assert.equal(rendered.tableRows, 3, `Expected Table to render 3 rows, got ${rendered.tableRows}`);
+        assert.equal(rendered.hasAccordion, true, 'Accordion must render natively');
+        assert.equal(rendered.accordionExpanded, 'false', 'Accordion must start collapsed');
+        assert.equal(rendered.hasCallout, true, 'Callout must render natively');
+        assert.equal(rendered.hasButton, true, 'Primary Button must render natively');
+
+        // 3. Changing the Slider triggers real /ui-surface-preview and updates Metric + Progress reactively
+        await cdp.evalJson(`(() => {
+            const slider = document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"] .a2ui-slider input[type="range"]');
+            slider.value = '10';
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            slider.dispatchEvent(new Event('change', { bubbles: true }));
+            return slider.value;
+        })()`);
+
+        const afterSlide = await cdp.waitFor(
+            `(() => {
+                const surface = document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"]');
+                return {
+                    metricValue: surface?.querySelector('.a2ui-metric .metric-value')?.textContent?.trim() || '',
+                    progressPct: surface?.querySelector('.a2ui-progress .progress-percent')?.textContent?.trim() || '',
+                    sliderLabelVal: surface?.querySelector('.a2ui-slider .value')?.textContent?.trim() || '',
+                };
+            })()`,
+            (v) => v && v.metricValue.includes('20,000') && v.progressPct === '83%',
+            8000,
+            150,
+        );
+        assert.ok(afterSlide.metricValue.includes('20,000'), `Expected reactive Metric value 20,000 after slider=10, got "${afterSlide.metricValue}"`);
+        assert.equal(afterSlide.progressPct, '83%', `Expected reactive Progress 83% after slider=10, got "${afterSlide.progressPct}"`);
+        assert.ok(previewHits >= 1, `Expected real /ui-surface-preview HTTP 200 call, got ${previewHits}`);
+
+        // 4. Table sort + search filter + clear search
+        await cdp.evalJson(`(() => {
+            const headers = Array.from(document.querySelectorAll('.nola-generative-surface[data-ui-surface="budget_dash"] table.a2ui-table thead th button'));
+            const costBtn = headers.find((b) => b.textContent?.includes('费用'));
+            if (costBtn) costBtn.click();
+            return !!costBtn;
+        })()`);
+        const sortedAsc = await cdp.evalJson(`Array.from(document.querySelectorAll('.nola-generative-surface[data-ui-surface="budget_dash"] table.a2ui-table tbody tr td:first-child')).map((td) => td.textContent?.trim())`);
+        assert.deepEqual(sortedAsc, ['域名', '存储', '云服务'], `Expected ascending cost sort, got ${JSON.stringify(sortedAsc)}`);
+
+        await cdp.evalJson(`(() => {
+            const headers = Array.from(document.querySelectorAll('.nola-generative-surface[data-ui-surface="budget_dash"] table.a2ui-table thead th button'));
+            const costBtn = headers.find((b) => b.textContent?.includes('费用'));
+            if (costBtn) costBtn.click();
+            return !!costBtn;
+        })()`);
+        const sortedDesc = await cdp.evalJson(`Array.from(document.querySelectorAll('.nola-generative-surface[data-ui-surface="budget_dash"] table.a2ui-table tbody tr td:first-child')).map((td) => td.textContent?.trim())`);
+        assert.deepEqual(sortedDesc, ['云服务', '存储', '域名'], `Expected descending cost sort, got ${JSON.stringify(sortedDesc)}`);
+
+        await cdp.evalJson(`(() => {
+            const input = document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"] .table-search');
+            input.value = '域名';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return input.value;
+        })()`);
+        const filteredRows = await cdp.waitFor(
+            `Array.from(document.querySelectorAll('.nola-generative-surface[data-ui-surface="budget_dash"] table.a2ui-table tbody tr td:first-child')).map((td) => td.textContent?.trim())`,
+            (v) => Array.isArray(v) && v.length === 1,
+            3000,
+            100,
+        );
+        assert.deepEqual(filteredRows, ['域名'], `Expected filtered table rows ['域名'], got ${JSON.stringify(filteredRows)}`);
+
+        await cdp.evalJson(`(() => {
+            const input = document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"] .table-search');
+            input.value = '';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        })()`);
+        const restoredRows = await cdp.waitFor(
+            `Array.from(document.querySelectorAll('.nola-generative-surface[data-ui-surface="budget_dash"] table.a2ui-table tbody tr td:first-child')).map((td) => td.textContent?.trim())`,
+            (v) => Array.isArray(v) && v.length === 3,
+            3000,
+            100,
+        );
+        assert.equal(restoredRows.length, 3, `Expected 3 restored table rows after clearing search, got ${JSON.stringify(restoredRows)}`);
+
+        // 5. Accordion toggle expands child content
+        await cdp.evalJson(`document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"] .a2ui-accordion .accordion-trigger')?.click(); true`);
+        const accordionState = await cdp.waitFor(
+            `(() => {
+                const acc = document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"] .a2ui-accordion');
+                const panel = acc?.querySelector('.accordion-panel');
+                return {
+                    expanded: acc?.querySelector('.accordion-trigger')?.getAttribute('aria-expanded') || '',
+                    panelText: panel?.innerText?.trim() || '',
+                };
+            })()`,
+            (v) => v && v.expanded === 'true' && v.panelText.includes('月预算'),
+            3000,
+            100,
+        );
+        assert.equal(accordionState.expanded, 'true', 'Accordion must expand on click');
+        assert.ok(accordionState.panelText.includes('月预算'), `Expected Accordion child content, got "${accordionState.panelText}"`);
+
+        // 6. Capture full-card PNG screenshots in Light and Dark modes
+        async function captureSurfaceEvidence(appearance, filename) {
+            await cdp.evalJson(`(() => {
+                document.documentElement.dataset.appearance = ${JSON.stringify(appearance)};
+                const surface = document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"]');
+                if (surface) surface.scrollIntoView({ block: 'start', behavior: 'instant' });
+                return document.documentElement.dataset.appearance;
+            })()`);
+            await new Promise((r) => setTimeout(r, 250));
+            const clip = await cdp.evalJson(`(() => {
+                const surface = document.querySelector('.nola-generative-surface[data-ui-surface="budget_dash"]');
+                const r = surface.getBoundingClientRect();
+                const pad = 20;
+                const x = Math.max(0, Math.floor(r.left - pad));
+                const y = Math.max(0, Math.floor(r.top - pad));
+                const width = Math.ceil(r.width + pad * 2);
+                const height = Math.ceil(r.height + pad * 2);
+                return { x, y, width, height, scale: 2 };
+            })()`);
+            const shot = await cdp.send('Page.captureScreenshot', {
+                format: 'png',
+                clip,
+                captureBeyondViewport: true,
+            });
+            const outPath = path.join(evidenceDir, filename);
+            fs.writeFileSync(outPath, Buffer.from(shot.data, 'base64'));
+            assert.ok(fs.statSync(outPath).size > 5000, `Expected non-empty screenshot at ${outPath}`);
+        }
+
+        await captureSurfaceEvidence('light', 'nola-ui-light.png');
+        await captureSurfaceEvidence('dark', 'nola-ui-dark.png');
+
+        assert.deepEqual(cdp.exceptions, [], `Uncaught runtime exceptions in Chrome: ${cdp.exceptions.join('; ')}`);
+        assert.deepEqual(cdp.consoleErrors, [], `Console errors in Chrome: ${cdp.consoleErrors.join('; ')}`);
+        assert.deepEqual(cdp.http5xx, [], `HTTP 5xx responses observed in Chrome: ${cdp.http5xx.join('; ')}`);
+    } finally {
+        if (cdp) cdp.close();
+        nolaProc.kill('SIGKILL');
+        chromeProc.kill('SIGKILL');
+        await loopbackLlm.close();
+        try {
+            fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        } catch {
+            // ignore
+        }
     }
 });

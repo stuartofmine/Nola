@@ -127,3 +127,390 @@ pub const BACKEND_STAGES: &[&str] = &[
     "analyzing thinking planning reasoning synthesizing",
     "working tool processing",
 ];
+
+/// Count of completed tool actions grouped under a canonical execution stage.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CompletedStageCount {
+    pub stage: String,
+    pub count: usize,
+}
+
+/// Strip Markdown formatting into a clean, bounded single-line preview string.
+///
+/// - Strips fenced code blocks/delimiters cleanly (keeping a concise single-line preview
+///   from code content if the message contains ONLY fenced code blocks, otherwise omitting
+///   fenced code blocks and fence markers).
+/// - Removes GFM table divider lines (`|---|---|`).
+/// - Replaces Markdown links `[label](url)` and images `![alt](url)` with `label`/`alt`
+///   using a bounded linear scan (no regex / ReDoS).
+/// - Strips leading heading `#`, blockquote `>`, list bullets (`-`, `*`, `+`, `1.`, `1)`),
+///   and emphasis/backtick markers (`**`, `__`, `` ` ``, `~~`).
+/// - Collapses whitespace to single spaces and truncates safely on a char boundary with `…`
+///   when longer than `max_chars`.
+pub fn strip_markdown_preview(raw: &str, max_chars: usize) -> String {
+    if max_chars == 0 || raw.trim().is_empty() {
+        return String::new();
+    }
+
+    let mut prose_lines: Vec<String> = Vec::new();
+    let mut code_lines: Vec<String> = Vec::new();
+    let mut active_fence: Option<(char, usize)> = None;
+
+    for raw_line in raw.lines() {
+        let trimmed = raw_line.trim();
+        if let Some((fence_char, fence_len)) = active_fence {
+            if is_closing_fence(trimmed, fence_char, fence_len) {
+                active_fence = None;
+            } else if !trimmed.is_empty() {
+                code_lines.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if let Some((fence_char, fence_len)) = parse_opening_fence(trimmed) {
+            active_fence = Some((fence_char, fence_len));
+            continue;
+        }
+        if trimmed.is_empty() || is_gfm_table_divider(trimmed) {
+            continue;
+        }
+        let cleaned = clean_markdown_line(trimmed);
+        if !cleaned.is_empty() {
+            prose_lines.push(cleaned);
+        }
+    }
+
+    let source = if !prose_lines.is_empty() {
+        prose_lines
+    } else {
+        code_lines
+    };
+    if source.is_empty() {
+        return String::new();
+    }
+
+    let mut collapsed = String::new();
+    for line in source {
+        for word in line.split_whitespace() {
+            if !collapsed.is_empty() {
+                collapsed.push(' ');
+            }
+            collapsed.push_str(word);
+        }
+    }
+    if collapsed.is_empty() {
+        return String::new();
+    }
+
+    truncate_preview_chars(&collapsed, max_chars)
+}
+
+fn parse_opening_fence(trimmed: &str) -> Option<(char, usize)> {
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == first).count();
+    if count < 3 {
+        return None;
+    }
+    // Backtick info strings cannot contain backticks in CommonMark (prevents inline ````code```` false positives).
+    if first == '`' && trimmed[count..].contains('`') {
+        return None;
+    }
+    Some((first, count))
+}
+
+fn is_closing_fence(trimmed: &str, fence_char: char, min_len: usize) -> bool {
+    let count = trimmed.chars().take_while(|&c| c == fence_char).count();
+    count >= min_len && trimmed[count..].trim().is_empty()
+}
+
+fn is_gfm_table_divider(trimmed: &str) -> bool {
+    let mut has_dash = false;
+    let mut has_pipe = false;
+    for ch in trimmed.chars() {
+        match ch {
+            '-' => has_dash = true,
+            '|' => has_pipe = true,
+            ':' | ' ' | '\t' => {}
+            _ => return false,
+        }
+    }
+    has_dash && (has_pipe || trimmed.chars().filter(|&c| c == '-').count() >= 3)
+}
+
+fn clean_markdown_line(line: &str) -> String {
+    let mut s = line.trim();
+    loop {
+        let prev = s;
+        // Strip blockquote prefix (`>`)
+        if let Some(rest) = s.strip_prefix('>') {
+            s = rest.trim_start();
+            continue;
+        }
+        // Strip ATX heading prefix (`#`..`######` followed by whitespace or end)
+        let hash_count = s.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hash_count) {
+            let after = &s[hash_count..];
+            if after.is_empty() || after.starts_with(char::is_whitespace) {
+                s = after.trim_start().trim_end_matches('#').trim_end();
+                continue;
+            }
+        }
+        // Strip unordered list bullets (`- `, `* `, `+ `) and optional task checkboxes
+        if let Some(rest) = s
+            .strip_prefix("- ")
+            .or_else(|| s.strip_prefix("* "))
+            .or_else(|| s.strip_prefix("+ "))
+        {
+            s = strip_task_checkbox(rest.trim_start());
+            continue;
+        }
+        // Strip ordered list markers (`1. `, `2) `)
+        let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=9).contains(&digits) {
+            let after = &s[digits..];
+            if let Some(rest) = after.strip_prefix(". ").or_else(|| after.strip_prefix(") ")) {
+                s = strip_task_checkbox(rest.trim_start());
+                continue;
+            }
+        }
+        if s == prev {
+            break;
+        }
+    }
+
+    // Trim outer table pipes on GFM table rows.
+    if s.starts_with('|') && s.ends_with('|') && s.len() >= 2 {
+        s = s[1..s.len() - 1].trim();
+    }
+
+    let unlinked = replace_markdown_links(s);
+    unlinked
+        .replace("**", "")
+        .replace("__", "")
+        .replace("~~", "")
+        .replace('`', "")
+}
+
+fn strip_task_checkbox(s: &str) -> &str {
+    s.strip_prefix("[ ] ")
+        .or_else(|| s.strip_prefix("[x] "))
+        .or_else(|| s.strip_prefix("[X] "))
+        .map(str::trim_start)
+        .unwrap_or(s)
+}
+
+fn replace_markdown_links(input: &str) -> String {
+    const MAX_LINK_SCAN_BYTES: usize = 2048;
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+
+    while i < len {
+        let is_image = bytes[i] == b'!' && i + 1 < len && bytes[i + 1] == b'[';
+        let is_link = bytes[i] == b'[';
+        if is_image || is_link {
+            let bracket_open = if is_image { i + 1 } else { i };
+            let scan_end = (bracket_open + 1 + MAX_LINK_SCAN_BYTES).min(len);
+            if let Some(rel_close) = bytes[bracket_open + 1..scan_end]
+                .iter()
+                .position(|&b| b == b']' || b == b'\n' || b == b'\r')
+            {
+                let bracket_close = bracket_open + 1 + rel_close;
+                if bytes[bracket_close] == b']'
+                    && bracket_close + 1 < len
+                    && bytes[bracket_close + 1] == b'('
+                {
+                    let url_start = bracket_close + 2;
+                    let url_scan_end = (url_start + MAX_LINK_SCAN_BYTES).min(len);
+                    let mut depth = 1usize;
+                    let mut j = url_start;
+                    let mut matched_close = None;
+                    while j < url_scan_end {
+                        match bytes[j] {
+                            b'\n' | b'\r' => break,
+                            b'(' => depth += 1,
+                            b')' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    matched_close = Some(j);
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    if let Some(paren_close) = matched_close {
+                        out.push_str(&input[bracket_open + 1..bracket_close]);
+                        i = paren_close + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn truncate_preview_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let head: String = text.chars().take(max_chars - 1).collect();
+    let trimmed = head.trim_end();
+    if trimmed.is_empty() {
+        format!("{head}…")
+    } else {
+        format!("{trimmed}…")
+    }
+}
+
+/// Classify a concrete tool invocation into a canonical execution stage string
+/// strictly from `TOOL_STAGES` + structured `args.command` shell refinement.
+/// Never inspects user prompt text.
+pub fn classify_tool_execution_stage(name: &str, args: &serde_json::Value) -> &'static str {
+    let base = lookup_tool_stage_from_table(name).unwrap_or("working");
+    if base != "command" {
+        return base;
+    }
+    let Some(cmd) = args.get("command").and_then(serde_json::Value::as_str) else {
+        return base;
+    };
+    let lower = cmd.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return base;
+    }
+    if lower == "git" || lower.starts_with("git ") {
+        return "git";
+    }
+    if lower.contains("adb ")
+        || lower.contains("/adb")
+        || lower.contains("uiautomator")
+        || lower.contains("screencap")
+        || lower.contains("xcrun simctl")
+        || lower.contains("simctl ")
+    {
+        return "inspecting_device";
+    }
+    if lower.contains("cargo test")
+        || lower.contains("xcodebuild test")
+        || lower.contains("node --test")
+        || lower.contains("pytest")
+        || lower.contains("vitest")
+        || lower.contains("jest")
+        || (lower.contains("gradlew") && lower.contains("test"))
+        || lower.contains("npm test")
+    {
+        return "testing";
+    }
+    if lower.contains("gradlew")
+        || lower.contains("xcodebuild")
+        || lower.contains("cargo build")
+        || lower.contains("cargo check")
+        || lower.contains("vite build")
+        || lower.contains("npm run build")
+        || (lower.contains("npm --prefix") && lower.contains("run build"))
+    {
+        return "building";
+    }
+    if lower.contains("&& git ")
+        || lower.contains("; git ")
+        || lower.contains("| git ")
+        || lower.contains("\ngit ")
+    {
+        return "git";
+    }
+    base
+}
+
+fn lookup_tool_stage_from_table(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = trimmed
+        .split(|c: char| matches!(c, '_' | '.' | ':' | '/' | '-' | ' ' | '\t' | '\r' | '\n'))
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| seg.to_ascii_lowercase())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+
+    let find_alias_rank = |needle: &str| -> Option<usize> {
+        TOOL_STAGES.iter().position(|row| {
+            row.split_ascii_whitespace()
+                .any(|alias| alias.eq_ignore_ascii_case(needle))
+        })
+    };
+
+    let full = parts.join("_");
+    let rank = find_alias_rank(&full)
+        .or_else(|| {
+            if parts.len() > 2 {
+                let tail = format!("{}_{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+                find_alias_rank(&tail)
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            parts
+                .iter()
+                .filter_map(|seg| find_alias_rank(seg))
+                .min()
+        })?;
+
+    let stage = TOOL_STAGES[rank].split_ascii_whitespace().next()?;
+    Some(match stage {
+        "toolLookup" => "searching",
+        other => other,
+    })
+}
+
+/// Summarize completed execution stages in deterministic first-appearance order,
+/// capping to `max_stages` while preserving `"compacting"` if it appeared.
+pub fn summarize_completed_stages(stages: &[&str], max_stages: usize) -> Vec<CompletedStageCount> {
+    if max_stages == 0 || stages.is_empty() {
+        return Vec::new();
+    }
+    let mut ordered: Vec<CompletedStageCount> = Vec::new();
+    for &raw in stages {
+        let stage = raw.trim();
+        if stage.is_empty() {
+            continue;
+        }
+        if let Some(existing) = ordered.iter_mut().find(|item| item.stage == stage) {
+            existing.count += 1;
+        } else {
+            ordered.push(CompletedStageCount {
+                stage: stage.to_string(),
+                count: 1,
+            });
+        }
+    }
+    if ordered.len() <= max_stages {
+        return ordered;
+    }
+    let compacting = ordered
+        .iter()
+        .skip(max_stages)
+        .find(|item| item.stage == "compacting")
+        .cloned();
+    ordered.truncate(max_stages);
+    if let Some(comp) = compacting {
+        if let Some(last) = ordered.last_mut() {
+            *last = comp;
+        }
+    }
+    ordered
+}

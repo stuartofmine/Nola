@@ -30,6 +30,8 @@ pub(crate) fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &s
             .unwrap_or(inferred.tool_calls);
         let image_input = obj.bool_any(&["imageInput", "image_input"])
             .unwrap_or(inferred.image_input);
+        let image_generation = obj.bool_any(&["imageGeneration", "image_generation"])
+            .unwrap_or(inferred.image_generation);
         let reasoning = obj.bool_any(&["reasoning"])
             .unwrap_or(inferred.reasoning);
         let sampling_parameters = obj.bool_any(&["samplingParameters", "sampling_parameters"])
@@ -41,6 +43,8 @@ pub(crate) fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &s
         let mut out = serde_json::Map::new();
         out.insert("toolCalls".into(), json!(tool_calls));
         out.insert("imageInput".into(), json!(image_input));
+        out.insert("imageGeneration".into(), json!(image_generation));
+        out.insert("image_generation".into(), json!(image_generation));
         out.insert("reasoning".into(), json!(reasoning));
         out.insert("samplingParameters".into(), json!(sampling_parameters));
         if sampling_requires_no_reasoning {
@@ -58,6 +62,8 @@ pub(crate) fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &s
     json!({
         "toolCalls": inferred.tool_calls,
         "imageInput": inferred.image_input,
+        "imageGeneration": inferred.image_generation,
+        "image_generation": inferred.image_generation,
         "reasoning": inferred.reasoning,
         "samplingParameters": inferred.sampling_parameters,
         "chatOutputTokenField": "auto"
@@ -215,6 +221,28 @@ impl ProfileCatalog<'_> {
     }
 }
 
+/// Returns true when `model_id` matches a known image generation model family.
+pub fn is_image_generation_model_id(model_id: &str) -> bool {
+    let lower = model_id.trim().trim_start_matches("models/").to_ascii_lowercase();
+    let base_name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    base_name.contains("gpt-image")
+        || base_name.contains("dall-e")
+        || base_name.contains("imagen")
+        || (base_name.starts_with("gemini-") && base_name.contains("image"))
+        || base_name.contains("nano-banana")
+        || base_name.contains("flux")
+        || base_name.contains("stable-diffusion")
+        || base_name.contains("sdxl")
+        || base_name.contains("sd3")
+        || base_name.contains("ideogram")
+        || base_name.contains("recraft")
+        || base_name.contains("seedream")
+        || base_name.contains("qwen-image")
+        || base_name.contains("wanx")
+        || base_name.contains("kolors")
+        || base_name.contains("midjourney")
+}
+
 /// Infer default model capabilities when not explicitly declared.
 /// Multimodal `image_input` is NOT gated on a preset model-name allowlist: undeclared
 /// models default to `image_input: true` (matching `tool_calls: true`), explicit
@@ -229,6 +257,7 @@ pub fn infer_model_capabilities(
     }
     let lower = model_id.trim().to_ascii_lowercase();
     let base_name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let image_generation = is_image_generation_model_id(model_id);
 
     let reasoning = base_name == "o1"
         || base_name.starts_with("o1-")
@@ -260,7 +289,7 @@ pub fn infer_model_capabilities(
         || base_name.starts_with("gemini-4");
 
     ModelCapabilities {
-
+        image_generation,
         reasoning,
         // Optional sampling controls require an explicit capability declaration.
         sampling_parameters: false,
@@ -283,6 +312,8 @@ pub fn default_execution_capabilities_json() -> Value {
     json!({
         "toolCalls": defaults.tool_calls,
         "imageInput": defaults.image_input,
+        "imageGeneration": defaults.image_generation,
+        "image_generation": defaults.image_generation,
         "reasoning": defaults.reasoning,
         "samplingParameters": defaults.sampling_parameters,
         "samplingRequiresNoReasoning": false,
@@ -317,11 +348,13 @@ fn build_execution_capabilities(
     reasoning_levels: &[String],
     tool_calls: Option<bool>,
     sampling_parameters: Option<bool>,
+    image_generation: Option<bool>,
 ) -> Value {
     if reasoning_supported.is_none()
         && reasoning_levels.is_empty()
         && tool_calls.is_none()
         && sampling_parameters.is_none()
+        && image_generation.is_none()
         && modalities.is_empty()
     {
         return Value::Null;
@@ -333,9 +366,12 @@ fn build_execution_capabilities(
     } else {
         modalities.iter().any(|m| m.eq_ignore_ascii_case("image"))
     };
+    let img_gen = image_generation.unwrap_or(false);
     json!({
         "toolCalls": tool_calls.unwrap_or(true),
         "imageInput": image_input,
+        "imageGeneration": img_gen,
+        "image_generation": img_gen,
         "reasoning": reasoning_supported.unwrap_or(!reasoning_levels.is_empty()),
         "samplingParameters": sampling_parameters.unwrap_or(false),
     })
@@ -361,9 +397,12 @@ pub fn parse_provider_models_catalog(
         };
         if let Some(methods) = entry.get("supportedGenerationMethods").and_then(|v| v.as_array()) {
             if !methods.is_empty()
-                && !methods
-                    .iter()
-                    .any(|m| m.as_str().is_some_and(|s| s.eq_ignore_ascii_case("generateContent")))
+                && !methods.iter().any(|m| {
+                    m.as_str().is_some_and(|s| {
+                        s.eq_ignore_ascii_case("generateContent")
+                            || s.eq_ignore_ascii_case("predict")
+                    })
+                })
             {
                 continue;
             }
@@ -465,6 +504,27 @@ pub fn parse_provider_models_catalog(
             }
         });
         let summary_supported = parse_bool(entry.get("summary_supported"));
+        let mut output_modalities: Vec<String> = entry
+            .pointer("/modalities/output")
+            .or_else(|| entry.get("output_modalities"))
+            .or_else(|| architecture.and_then(|a| a.get("output_modalities")))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let image_generation = output_modalities
+            .iter()
+            .any(|m| m.eq_ignore_ascii_case("image"))
+            || parse_bool(entry.get("image_generation")) == Some(true)
+            || parse_bool(entry.get("imageGeneration")) == Some(true)
+            || is_image_generation_model_id(id);
+        if output_modalities.is_empty() && image_generation {
+            output_modalities = vec!["image".into()];
+        }
 
         let exec_caps = build_execution_capabilities(
             &modalities,
@@ -472,6 +532,7 @@ pub fn parse_provider_models_catalog(
             &reasoning_levels,
             tool_calls,
             sampling_parameters,
+            image_generation.then_some(true),
         );
 
         out.push(json!({
@@ -481,6 +542,7 @@ pub fn parse_provider_models_catalog(
             "context_window": context_window,
             "output_limit": output_limit,
             "modalities": modalities,
+            "output_modalities": output_modalities,
             "reasoning_levels": reasoning_levels,
             "summary_supported": summary_supported,
             "execution_capabilities": exec_caps,
@@ -594,6 +656,9 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
         let existing_sampling = existing_caps
             .and_then(|c| c.get("samplingParameters"))
             .and_then(|v| v.as_bool());
+        let existing_image_gen = existing_caps
+            .and_then(|c| c.get("imageGeneration").or_else(|| c.get("image_generation")))
+            .and_then(|v| v.as_bool());
 
         let merged_reasoning = match (existing_reasoning, supports_reasoning) {
             (Some(true), _) | (_, Some(true)) => Some(true),
@@ -611,6 +676,7 @@ pub fn enrich_catalog_with_props(models: &mut [Value], props_json: &[u8]) {
             &levels,
             merged_tools,
             existing_sampling,
+            existing_image_gen,
         );
         if !new_caps.is_null() {
             m.insert("execution_capabilities".into(), new_caps);
@@ -683,6 +749,8 @@ pub struct KnownModelMetadata {
     pub tool_calls: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampling_parameters: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_generation: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -791,6 +859,14 @@ pub fn parse_models_dev_registry(
                         .collect()
                 })
                 .unwrap_or_default();
+            let output_has_image = entry
+                .pointer("/modalities/output")
+                .and_then(|v| v.as_array())
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .any(|s| s.eq_ignore_ascii_case("image"))
+                });
             let meta = KnownModelMetadata {
                 context_window,
                 output_limit,
@@ -799,6 +875,7 @@ pub fn parse_models_dev_registry(
                 modalities,
                 tool_calls: parse_bool(entry.get("tool_call")),
                 sampling_parameters: parse_bool(entry.get("temperature")),
+                image_generation: output_has_image.then_some(true),
             };
 
             let id_lower = model_id.to_ascii_lowercase();
@@ -870,6 +947,7 @@ pub fn parse_codex_models_cache(
             modalities,
             tool_calls: Some(true),
             sampling_parameters: None,
+            image_generation: is_image_generation_model_id(slug).then_some(true),
         };
         let lower = slug.to_ascii_lowercase();
         out.insert(format!("openai/{lower}"), meta.clone());
@@ -917,6 +995,9 @@ fn merge_metadata(existing: &mut KnownModelMetadata, overlay: KnownModelMetadata
     }
     if existing.sampling_parameters.is_none() && overlay.sampling_parameters.is_some() {
         existing.sampling_parameters = overlay.sampling_parameters;
+    }
+    if existing.image_generation.is_none() && overlay.image_generation.is_some() {
+        existing.image_generation = overlay.image_generation;
     }
 }
 
@@ -1282,6 +1363,8 @@ pub(crate) fn ingest_catalog(endpoint: &str, entries: &[Value]) {
             modalities,
             tool_calls: exec_caps.and_then(|c| parse_bool(c.get("toolCalls"))),
             sampling_parameters: exec_caps.and_then(|c| parse_bool(c.get("samplingParameters"))),
+            image_generation: exec_caps
+                .and_then(|c| parse_bool(c.get("imageGeneration").or_else(|| c.get("image_generation")))),
         };
         let id_lower = model_id.to_ascii_lowercase();
         let bare = id_lower
@@ -1356,6 +1439,7 @@ pub fn enrich_catalog_entries_from_map(
                 &meta.reasoning_levels,
                 meta.tool_calls,
                 meta.sampling_parameters,
+                meta.image_generation,
             );
             if !caps.is_null() {
                 obj.insert("execution_capabilities".into(), caps);

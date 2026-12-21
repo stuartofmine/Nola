@@ -169,8 +169,17 @@ pub(crate) fn expert_blocks<'a>(
         let desc = rec.str_or(&["description"], "").trim();
         let entry = format!("@{name} (id={id}, role={role}) {desc}");
         if include_directory && directory.len() < 32 {
+            let mut extras = Vec::new();
+            let backend = nola_engine::expert_executor::read_expert_backend(rec);
+            if !backend.eq_ignore_ascii_case("nola") {
+                extras.push(format!("backend={backend}"));
+            }
+            if let Some(model) = nola_engine::subagents::expert_model_override(rec) {
+                extras.push(format!("model={model}"));
+            }
             let tools = rec.arr_any(&["allowed_tools"]).map(Vec::as_slice).unwrap_or_default();
-            let line = format!("- {entry} tools={}", serde_json::json!(tools));
+            extras.push(format!("tools={}", serde_json::json!(tools)));
+            let line = format!("- {entry} {}", extras.join(" "));
             directory.push(line.chars().take(512).collect::<String>());
         }
         if ids.contains(id) || names.contains(&name.to_lowercase()) {
@@ -185,6 +194,12 @@ pub(crate) fn expert_blocks<'a>(
         blocks.push(FrozenSystemBlock {
             id: "saved_experts_directory".into(),
             text: format!("Saved Nola experts (delegate_expert when available):\n{}", directory.join("\n")),
+        });
+    }
+    if include_directory {
+        blocks.push(FrozenSystemBlock {
+            id: "execution_targets_summary".into(),
+            text: crate::config::execution_targets_prompt_summary(store),
         });
     }
     if !active.is_empty() {
@@ -628,27 +643,5 @@ pub(crate) fn apply_reply_attribution_fields(
     }
     if attribution.kind != nola_types::ReplyAttributionKind::Nola {
         payload["reply_attribution"] = json!(attribution);
-    }
-}
-
-/// Resolve A2UI surface snapshots updated by a `render_ui_surface` or `delete_ui_surface` call.
-pub(crate) fn resolve_updated_a2ui_surfaces(
-    store: &Store,
-    conv_id: &str,
-    run_id: &str,
-    tool_args: Option<&Value>,
-) -> Vec<nola_modules::a2ui::UiSnapshot> {
-    let target_sid = tool_args.and_then(nola_modules::a2ui::extract_surface_id_from_args);
-    let surfaces = nola_modules::a2ui::list_conversation_surfaces(store, conv_id);
-    if let Some(ref sid) = target_sid {
-        surfaces
-            .into_iter()
-            .filter(|s| s.identity.surface_id == *sid)
-            .collect()
-    } else {
-        surfaces
-            .into_iter()
-            .filter(|s| s.identity.owner.originating_run_id == run_id)
-            .collect()
     }
 }

@@ -104,21 +104,21 @@
         gap: 9px;
         min-height: 34px;
         padding: 0 11px;
-        border-radius: 999px;
+        border-radius: 10px;
         border: 1px solid transparent;
         color: var(--content);
         text-decoration: none;
         font-size: 13.5px;
-        font-weight: 400;
+        font-weight: 450;
         transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
     }
     a :global(svg) {
-        color: var(--muted);
+        color: var(--content);
         transition: color 140ms ease;
     }
-    a:hover :global(svg),
-    a[aria-current='page'] :global(svg) {
-        color: var(--content);
+    a[aria-current='page'] :global(svg),
+    a[aria-current='page']:hover :global(svg) {
+        color: var(--accent, var(--primary));
     }
     .primary-quick-nav.compact a {
         justify-content: center;
@@ -134,14 +134,14 @@
         white-space: nowrap;
     }
     a:hover {
-        background: var(--composer-pill-hover-bg);
+        background: var(--sidebar-hover-bg);
         color: var(--content);
     }
     a[aria-current='page'],
     a[aria-current='page']:hover {
-        background: var(--accent-subtle);
-        border-color: var(--glass-rim);
+        background: var(--sidebar-active-bg);
+        border-color: transparent;
         color: var(--content);
-        font-weight: 600;
+        font-weight: 575;
     }
 </style>

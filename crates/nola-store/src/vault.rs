@@ -3,11 +3,11 @@
 //! in-process + cross-process `flock` serialization, TOCTOU-free master key creation,
 //! and master-key zeroization on Drop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -96,7 +96,69 @@ impl Drop for Vault {
     }
 }
 
+const MAX_SHARED_VAULTS: usize = 32;
+
+static SHARED_VAULTS: OnceLock<Mutex<HashMap<PathBuf, (Option<FileStamp>, Arc<Vault>)>>> =
+    OnceLock::new();
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    fs::metadata(path).ok().map(|m| FileStamp::from_metadata(&m))
+}
+
+fn vault_key_path(vault_path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.key", vault_path.display()))
+}
+
+fn normalize_vault_cache_key(path: &Path) -> Result<PathBuf, StoreError> {
+    ensure_parent_dir(path)?;
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return Ok(canonical);
+    }
+    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            return Ok(canon_parent.join(file_name));
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
 impl Vault {
+    /// Open or reuse a process-wide shared `Vault` instance keyed by canonicalized path so
+    /// its `FileStamp`-validated in-memory `CachedVaultFile` is reused across callers instead
+    /// of re-opening, re-`flock`-ing, and re-parsing on every config load.
+    pub fn open_shared(path: &Path) -> Result<Arc<Self>, StoreError> {
+        let key = normalize_vault_cache_key(path)?;
+        let key_path = vault_key_path(&key);
+        let current_key_stamp = file_stamp(&key_path);
+        let pool = SHARED_VAULTS.get_or_init(|| Mutex::new(HashMap::new()));
+        {
+            let guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_stamp, existing)) = guard.get(&key) {
+                if current_key_stamp.is_some() && *cached_stamp == current_key_stamp {
+                    return Ok(Arc::clone(existing));
+                }
+            }
+        }
+        let opened = Arc::new(Self::open(key.clone())?);
+        let fresh_key_stamp = file_stamp(&key_path);
+        let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_stamp, existing)) = guard.get(&key) {
+            if fresh_key_stamp.is_some() && *cached_stamp == fresh_key_stamp {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        if guard.len() >= MAX_SHARED_VAULTS && !guard.contains_key(&key) {
+            guard.retain(|cached_path, _| vault_key_path(cached_path).exists());
+            if guard.len() >= MAX_SHARED_VAULTS {
+                if let Some(evict_key) = guard.keys().next().cloned() {
+                    guard.remove(&evict_key);
+                }
+            }
+        }
+        guard.insert(key, (fresh_key_stamp, Arc::clone(&opened)));
+        Ok(opened)
+    }
+
     /// Open or initialize a vault at `vault_path` (key stored in `<vault_path>.key` with mode 0600).
     pub fn open(vault_path: PathBuf) -> Result<Self, StoreError> {
         ensure_parent_dir(&vault_path)?;
@@ -503,6 +565,38 @@ pub fn protect_private_path(path: &Path) -> Result<(), StoreError> {
     }
 }
 
+/// Rename `from` onto `to`, retrying briefly on Windows when antivirus or a concurrent reader
+/// momentarily holds a handle (`ERROR_ACCESS_DENIED` = 5, `ERROR_SHARING_VIOLATION` = 32, or
+/// `ErrorKind::PermissionDenied`).
+pub(crate) fn rename_with_windows_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const MAX_ATTEMPTS: usize = 5;
+        let mut last_err = None;
+        for attempt in 0..MAX_ATTEMPTS {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let retryable = e.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(e.raw_os_error(), Some(5 | 32));
+                    if !retryable || attempt + 1 == MAX_ATTEMPTS {
+                        return Err(e);
+                    }
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::Other, "rename failed after retries")
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
 /// Write `bytes` to a unique temp file with owner-only `0600` (or Windows current-user DACL)
 /// permissions BEFORE atomic rename, cleaning up the temp file on any error.
 pub fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
@@ -525,7 +619,7 @@ pub fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> Result<(), StoreErr
     let res: Result<(), StoreError> = (|| {
         write_res?;
         protect_private_path(&tmp_path)?;
-        fs::rename(&tmp_path, path)?;
+        rename_with_windows_retry(&tmp_path, path)?;
         Ok(())
     })();
     if let Err(e) = res {

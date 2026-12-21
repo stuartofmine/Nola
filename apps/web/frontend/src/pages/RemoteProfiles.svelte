@@ -42,7 +42,21 @@
     let metadata = $state<ReturnType<typeof metadataDraft>>({ displayName: '', enabled: true, priority: 50, capabilities: [],
         executionCapabilities: importExecutionCapabilities(), executionCapabilitiesConfirmed: false });
     const capabilities = ['chat', 'retrieval', 'issue_repair', 'sensitive_data'];
-    function capabilityTitle(value: string) { return capabilities.includes(value) ? t($locale, `remote.capability.${value}`) : value; }
+    function capabilityTitle(value: string) {
+        if (value === 'image_generation') return t($locale, 'remote.execution.image_generation');
+        return capabilities.includes(value) ? t($locale, `remote.capability.${value}`) : value;
+    }
+    function modelHasImageGeneration(model: RemoteProfile): boolean {
+        const exec = model.executionCapabilities as (RemoteProfile['executionCapabilities'] & { image_generation?: boolean }) | null | undefined;
+        return Boolean(exec?.imageGeneration || exec?.image_generation || model.capabilities?.includes('image_generation'));
+    }
+    function modelCapabilitySummary(model: RemoteProfile): string[] {
+        const labels = (model.capabilities || []).map(capabilityTitle);
+        if (modelHasImageGeneration(model) && !(model.capabilities || []).includes('image_generation')) {
+            labels.push(t($locale, 'remote.execution.image_generation'));
+        }
+        return labels;
+    }
     function thinkingTitle(value: string) { return ['concise', 'balanced', 'detailed', 'automatic'].includes(value) ? t($locale, `remote.thinking.${value}`) : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value) ? t($locale, `modelDisplay.effort.${value}`) : value; }
     let error = $state('');
     let selectionError = $state<string | ModelValidationIssue>('');
@@ -308,7 +322,24 @@
     <button type="button" class:primary={!catalogDirty} disabled={busy} onclick={() => creation?.open()}>{t($locale, 'remote.add_endpoint_model')}</button>
 </div>
 {/if}
-{#if !draftCatalog.length && !profiles.some(profile => profile.connectionId)}<div class="empty-catalog-card"><p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p></div>{/if}
+{#if !draftCatalog.length && !profiles.some(profile => profile.connectionId)}
+<div class="empty-catalog-card">
+    <div class="empty-catalog-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8" /><path d="M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18" /></svg>
+    </div>
+    <div class="empty-catalog-body">
+        <h3 class="empty-catalog-title">{t($locale, 'remote.empty_catalog_title')}</h3>
+        <p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p>
+        <div class="empty-catalog-actions">
+            <button type="button" class="primary" disabled={busy} onclick={() => creation?.open()}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                <span>{t($locale, 'remote.add_endpoint_model')}</span>
+            </button>
+            <a class="button" href="/model-test">{t($locale, 'modelTest.title')}…</a>
+        </div>
+    </div>
+</div>
+{/if}
 <div class="catalog-layout" class:split={splitCatalog && draftCatalog.length > 0} bind:clientWidth={catalogWidth}>
     {#if draftCatalog.length}
         <div class="endpoint-rail">
@@ -424,7 +455,7 @@
                     </div></details></div>
                     {#if model.provider === 'openai-compatible'}<label class="inline-toggle"><input type="checkbox" role="switch" checked={model.enabled} disabled={busy} aria-label={`${t($locale, 'remote.enable_model')}: ${model.displayName || model.modelName}`} onchange={event => setModelEnabled(model, event.currentTarget.checked)} />{t($locale, 'remote.enable_model')}</label>{/if}
                     <p class="muted">{t($locale, 'remote.priority')} {model.priority}{primaryModelId === model.id ? ` · ${t($locale, 'remote.default_model')}` : ''}</p>
-                    <p class="muted">{(model.capabilities || []).map(capabilityTitle).join(' · ')}</p>
+                    <p class="muted">{modelCapabilitySummary(model).join(' · ')}</p>
                     {#if model.executionCapabilities == null}
                         <p class="capability-notice">{t($locale, 'remote.execution_confirm_required')}
                             <button type="button" aria-label={`${t($locale, 'models.configure')}: ${model.displayName || model.modelName}`} onclick={() => edit(model)} disabled={busy}>{t($locale, 'models.configure')}…</button></p>
@@ -464,6 +495,7 @@
             <div class="efforts execution-capabilities">
                 <label><input type="checkbox" bind:checked={metadata.executionCapabilities.toolCalls} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.tool_calls')}</label>
                 <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageInput} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_input')}</label>
+                <label><input type="checkbox" bind:checked={metadata.executionCapabilities.imageGeneration} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} />{t($locale, 'remote.execution.image_generation')}</label>
                 <label><input type="checkbox" bind:checked={metadata.executionCapabilities.reasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.reasoning) metadata.executionCapabilities.samplingRequiresNoReasoning = false; }} />{t($locale, 'remote.execution.reasoning')}</label>
                 <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingParameters} onchange={() => { metadata.executionCapabilitiesConfirmed = true; if (!metadata.executionCapabilities.samplingParameters) { metadata.executionCapabilities.samplingRequiresNoReasoning = false; draft.temperature = null; draft.topP = null; draft.topK = null; } }} />{t($locale, 'remote.execution.sampling')}</label>
                 <label><input type="checkbox" bind:checked={metadata.executionCapabilities.samplingRequiresNoReasoning} onchange={() => { metadata.executionCapabilitiesConfirmed = true; }} disabled={!metadata.executionCapabilities.samplingParameters || !metadata.executionCapabilities.reasoning} />{t($locale, 'remote.execution.sampling_none_only')}</label>
@@ -548,13 +580,92 @@
     .endpoint-card[open] > .endpoint-summary::after { transform: rotate(180deg); }
     .endpoint-card[open] > summary { margin-bottom: 6px; }
     .catalog-actions { display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:16px 0 }
-    .sticky-save-bar { position: sticky; bottom: max(12px, env(safe-area-inset-bottom, 0px)); z-index: 20; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; padding: 12px 18px; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--glass-rim)); background: var(--dialog-bg, var(--surface)); box-shadow: var(--dialog-shadow); }
+    .catalog-actions button,
+    .sticky-save-actions button,
+    .model-toolbar .actions button,
+    .model .wide-actions :is(button, a.button),
+    .endpoint-head .wide-actions button { border-radius: 8px; }
+    .sticky-save-bar { position: sticky; bottom: max(12px, env(safe-area-inset-bottom, 0px)); z-index: 20; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; padding: 12px 18px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--glass-rim)); background: var(--dialog-bg, var(--surface)); box-shadow: var(--dialog-shadow); }
     .sticky-save-label { font-size: 0.9rem; font-weight: 550; color: var(--content); }
     .sticky-save-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
     .default-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); border: 1px solid color-mix(in srgb, var(--success) 32%, transparent); color: var(--success); font-size: 12px; font-weight: 600; white-space: nowrap; }
-    .model .wide-actions .use-default-btn { border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; }
-    .empty-catalog-card { background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 24px 20px; text-align: center; }
-    .empty-catalog { margin: 0; padding: 0; color: var(--muted); line-height: 1.6; text-align: center; }
+    .model .wide-actions .use-default-btn { border: 1px solid var(--border); border-radius: 8px; padding: 4px 12px; font-size: 12.5px; }
+    .empty-catalog-card {
+        display: flex;
+        align-items: flex-start;
+        gap: 16px;
+        text-align: start;
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: 14px;
+        padding: 20px 22px;
+    }
+    .empty-catalog-icon {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 42px;
+        height: 42px;
+        border-radius: 11px;
+        background: color-mix(in srgb, var(--content) 5%, var(--surface));
+        border: 1px solid var(--hairline);
+        color: var(--muted);
+    }
+    .empty-catalog-body {
+        display: grid;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+    }
+    .empty-catalog-title {
+        margin: 0;
+        font-size: 14.5px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--content);
+        line-height: 1.35;
+    }
+    .empty-catalog {
+        margin: 0;
+        padding: 0;
+        font-size: 13px;
+        color: var(--muted);
+        line-height: 1.55;
+        max-width: 58ch;
+        text-align: start;
+    }
+    .empty-catalog-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+    }
+    .empty-catalog-actions :is(button, a.button) {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 32px;
+        padding: 0 13px;
+        border-radius: 8px;
+        font-size: 13px;
+        font-weight: 500;
+    }
+    .empty-catalog-actions button.primary:not(:disabled) {
+        background: var(--btn-primary-fill);
+        border-color: var(--btn-primary-border);
+        color: var(--btn-primary-fg);
+        font-weight: 600;
+        box-shadow: var(--primary-inset-shadow);
+    }
+    @media (hover: hover) {
+        .empty-catalog-actions button.primary:not(:disabled):hover {
+            background: var(--btn-primary-hover-fill);
+            border-color: var(--btn-primary-hover-border);
+            color: var(--btn-primary-fg);
+        }
+    }
     .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }
 
     .endpoint-card { padding:16px 0; border-bottom:1px solid var(--border); min-width:0; }
@@ -563,6 +674,7 @@
     .endpoint-card,.model { container-type:inline-size }
     .model { border-top: 1px solid var(--hairline); padding: 16px 0 6px; }
     .model .wide-actions button, .endpoint-head .wide-actions button { background:transparent; border-color:transparent; }
+    .model .wide-actions button:not(.use-default-btn):hover:not(:disabled), .endpoint-head .wide-actions button:hover:not(:disabled) { border-color: transparent; }
     .endpoint-head { padding-bottom: 12px; }
     .model-toolbar { border-top: 1px solid var(--hairline); padding-block: 12px; }
     .model > .muted { font-size: 13px; margin: 4px 0; }
@@ -577,7 +689,7 @@
     .identity{min-width:0;flex:1 1 190px;overflow-wrap:anywhere}
     .model .actions{flex:0 1 auto}
     .compact-actions { display:none;position:relative;flex:none }
-    .compact-actions summary,.discovered summary { cursor:pointer;border:1px solid var(--glass-rim);border-radius:999px;padding:7px 14px;white-space:nowrap;list-style:none }
+    .compact-actions summary,.discovered summary { cursor:pointer;border:1px solid var(--glass-rim);border-radius:8px;padding:6px 12px;white-space:nowrap;list-style:none }
     .compact-actions summary::-webkit-details-marker,.discovered summary::-webkit-details-marker { display:none }
     .compact-menu[popover],.discovered-list[popover] { position: fixed; margin: 0; right: auto; min-width: 0; box-sizing: border-box; }
     .compact-menu,.discovered-list { position:absolute;z-index:3;right:0;top:calc(100% + 4px);max-height:260px;min-width:220px;max-width:min(440px,90vw);overflow:auto;background:var(--dialog-bg, var(--surface));border:1px solid var(--glass-rim);border-radius:16px;box-shadow:var(--dialog-shadow);padding:6px;display:grid;gap:2px }
@@ -608,6 +720,7 @@
     .split .endpoint-rail { padding-right: 14px; border-right: 1px solid var(--hairline); }
     .endpoint-search { width: 100%; border-radius: 999px; padding: 6px 14px; margin-bottom: 4px; }
     .endpoint-choice { display: flex; gap: 10px; align-items: center; text-align: start; padding: 10px; background: transparent; box-shadow: none; border: 1px solid transparent; border-radius: 14px; }
+    .endpoint-choice:not([aria-pressed=true]):hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; }
     .endpoint-choice[aria-pressed=true] { background: var(--accent-subtle); border-color: var(--hairline); }
     .endpoint-choice .endpoint-monogram { width: 28px; height: 28px; border-radius: 50%; }
     .endpoint-choice .endpoint-summary-copy strong { font-size: 13px; overflow-wrap: anywhere; }

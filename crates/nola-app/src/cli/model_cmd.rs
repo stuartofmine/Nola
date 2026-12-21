@@ -428,9 +428,33 @@ pub(super) fn handle_model_cmd(store: &Store, workspace: &Path, args: &[String])
                 }
             }
         }
+        Some("stop") => {
+            let target = args.get(1).map(String::as_str);
+            let res = crate::model_control::local::stop_local_models_everywhere(store, target)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into())
+            );
+            Ok(0)
+        }
+        Some("local") => match args.get(1).map(String::as_str) {
+            Some("stop") => {
+                let target = args.get(2).map(String::as_str);
+                let res = crate::model_control::local::stop_local_models_everywhere(store, target)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into())
+                );
+                Ok(0)
+            }
+            other => Err(format!(
+                "unknown local model subcommand '{}' (expected stop [id|all])",
+                other.unwrap_or("")
+            )),
+        },
         Some("acquire") => handle_model_acquire_cmd(store, &args[1..]),
         Some(other) => Err(format!(
-            "unknown model subcommand '{other}' (expected list|connections|discover|configure|import|probe|apply-config|acquire)"
+            "unknown model subcommand '{other}' (expected list|connections|discover|configure|import|probe|apply-config|stop|local|acquire)"
         )),
     }
 }
