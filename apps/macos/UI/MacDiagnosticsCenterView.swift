@@ -8,13 +8,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum MacDiagnosticLogLevel: String, CaseIterable, Identifiable, Sendable {
-    case error = "ERROR"
-    case warning = "WARN"
-    case info = "INFO"
-    case debug = "DEBUG"
-    case trace = "TRACE"
-    case other = "OTHER"
-
+    case error = "ERROR", warning = "WARN", info = "INFO", debug = "DEBUG", trace = "TRACE", other = "OTHER"
     var id: String { rawValue }
 
     var title: String {
@@ -33,9 +27,8 @@ enum MacDiagnosticLogLevel: String, CaseIterable, Identifiable, Sendable {
         case .error: .red
         case .warning: .orange
         case .info: .blue
-        case .debug: .secondary
+        case .debug, .other: .secondary
         case .trace: .secondary.opacity(0.72)
-        case .other: .secondary
         }
     }
 }
@@ -44,81 +37,52 @@ struct MacDiagnosticLogEntry: Identifiable, Hashable, Sendable {
     let id: Int
     let timestamp: String
     let level: MacDiagnosticLogLevel
-    let module: String
-    let message: String
-    let rawLine: String
+    let module, message, rawLine: String
 }
 
 enum MacDiagnosticLogParser {
+    private nonisolated static let lineRegex = try? NSRegularExpression(pattern: #"^\[([^\]]+)\]\[([^\]]+)\]\[([^\]]+)\]\s?(.*)$"#)
+
     nonisolated static func parse(_ text: String) -> [MacDiagnosticLogEntry] {
-        text
-            .split(whereSeparator: \Character.isNewline)
-            .enumerated()
-            .map { offset, line in
-                parseLine(String(line), id: offset)
-            }
+        text.split(whereSeparator: \Character.isNewline).enumerated().map { parseLine(String($1), id: $0) }
     }
 
     nonisolated static func filter(
-        _ entries: [MacDiagnosticLogEntry],
-        level: MacDiagnosticLogLevel?,
-        module: String,
-        query: String
+        _ entries: [MacDiagnosticLogEntry], level: MacDiagnosticLogLevel?, module: String, query: String
     ) -> [MacDiagnosticLogEntry] {
-        let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return entries.filter { entry in
-            guard level == nil || entry.level == level else { return false }
-            guard module.isEmpty || entry.module == module else { return false }
-            guard !normalizedQuery.isEmpty else { return true }
-            return entry.rawLine.localizedCaseInsensitiveContains(normalizedQuery)
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return entries.filter {
+            (level == nil || $0.level == level) && (module.isEmpty || $0.module == module)
+                && (q.isEmpty || $0.rawLine.localizedCaseInsensitiveContains(q))
         }
     }
 
     private nonisolated static func parseLine(_ line: String, id: Int) -> MacDiagnosticLogEntry {
-        let pattern = #"^\[([^\]]+)\]\[([^\]]+)\]\[([^\]]+)\]\s?(.*)$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+        guard let match = lineRegex?.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
               match.numberOfRanges == 5,
-              let timestampRange = Range(match.range(at: 1), in: line),
-              let levelRange = Range(match.range(at: 2), in: line),
-              let moduleRange = Range(match.range(at: 3), in: line),
-              let messageRange = Range(match.range(at: 4), in: line) else {
-            return MacDiagnosticLogEntry(
-                id: id,
-                timestamp: "",
-                level: .other,
-                module: "app",
-                message: line,
-                rawLine: line
-            )
+              let tsRange = Range(match.range(at: 1), in: line),
+              let lvlRange = Range(match.range(at: 2), in: line),
+              let modRange = Range(match.range(at: 3), in: line),
+              let msgRange = Range(match.range(at: 4), in: line) else {
+            return MacDiagnosticLogEntry(id: id, timestamp: "", level: .other, module: "app", message: line, rawLine: line)
         }
-
-        let rawLevel = String(line[levelRange]).uppercased()
-        let level: MacDiagnosticLogLevel
-        switch rawLevel {
-        case "ERROR": level = .error
-        case "WARN", "WARNING": level = .warning
-        case "INFO": level = .info
-        case "DEBUG": level = .debug
-        case "TRACE": level = .trace
-        default: level = .other
+        let level: MacDiagnosticLogLevel = switch String(line[lvlRange]).uppercased() {
+        case "ERROR": .error
+        case "WARN", "WARNING": .warning
+        case "INFO": .info
+        case "DEBUG": .debug
+        case "TRACE": .trace
+        default: .other
         }
-
         return MacDiagnosticLogEntry(
-            id: id,
-            timestamp: DiagnosticText.local(String(line[timestampRange])),
-            level: level,
-            module: String(line[moduleRange]),
-            message: String(line[messageRange]),
-            rawLine: line
+            id: id, timestamp: DiagnosticText.local(String(line[tsRange])),
+            level: level, module: String(line[modRange]), message: String(line[msgRange]), rawLine: line
         )
     }
 }
 
 enum MacDiagnosticLogSanitizer {
-    nonisolated static func sanitize(_ input: String) -> String {
-        DiagnosticText.clean(input)
-    }
+    nonisolated static func sanitize(_ input: String) -> String { DiagnosticText.clean(input) }
 }
 
 struct MacDiagnosticLogFileStatus: Equatable, Sendable {
@@ -137,15 +101,12 @@ struct MacDiagnosticLogSnapshot: Sendable {
 
 struct MacDiagnosticLogSource: Sendable {
     let logFileURL: URL
-    private let maxBytes: Int
-    private let maxLines: Int
+    private let maxBytes, maxLines: Int
 
     nonisolated init(baseDirectory: URL? = nil, maxBytes: Int = 2_000_000, maxLines: Int = 2_000) {
         let root = baseDirectory ?? MacAppEnvironment.shared.supportRoot
-        let directoryURL = root.appendingPathComponent("Logs", isDirectory: true)
-        logFileURL = directoryURL.appendingPathComponent("nola.log", isDirectory: false)
-        self.maxBytes = maxBytes
-        self.maxLines = maxLines
+        logFileURL = root.appendingPathComponent("Logs", isDirectory: true).appendingPathComponent("nola.log", isDirectory: false)
+        self.maxBytes = maxBytes; self.maxLines = maxLines
     }
 
     nonisolated func load() -> MacDiagnosticLogSnapshot {
@@ -169,10 +130,7 @@ struct MacDiagnosticLogSource: Sendable {
         }
     }
 
-    nonisolated func clear() throws {
-        try LogFileStore.shared.clearFiles(at: logFileURL)
-    }
-
+    nonisolated func clear() throws { try LogFileStore.shared.clearFiles(at: logFileURL) }
 }
 
 @MainActor
@@ -183,39 +141,26 @@ final class MacDiagnosticsLogViewerModel: ObservableObject {
     @Published private(set) var revision = 0
     @Published private(set) var sourceError: String?
     @Published var operationError: String?
-
     let source: MacDiagnosticLogSource
-
-    init(source: MacDiagnosticLogSource = MacDiagnosticLogSource()) {
-        self.source = source
-    }
-
     private var refreshID = 0
+
+    init(source: MacDiagnosticLogSource = MacDiagnosticLogSource()) { self.source = source }
 
     func refresh() async {
         refreshID &+= 1
-        let id = refreshID
-        let source = source
-        let snapshot = await Task.detached(priority: .utility) {
-            source.load()
-        }.value
+        let id = refreshID, source = source
+        let snapshot = await Task.detached(priority: .utility) { source.load() }.value
         guard id == refreshID else { return }
         let contentChanged = entries != snapshot.entries || status != snapshot.status
-        entries = snapshot.entries
-        status = snapshot.status
-        lastRefreshAt = Date()
-        sourceError = snapshot.status.errorDescription
-        if contentChanged {
-            revision &+= 1
-        }
+        entries = snapshot.entries; status = snapshot.status
+        lastRefreshAt = Date(); sourceError = snapshot.status.errorDescription
+        if contentChanged { revision &+= 1 }
     }
 
     func clear() async {
         do {
             let source = source
-            try await Task.detached(priority: .utility) {
-                try source.clear()
-            }.value
+            try await Task.detached(priority: .utility) { try source.clear() }.value
             operationError = nil
         } catch {
             operationError = String(localized: "logs.clearFailed") + " " + LogFileStore.reason(error)
@@ -237,34 +182,24 @@ struct MacDiagnosticsCenterView: View {
     @State private var transientNotice: String?
 
     private var filteredEntries: [MacDiagnosticLogEntry] {
-        MacDiagnosticLogParser.filter(
-            model.entries,
-            level: selectedLevel,
-            module: selectedModule,
-            query: query
-        )
+        MacDiagnosticLogParser.filter(model.entries, level: selectedLevel, module: selectedModule, query: query)
     }
 
     private var availableModules: [String] {
         Array(Set(model.entries.map(\.module))).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
+    private var hasActiveFilter: Bool { !query.isEmpty || selectedLevel != nil || !selectedModule.isEmpty }
+
     var body: some View {
         VStack(spacing: 0) {
-            MacPageHeader(
-                LocalizedStringKey(String(localized: "Runtime Diagnostics")),
-                symbol: "waveform.path.ecg"
-            ) {
+            MacPageHeader(LocalizedStringKey(String(localized: "Runtime Diagnostics")), symbol: "waveform.path.ecg") {
                 Text(String(localized: "Runtime status, logs, and support export."))
             } actions: {
                 Button {
                     isPaused.toggle()
-                    if !isPaused {
-                        Task { await model.refresh() }
-                    }
-                } label: {
-                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                }
+                    if !isPaused { Task { await model.refresh() } }
+                } label: { Image(systemName: isPaused ? "play.fill" : "pause.fill") }
                 .macToolbarIcon()
                 .help(isPaused ? String(localized: "Resume") : String(localized: "Pause"))
                 .accessibilityLabel(isPaused ? String(localized: "Resume") : String(localized: "Pause"))
@@ -278,29 +213,17 @@ struct MacDiagnosticsCenterView: View {
         .background(MacPageBackground())
         .task {
             while !Task.isCancelled {
-                if !isPaused {
-                    await model.refresh()
-                }
+                if !isPaused { await model.refresh() }
                 try? await Task.sleep(for: .milliseconds(850))
             }
         }
-        .onChange(of: detailedLoggingEnabled) { _, _ in
-            MacDebugLoggingConfiguration.apply()
-        }
-        .onChange(of: configuredLevel) { _, _ in
-            MacDebugLoggingConfiguration.apply()
-        }
-        .confirmationDialog(
-            String(localized: "Clear Logs"),
-            isPresented: $confirmsClear,
-            titleVisibility: .visible
-        ) {
+        .onChange(of: detailedLoggingEnabled) { _, _ in MacDebugLoggingConfiguration.apply() }
+        .onChange(of: configuredLevel) { _, _ in MacDebugLoggingConfiguration.apply() }
+        .confirmationDialog(String(localized: "Clear Logs"), isPresented: $confirmsClear, titleVisibility: .visible) {
             Button(String(localized: "Clear Logs"), role: .destructive) {
                 Task {
                     await model.clear()
-                    if model.operationError == nil {
-                        showTransientNotice(String(localized: "Logs Cleared"))
-                    }
+                    if model.operationError == nil { showTransientNotice(String(localized: "Logs Cleared")) }
                 }
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
@@ -311,71 +234,38 @@ struct MacDiagnosticsCenterView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 13) {
                 Image(systemName: isPaused ? "pause.fill" : "waveform.path.ecg")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(recordingTint)
+                    .font(.system(size: 16, weight: .semibold)).foregroundStyle(recordingTint)
                     .frame(width: 34, height: 34)
                     .background(recordingTint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
-
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(recordingStatusTitle)
-                        .font(.headline)
-                    Text(recordingStatusDescription)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                    Text(recordingStatusTitle).font(.headline)
+                    Text(recordingStatusDescription).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 }
-
                 Spacer(minLength: 16)
-
                 Toggle(String(localized: "Detailed Logging"), isOn: $detailedLoggingEnabled)
-                    .toggleStyle(.macSwitchControl)
-                    .accessibilityLabel(String(localized: "Detailed Logging"))
+                    .toggleStyle(.macSwitchControl).accessibilityLabel(String(localized: "Detailed Logging"))
             }
-
             Divider()
-
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 14) {
-                    loggingLevelPicker
-                    Spacer(minLength: 12)
-                    diagnosticMetadata
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    loggingLevelPicker
-                    diagnosticMetadata
-                }
+                HStack(spacing: 14) { loggingLevelPicker; Spacer(minLength: 12); diagnosticMetadata }
+                VStack(alignment: .leading, spacing: 10) { loggingLevelPicker; diagnosticMetadata }
             }
-
             if let error = visibleError, !error.isEmpty {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
         }
-        .padding(16)
-        .macPanel(cornerRadius: MacDesignTokens.Radius.floating)
-        .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
-        .padding(.vertical, 12)
+        .padding(16).macPanel(cornerRadius: MacDesignTokens.Radius.floating)
+        .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, 12)
     }
 
-    private var recordingTint: Color {
-        if isPaused { return .orange }
-        return detailedLoggingEnabled ? .green : .blue
-    }
-
+    private var recordingTint: Color { isPaused ? .orange : (detailedLoggingEnabled ? .green : .blue) }
     private var recordingStatusTitle: String {
-        if isPaused { return String(localized: "Logs Paused") }
-        return detailedLoggingEnabled
-            ? String(localized: "Detailed Logging")
-            : String(localized: "Warnings & Errors")
+        isPaused ? String(localized: "Logs Paused") : (detailedLoggingEnabled ? String(localized: "Detailed Logging") : String(localized: "Warnings & Errors"))
     }
-
     private var recordingStatusDescription: String {
         if isPaused { return String(localized: "Live log updates are paused. Resume to continue following new entries.") }
         return detailedLoggingEnabled
@@ -390,368 +280,199 @@ struct MacDiagnosticsCenterView: View {
             Text(String(localized: "Info")).tag("info")
             Text(String(localized: "Debug")).tag("debug")
             Text(String(localized: "Trace")).tag("trace")
-        }
-        .frame(width: 190)
-        .disabled(!detailedLoggingEnabled)
+        }.frame(width: 190).disabled(!detailedLoggingEnabled)
     }
 
     private var diagnosticMetadata: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                diagnosticMetadataItems
-            }
-            VStack(alignment: .leading, spacing: 6) {
-                diagnosticMetadataItems
-            }
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+            HStack(spacing: 12) { diagnosticMetadataItems }
+            VStack(alignment: .leading, spacing: 6) { diagnosticMetadataItems }
+        }.font(.caption).foregroundStyle(.secondary)
     }
 
-    @ViewBuilder
-    private var diagnosticMetadataItems: some View {
-        lastRefreshLabel
-        Label(
-            String(format: String(localized: "%lld entries"), Int64(model.entries.count)),
-            systemImage: "text.line.first.and.arrowtriangle.forward"
-        )
-        if let status = model.status, status.fileExists {
-            Label(byteCount(status.sizeBytes), systemImage: "internaldrive")
-        }
-    }
-
-    @ViewBuilder
-    private var lastRefreshLabel: some View {
+    @ViewBuilder private var diagnosticMetadataItems: some View {
         if let refresh = model.lastRefreshAt {
-            Label {
-                Text(refresh, style: .time)
-                    .monospacedDigit()
-            } icon: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            Label { Text(refresh, style: .time).monospacedDigit() } icon: { Image(systemName: "arrow.clockwise") }
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Label(String(format: String(localized: "%lld entries"), Int64(model.entries.count)), systemImage: "text.line.first.and.arrowtriangle.forward")
+        if let status = model.status, status.fileExists {
+            Label(ByteCountFormatter.string(fromByteCount: status.sizeBytes, countStyle: .file), systemImage: "internaldrive")
         }
     }
 
-    private var visibleError: String? {
-        [model.operationError, model.sourceError].compactMap { $0 }.joined(separator: " · ")
+    private var visibleError: String? { [model.operationError, model.sourceError].compactMap { $0 }.joined(separator: " · ") }
+
+    private var levelFilterPicker: some View {
+        Picker(String(localized: "Level"), selection: $selectedLevel) {
+            Text(String(localized: "All")).tag(nil as MacDiagnosticLogLevel?)
+            ForEach(MacDiagnosticLogLevel.allCases.filter { $0 != .other }) { Text($0.title).tag($0 as MacDiagnosticLogLevel?) }
+        }.labelsHidden()
+    }
+
+    private var moduleFilterPicker: some View {
+        Picker(String(localized: "Module"), selection: $selectedModule) {
+            Text(String(localized: "All modules")).tag("")
+            ForEach(availableModules, id: \.self) { Text($0).tag($0) }
+        }.labelsHidden()
     }
 
     private var filterBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) {
-                filterControls
+                levelFilterPicker.frame(width: 125)
+                moduleFilterPicker.frame(width: 170)
+                TextField(String(localized: "Search logs"), text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 360)
                 Spacer()
                 resultCount
             }
-
             VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 10) {
-                    Picker(String(localized: "Level"), selection: $selectedLevel) {
-                        Text(String(localized: "All")).tag(nil as MacDiagnosticLogLevel?)
-                        ForEach(MacDiagnosticLogLevel.allCases.filter { $0 != .other }) { level in
-                            Text(level.title).tag(level as MacDiagnosticLogLevel?)
-                        }
-                    }
-                    .labelsHidden()
-                    Picker(String(localized: "Module"), selection: $selectedModule) {
-                        Text(String(localized: "All modules")).tag("")
-                        ForEach(availableModules, id: \.self) { module in
-                            Text(module).tag(module)
-                        }
-                    }
-                    .labelsHidden()
-                    Spacer()
-                    resultCount
-                }
-                TextField(String(localized: "Search logs"), text: $query)
-                    .textFieldStyle(.roundedBorder)
+                HStack(spacing: 10) { levelFilterPicker; moduleFilterPicker; Spacer(); resultCount }
+                TextField(String(localized: "Search logs"), text: $query).textFieldStyle(.roundedBorder)
             }
         }
-        .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
-        .padding(.vertical, 10)
-    }
-
-    private var filterControls: some View {
-        Group {
-            Picker(String(localized: "Level"), selection: $selectedLevel) {
-                Text(String(localized: "All")).tag(nil as MacDiagnosticLogLevel?)
-                ForEach(MacDiagnosticLogLevel.allCases.filter { $0 != .other }) { level in
-                    Text(level.title).tag(level as MacDiagnosticLogLevel?)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 125)
-            Picker(String(localized: "Module"), selection: $selectedModule) {
-                Text(String(localized: "All modules")).tag("")
-                ForEach(availableModules, id: \.self) { module in
-                    Text(module).tag(module)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 170)
-
-            TextField(String(localized: "Search logs"), text: $query)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 360)
-        }
+        .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, 10)
     }
 
     private var resultCount: some View {
         Text(String(format: String(localized: "logs.range"), String(filteredEntries.count), String(model.entries.count), "2 000", "2 000 000"))
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
     }
 
     private var logViewer: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 if filteredEntries.isEmpty {
-                    emptyState
-                        .frame(maxWidth: .infinity, minHeight: 300)
+                    emptyState.frame(maxWidth: .infinity, minHeight: 300)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(filteredEntries) { entry in
-                            logRow(entry)
-                                .id(entry.id)
+                            logRow(entry).id(entry.id)
                             Divider().opacity(0.45)
                         }
-                    }
-                    .padding(.vertical, 6)
+                    }.padding(.vertical, 6)
                 }
             }
             .background(MacDesignColor.panel)
             .onChange(of: model.revision) { _, _ in
                 guard !isPaused, followsLatest, let last = filteredEntries.last else { return }
-                withAnimation(.easeOut(duration: 0.28)) {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
+                withAnimation(.easeOut(duration: 0.28)) { proxy.scrollTo(last.id, anchor: .bottom) }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.72))
-        }
+        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(nsColor: .separatorColor).opacity(0.72)) }
         .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
         .accessibilityIdentifier("mac.diagnostics.logViewer")
     }
 
     private var emptyState: some View {
         VStack(spacing: 12) {
-            Image(systemName: emptyStateIcon)
-                .font(.system(size: 28, weight: .medium))
-                .foregroundStyle(recordingTint)
-            Text(emptyStateTitle)
-                .font(.headline)
-            Text(emptyStateDescription)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 440)
-
-            if !query.isEmpty || selectedLevel != nil || !selectedModule.isEmpty {
-                Button(String(localized: "Clear")) {
-                    query = ""
-                    selectedLevel = nil
-                    selectedModule = ""
-                }
-                .buttonStyle(MacActionButtonStyle())
+            Image(systemName: emptyStateIcon).font(.system(size: 28, weight: .medium)).foregroundStyle(recordingTint)
+            Text(emptyStateTitle).font(.headline)
+            Text(emptyStateDescription).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
+            if hasActiveFilter {
+                Button(String(localized: "Clear")) { query = ""; selectedLevel = nil; selectedModule = "" }.buttonStyle(MacActionButtonStyle())
             } else if !detailedLoggingEnabled {
-                Button(String(localized: "Detailed Logging")) {
-                    detailedLoggingEnabled = true
-                }
-                .buttonStyle(.nolaProminent)
+                Button(String(localized: "Detailed Logging")) { detailedLoggingEnabled = true }.buttonStyle(.nolaProminent)
             }
-        }
-        .padding(32)
+        }.padding(32)
     }
 
     private var emptyStateIcon: String {
         if model.status?.isWritable == false { return "exclamationmark.triangle" }
-        if !query.isEmpty || selectedLevel != nil || !selectedModule.isEmpty { return "line.3.horizontal.decrease.circle" }
-        if detailedLoggingEnabled { return "waveform.path.ecg" }
-        return "ladybug.slash"
+        if hasActiveFilter { return "line.3.horizontal.decrease.circle" }
+        return detailedLoggingEnabled ? "waveform.path.ecg" : "ladybug.slash"
     }
 
     private var emptyStateTitle: String {
         if model.status?.isWritable == false { return String(localized: "Log file unavailable.") }
-        if !query.isEmpty || selectedLevel != nil || !selectedModule.isEmpty {
-            return String(localized: "No log entries match current filter")
-        }
-        if detailedLoggingEnabled { return String(localized: "Waiting for log entries") }
-        return String(localized: "Detailed logging is off.")
+        if hasActiveFilter { return String(localized: "No log entries match current filter") }
+        return detailedLoggingEnabled ? String(localized: "Waiting for log entries") : String(localized: "Detailed logging is off.")
     }
 
     private var emptyStateDescription: String {
         if let error = visibleError, !error.isEmpty { return error }
-        if !query.isEmpty || selectedLevel != nil || !selectedModule.isEmpty {
-            return String(localized: "Adjust the filters or search query.")
-        }
-        if detailedLoggingEnabled {
-            return String(localized: "Detailed logging is active. New runtime events will appear here automatically.")
-        }
-        return String(localized: "Only warnings and errors are recorded until detailed logging is turned on above.")
+        if hasActiveFilter { return String(localized: "Adjust the filters or search query.") }
+        return detailedLoggingEnabled
+            ? String(localized: "Detailed logging is active. New runtime events will appear here automatically.")
+            : String(localized: "Only warnings and errors are recorded until detailed logging is turned on above.")
     }
 
     private var actionBar: some View {
         HStack(spacing: 10) {
             Group {
                 if let transientNotice {
-                    Label(transientNotice, systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .transition(.opacity)
+                    Label(transientNotice, systemImage: "checkmark.circle.fill").foregroundStyle(.green).transition(.opacity)
                 }
-            }
-            .font(.caption.weight(.medium))
-            .frame(minWidth: 120, alignment: .leading)
+            }.font(.caption.weight(.medium)).frame(minWidth: 120, alignment: .leading)
             Spacer(minLength: 0)
             Button {
                 followsLatest.toggle()
-                if followsLatest {
-                    Task { await model.refresh() }
-                }
+                if followsLatest { Task { await model.refresh() } }
             } label: {
-                Label(
-                    followsLatest ? String(localized: "Following Latest") : String(localized: "Follow Latest"),
-                    systemImage: followsLatest ? "arrow.down.to.line.compact" : "arrow.down.to.line"
-                )
+                Label(followsLatest ? String(localized: "Following Latest") : String(localized: "Follow Latest"),
+                      systemImage: followsLatest ? "arrow.down.to.line.compact" : "arrow.down.to.line")
             }
             .buttonStyle(MacActionButtonStyle())
             .help(followsLatest ? String(localized: "Stop Following") : String(localized: "Follow Latest"))
             .accessibilityValue(followsLatest ? String(localized: "On") : String(localized: "Off"))
             ViewThatFits(in: .horizontal) {
-                actionButtons
-                compactActionButtons
+                HStack(spacing: 8) {
+                    commonActionItems
+                    Spacer()
+                    Button(role: .destructive) { confirmsClear = true } label: { Label(String(localized: "Clear Logs"), systemImage: "trash") }
+                }
+                Menu {
+                    commonActionItems
+                    Divider()
+                    Button(String(localized: "Clear Logs"), role: .destructive) { confirmsClear = true }
+                } label: { Label(String(localized: "More"), systemImage: "ellipsis.circle") }
+                .accessibilityIdentifier("mac.diagnostics.compactActions")
             }
         }
         .buttonStyle(MacActionButtonStyle())
-        .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
-        .padding(.vertical, 12)
+        .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, 12)
     }
 
-    private var actionButtons: some View {
-        HStack(spacing: 8) {
-            Button {
-                copyFilteredLogs()
-            } label: {
-                Label(String(localized: "Copy"), systemImage: "doc.on.doc")
-            }
-            .disabled(filteredEntries.isEmpty)
-
-            Menu {
-                Button("logs.results") { exportLogs() }.disabled(filteredEntries.isEmpty)
-                Button("logs.all") { exportLogs(all: true) }
-            } label: {
-                Label(String(localized: "Export Logs"), systemImage: "square.and.arrow.up")
-            }
-
-            Button {
-                revealLog()
-            } label: {
-                Label(String(localized: "Reveal Log in Finder"), systemImage: "folder")
-            }
-
-            Spacer()
-
-            Button(role: .destructive) {
-                confirmsClear = true
-            } label: {
-                Label(String(localized: "Clear Logs"), systemImage: "trash")
-            }
-        }
-    }
-
-    private var compactActionButtons: some View {
+    @ViewBuilder private var commonActionItems: some View {
+        Button { copyFilteredLogs() } label: { Label(String(localized: "Copy"), systemImage: "doc.on.doc") }.disabled(filteredEntries.isEmpty)
         Menu {
-            Button {
-                copyFilteredLogs()
-            } label: {
-                Label(String(localized: "Copy"), systemImage: "doc.on.doc")
-            }
-            .disabled(filteredEntries.isEmpty)
-            Menu {
-                Button("logs.results") { exportLogs() }.disabled(filteredEntries.isEmpty)
-                Button("logs.all") { exportLogs(all: true) }
-            } label: {
-                Label(String(localized: "Export Logs"), systemImage: "square.and.arrow.up")
-            }
-            Button {
-                revealLog()
-            } label: {
-                Label(String(localized: "Reveal Log in Finder"), systemImage: "folder")
-            }
-            Divider()
-            Button(String(localized: "Clear Logs"), role: .destructive) {
-                confirmsClear = true
-            }
-        } label: {
-            Label(String(localized: "More"), systemImage: "ellipsis.circle")
-        }
-        .accessibilityIdentifier("mac.diagnostics.compactActions")
+            Button("logs.results") { exportLogs() }.disabled(filteredEntries.isEmpty)
+            Button("logs.all") { exportLogs(all: true) }
+        } label: { Label(String(localized: "Export Logs"), systemImage: "square.and.arrow.up") }
+        Button { revealLog() } label: { Label(String(localized: "Reveal Log in Finder"), systemImage: "folder") }
     }
 
     private func logRow(_ entry: MacDiagnosticLogEntry) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(entry.timestamp)
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 170, alignment: .leading)
-                Text(entry.level.rawValue)
-                    .foregroundStyle(entry.level.tint)
-                    .fontWeight(.semibold)
-                    .frame(width: 52, alignment: .leading)
-                Text(entry.module)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 124, alignment: .leading)
-                Text(entry.message)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(entry.timestamp).foregroundStyle(.tertiary).frame(width: 170, alignment: .leading)
+                Text(entry.level.rawValue).foregroundStyle(entry.level.tint).fontWeight(.semibold).frame(width: 52, alignment: .leading)
+                Text(entry.module).foregroundStyle(.secondary).frame(width: 124, alignment: .leading)
+                Text(entry.message).foregroundStyle(.primary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(entry.level.rawValue)
-                        .foregroundStyle(entry.level.tint)
-                        .fontWeight(.semibold)
-                    Text(entry.module)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    Text(entry.level.rawValue).foregroundStyle(entry.level.tint).fontWeight(.semibold)
+                    Text(entry.module).foregroundStyle(.secondary).lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(entry.timestamp)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                    Text(entry.timestamp).foregroundStyle(.tertiary).lineLimit(1)
                 }
-                Text(entry.message)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(entry.message).foregroundStyle(.primary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .font(.system(.caption, design: .monospaced))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .font(.system(.caption, design: .monospaced)).padding(.horizontal, 12).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func byteCount(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
-
     private func copyFilteredLogs() {
-        let text = filteredEntries.map(\.rawLine).joined(separator: "\n")
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(MacDiagnosticLogSanitizer.sanitize(text), forType: .string)
+        let pb = NSPasteboard.general; pb.clearContents()
+        pb.setString(MacDiagnosticLogSanitizer.sanitize(filteredEntries.map(\.rawLine).joined(separator: "\n")), forType: .string)
         showTransientNotice(String(localized: "Copied"))
     }
 
     private func exportLogs(all: Bool = false) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = "nola-log.txt"
+        let panel = NSSavePanel(); panel.allowedContentTypes = [.plainText]; panel.nameFieldStringValue = "nola-log.txt"
         let text = all ? "" : filteredEntries.map(\.rawLine).joined(separator: "\n")
         let sourceURL = model.source.logFileURL
         let completion: (NSApplication.ModalResponse) -> Void = { response in
@@ -765,40 +486,26 @@ struct MacDiagnosticsCenterView: View {
                         return true
                     }.value
                     guard saved else { model.operationError = String(localized: "logs.empty"); return }
-                    model.operationError = nil
-                    showTransientNotice(String(localized: "Exported"))
-                } catch {
-                    model.operationError = LogFileStore.reason(error)
-                }
+                    model.operationError = nil; showTransientNotice(String(localized: "Exported"))
+                } catch { model.operationError = LogFileStore.reason(error) }
             }
         }
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: completion)
-        } else {
-            panel.begin(completionHandler: completion)
-        }
+        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: completion) }
+        else { panel.begin(completionHandler: completion) }
     }
 
     private func revealLog() {
         let url = model.source.logFileURL
-        if FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } else {
-            NSWorkspace.shared.open(url.deletingLastPathComponent())
-        }
+        if FileManager.default.fileExists(atPath: url.path) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        else { NSWorkspace.shared.open(url.deletingLastPathComponent()) }
     }
 
     private func showTransientNotice(_ message: String) {
-        withAnimation(.easeOut(duration: 0.16)) {
-            transientNotice = message
-        }
+        withAnimation(.easeOut(duration: 0.16)) { transientNotice = message }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(2))
             guard transientNotice == message else { return }
-            withAnimation(.easeIn(duration: 0.16)) {
-                transientNotice = nil
-            }
+            withAnimation(.easeIn(duration: 0.16)) { transientNotice = nil }
         }
     }
-
 }

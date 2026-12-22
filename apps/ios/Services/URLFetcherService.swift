@@ -25,71 +25,39 @@ import Combine
 
 /// Supported URL data formats
 public enum URLDataFormat: String, Codable {
-    case json           // JSON with standard schema
-    case icalendar      // iCalendar (.ics) format
-    case rss            // RSS/Atom feed
-    case html           // HTML pages (attempt JSON-LD or metadata extraction)
-    case search         // Web/search result source, usually backed by a configured search URL or API
-    case dataSource = "data_source" // Data source sync / monitoring automation format
-    case webhook        // Outbound webhook automation format
+    case json, icalendar, rss, html, search
+    case dataSource = "data_source"
+    case webhook
 }
 
 public enum URLDataSourceAccessPolicy: String, CaseIterable, Codable, Hashable, Identifiable {
-    case defaultEnabled
-    case conversationOptIn
-    case askWhenRelevant
-    case blocked
-
+    case defaultEnabled, conversationOptIn, askWhenRelevant, blocked
     public var id: String { rawValue }
-
     public var displayName: String {
         switch self {
-        case .defaultEnabled:
-            return NSLocalizedString("data_source.policy.default_enabled", value: "Every conversation", comment: "Data source access policy")
-        case .conversationOptIn:
-            return NSLocalizedString("data_source.policy.conversation_opt_in", value: "Per conversation", comment: "Data source access policy")
-        case .askWhenRelevant:
-            return NSLocalizedString("data_source.policy.ask_when_relevant", value: "Ask when relevant", comment: "Data source access policy")
-        case .blocked:
-            return NSLocalizedString("data_source.policy.blocked", value: "Blocked", comment: "Data source access policy")
+        case .defaultEnabled: return NSLocalizedString("data_source.policy.default_enabled", value: "Every conversation", comment: "Data source access policy")
+        case .conversationOptIn: return NSLocalizedString("data_source.policy.conversation_opt_in", value: "Per conversation", comment: "Data source access policy")
+        case .askWhenRelevant: return NSLocalizedString("data_source.policy.ask_when_relevant", value: "Ask when relevant", comment: "Data source access policy")
+        case .blocked: return NSLocalizedString("data_source.policy.blocked", value: "Blocked", comment: "Data source access policy")
         }
     }
 }
 
-public enum URLDataSourceValidationState: String, Codable, Hashable {
-    case verified
-    case verifiedEmpty
-    case failed
-}
-
-public enum URLDataSourceReadMethod: String, Codable, Hashable {
-    case httpGet
-    case localFileRead
-    case directoryList
-    case platformAPI
-    case databaseQuery
-    case mcpTool
-    case hostTool
-    case custom
-}
+public enum URLDataSourceValidationState: String, Codable, Hashable { case verified, verifiedEmpty, failed }
+public enum URLDataSourceReadMethod: String, Codable, Hashable { case httpGet, localFileRead, directoryList, platformAPI, databaseQuery, mcpTool, hostTool, custom }
 
 public struct URLDataSourceReadRecipe: Codable, Hashable {
     public var method: URLDataSourceReadMethod
     public var operationID: String
     public var configurationKeys: [String]
     public var outputSchemaJSON: String
-
     public var isUsable: Bool {
         guard !operationID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               Set(configurationKeys).count == configurationKeys.count,
-              !configurationKeys.contains(where: {
-                  $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-              }),
+              !configurationKeys.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
               let data = outputSchemaJSON.data(using: .utf8),
               let schema = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              schema["type"] as? String != nil else {
-            return false
-        }
+              schema["type"] as? String != nil else { return false }
         return true
     }
 }
@@ -107,30 +75,15 @@ public struct URLDataSourceValidationContract: Codable, Hashable {
     public var validationState: URLDataSourceValidationState
     public var validatedAt: Date
     public var observedAt: Date?
+    public var isUsable: Bool { readRecipe?.isUsable == true && coreUsable }
 
-    public var isUsable: Bool {
-        readRecipe?.isUsable == true && coreUsable
-    }
-
-    public mutating func configureReadRecipe(
-        method: URLDataSourceReadMethod,
-        operationID: String,
-        configurationKeys: [String]
-    ) {
-        let properties = Dictionary(uniqueKeysWithValues: schemaFields.sorted().map {
-            ($0, ["type": "string"])
-        })
-        let schema: [String: Any] = [
-            "type": "array",
-            "items": ["type": "object", "properties": properties]
-        ]
+    public mutating func configureReadRecipe(method: URLDataSourceReadMethod, operationID: String, configurationKeys: [String]) {
+        let properties = Dictionary(uniqueKeysWithValues: schemaFields.sorted().map { ($0, ["type": "string"]) })
+        let schema: [String: Any] = ["type": "array", "items": ["type": "object", "properties": properties]]
         let schemaData = try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])
         readRecipe = URLDataSourceReadRecipe(
-            method: method,
-            operationID: operationID,
-            configurationKeys: configurationKeys,
-            outputSchemaJSON: schemaData.flatMap { String(data: $0, encoding: .utf8) }
-                ?? "{\"type\":\"array\",\"items\":{\"type\":\"object\"}}"
+            method: method, operationID: operationID, configurationKeys: configurationKeys,
+            outputSchemaJSON: schemaData.flatMap { String(data: $0, encoding: .utf8) } ?? "{\"type\":\"array\",\"items\":{\"type\":\"object\"}}"
         )
     }
 }
@@ -143,27 +96,10 @@ public struct URLDataSourceUsageRecord: Identifiable, Codable, Hashable {
     public var purpose: String
     public var conversationID: UUID?
     public var usedAt: Date
-    /// `nil` means the context builder did not yet know which model route would consume it.
     public var disclosedToCloud: Bool?
-
-    public init(
-        id: UUID = UUID(),
-        sourceID: UUID,
-        sourceTitle: String,
-        consumer: String,
-        purpose: String,
-        conversationID: UUID?,
-        usedAt: Date = Date(),
-        disclosedToCloud: Bool?
-    ) {
-        self.id = id
-        self.sourceID = sourceID
-        self.sourceTitle = sourceTitle
-        self.consumer = consumer
-        self.purpose = purpose
-        self.conversationID = conversationID
-        self.usedAt = usedAt
-        self.disclosedToCloud = disclosedToCloud
+    public init(id: UUID = UUID(), sourceID: UUID, sourceTitle: String, consumer: String, purpose: String, conversationID: UUID?, usedAt: Date = Date(), disclosedToCloud: Bool?) {
+        self.id = id; self.sourceID = sourceID; self.sourceTitle = sourceTitle; self.consumer = consumer
+        self.purpose = purpose; self.conversationID = conversationID; self.usedAt = usedAt; self.disclosedToCloud = disclosedToCloud
     }
 }
 
@@ -177,9 +113,9 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
     public var enabled: Bool
     public var lastFetchDate: Date?
     public var lastError: String?
-    public var consecutiveFailures: Int = 0  // Number of consecutive failures
-    public var isRefreshing: Bool = false     // Whether a refresh is currently running
-    /// History of notifications/tests triggered for this source
+    public var consecutiveFailures: Int = 0
+    public var isRefreshing: Bool = false
+
     nonisolated public struct HistoryEntry: Codable, Hashable, Identifiable, Sendable {
         public let id: UUID
         public let timestamp: Date
@@ -188,84 +124,46 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         public let details: String?
         public let eventId: String?
         public let priority: Double?
-        // LLM processing metadata
-        public let tokensUsed: Int?           // Number of tokens used
-        public let processingDuration: Double? // Processing duration in seconds
-        public let modelUsed: String?          // Model name used
-        public let rawResponse: String?        // Raw LLM response
+        public let tokensUsed: Int?
+        public let processingDuration: Double?
+        public let modelUsed: String?
+        public let rawResponse: String?
 
-        public init(
-            id: UUID = UUID(), 
-            timestamp: Date = Date(), 
-            dedupeKey: String, 
-            title: String, 
-            details: String? = nil, 
-            eventId: String? = nil, 
-            priority: Double? = nil,
-            tokensUsed: Int? = nil,
-            processingDuration: Double? = nil,
-            modelUsed: String? = nil,
-            rawResponse: String? = nil
-        ) {
-            self.id = id
-            self.timestamp = timestamp
-            self.dedupeKey = dedupeKey
-            self.title = title
-            self.details = details
-            self.eventId = eventId
-            self.priority = priority
-            self.tokensUsed = tokensUsed
-            self.processingDuration = processingDuration
-            self.modelUsed = modelUsed
-            self.rawResponse = rawResponse
+        public init(id: UUID = UUID(), timestamp: Date = Date(), dedupeKey: String, title: String, details: String? = nil,
+                    eventId: String? = nil, priority: Double? = nil, tokensUsed: Int? = nil,
+                    processingDuration: Double? = nil, modelUsed: String? = nil, rawResponse: String? = nil) {
+            self.id = id; self.timestamp = timestamp; self.dedupeKey = dedupeKey; self.title = title; self.details = details
+            self.eventId = eventId; self.priority = priority; self.tokensUsed = tokensUsed
+            self.processingDuration = processingDuration; self.modelUsed = modelUsed; self.rawResponse = rawResponse
         }
     }
+
     public var history: [HistoryEntry]
-    // Optional metadata: human-friendly description and preferred model for processing
     public var sourceDescription: String?
-    /// Security-scoped bookmark for local file/folder sources picked through Files.
     public var securityBookmarkData: Data?
     public var preferredModel: String?
-    // User-provided prompt to guide LLM when explaining/deciding about this data source
     public var userPrompt: String?
-    // Optional link to a `PromptTemplate`.
     public var promptTemplateID: UUID?
-    // Scheduling
-    public var scheduledTimeISO: String? // ISO8601 string for time component
-    public var scheduleFrequency: String? // none/once/daily/weekdays/weekly/monthly/hourly/every_30m/every_15m/every_5m/custom_cron/manual
-    /// For weekly schedules, which weekday to run on (Calendar weekday 1...7).
+    public var scheduledTimeISO: String?
+    public var scheduleFrequency: String?
     public var scheduledWeekday: Int?
-    /// Exact execution date for a one-off automation.
     public var scheduledDate: Date?
-    /// Optional 5-field cron expression when `scheduleFrequency == "custom_cron"`.
     public var scheduleCron: String?
-    /// Optional notification channel ID for automation delivery.
     public var notifyChannelId: String?
-    /// Last modification time — used for server-side conflict resolution during sync.
     public var updatedAt: Date
-    /// Default access behavior. A conversation may persist an explicit override.
     public var accessPolicy: URLDataSourceAccessPolicy
-    /// Persisted result of the first successful real read.
     public var validationContract: URLDataSourceValidationContract?
     public var accessOwnerID: String?
     public var accessRevision: UInt64
     public var accessGrants: [AgentCoreResourceGrant]
-    /// IMAP account username (email address) when `kind == .imap`.
     nonisolated static let imapService = "com.nola.datasource.imap"
     var imapCredentialVersion: UUID?
-    var imapAccount: String {
-        guard let version = imapCredentialVersion else { return id.uuidString }
-        return "\(id.uuidString).\(version.uuidString)"
-    }
+    var imapAccount: String { imapCredentialVersion.map { "\(id.uuidString).\($0.uuidString)" } ?? id.uuidString }
     func matchesIMAPLogin(server: String, username: String?) -> Bool {
-        kind == .imap && url == server.trimmingCharacters(in: .whitespacesAndNewlines)
-            && imapUsername == username?.trimmingCharacters(in: .whitespacesAndNewlines)
+        kind == .imap && url == server.trimmingCharacters(in: .whitespacesAndNewlines) && imapUsername == username?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     public var imapUsername: String?
-    /// IMAP mailbox / label (e.g. `INBOX`) when `kind == .imap`.
     public var imapMailbox: String?
-
-    /// Application projection revision. Never encoded into source metadata.
     public var canonicalRevision: Int64? = nil
 
     private enum CodingKeys: String, CodingKey {
@@ -277,116 +175,66 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         case imapCredentialVersion, imapUsername, imapMailbox
     }
 
-    public init(
-        id: UUID = UUID(),
-        url: String,
-        format: URLDataFormat,
-        kind: DataSourceKind? = nil,
-        name: String,
-        enabled: Bool = true,
-        lastFetchDate: Date? = nil,
-        lastError: String? = nil
-    ) {
-        self.id = id; self.url = url; self.format = format
-        self.kind = kind ?? Self.inferKind(format: format, url: url)
+    public init(id: UUID = UUID(), url: String, format: URLDataFormat, kind: DataSourceKind? = nil, name: String, enabled: Bool = true, lastFetchDate: Date? = nil, lastError: String? = nil) {
+        self.id = id; self.url = url; self.format = format; self.kind = kind ?? Self.inferKind(format: format, url: url)
         self.name = name; self.enabled = enabled; self.lastFetchDate = lastFetchDate; self.lastError = lastError
-        self.history = []; self.updatedAt = Date(); self.accessPolicy = .conversationOptIn
-        self.accessRevision = 1; self.accessGrants = []
+        self.history = []; self.updatedAt = Date(); self.accessPolicy = .conversationOptIn; self.accessRevision = 1; self.accessGrants = []
     }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decode(UUID.self, forKey: .id)
-        self.url = try container.decode(String.self, forKey: .url)
-        self.format = try container.decode(URLDataFormat.self, forKey: .format)
-        self.kind = try container.decode(DataSourceKind.self, forKey: .kind)
-        self.name = try container.decode(String.self, forKey: .name)
-        self.enabled = try container.decode(Bool.self, forKey: .enabled)
-        self.lastFetchDate = try container.decodeIfPresent(Date.self, forKey: .lastFetchDate)
-        self.lastError = try container.decodeIfPresent(String.self, forKey: .lastError)
-        self.consecutiveFailures = try container.decode(Int.self, forKey: .consecutiveFailures)
-        self.isRefreshing = try container.decode(Bool.self, forKey: .isRefreshing)
-        self.history = try container.decode([HistoryEntry].self, forKey: .history)
-        self.sourceDescription = try container.decodeIfPresent(String.self, forKey: .sourceDescription)
-        self.securityBookmarkData = try container.decodeIfPresent(Data.self, forKey: .securityBookmarkData)
-        self.preferredModel = try container.decodeIfPresent(String.self, forKey: .preferredModel)
-        self.userPrompt = try container.decodeIfPresent(String.self, forKey: .userPrompt)
-        self.promptTemplateID = try container.decodeIfPresent(UUID.self, forKey: .promptTemplateID)
-        self.scheduledTimeISO = try container.decodeIfPresent(String.self, forKey: .scheduledTimeISO)
-        self.scheduleFrequency = try container.decodeIfPresent(String.self, forKey: .scheduleFrequency)
-        self.scheduledWeekday = try container.decodeIfPresent(Int.self, forKey: .scheduledWeekday)
-        self.scheduledDate = try container.decodeIfPresent(Date.self, forKey: .scheduledDate)
-        self.scheduleCron = try container.decodeIfPresent(String.self, forKey: .scheduleCron)
-            ?? container.decodeIfPresent(String.self, forKey: .cron)
-        self.notifyChannelId = try container.decodeIfPresent(String.self, forKey: .notifyChannelId)
-            ?? container.decodeIfPresent(String.self, forKey: .notifyChannelIdSnake)
-        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
-        self.accessPolicy = try container.decode(URLDataSourceAccessPolicy.self, forKey: .accessPolicy)
-        self.validationContract = try container.decodeIfPresent(URLDataSourceValidationContract.self, forKey: .validationContract)
-        self.accessOwnerID = try container.decodeIfPresent(String.self, forKey: .accessOwnerID)
-        self.accessRevision = try container.decode(UInt64.self, forKey: .accessRevision)
-        self.accessGrants = try container.decode([AgentCoreResourceGrant].self, forKey: .accessGrants)
-        imapCredentialVersion = try container.decodeIfPresent(UUID.self, forKey: .imapCredentialVersion)
-        self.imapUsername = try container.decodeIfPresent(String.self, forKey: .imapUsername)
-        self.imapMailbox = try container.decodeIfPresent(String.self, forKey: .imapMailbox)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id); url = try c.decode(String.self, forKey: .url)
+        format = try c.decode(URLDataFormat.self, forKey: .format); kind = try c.decode(DataSourceKind.self, forKey: .kind)
+        name = try c.decode(String.self, forKey: .name); enabled = try c.decode(Bool.self, forKey: .enabled)
+        lastFetchDate = try c.decodeIfPresent(Date.self, forKey: .lastFetchDate); lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        consecutiveFailures = try c.decode(Int.self, forKey: .consecutiveFailures); isRefreshing = try c.decode(Bool.self, forKey: .isRefreshing)
+        history = try c.decode([HistoryEntry].self, forKey: .history); sourceDescription = try c.decodeIfPresent(String.self, forKey: .sourceDescription)
+        securityBookmarkData = try c.decodeIfPresent(Data.self, forKey: .securityBookmarkData); preferredModel = try c.decodeIfPresent(String.self, forKey: .preferredModel)
+        userPrompt = try c.decodeIfPresent(String.self, forKey: .userPrompt); promptTemplateID = try c.decodeIfPresent(UUID.self, forKey: .promptTemplateID)
+        scheduledTimeISO = try c.decodeIfPresent(String.self, forKey: .scheduledTimeISO); scheduleFrequency = try c.decodeIfPresent(String.self, forKey: .scheduleFrequency)
+        scheduledWeekday = try c.decodeIfPresent(Int.self, forKey: .scheduledWeekday); scheduledDate = try c.decodeIfPresent(Date.self, forKey: .scheduledDate)
+        scheduleCron = try c.decodeIfPresent(String.self, forKey: .scheduleCron) ?? c.decodeIfPresent(String.self, forKey: .cron)
+        notifyChannelId = try c.decodeIfPresent(String.self, forKey: .notifyChannelId) ?? c.decodeIfPresent(String.self, forKey: .notifyChannelIdSnake)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt); accessPolicy = try c.decode(URLDataSourceAccessPolicy.self, forKey: .accessPolicy)
+        validationContract = try c.decodeIfPresent(URLDataSourceValidationContract.self, forKey: .validationContract)
+        accessOwnerID = try c.decodeIfPresent(String.self, forKey: .accessOwnerID); accessRevision = try c.decode(UInt64.self, forKey: .accessRevision)
+        accessGrants = try c.decode([AgentCoreResourceGrant].self, forKey: .accessGrants)
+        imapCredentialVersion = try c.decodeIfPresent(UUID.self, forKey: .imapCredentialVersion)
+        imapUsername = try c.decodeIfPresent(String.self, forKey: .imapUsername); imapMailbox = try c.decodeIfPresent(String.self, forKey: .imapMailbox)
     }
 
     public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(url, forKey: .url)
-        try container.encode(format, forKey: .format)
-        try container.encode(kind, forKey: .kind)
-        try container.encode(name, forKey: .name)
-        try container.encode(enabled, forKey: .enabled)
-        try container.encodeIfPresent(lastFetchDate, forKey: .lastFetchDate)
-        try container.encodeIfPresent(lastError, forKey: .lastError)
-        try container.encode(consecutiveFailures, forKey: .consecutiveFailures)
-        try container.encode(isRefreshing, forKey: .isRefreshing)
-        try container.encode(history, forKey: .history)
-        try container.encodeIfPresent(sourceDescription, forKey: .sourceDescription)
-        try container.encodeIfPresent(securityBookmarkData, forKey: .securityBookmarkData)
-        try container.encodeIfPresent(preferredModel, forKey: .preferredModel)
-        try container.encodeIfPresent(userPrompt, forKey: .userPrompt)
-        try container.encodeIfPresent(promptTemplateID, forKey: .promptTemplateID)
-        try container.encodeIfPresent(scheduledTimeISO, forKey: .scheduledTimeISO)
-        try container.encodeIfPresent(scheduleFrequency, forKey: .scheduleFrequency)
-        try container.encodeIfPresent(scheduledWeekday, forKey: .scheduledWeekday)
-        try container.encodeIfPresent(scheduledDate, forKey: .scheduledDate)
-        try container.encodeIfPresent(scheduleCron, forKey: .scheduleCron)
-        try container.encodeIfPresent(notifyChannelId, forKey: .notifyChannelId)
-        try container.encode(updatedAt, forKey: .updatedAt)
-        try container.encode(accessPolicy, forKey: .accessPolicy)
-        try container.encodeIfPresent(validationContract, forKey: .validationContract)
-        try container.encodeIfPresent(accessOwnerID, forKey: .accessOwnerID)
-        try container.encode(accessRevision, forKey: .accessRevision)
-        try container.encode(accessGrants, forKey: .accessGrants)
-        try container.encodeIfPresent(imapCredentialVersion, forKey: .imapCredentialVersion)
-        try container.encodeIfPresent(imapUsername, forKey: .imapUsername)
-        try container.encodeIfPresent(imapMailbox, forKey: .imapMailbox)
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(url, forKey: .url); try c.encode(format, forKey: .format)
+        try c.encode(kind, forKey: .kind); try c.encode(name, forKey: .name); try c.encode(enabled, forKey: .enabled)
+        try c.encodeIfPresent(lastFetchDate, forKey: .lastFetchDate); try c.encodeIfPresent(lastError, forKey: .lastError)
+        try c.encode(consecutiveFailures, forKey: .consecutiveFailures); try c.encode(isRefreshing, forKey: .isRefreshing)
+        try c.encode(history, forKey: .history); try c.encodeIfPresent(sourceDescription, forKey: .sourceDescription)
+        try c.encodeIfPresent(securityBookmarkData, forKey: .securityBookmarkData); try c.encodeIfPresent(preferredModel, forKey: .preferredModel)
+        try c.encodeIfPresent(userPrompt, forKey: .userPrompt); try c.encodeIfPresent(promptTemplateID, forKey: .promptTemplateID)
+        try c.encodeIfPresent(scheduledTimeISO, forKey: .scheduledTimeISO); try c.encodeIfPresent(scheduleFrequency, forKey: .scheduleFrequency)
+        try c.encodeIfPresent(scheduledWeekday, forKey: .scheduledWeekday); try c.encodeIfPresent(scheduledDate, forKey: .scheduledDate)
+        try c.encodeIfPresent(scheduleCron, forKey: .scheduleCron); try c.encodeIfPresent(notifyChannelId, forKey: .notifyChannelId)
+        try c.encode(updatedAt, forKey: .updatedAt); try c.encode(accessPolicy, forKey: .accessPolicy)
+        try c.encodeIfPresent(validationContract, forKey: .validationContract); try c.encodeIfPresent(accessOwnerID, forKey: .accessOwnerID)
+        try c.encode(accessRevision, forKey: .accessRevision); try c.encode(accessGrants, forKey: .accessGrants)
+        try c.encodeIfPresent(imapCredentialVersion, forKey: .imapCredentialVersion)
+        try c.encodeIfPresent(imapUsername, forKey: .imapUsername); try c.encodeIfPresent(imapMailbox, forKey: .imapMailbox)
     }
 
     public static func inferKind(format: URLDataFormat, url: String) -> DataSourceKind {
         let lowerURL = url.lowercased()
         if lowerURL.hasPrefix("file://") {
-            if lowerURL.hasSuffix(".db") || lowerURL.hasSuffix(".sqlite") || lowerURL.hasSuffix(".sqlite3") {
-                return .sqlite
-            }
+            if lowerURL.hasSuffix(".db") || lowerURL.hasSuffix(".sqlite") || lowerURL.hasSuffix(".sqlite3") { return .sqlite }
             return url.hasSuffix("/") ? .folder : .file
         }
         switch format {
-        case .json, .webhook:
-            return .api
-        case .icalendar:
-            return .calendarFeed
-        case .rss:
-            return .rss
-        case .html:
-            return .website
-        case .search:
-            return .webSearch
-        case .dataSource:
-            return .custom
+        case .json, .webhook: return .api
+        case .icalendar: return .calendarFeed
+        case .rss: return .rss
+        case .html: return .website
+        case .search: return .webSearch
+        case .dataSource: return .custom
         }
     }
 }
@@ -519,87 +367,39 @@ extension URLDataSource: ReadableDataSource {
 }
 
 extension URLFetcherService {
-    /// Attempt to fetch the URL and detect its data format and produce a preview of parsed events.
-    /// - Parameters:
-    ///   - urlString: URL to fetch
-    ///   - preferredFormat: User-specified format (optional). If provided, only try this format. If nil, auto-detect.
     public func detectFormatAndPreview(urlString: String, preferredFormat: URLDataFormat? = nil, securityBookmarkData: Data? = nil) async throws -> (format: URLDataFormat, preview: [RawEvent], description: String?) {
         guard let url = URL(string: urlString) else { throw URLFetcherError.invalidURL }
-
         if url.isFileURL {
-            var source = URLDataSource(
-                url: urlString,
-                format: preferredFormat ?? .html,
-                kind: url.hasDirectoryPath ? .folder : .file,
-                name: url.lastPathComponent.isEmpty ? "Local Data Source" : url.lastPathComponent
-            )
+            var source = URLDataSource(url: urlString, format: preferredFormat ?? .html, kind: url.hasDirectoryPath ? .folder : .file, name: url.lastPathComponent.isEmpty ? "Local Data Source" : url.lastPathComponent)
             source.securityBookmarkData = securityBookmarkData
             let preview = try localFileEvents(from: source, limit: 5)
-            return (
-                preferredFormat ?? .html,
-                preview,
-                url.hasDirectoryPath
-                    ? (preview.isEmpty ? nil : String(format: NSLocalizedString("sources.folder.count", comment: "Folder preview count"), preview.count))
-                    : String(format: NSLocalizedString("sources.file.read", comment: "File preview"), url.lastPathComponent)
-            )
+            let desc = url.hasDirectoryPath
+                ? (preview.isEmpty ? nil : String(format: NSLocalizedString("sources.folder.count", comment: "Folder preview count"), preview.count))
+                : String(format: NSLocalizedString("sources.file.read", comment: "File preview"), url.lastPathComponent)
+            return (preferredFormat ?? .html, preview, desc)
         }
-
         var request = URLRequest(url: url, timeoutInterval: timeout)
         configureRequest(&request)
         let (data, response) = try await IOSBoundedDataSourceBody.load(request, using: urlSession)
-        guard let httpResponse = response as? HTTPURLResponse, (200...299).contains(httpResponse.statusCode) else {
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLFetcherError.httpError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? -1)
         }
-
         if let format = preferredFormat {
-            let preview: [RawEvent]
-            let description: String
-            
+            let preview: [RawEvent], key: String
             switch format {
-            case .json:
-                preview = try parseJSON(data)
-                description = L10n.format("url_fetcher.format.json_found", preview.count)
-            case .icalendar:
-                preview = try parseICalendar(data)
-                description = L10n.format("url_fetcher.format.ical_found", preview.count)
-            case .rss:
-                preview = try parseRSS(data)
-                description = L10n.format("url_fetcher.format.rss_found", preview.count)
-            case .html:
-                preview = try parseHTML(data, baseURL: url)
-                description = L10n.format("url_fetcher.format.html_found", preview.count)
-            case .search, .dataSource, .webhook:
-                throw URLFetcherError.parseError(message: L10n.format("url_fetcher.error.parse_failed", format.rawValue.uppercased()))
+            case .json: preview = try parseJSON(data); key = "url_fetcher.format.json_found"
+            case .icalendar: preview = try parseICalendar(data); key = "url_fetcher.format.ical_found"
+            case .rss: preview = try parseRSS(data); key = "url_fetcher.format.rss_found"
+            case .html: preview = try parseHTML(data, baseURL: url); key = "url_fetcher.format.html_found"
+            case .search, .dataSource, .webhook: throw URLFetcherError.parseError(message: L10n.format("url_fetcher.error.parse_failed", format.rawValue.uppercased()))
             }
-            
-            if preview.isEmpty {
-                throw URLFetcherError.parseError(message: L10n.format("url_fetcher.error.parse_failed", format.rawValue.uppercased()))
-            }
-            
-            return (format, preview, description)
+            guard !preview.isEmpty else { throw URLFetcherError.parseError(message: L10n.format("url_fetcher.error.parse_failed", format.rawValue.uppercased())) }
+            return (format, preview, L10n.format(key, preview.count))
         }
-
-        // Try JSON
-        if let jsonPreview = try? parseJSON(data) {
-            return (.json, jsonPreview, L10n.format("url_fetcher.json.description", jsonPreview.count))
-        }
-
-        // Try iCalendar
-        if let icsPreview = try? parseICalendar(data), !icsPreview.isEmpty {
-            return (.icalendar, icsPreview, L10n.format("url_fetcher.ical.description", icsPreview.count))
-        }
-
-        // Try RSS
-        if let rssPreview = try? parseRSS(data), !rssPreview.isEmpty {
-            return (.rss, rssPreview, L10n.format("url_fetcher.rss.description", rssPreview.count))
-        }
-
-        // Fallback to HTML parser
-        if let htmlPreview = try? parseHTML(data, baseURL: url), !htmlPreview.isEmpty {
-            return (.html, htmlPreview, L10n.string("url_fetcher.html.description"))
-        }
-
-        // If nothing matched, throw parse error
+        if let p = try? parseJSON(data) { return (.json, p, L10n.format("url_fetcher.json.description", p.count)) }
+        if let p = try? parseICalendar(data), !p.isEmpty { return (.icalendar, p, L10n.format("url_fetcher.ical.description", p.count)) }
+        if let p = try? parseRSS(data), !p.isEmpty { return (.rss, p, L10n.format("url_fetcher.rss.description", p.count)) }
+        if let p = try? parseHTML(data, baseURL: url), !p.isEmpty { return (.html, p, L10n.string("url_fetcher.html.description")) }
         throw URLFetcherError.parseError(message: L10n.string("url_fetcher.error.unknown_format"))
     }
 }
@@ -817,351 +617,178 @@ public final class URLFetcherService: ObservableObject {
         revision == UInt64.max ? UInt64.max : revision + 1
     }
 
-    private func canAccess(
-        _ source: URLDataSource,
-        permission: AgentCoreResourcePermission
-    ) -> Bool {
-        let actor = AgentCoreResourceAccess.localPrincipal()
-        let ownerID = source.accessOwnerID ?? actor.id
-        let resource = AgentCoreManagedResourceIdentity(
-            kind: .dataSource,
-            resourceID: source.id.uuidString.lowercased(),
-            owner: AgentCoreResourcePrincipal(kind: "local_user", id: ownerID),
-            revision: max(1, source.accessRevision),
-            contentDigest: nil
-        )
-        if let decision = AgentCoreResourceAccess.evaluate(
-            resource: resource,
-            permission: permission,
-            grants: source.accessGrants,
-            actor: actor
-        ) {
-            return decision.allowed
-        }
-        return ownerID == actor.id
+    private func canAccess(_ source: URLDataSource, permission: AgentCoreResourcePermission) -> Bool {
+        let actor = AgentCoreResourceAccess.localPrincipal(), ownerID = source.accessOwnerID ?? actor.id
+        let resource = AgentCoreManagedResourceIdentity(kind: .dataSource, resourceID: source.id.uuidString.lowercased(), owner: .init(kind: "local_user", id: ownerID), revision: max(1, source.accessRevision), contentDigest: nil)
+        return AgentCoreResourceAccess.evaluate(resource: resource, permission: permission, grants: source.accessGrants, actor: actor)?.allowed ?? (ownerID == actor.id)
     }
-    
-    /// Add a new URL source
+
     @MainActor
     public func addSource(_ source: URLDataSource) throws {
-        // NOTE: URLFetcherService is initialized with an explicit maxURLs. Keep this
-        // service free of global config singletons so it stays testable/deterministic.
         let effectiveLimit = max(1, maxURLs)
-        guard sources.count < effectiveLimit else {
-            throw URLFetcherError.tooManySources(max: effectiveLimit)
-        }
-        
-        // Validate URL
-        guard let url = URL(string: source.url) else {
-            throw URLFetcherError.invalidURL
-        }
-        
-        // Prefer HTTPS
-        if url.scheme != "https" {
-            logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.5a5f0ecf", comment: "AUTOGEN"), metadata: ["url": source.url])
-        }
-        
+        guard sources.count < effectiveLimit else { throw URLFetcherError.tooManySources(max: effectiveLimit) }
+        guard let url = URL(string: source.url) else { throw URLFetcherError.invalidURL }
+        if url.scheme != "https" { logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.5a5f0ecf", comment: "AUTOGEN"), metadata: ["url": source.url]) }
         var (normalized, didChange) = validatedScheduleFields(for: source)
         normalized = sourceOwnedByLocalPrincipal(normalized)
         if didChange {
-            logger.log(.info, "URLFetcher", "Normalized schedule fields on add", metadata: [
-                "name": normalized.name,
-                "id": normalized.id.uuidString,
-                "freq": normalized.scheduleFrequency ?? "nil",
-                "timeISO": normalized.scheduledTimeISO ?? "nil"
-            ])
+            logger.log(.info, "URLFetcher", "Normalized schedule fields on add", metadata: ["name": normalized.name, "id": normalized.id.uuidString, "freq": normalized.scheduleFrequency ?? "nil", "timeISO": normalized.scheduledTimeISO ?? "nil"])
         }
-
-        sources.append(normalized)
-        persistSource(normalized)
-        notifySourcesUpdated()
+        sources.append(normalized); persistSource(normalized); notifySourcesUpdated()
         logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.371f0e30", comment: "AUTOGEN"), metadata: ["name": source.name, "url": source.url])
     }
-    
-    /// Remove a source
-    /// Commit an editor submission before publishing it or reporting success.
+
     @MainActor
     public func saveSource(_ source: URLDataSource, imapPassword: String = "") async throws -> URLDataSource {
         guard URL(string: source.url) != nil else { throw URLFetcherError.invalidURL }
         var (prepared, _) = validatedScheduleFields(for: source)
-        if let previous = sources.first(where: { $0.id == source.id }) {
-            guard source.canonicalRevision != nil else {
-                throw URLFetcherError.sourceRevisionUnavailable
-            }
-            guard canAccess(previous, permission: .editContent) else {
-                throw CocoaError(.fileWriteNoPermission)
-            }
+        let oldSource = sources.first { $0.id == source.id }
+        if let previous = oldSource {
+            guard source.canonicalRevision != nil else { throw URLFetcherError.sourceRevisionUnavailable }
+            guard canAccess(previous, permission: .editContent) else { throw CocoaError(.fileWriteNoPermission) }
             prepared.accessOwnerID = previous.accessOwnerID ?? AgentCoreResourceAccess.localPrincipal().id
             prepared.accessRevision = nextAccessRevision(max(1, previous.accessRevision))
-            prepared.accessGrants = previous.accessGrants
-            prepared.updatedAt = Date()
+            prepared.accessGrants = previous.accessGrants; prepared.updatedAt = Date()
         } else {
-            guard sources.count < max(1, maxURLs) else {
-                throw URLFetcherError.tooManySources(max: max(1, maxURLs))
-            }
+            guard sources.count < max(1, maxURLs) else { throw URLFetcherError.tooManySources(max: max(1, maxURLs)) }
             prepared = sourceOwnedByLocalPrincipal(prepared)
         }
-        let oldSource = sources.first { $0.id == source.id }
         if prepared.kind == .imap && imapPassword.isEmpty {
-            guard let oldSource, oldSource.matchesIMAPLogin(server: prepared.url, username: prepared.imapUsername),
-                  oldSource.imapAccount == prepared.imapAccount else {
-                throw URLFetcherError.parseError(message: NSLocalizedString("editor.imap.password",
-                    tableName: "CanonicalDataSourceEditor", comment: "IMAP app password required"))
+            guard let oldSource, oldSource.matchesIMAPLogin(server: prepared.url, username: prepared.imapUsername), oldSource.imapAccount == prepared.imapAccount else {
+                throw URLFetcherError.parseError(message: NSLocalizedString("editor.imap.password", tableName: "CanonicalDataSourceEditor", comment: "IMAP app password required"))
             }
         }
-        if prepared.kind != .imap {
-            prepared.imapCredentialVersion = nil
-            prepared.imapUsername = nil
-            prepared.imapMailbox = nil
-        }
+        if prepared.kind != .imap { prepared.imapCredentialVersion = nil; prepared.imapUsername = nil; prepared.imapMailbox = nil }
         let rotating = prepared.kind == .imap && !imapPassword.isEmpty
         if rotating { prepared.imapCredentialVersion = UUID() }
         let submission = prepared
         let committed: URLDataSource = try await withCheckedThrowingContinuation { continuation in
             persistenceQueue.async { [self] in
                 do {
-                    // Each revision owns a unique account. The canonical CAS switches the reference.
-                    if rotating, !KeychainService.save(service: URLDataSource.imapService,
-                        account: submission.imapAccount, value: Data(imapPassword.utf8)) {
+                    if rotating, !KeychainService.save(service: URLDataSource.imapService, account: submission.imapAccount, value: Data(imapPassword.utf8)) {
                         throw URLFetcherError.parseError(message: NSLocalizedString("sources.imap.save_failed", comment: "Keychain write failed"))
                     }
                     let record: IOSCanonicalDataSource
-                    do {
-                        record = try commitSource(submission, expectedRevision: submission.canonicalRevision)
-                    } catch {
-                        // A response can fail to decode after the write. Never remove a live secret.
+                    do { record = try commitSource(submission, expectedRevision: submission.canonicalRevision) }
+                    catch {
                         if rotating, let records = try? applicationRuntime?.listDataSources(),
                            !records.contains(where: { $0.configuration.secretReferences.contains("datasource:" + submission.imapAccount) }) {
                             KeychainService.delete(service: URLDataSource.imapService, account: submission.imapAccount)
                         }
                         throw error
                     }
-                    guard let projection = record.iosURLSource else {
+                    guard let projection = record.iosURLSource else { throw IOSApplicationRuntimeError.invalidResponse }
+                    if rotating, projection.imapAccount != submission.imapAccount || !record.configuration.secretReferences.contains("datasource:" + submission.imapAccount) {
                         throw IOSApplicationRuntimeError.invalidResponse
-                    }
-                    if rotating {
-                        guard projection.imapAccount == submission.imapAccount,
-                              record.configuration.secretReferences.contains("datasource:" + submission.imapAccount) else {
-                            throw IOSApplicationRuntimeError.invalidResponse
-                        }
                     }
                     if let oldSource, oldSource.kind == .imap, rotating || projection.kind != .imap {
                         KeychainService.delete(service: URLDataSource.imapService, account: oldSource.imapAccount)
                     }
                     continuation.resume(returning: projection)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
+                } catch { continuation.resume(throwing: error) }
             }
         }
-        if let index = sources.firstIndex(where: { $0.id == committed.id }) {
-            sources[index] = committed
-        } else {
-            sources.append(committed)
-        }
+        if let index = sources.firstIndex(where: { $0.id == committed.id }) { sources[index] = committed } else { sources.append(committed) }
         notifySourcesUpdated()
         return committed
     }
 
-    /// Persistence and revision checks complete before the local projection changes.
     @MainActor
     public func removeSourceConfirmed(id: UUID, expectedRevision: Int64? = nil) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            do {
-                try enqueueSourceDeletion(id: id, expectedRevision: expectedRevision) { result in
-                    continuation.resume(with: result)
-                }
-            } catch { continuation.resume(throwing: error) }
+            do { try enqueueSourceDeletion(id: id, expectedRevision: expectedRevision) { continuation.resume(with: $0) } }
+            catch { continuation.resume(throwing: error) }
         }
-        if let deleted = sources.first(where: { $0.id == id }), deleted.kind == .imap {
-            KeychainService.delete(service: URLDataSource.imapService, account: deleted.imapAccount)
-        }
+        if let deleted = sources.first(where: { $0.id == id }), deleted.kind == .imap { KeychainService.delete(service: URLDataSource.imapService, account: deleted.imapAccount) }
         publishSourceDeletion(id: id)
     }
 
     @MainActor
     private func publishSourceDeletion(id: UUID) {
-        sources.removeAll { $0.id == id }
-        notifySourcesUpdated()
+        sources.removeAll { $0.id == id }; notifySourcesUpdated()
         logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.c40ac45d", comment: "AUTOGEN"), metadata: ["id": id.uuidString])
     }
 
-    /// Update a source
     @MainActor
     public func updateSource(_ source: URLDataSource) {
-        var didUpdate = false
         let (normalized, didChange) = validatedScheduleFields(for: source)
-        if let index = sources.firstIndex(where: { $0.id == source.id }) {
-            let previous = sources[index]
-            guard canAccess(previous, permission: .editContent) else {
-                logger.log(.warn, "URLFetcher", "Data source edit denied", metadata: ["id": source.id.uuidString])
-                return
-            }
-            var updated = normalized
-            updated.accessOwnerID = previous.accessOwnerID ?? AgentCoreResourceAccess.localPrincipal().id
-            updated.accessRevision = nextAccessRevision(max(1, previous.accessRevision))
-            updated.accessGrants = previous.accessGrants
-            updated.updatedAt = Date()
-            sources[index] = updated
-            persistSource(updated)
-            didUpdate = true
-        }
-        guard didUpdate else { return }
+        guard let index = sources.firstIndex(where: { $0.id == source.id }) else { return }
+        let previous = sources[index]
+        guard canAccess(previous, permission: .editContent) else { logger.log(.warn, "URLFetcher", "Data source edit denied", metadata: ["id": source.id.uuidString]); return }
+        var updated = normalized
+        updated.accessOwnerID = previous.accessOwnerID ?? AgentCoreResourceAccess.localPrincipal().id
+        updated.accessRevision = nextAccessRevision(max(1, previous.accessRevision))
+        updated.accessGrants = previous.accessGrants; updated.updatedAt = Date()
+        sources[index] = updated; persistSource(updated)
         if didChange {
-            logger.log(.info, "URLFetcher", "Normalized schedule fields on update", metadata: [
-                "name": normalized.name,
-                "id": normalized.id.uuidString,
-                "freq": normalized.scheduleFrequency ?? "nil",
-                "timeISO": normalized.scheduledTimeISO ?? "nil"
-            ])
+            logger.log(.info, "URLFetcher", "Normalized schedule fields on update", metadata: ["name": normalized.name, "id": normalized.id.uuidString, "freq": normalized.scheduleFrequency ?? "nil", "timeISO": normalized.scheduledTimeISO ?? "nil"])
         }
         notifySourcesUpdated()
         logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.5067150c", comment: "AUTOGEN"), metadata: ["name": source.name])
     }
-    
-    /// Toggle source enabled state
+
     @MainActor
     public func toggleSource(id: UUID) {
-        var didToggle = false
-        if let index = sources.firstIndex(where: { $0.id == id }) {
-            guard canAccess(sources[index], permission: .editContent) else {
-                logger.log(.warn, "URLFetcher", "Data source edit denied", metadata: ["id": id.uuidString])
-                return
-            }
-            let previous = sources[index]
-            sources[index].enabled.toggle()
-            sources[index].accessRevision = nextAccessRevision(max(1, sources[index].accessRevision))
-            sources[index].updatedAt = Date()
-            persistSource(sources[index], rollbackTo: previous)
-            didToggle = true
-        }
-        if didToggle {
-            notifySourcesUpdated()
-        }
+        guard let index = sources.firstIndex(where: { $0.id == id }) else { return }
+        guard canAccess(sources[index], permission: .editContent) else { logger.log(.warn, "URLFetcher", "Data source edit denied", metadata: ["id": id.uuidString]); return }
+        let previous = sources[index]
+        sources[index].enabled.toggle(); sources[index].accessRevision = nextAccessRevision(max(1, sources[index].accessRevision)); sources[index].updatedAt = Date()
+        persistSource(sources[index], rollbackTo: previous); notifySourcesUpdated()
     }
 
     @MainActor
     public func recordUsage(_ record: URLDataSourceUsageRecord) {
         usageRecords.insert(record, at: 0)
-        if usageRecords.count > 200 {
-            usageRecords.removeLast(usageRecords.count - 200)
-        }
-        persistenceQueue.async { [applicationRuntime] in
-            try? applicationRuntime?.appendDataSourceUsage(record.canonicalRecord)
-        }
+        if usageRecords.count > 200 { usageRecords.removeLast(usageRecords.count - 200) }
+        persistenceQueue.async { [applicationRuntime] in try? applicationRuntime?.appendDataSourceUsage(record.canonicalRecord) }
     }
 
-    /// Append a history entry for the source that matches the provided URL.
-    ///
-    /// - Important: `sources` is `@Published` and must be mutated on the main actor.
     @MainActor
     public func appendHistoryEntry(forURL url: String, entry: URLDataSource.HistoryEntry) {
-        guard !url.isEmpty else {
-            logger.log(.debug, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.760bf4a9", comment: "AUTOGEN"))
-            return
-        }
-        
+        guard !url.isEmpty else { logger.log(.debug, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.760bf4a9", comment: "AUTOGEN")); return }
         guard let index = findSourceIndex(byURL: url) else {
-            let normalizedURL = normalizeURL(url)
-            logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.18ba2c58", comment: "AUTOGEN"), metadata: [
-                "url": url,
-                "normalizedURL": normalizedURL,
-                "availableSources": sources.map { $0.url }.joined(separator: ", ")
-            ])
+            logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.18ba2c58", comment: "AUTOGEN"), metadata: ["url": url, "normalizedURL": normalizeURL(url), "availableSources": sources.map(\.url).joined(separator: ", ")])
             return
         }
-
         appendHistoryEntry(at: index, originalURL: url, entry: entry)
     }
 
-    /// Append a history entry for the source that matches sourceId first, then URL as fallback.
-    ///
-    /// This is preferred for server push results where backend URL can differ from local URL text.
     @MainActor
     public func appendHistoryEntry(forSourceId sourceId: String, fallbackURL: String?, entry: URLDataSource.HistoryEntry) {
-        let trimmedSourceId = sourceId.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if !trimmedSourceId.isEmpty,
-           let sid = UUID(uuidString: trimmedSourceId),
-           let index = sources.firstIndex(where: { $0.id == sid }) {
-            appendHistoryEntry(at: index, originalURL: sources[index].url, entry: entry)
-            return
+        let trimmed = sourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, let sid = UUID(uuidString: trimmed), let index = sources.firstIndex(where: { $0.id == sid }) {
+            appendHistoryEntry(at: index, originalURL: sources[index].url, entry: entry); return
         }
-
-        if let fallbackURL,
-           let index = findSourceIndex(byURL: fallbackURL) {
-            appendHistoryEntry(at: index, originalURL: fallbackURL, entry: entry)
-            return
-        }
-
-        logger.log(.warn, "URLFetcher", "Failed to append history: sourceId/url unmatched", metadata: [
-            "sourceId": trimmedSourceId,
-            "fallbackURL": fallbackURL ?? "nil",
-            "availableSourceIds": sources.map { $0.id.uuidString }.joined(separator: ",")
-        ])
+        if let fallbackURL, let index = findSourceIndex(byURL: fallbackURL) { appendHistoryEntry(at: index, originalURL: fallbackURL, entry: entry); return }
+        logger.log(.warn, "URLFetcher", "Failed to append history: sourceId/url unmatched", metadata: ["sourceId": trimmed, "fallbackURL": fallbackURL ?? "nil", "availableSourceIds": sources.map { $0.id.uuidString }.joined(separator: ",")])
     }
 
     @MainActor
     private func findSourceIndex(byURL url: String) -> Int? {
         let normalizedURL = normalizeURL(url)
-        return sources.firstIndex(where: {
-            $0.url == url || normalizeURL($0.url) == normalizedURL
-        })
+        return sources.firstIndex { $0.url == url || normalizeURL($0.url) == normalizedURL }
     }
 
     @MainActor
     private func appendHistoryEntry(at index: Int, originalURL: String, entry: URLDataSource.HistoryEntry) {
-
         var s = sources[index]
-
-        // Deduplicate by dedupeKey to prevent duplicate writes on retries/replays.
-        if s.history.contains(where: { $0.dedupeKey == entry.dedupeKey }) {
-            logger.log(.debug, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.d1814124", comment: "AUTOGEN"), metadata: [
-                "name": s.name,
-                "dedupeKey": entry.dedupeKey
-            ])
-            return
+        guard !s.history.contains(where: { $0.dedupeKey == entry.dedupeKey }) else {
+            logger.log(.debug, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.d1814124", comment: "AUTOGEN"), metadata: ["name": s.name, "dedupeKey": entry.dedupeKey]); return
         }
-
         s.history.append(entry)
-
         if s.history.count > maxHistoryEntries {
             s.history = Array(s.history.suffix(maxHistoryEntries))
-            logger.log(.debug, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.16c8f46b", comment: "AUTOGEN"), metadata: [
-                "name": s.name,
-                "maxEntries": "\(maxHistoryEntries)"
-            ])
+            logger.log(.debug, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.16c8f46b", comment: "AUTOGEN"), metadata: ["name": s.name, "maxEntries": "\(maxHistoryEntries)"])
         }
-
-        sources[index] = s
-        persistSource(s)
-
-        logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.fc2a6707", comment: "AUTOGEN"), metadata: [
-            "name": s.name,
-            "entryId": entry.id.uuidString,
-            "url": originalURL,
-            "historyCount": "\(s.history.count)"
-        ])
-
-        // Encode on the caller thread to avoid capturing non-Sendable `entry` inside a @Sendable GCD closure.
+        sources[index] = s; persistSource(s)
+        logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.fc2a6707", comment: "AUTOGEN"), metadata: ["name": s.name, "entryId": entry.id.uuidString, "url": originalURL, "historyCount": "\(s.history.count)"])
         let entryData: Data?
-        do {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            entryData = try encoder.encode(entry)
-        } catch {
-            logger.log(.error, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.0bc136b4", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
-            entryData = nil
-        }
-
-        let sourceId = s.id.uuidString
-        let sourceName = s.name
+        do { entryData = try AppleJSONCodec.iso8601Encoder.encode(entry) }
+        catch { logger.log(.error, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.0bc136b4", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription]); entryData = nil }
+        let sourceId = s.id.uuidString, sourceName = s.name
         persistenceQueue.async { [logger] in
-            guard let data = entryData else { return }
-            let success = URLHistoryStore.shared.append(sourceID: sourceId, entryData: data)
-            if !success {
-                logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.7990486a", comment: "AUTOGEN"), metadata: ["source": sourceName])
-            }
+            guard let data = entryData, !URLHistoryStore.shared.append(sourceID: sourceId, entryData: data) else { return }
+            logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.7990486a", comment: "AUTOGEN"), metadata: ["source": sourceName])
         }
     }
     
@@ -1174,22 +801,11 @@ public final class URLFetcherService: ObservableObject {
     }
 
     private func refreshCanonicalSource(from source: URLDataSource) async throws -> [RawEvent] {
-        guard let revision = source.canonicalRevision else {
-            throw URLFetcherError.sourceRevisionUnavailable
-        }
+        guard let revision = source.canonicalRevision else { throw URLFetcherError.sourceRevisionUnavailable }
         try Task.checkCancellation()
-        let pending = try await commitReadCommand { runtime in
-            return try runtime.requestDataSourceRefresh(
-                id: source.id.uuidString, expectedRevision: revision,
-                reason: "source_refresh", requestedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
-            )
-        }
+        let pending = try await commitReadCommand { try $0.requestDataSourceRefresh(id: source.id.uuidString, expectedRevision: revision, reason: "source_refresh", requestedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)) }
         publishReadProjection(pending)
-        guard let token = pending.readState.readToken, var readable = pending.iosURLSource else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        // Admission was established by the default-enabled entry point or the
-        // Application's conversation selection, not by this Host I/O adapter.
+        guard let token = pending.readState.readToken, var readable = pending.iosURLSource else { throw IOSApplicationRuntimeError.invalidResponse }
         readable.enabled = true
         var contentURL: URL?
         do {
@@ -1198,61 +814,37 @@ public final class URLFetcherService: ObservableObject {
             try Task.checkCancellation()
             let observedAt = Int64(Date().timeIntervalSince1970 * 1_000)
             let result: IOSCanonicalDataSourceReadResult
-            if events.isEmpty {
-                result = .empty(observedAtMs: observedAt, schemaVersion: 1)
-            } else {
+            if events.isEmpty { result = .empty(observedAtMs: observedAt, schemaVersion: 1) }
+            else {
                 guard let applicationRuntime else { throw IOSApplicationRuntimeError.applicationUnavailable }
-                let encoder = JSONEncoder()
-                // RawEvent Date values must survive the local content round trip
-                // exactly; ISO8601's default encoder drops fractional seconds.
-                encoder.dateEncodingStrategy = .deferredToDate
+                let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .deferredToDate
                 let content = try encoder.encode(events)
                 guard content.count <= 8 * 1_048_576 else { throw URLError(.dataLengthExceedsMaximum) }
                 let directory = applicationRuntime.dataSourceContentDirectory
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let version = UUID().uuidString
-                let url = directory.appendingPathComponent(version).appendingPathExtension("json")
+                let version = UUID().uuidString, url = directory.appendingPathComponent(version).appendingPathExtension("json")
                 contentURL = url
                 try content.write(to: url, options: .atomic)
                 try Task.checkCancellation()
-                result = .succeeded(
-                    contentReference: .init(uri: url.absoluteString, mimeType: "application/json", byteCount: UInt64(content.count), contentVersion: version),
-                    observedAtMs: observedAt, schemaVersion: 1, recordCount: UInt64(events.count)
-                )
+                result = .succeeded(contentReference: .init(uri: url.absoluteString, mimeType: "application/json", byteCount: UInt64(content.count), contentVersion: version), observedAtMs: observedAt, schemaVersion: 1, recordCount: UInt64(events.count))
             }
-            let completed = try await commitReadCommand { runtime in
-                try runtime.recordDataSourceRead(id: pending.id, readToken: token, result: result, recordedAtMs: observedAt)
-            }
+            let completed = try await commitReadCommand { try $0.recordDataSourceRead(id: pending.id, readToken: token, result: result, recordedAtMs: observedAt) }
             publishReadProjection(completed)
             return events
         } catch {
-            // This settlement deliberately runs even when the caller is cancelled.
-            // The Application token, not UI state, decides whether the result is still current.
             let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
             do {
-                let failed = try await commitReadCommand { runtime in
-                    try runtime.recordDataSourceRead(
-                        id: pending.id, readToken: token,
-                        result: .failed(code: cancelled ? "cancelled" : "read_failed", diagnostic: error.localizedDescription),
-                        recordedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
-                    )
+                let failed = try await commitReadCommand {
+                    try $0.recordDataSourceRead(id: pending.id, readToken: token, result: .failed(code: cancelled ? "cancelled" : "read_failed", diagnostic: error.localizedDescription), recordedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
                 }
                 publishReadProjection(failed)
-            } catch {
-                logger.log(.warn, "URLFetcher", "Read settlement rejected or unavailable", metadata: ["sourceId": pending.id, "error": error.localizedDescription])
-            }
-            // A command can commit before its response is decoded. Never remove a
-            // content file unless a fresh Application read proves it is unreferenced.
+            } catch { logger.log(.warn, "URLFetcher", "Read settlement rejected or unavailable", metadata: ["sourceId": pending.id, "error": error.localizedDescription]) }
             if let contentURL, let runtime = applicationRuntime {
                 do {
                     let current = try runtime.listDataSources().first { $0.id == pending.id }
-                    if current?.readState.contentReference?.uri != contentURL.absoluteString {
-                        try FileManager.default.removeItem(at: contentURL)
-                    }
+                    if current?.readState.contentReference?.uri != contentURL.absoluteString { try FileManager.default.removeItem(at: contentURL) }
                     if let current { publishReadProjection(current) }
-                } catch {
-                    logger.log(.warn, "URLFetcher", "Deferred uncommitted source content cleanup", metadata: ["sourceId": pending.id])
-                }
+                } catch { logger.log(.warn, "URLFetcher", "Deferred uncommitted source content cleanup", metadata: ["sourceId": pending.id]) }
             }
             throw error
         }
@@ -1293,263 +885,127 @@ public final class URLFetcherService: ObservableObject {
             logger.log(.debug, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.256d5e02", comment: "AUTOGEN"), metadata: ["name": source.name])
             return []
         }
-
-        if source.isLocalReadableSource {
-            return try localFileEvents(from: source)
-        }
-
-        guard let url = URL(string: source.url) else {
-            throw URLFetcherError.invalidURL
-        }
-
+        if source.isLocalReadableSource { return try localFileEvents(from: source) }
+        guard let url = URL(string: source.url) else { throw URLFetcherError.invalidURL }
         logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.7782eb43", comment: "AUTOGEN"), metadata: ["name": source.name, "format": source.format.rawValue])
-
-        // Fetch data with timeout and proper headers to avoid 403 errors
         var request = URLRequest(url: url, timeoutInterval: timeout)
         configureRequest(&request, referer: url.scheme.map { "\($0)://\(url.host ?? "")" })
         let (data, response) = try await IOSBoundedDataSourceBody.load(request, using: urlSession)
-
-        // Check response
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw URLFetcherError.invalidResponse
+        guard let httpResponse = response as? HTTPURLResponse else { throw URLFetcherError.invalidResponse }
+        guard (200...299).contains(httpResponse.statusCode) else { throw URLFetcherError.httpError(statusCode: httpResponse.statusCode) }
+        let rawEvents: [RawEvent] = switch source.format {
+        case .json: try parseJSON(data)
+        case .icalendar: try parseICalendar(data)
+        case .rss: try parseRSS(data)
+        case .html: try parseHTML(data, baseURL: url)
+        case .search, .dataSource, .webhook: []
         }
-
-        guard (200...299).contains(httpResponse.statusCode) else {
-            throw URLFetcherError.httpError(statusCode: httpResponse.statusCode)
+        let events = rawEvents.map { event -> RawEvent in
+            var meta = event.metadata; meta["sourceId"] = source.id.uuidString; meta["sourceName"] = source.name
+            return RawEvent(id: event.id, source: event.source, title: event.title, date: event.date, notes: event.notes, metadata: meta)
         }
-
-        // Parse based on format
-        var events: [RawEvent]
-        switch source.format {
-        case .json:
-            events = try parseJSON(data)
-        case .icalendar:
-            events = try parseICalendar(data)
-        case .rss:
-            events = try parseRSS(data)
-        case .html:
-            events = try parseHTML(data, baseURL: url)
-        case .search, .dataSource, .webhook:
-            events = []
-        }
-
-        events = events.map { event in
-            var enrichedMetadata = event.metadata
-            enrichedMetadata["sourceId"] = source.id.uuidString
-            enrichedMetadata["sourceName"] = source.name
-            return RawEvent(
-                id: event.id,
-                source: event.source,
-                title: event.title,
-                date: event.date,
-                notes: event.notes,
-                metadata: enrichedMetadata
-            )
-        }
-
         logger.log(.info, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.91f68cfb", comment: "AUTOGEN"), metadata: ["name": source.name, "count": "\(events.count)"])
         return events
     }
 
     private func localFileEvents(from source: URLDataSource, limit: Int = 20) throws -> [RawEvent] {
         let url = try source.resolvedLocalURL()
-
         let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
             throw URLFetcherError.parseError(message: "本地数据源不存在：\(url.lastPathComponent)")
         }
-
-        if isDirectory.boolValue {
-            return try localFolderEvents(from: url, source: source, limit: limit)
-        }
-
-        return [try localFileEvent(from: url, source: source, relativePath: url.lastPathComponent)]
+        return isDirectory.boolValue ? try localFolderEvents(from: url, source: source, limit: limit) : [try localFileEvent(from: url, source: source, relativePath: url.lastPathComponent)]
     }
 
     private func localFolderEvents(from folderURL: URL, source: URLDataSource, limit: Int) throws -> [RawEvent] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: folderURL,
-            includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
-        ) else {
+        guard let enumerator = FileManager.default.enumerator(at: folderURL, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else {
             throw URLFetcherError.parseError(message: "无法读取文件夹：\(folderURL.lastPathComponent)")
         }
-
         var events: [RawEvent] = []
-        for case let fileURL as URL in enumerator {
-            guard events.count < limit else { break }
-            let values = try? fileURL.resourceValues(forKeys: Set(keys))
-            guard values?.isRegularFile == true else { continue }
-            guard let event = try? localFileEvent(
-                from: fileURL,
-                source: source,
-                relativePath: localRelativePath(fileURL, base: folderURL)
-            ) else {
-                continue
-            }
+        for case let fileURL as URL in enumerator where events.count < limit {
+            guard (try? fileURL.resourceValues(forKeys: Set(keys)))?.isRegularFile == true,
+                  let event = try? localFileEvent(from: fileURL, source: source, relativePath: localRelativePath(fileURL, base: folderURL)) else { continue }
             events.append(event)
         }
-
         return events
     }
 
     private func localFileEvent(from fileURL: URL, source: URLDataSource, relativePath: String) throws -> RawEvent {
         let preview = try localTextPreview(from: fileURL)
         let values = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        var metadata = localMetadata(for: fileURL, source: source, relativePath: relativePath)
-        if let size = values?.fileSize {
-            metadata["fileSize"] = "\(size)"
-        }
-
-        return RawEvent(
-            id: "\(source.id.uuidString):\(relativePath)",
-            source: .url,
+        var metadata = ["sourceId": source.id.uuidString, "sourceName": source.name, "sourceKind": source.kind.rawValue,
+                        "sourceURL": source.url, "fileName": fileURL.lastPathComponent, "relativePath": relativePath]
+        if let size = values?.fileSize { metadata["fileSize"] = "\(size)" }
+        return RawEvent(id: "\(source.id.uuidString):\(relativePath)", source: .url,
             title: source.kind == .folder ? relativePath : (source.name.isEmpty ? fileURL.lastPathComponent : source.name),
-            date: values?.contentModificationDate,
-            notes: preview,
-            metadata: metadata
-        )
+            date: values?.contentModificationDate, notes: preview, metadata: metadata)
     }
 
     private func localTextPreview(from fileURL: URL, maxBytes: Int = 64_000) throws -> String {
-        let properties = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        guard properties.isRegularFile == true, properties.isSymbolicLink != true else {
-            throw CocoaError(.fileReadUnsupportedScheme)
-        }
+        let props = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard props.isRegularFile == true, props.isSymbolicLink != true else { throw CocoaError(.fileReadUnsupportedScheme) }
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
-        // Finish only the scalar crossing the boundary. Strict decoding still rejects
-        // malformed interior bytes and incomplete sequences at physical EOF.
         let bytes = try handle.read(upToCount: maxBytes + 3) ?? Data()
         var end = min(bytes.count, maxBytes)
-        while end < bytes.count, end < maxBytes + 3, bytes[end] & 0xC0 == 0x80 {
-            end += 1
-        }
-        let data = bytes.prefix(end)
-        guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+        while end < bytes.count, end < maxBytes + 3, bytes[end] & 0xC0 == 0x80 { end += 1 }
+        guard let text = String(data: bytes.prefix(end), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
             throw URLFetcherError.parseError(message: String(format: NSLocalizedString("sources.file.invalid_utf8", comment: "Unreadable file"), fileURL.lastPathComponent))
         }
         return String(text.prefix(12_000))
     }
 
-    private func localMetadata(for url: URL, source: URLDataSource, relativePath: String) -> [String: String] {
-        [
-            "sourceId": source.id.uuidString,
-            "sourceName": source.name,
-            "sourceKind": source.kind.rawValue,
-            "sourceURL": source.url,
-            "fileName": url.lastPathComponent,
-            "relativePath": relativePath
-        ]
-    }
-
     private func localRelativePath(_ fileURL: URL, base: URL) -> String {
-        let basePath = base.standardizedFileURL.path
-        let filePath = fileURL.standardizedFileURL.path
+        let basePath = base.standardizedFileURL.path, filePath = fileURL.standardizedFileURL.path
         if filePath.hasPrefix(basePath) {
             let suffix = filePath.dropFirst(basePath.count).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             if !suffix.isEmpty { return suffix }
         }
         return fileURL.lastPathComponent
     }
-    
-    /// Check if a source should be fetched now based on its schedule
-    public func shouldFetchNow(_ source: URLDataSource) -> Bool {
-        source.dueOccurrence(at: .now) != nil
-    }
 
-    /// Get sources that should be fetched now based on their schedule
-    public func getScheduledSources() -> [URLDataSource] {
-        return sources.filter { $0.isScheduledAutomation && shouldFetchNow($0) }
-    }
+    public func shouldFetchNow(_ source: URLDataSource) -> Bool { source.dueOccurrence(at: .now) != nil }
+    public func getScheduledSources() -> [URLDataSource] { sources.filter { $0.isScheduledAutomation && shouldFetchNow($0) } }
+    public func getConfiguredScheduledSources() -> [URLDataSource] { sources.filter { $0.enabled && $0.isScheduledAutomation } }
 
-    /// Get sources that are configured to run on a schedule (regardless of whether they are due now).
-    ///
-    /// - Note: This is used for planning the next background task run time.
-    public func getConfiguredScheduledSources() -> [URLDataSource] {
-        return sources.filter { $0.enabled && $0.isScheduledAutomation }
-    }
-    
-    /// Fetch events from all enabled sources
     public func fetchAllEvents() async throws -> [RawEvent] {
         var allEvents: [RawEvent] = []
-
-        let snapshot = await MainActor.run { sources }
-        for source in snapshot where source.enabled {
-            do {
-                let events = try await fetchEvents(from: source)
-                allEvents.append(contentsOf: events)
-            } catch {
-                logger.log(.error, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.6292a3a8", comment: "AUTOGEN"), metadata: [
-                    "name": source.name,
-                    "error": error.localizedDescription
-                ])
-                
-                // Update source with error
-                var updatedSource = source
-                updatedSource.lastError = error.localizedDescription
-                await MainActor.run {
-                    updateSource(updatedSource)
-                }
+        for source in await MainActor.run(body: { sources }) where source.enabled {
+            do { allEvents.append(contentsOf: try await fetchEvents(from: source)) }
+            catch {
+                logger.log(.error, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.6292a3a8", comment: "AUTOGEN"), metadata: ["name": source.name, "error": error.localizedDescription])
+                var updated = source; updated.lastError = error.localizedDescription
+                await MainActor.run { updateSource(updated) }
             }
         }
-        
         return allEvents
     }
-    
-    /// Validate a URL source by attempting to fetch and parse
+
     public func validateSource(_ source: URLDataSource) async -> ValidationResult {
         do {
-            // Validation should not affect scheduling state (lastFetchDate), otherwise
-            // a user testing/validating a source can unintentionally suppress the next scheduled run.
             let events = try await readSourceForValidation(from: source)
-            let schemaFields = validationSchemaFields(events: events)
             let connectorID = source.isLocalReadableSource ? "ios.local-readable" : "ios.url-session"
-            let readerDescription = "\(connectorID) -> \(source.format.rawValue) -> RawEvent"
-            let sample = events.first.map { event in
-                let presentFields = [
-                    event.title.isEmpty ? nil : "title",
-                    event.date == nil ? nil : "date",
-                    event.notes?.isEmpty == false ? "notes" : nil
-                ].compactMap { $0 }
-                return "<redacted \(source.format.rawValue) record: \(presentFields.joined(separator: ", "))>"
+            let sample = events.first.map { ev in
+                let present = [ev.title.isEmpty ? nil : "title", ev.date == nil ? nil : "date", ev.notes?.isEmpty == false ? "notes" : nil].compactMap { $0 }
+                return "<redacted \(source.format.rawValue) record: \(present.joined(separator: ", "))>"
             } ?? "<validated empty \(source.format.rawValue) source>"
             var contract = URLDataSourceValidationContract(
-                sourceID: source.id,
-                connectorID: connectorID,
-                connectorVersion: 1,
-                readerDescription: readerDescription,
-                schemaFields: schemaFields,
-                redactedSample: sample,
-                recordCount: events.count,
-                maximumAgeMinutes: 60,
-                validationState: events.isEmpty ? .verifiedEmpty : .verified,
-                validatedAt: Date(),
-                observedAt: Date()
+                sourceID: source.id, connectorID: connectorID, connectorVersion: 1,
+                readerDescription: "\(connectorID) -> \(source.format.rawValue) -> RawEvent",
+                schemaFields: validationSchemaFields(events: events), redactedSample: sample,
+                recordCount: events.count, maximumAgeMinutes: 60,
+                validationState: events.isEmpty ? .verifiedEmpty : .verified, validatedAt: Date(), observedAt: Date()
             )
             contract.configureReadRecipe(
                 method: source.isLocalReadableSource ? .localFileRead : .httpGet,
-                operationID: source.isLocalReadableSource
-                    ? "ios.local-readable.read"
-                    : "ios.url-session.get",
-                configurationKeys: source.isLocalReadableSource
-                    ? ["bookmark", "maximumBytes"]
-                    : ["url", "maximumBytes"]
+                operationID: source.isLocalReadableSource ? "ios.local-readable.read" : "ios.url-session.get",
+                configurationKeys: source.isLocalReadableSource ? ["bookmark", "maximumBytes"] : ["url", "maximumBytes"]
             )
             return .success(eventCount: events.count, contract: contract)
-        } catch let error as URLFetcherError {
-            return .failure(message: error.localizedDescription)
-        } catch {
-            return .failure(message: error.localizedDescription)
-        }
+        } catch { return .failure(message: error.localizedDescription) }
     }
 
     private func validationSchemaFields(events: [RawEvent]) -> [String] {
@@ -1565,14 +1021,11 @@ public final class URLFetcherService: ObservableObject {
     // MARK: - Parsing
     
     private static func parseISO8601Date(_ raw: String, allowFullDate: Bool = false) -> Date? {
+        if let date = AppleJSONCodec.parseISO8601Date(raw) { return date }
+        guard allowFullDate else { return nil }
         let iso = ISO8601DateFormatter()
-        for options: ISO8601DateFormatter.Options in allowFullDate
-            ? [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime], [.withFullDate]]
-            : [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
-            iso.formatOptions = options
-            if let date = iso.date(from: raw) { return date }
-        }
-        return nil
+        iso.formatOptions = [.withFullDate]
+        return iso.date(from: raw)
     }
 
     private func parseJSON(_ data: Data) throws -> [RawEvent] {
@@ -1586,105 +1039,60 @@ public final class URLFetcherService: ObservableObject {
             if !raw.isEmpty, let date = Self.parseISO8601Date(raw, allowFullDate: true) { return date }
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unrecognized date format: \(raw)")
         }
-        if let response = try? decoder.decode(URLDataResponse.self, from: data) {
-            if let version = response.version, version != "1.0" {
-                logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.cd260bd3", comment: "AUTOGEN"), metadata: ["version": version])
-            }
-            return response.events.map { je in
-                RawEvent(id: je.id, source: .url, title: je.title, date: je.date, notes: je.description, metadata: [
-                    "type": je.type, "priority": "\(je.priority ?? 0.5)",
-                    "tags": je.metadata?.tags?.joined(separator: ",") ?? "", "location": je.metadata?.location ?? ""
-                ])
-            }
+        guard let response = try? decoder.decode(URLDataResponse.self, from: data) else {
+            throw URLFetcherError.parseError(message: NSLocalizedString("autogen.URLFetcherService.b506ae69", comment: "AUTOGEN"))
         }
-        throw URLFetcherError.parseError(message: NSLocalizedString("autogen.URLFetcherService.b506ae69", comment: "AUTOGEN"))
+        if let version = response.version, version != "1.0" {
+            logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.cd260bd3", comment: "AUTOGEN"), metadata: ["version": version])
+        }
+        return response.events.map { je in
+            RawEvent(id: je.id, source: .url, title: je.title, date: je.date, notes: je.description, metadata: [
+                "type": je.type, "priority": "\(je.priority ?? 0.5)",
+                "tags": je.metadata?.tags?.joined(separator: ",") ?? "", "location": je.metadata?.location ?? ""
+            ])
+        }
     }
-    
+
     private func parseICalendar(_ data: Data) throws -> [RawEvent] {
-        // Basic iCalendar parser (simplified)
-        // In production, use a proper iCalendar library
         guard let content = String(data: data, encoding: .utf8) else {
             throw URLFetcherError.parseError(message: NSLocalizedString("autogen.URLFetcherService.a51bab9e", comment: "AUTOGEN"))
         }
-        
-        var events: [RawEvent] = []
-        var currentEvent: [String: String] = [:]
-        var inEvent = false
-        
+        var events: [RawEvent] = [], current: [String: String] = [:], inEvent = false
         for line in content.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            
-            if trimmed.hasPrefix("BEGIN:VEVENT") {
-                inEvent = true
-                currentEvent = [:]
-            } else if trimmed.hasPrefix("END:VEVENT") {
+            if trimmed.hasPrefix("BEGIN:VEVENT") { inEvent = true; current = [:] }
+            else if trimmed.hasPrefix("END:VEVENT") {
                 inEvent = false
-                if let event = parseICalendarEvent(currentEvent) {
-                    events.append(event)
+                if let summary = current["SUMMARY"] {
+                    events.append(RawEvent(id: current["UID"] ?? UUID().uuidString, source: .url, title: summary,
+                        date: current["DTSTART"].flatMap { AppleJSONCodec.parseISO8601Date($0) },
+                        notes: current["DESCRIPTION"], metadata: ["location": current["LOCATION"] ?? "", "type": "icalendar"]))
                 }
-            } else if inEvent {
-                if let colonIndex = trimmed.firstIndex(of: ":") {
-                    let key = String(trimmed[..<colonIndex])
-                    let value = String(trimmed[trimmed.index(after: colonIndex)...])
-                    currentEvent[key] = value
-                }
+            } else if inEvent, let colon = trimmed.firstIndex(of: ":") {
+                current[String(trimmed[..<colon])] = String(trimmed[trimmed.index(after: colon)...])
             }
         }
-        
         return events
     }
-    
-    private func parseICalendarEvent(_ data: [String: String]) -> RawEvent? {
-        guard let summary = data["SUMMARY"] else { return nil }
-        
-        let dateFormatter = ISO8601DateFormatter()
-        let date = data["DTSTART"].flatMap { dateFormatter.date(from: $0) }
-        
-        return RawEvent(
-            id: data["UID"] ?? UUID().uuidString,
-            source: .url,
-            title: summary,
-            date: date,
-            notes: data["DESCRIPTION"],
-            metadata: [
-                "location": data["LOCATION"] ?? "",
-                "type": "icalendar"
-            ]
-        )
-    }
-    
+
     private func parseRSS(_ data: Data) throws -> [RawEvent] {
-        // Basic RSS/Atom parser using XMLParser (supports <item> and <entry>)
         class RSSDelegate: NSObject, XMLParserDelegate {
             var events: [RawEvent] = []
-            private var currentElement: String = ""
-            private var currentTitle: String = ""
-            private var currentDesc: String = ""
-            private var currentLink: String = ""
-            private var currentPubDate: String = ""
-            private var currentGUID: String = ""
-            private var inItem = false
+            private var element = "", title = "", desc = "", link = "", pubDate = "", guid = "", inItem = false
 
-            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String : String] = [:]) {
-                currentElement = elementName.lowercased()
-                if currentElement == "item" || currentElement == "entry" {
-                    inItem = true
-                    currentTitle = ""
-                    currentDesc = ""
-                    currentLink = ""
-                    currentPubDate = ""
-                    currentGUID = ""
-                }
+            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String] = [:]) {
+                element = elementName.lowercased()
+                if element == "item" || element == "entry" { inItem = true; title = ""; desc = ""; link = ""; pubDate = ""; guid = "" }
             }
 
             func parser(_ parser: XMLParser, foundCharacters string: String) {
                 guard inItem else { return }
-                switch currentElement {
-                case "title": currentTitle += string
-                case "description", "summary", "content": currentDesc += string
-                case "link": currentLink += string
-                case "pubdate", "published", "updated": currentPubDate += string
-                case "guid", "id": currentGUID += string
+                switch element {
+                case "title": title += string
+                case "description", "summary", "content": desc += string
+                case "link": link += string
+                case "pubdate", "published", "updated": pubDate += string
+                case "guid", "id": guid += string
                 default: break
                 }
             }
@@ -1692,184 +1100,89 @@ public final class URLFetcherService: ObservableObject {
             func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
                 let el = elementName.lowercased()
                 if el == "item" || el == "entry" {
-                    // finalize event
-                    let id = currentGUID.isEmpty ? (currentLink.isEmpty ? UUID().uuidString : currentLink) : currentGUID
-                    // parse date
-                    var date: Date? = nil
-                    if !currentPubDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        date = RSSDelegate.parseDateString(currentPubDate)
-                    }
-                    let link = currentLink.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let event = RawEvent(
-                        id: id,
-                        source: .url,
-                        title: currentTitle.trimmingCharacters(in: .whitespacesAndNewlines),
-                        date: date,
-                        notes: currentDesc.trimmingCharacters(in: .whitespacesAndNewlines),
-                        metadata: [
-                            "link": link,
-                            // Keep a stable key for downstream UI actions (NotificationDetailView expects `url`).
-                            "url": link,
-                            "type": "rss"
-                        ]
-                    )
-                    events.append(event)
+                    let cleanLink = link.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let id = guid.isEmpty ? (cleanLink.isEmpty ? UUID().uuidString : cleanLink) : guid
+                    let cleanDate = pubDate.trimmingCharacters(in: .whitespacesAndNewlines)
+                    events.append(RawEvent(
+                        id: id, source: .url, title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                        date: cleanDate.isEmpty ? nil : Self.parseDateString(cleanDate),
+                        notes: desc.trimmingCharacters(in: .whitespacesAndNewlines),
+                        metadata: ["link": cleanLink, "url": cleanLink, "type": "rss"]
+                    ))
                     inItem = false
                 }
-                currentElement = ""
+                element = ""
             }
 
             static func parseDateString(_ s: String) -> Date? {
-                let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rfc = DateFormatter()
                 rfc.locale = Locale(identifier: "en_US_POSIX")
                 for format in ["EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm Z"] {
                     rfc.dateFormat = format
-                    if let d = rfc.date(from: trimmed) { return d }
+                    if let d = rfc.date(from: s) { return d }
                 }
-                return URLFetcherService.parseISO8601Date(trimmed)
+                return URLFetcherService.parseISO8601Date(s)
             }
         }
-
         let parser = XMLParser(data: data)
         let delegate = RSSDelegate()
         parser.delegate = delegate
-        if parser.parse() {
-            return delegate.events
-        } else {
+        guard parser.parse() else {
             throw URLFetcherError.parseError(message: "RSS 解析失败: \(parser.parserError?.localizedDescription ?? NSLocalizedString("autogen.URLFetcherService.5f76edc5", comment: "AUTOGEN"))")
         }
+        return delegate.events
     }
 
     private func parseHTML(_ data: Data, baseURL: URL) throws -> [RawEvent] {
-        // Try to extract JSON-LD (<script type="application/ld+json">) first
         guard let html = String(data: data, encoding: .utf8) else {
             throw URLFetcherError.parseError(message: NSLocalizedString("autogen.URLFetcherService.68591f54", comment: "AUTOGEN"))
         }
-
-        // Find JSON-LD scripts
-        let pattern = "<script[^>]+type=[\\\"']application/ld\\+json[\\\"'][^>]*>([\\s\\S]*?)</script>"
-        if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) {
-            let matches = regex.matches(in: html, options: [], range: NSRange(html.startIndex..., in: html))
-            for m in matches {
-                if let range = Range(m.range(at: 1), in: html) {
-                    let jsonText = String(html[range])
-                    if let jsonData = jsonText.data(using: .utf8) {
-                        // Try decode as URLDataResponse or array of events
-                        if let decoded = try? JSONDecoder().decode(URLDataResponse.self, from: jsonData) {
-                            return decoded.events.map { je in
-                                RawEvent(
-                                    id: je.id,
-                                    source: .url,
-                                    title: je.title,
-                                    date: je.date,
-                                    notes: je.description,
-                                    metadata: [
-                                        "source": baseURL.absoluteString,
-                                        "url": baseURL.absoluteString,
-                                        "type": "html_jsonld"
-                                    ]
-                                )
-                            }
-                        }
-                        // Try decode array of generic objects
-                        if let arr = try? JSONSerialization.jsonObject(with: jsonData, options: []) as? [[String: Any]] {
-                            var out: [RawEvent] = []
-                            for obj in arr {
-                                let id = obj["id"] as? String ?? UUID().uuidString
-                                let title = obj["title"] as? String ?? (obj["name"] as? String ?? "")
-                                let desc = obj["description"] as? String
-                                var date: Date? = nil
-                                if let dateStr = obj["datePublished"] as? String {
-                                    date = ISO8601DateFormatter().date(from: dateStr)
-                                }
-                                out.append(
-                                    RawEvent(
-                                        id: id,
-                                        source: .url,
-                                        title: title,
-                                        date: date,
-                                        notes: desc,
-                                        metadata: [
-                                            "source": baseURL.absoluteString,
-                                            "url": baseURL.absoluteString,
-                                            "type": "html"
-                                        ]
-                                    )
-                                )
-                            }
-                            if !out.isEmpty { return out }
-                        }
+        let urlString = baseURL.absoluteString
+        if let regex = try? NSRegularExpression(pattern: "<script[^>]+type=[\\\"']application/ld\\+json[\\\"'][^>]*>([\\s\\S]*?)</script>", options: .caseInsensitive) {
+            for m in regex.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+                guard let range = Range(m.range(at: 1), in: html), let jsonData = String(html[range]).data(using: .utf8) else { continue }
+                if let decoded = try? AppleJSONCodec.decoder.decode(URLDataResponse.self, from: jsonData) {
+                    return decoded.events.map {
+                        RawEvent(id: $0.id, source: .url, title: $0.title, date: $0.date, notes: $0.description, metadata: ["source": urlString, "url": urlString, "type": "html_jsonld"])
+                    }
+                }
+                if let arr = try? JSONSerialization.jsonObject(with: jsonData) as? [[String: Any]], !arr.isEmpty {
+                    return arr.map { obj in
+                        RawEvent(
+                            id: obj["id"] as? String ?? UUID().uuidString, source: .url,
+                            title: (obj["title"] as? String) ?? (obj["name"] as? String) ?? "",
+                            date: (obj["datePublished"] as? String).flatMap { AppleJSONCodec.parseISO8601Date($0) },
+                            notes: obj["description"] as? String,
+                            metadata: ["source": urlString, "url": urlString, "type": "html"]
+                        )
                     }
                 }
             }
         }
-
-        // Fallback: extract page title and meta description as a single RawEvent
-        var pageTitle: String = ""
-        if let tRange = html.range(of: "<title[^>]*>([\\s\\S]*?)</title>", options: .regularExpression) {
-            pageTitle = String(html[tRange])
-            // Strip tags
-            pageTitle = pageTitle.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        }
-
-        var pageDesc: String? = nil
-        if let mRange = html.range(of: "<meta[^>]*name=[\\\"']description[\\\"'][^>]*content=[\\\"']([^\\\"]*)[\\\"'][^>]*>", options: .regularExpression) {
-            let meta = String(html[mRange])
-            if let cRange = meta.range(of: "content=[\\\"']([^\\\"]*)[\\\"']", options: .regularExpression) {
-                let content = String(meta[cRange])
-                // extract after = and strip quotes
-                if let eq = content.firstIndex(of: "=") {
-                    var val = String(content[content.index(after: eq)...])
-                    val = val.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-                    pageDesc = val
-                }
+        let pageTitle = html.range(of: "<title[^>]*>([\\s\\S]*?)</title>", options: .regularExpression)
+            .map { String(html[$0]).replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression) } ?? ""
+        let pageDesc: String? = html.range(of: "<meta[^>]*name=[\\\"']description[\\\"'][^>]*content=[\\\"']([^\\\"]*)[\\\"'][^>]*>", options: .regularExpression)
+            .flatMap { metaRange -> String? in
+                let meta = String(html[metaRange])
+                guard let cRange = meta.range(of: "content=[\\\"']([^\\\"]*)[\\\"']", options: .regularExpression),
+                      let eq = meta[cRange].firstIndex(of: "=") else { return nil }
+                return String(meta[cRange][meta[cRange].index(after: eq)...]).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
             }
-        }
-
-        // Extract a visible-text snippet (best-effort) so LLM can perform entity extraction from HTML pages.
-        // Keep it short to avoid excessive token usage.
         let visibleTextSnippet: String? = {
             var t = html
-            // Drop scripts/styles
-            t = t.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: [.regularExpression, .caseInsensitive])
-            t = t.replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: [.regularExpression, .caseInsensitive])
-            // Drop tags
-            t = t.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-            // Basic entity cleanup (minimal)
-            t = t.replacingOccurrences(of: "&nbsp;", with: " ")
-            t = t.replacingOccurrences(of: "&amp;", with: "&")
-            t = t.replacingOccurrences(of: "&lt;", with: "<")
-            t = t.replacingOccurrences(of: "&gt;", with: ">")
-            t = t.replacingOccurrences(of: "&quot;", with: "\"")
-            // Normalize whitespace
-            t = t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            t = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard t.count >= 80 else { return nil }
-            return String(t.prefix(5000))
-        }()
-
-        let combinedNotes: String? = {
-            let desc = pageDesc?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let snippet = visibleTextSnippet
-            if let desc, !desc.isEmpty, let snippet, !snippet.isEmpty {
-                return String((desc + "\n\n" + snippet).prefix(5500))
+                .replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+            for (entity, rep) in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\"")] {
+                t = t.replacingOccurrences(of: entity, with: rep)
             }
-            if let snippet, !snippet.isEmpty { return snippet }
-            if let desc, !desc.isEmpty { return desc }
-            return nil
+            t = t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.count >= 80 ? String(t.prefix(5000)) : nil
         }()
-
-        let title = pageTitle.isEmpty ? baseURL.absoluteString : pageTitle
-        let event = RawEvent(
-            id: baseURL.absoluteString,
-            source: .url,
-            title: title,
-            date: nil,
-            notes: combinedNotes,
-            metadata: ["url": baseURL.absoluteString]
-        )
-        return [event]
+        let cleanDesc = pageDesc?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = [cleanDesc, visibleTextSnippet].compactMap { ($0?.isEmpty == false) ? $0 : nil }
+        let combinedNotes = parts.isEmpty ? nil : String(parts.joined(separator: "\n\n").prefix(5500))
+        return [RawEvent(id: urlString, source: .url, title: pageTitle.isEmpty ? urlString : pageTitle, date: nil, notes: combinedNotes, metadata: ["url": urlString])]
     }
     
     // MARK: - Persistence

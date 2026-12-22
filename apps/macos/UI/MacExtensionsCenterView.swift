@@ -8,31 +8,21 @@ import SwiftUI
 
 private func macExtensionsText(_ key: String, _ fallback: String) -> String {
     let keyed = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
-    if keyed != key {
-        return keyed
-    }
-    return Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil)
+    return keyed != key ? keyed : Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil)
 }
 
 private func macMCPStateText(_ state: MacMCPCapabilitySummary.State) -> String {
     switch state {
-    case .configured:
-        return macExtensionsText("mac.extensions.mcp.configured", "Configured")
-    case .connected:
-        return macExtensionsText("mac.extensions.mcp.connected", "Connected")
-    case .authorizationRequired:
-        return macExtensionsText("mac.extensions.mcp.authorization_required", "Authorization Required")
-    case .unavailable:
-        return String(localized: "Unavailable")
+    case .configured: macExtensionsText("mac.extensions.mcp.configured", "Configured")
+    case .connected: macExtensionsText("mac.extensions.mcp.connected", "Connected")
+    case .authorizationRequired: macExtensionsText("mac.extensions.mcp.authorization_required", "Authorization Required")
+    case .unavailable: String(localized: "Unavailable")
     }
 }
 
 private func macMCPSummaryText(_ summary: MacMCPCapabilitySummary) -> String {
-    let counts = "\(summary.tools.count) \(String(localized: "Tools")) · "
-        + "\(summary.resources.count) \(macExtensionsText("mac.extensions.mcp.resources", "Resources")) · "
-        + "\(summary.resourceTemplates.count) \(macExtensionsText("mac.extensions.mcp.templates", "Templates")) · "
-        + "\(summary.prompts.count) \(macExtensionsText("mac.extensions.mcp.prompts", "Prompts"))"
     guard summary.state == .connected else { return macMCPStateText(summary.state) }
+    let counts = "\(summary.tools.count) \(String(localized: "Tools")) · \(summary.resources.count) \(macExtensionsText("mac.extensions.mcp.resources", "Resources")) · \(summary.resourceTemplates.count) \(macExtensionsText("mac.extensions.mcp.templates", "Templates")) · \(summary.prompts.count) \(macExtensionsText("mac.extensions.mcp.prompts", "Prompts"))"
     return "\(macMCPStateText(summary.state)) · \(counts)"
 }
 
@@ -47,35 +37,18 @@ final class MacExtensionsNavigationState: ObservableObject {
     @Published var selectedID: String?
     @Published var sourceFilter: MacExtensionsCenterView.SourceFilter = .thisMac
     @Published var query = ""
-    // The active editor owns its draft and decides whether leaving is safe.
-    // Navigation forwards intent; it never mirrors dirty or saving state.
     var leaveHandler: ((@escaping () -> Void) -> Void)?
 
-    func requestLeave(_ action: @escaping () -> Void) {
-        if let leaveHandler { leaveHandler(action) } else { action() }
-    }
+    func requestLeave(_ action: @escaping () -> Void) { if let leaveHandler { leaveHandler(action) } else { action() } }
 
-    static func routeTabLeave(
-        activeTab: MacExpertsAndSkillsCenterView.Tab,
-        skillsNavigation: MacExtensionsNavigationState,
-        mcpNavigation: MacExtensionsNavigationState,
-        expertsHasUnsavedChanges: Bool,
-        onConfirmExpertsLeave: (@escaping () -> Void) -> Void,
-        action: @escaping () -> Void
-    ) {
+    static func routeTabLeave(activeTab: MacExpertsAndSkillsCenterView.Tab, skillsNavigation: MacExtensionsNavigationState,
+                              mcpNavigation: MacExtensionsNavigationState, expertsHasUnsavedChanges: Bool,
+                              onConfirmExpertsLeave: (@escaping () -> Void) -> Void, action: @escaping () -> Void) {
         switch activeTab {
-        case .skills:
-            skillsNavigation.requestLeave(action)
-        case .mcp:
-            mcpNavigation.requestLeave(action)
-        case .experts:
-            if expertsHasUnsavedChanges {
-                onConfirmExpertsLeave(action)
-            } else {
-                action()
-            }
-        case .plugins, .tools:
-            action()
+        case .skills: skillsNavigation.requestLeave(action)
+        case .mcp: mcpNavigation.requestLeave(action)
+        case .experts: if expertsHasUnsavedChanges { onConfirmExpertsLeave(action) } else { action() }
+        case .plugins, .tools: action()
         }
     }
 }
@@ -84,24 +57,15 @@ final class MacExtensionsNavigationState: ObservableObject {
 final class MacExtensionEditorExitState: ObservableObject {
     @Published private(set) var needsConfirmation = false
     private var pendingAction: (() -> Void)?
-
     func request(hasChanges: Bool, isSaving: Bool, action: @escaping () -> Void) {
         guard !isSaving, pendingAction == nil else { return }
         guard hasChanges else { action(); return }
-        pendingAction = action
-        needsConfirmation = true
+        pendingAction = action; needsConfirmation = true
     }
-
-    func cancel() {
-        pendingAction = nil
-        needsConfirmation = false
-    }
-
+    func cancel() { pendingAction = nil; needsConfirmation = false }
     func discard(isSaving: Bool, discardDraft: () -> Void) {
         guard !isSaving, let action = pendingAction else { return }
-        cancel()
-        discardDraft()
-        action()
+        cancel(); discardDraft(); action()
     }
 }
 
@@ -186,54 +150,26 @@ struct MacExtensionsCenterView: View {
     var body: some View {
         Group {
             if let selectedItem {
-                MacExtensionDetail(
-                    item: selectedItem,
-                    store: store,
-                    navigation: navigation,
-                    externalErrorMessage: $catalog.errorMessage,
-                    onClose: { selectedID = nil },
-                    onEnabledChange: { setEnabled($0, for: selectedItem) },
-                    onRemove: { pendingRemoval = selectedItem },
-                    onSaved: { refresh() }
-                )
-                .id(selectedItem.id)
-            } else {
-                catalogContent
-            }
+                MacExtensionDetail(item: selectedItem, store: store, navigation: navigation, externalErrorMessage: $catalog.errorMessage,
+                                   onClose: { selectedID = nil }, onEnabledChange: { setEnabled($0, for: selectedItem) },
+                                   onRemove: { pendingRemoval = selectedItem }, onSaved: { refresh() }).id(selectedItem.id)
+            } else { catalogContent }
         }
         .toolbar(removing: .sidebarToggle)
         .task { await load(includeHost: sourceFilter != .thisMac) }
         .onChange(of: activeWorkspaceURL) { _, updatedURL in
             let resolved = updatedURL ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()
-            if workspaceURL != resolved {
-                workspaceURL = resolved
-                refresh()
-            }
+            if workspaceURL != resolved { workspaceURL = resolved; refresh() }
         }
-        .onReceive(
-            NotificationCenter.default.publisher(for: .macChromeBridgeStatusDidChange)
-                .receive(on: RunLoop.main)
-        ) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .macChromeBridgeStatusDidChange).receive(on: RunLoop.main)) { _ in
             chromeSnapshot = MacChromeMessagingService.shared.snapshot()
         }
-        .onChange(of: sourceFilter) { _, source in
-            Task { await load(includeHost: source != .thisMac) }
-        }
-        .confirmationDialog(
-            macExtensionsText("mac.extensions.remove.title", "Remove extension?"),
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingRemoval
-        ) { item in
-            Button(macExtensionsText("mac.extensions.action.cancel", "Cancel"), role: .cancel) {
-                pendingRemoval = nil
-            }
-            Button(macExtensionsText("mac.extensions.action.remove", "Remove"), role: .destructive) {
-                remove(item)
-            }
+        .onChange(of: sourceFilter) { _, source in Task { await load(includeHost: source != .thisMac) } }
+        .confirmationDialog(macExtensionsText("mac.extensions.remove.title", "Remove extension?"),
+                            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+                            titleVisibility: .visible, presenting: pendingRemoval) { item in
+            Button(macExtensionsText("mac.extensions.action.cancel", "Cancel"), role: .cancel) { pendingRemoval = nil }
+            Button(macExtensionsText("mac.extensions.action.remove", "Remove"), role: .destructive) { remove(item) }
         } message: { item in
             if item.id.hasPrefix("managed-mcp:") {
                 Text(String(format: macExtensionsText("mac.extensions.remove_mcp.message", "Delete MCP server %1$@ from this Mac?"), item.title))
@@ -243,107 +179,49 @@ struct MacExtensionsCenterView: View {
                 Text(String(format: macExtensionsText("mac.extensions.remove.message", "Remove %1$@ from this Mac? You can restore built-in Skills later."), item.title))
             }
         }
-        .sheet(isPresented: $isChromeManagerPresented) {
-            MacChromeExtensionManagerView()
-                .frame(minWidth: 560, minHeight: 430)
-        }
+        .sheet(isPresented: $isChromeManagerPresented) { MacChromeExtensionManagerView().frame(minWidth: 560, minHeight: 430) }
         .sheet(item: $mcpEditorMode) { mode in
-            MacMCPServerEditorSheet(
-                mode: mode,
-                store: store,
-                onSaved: {
-                    mcpEditorMode = nil
-                    refresh()
-                },
-                onCancel: { mcpEditorMode = nil }
-            )
+            MacMCPServerEditorSheet(mode: mode, store: store, onSaved: { mcpEditorMode = nil; refresh() }, onCancel: { mcpEditorMode = nil })
         }
         .sheet(isPresented: $isGitHubSkillInstallPresented) {
-            MacGitHubSkillInstallSheet(
-                store: store,
-                onInstalled: {
-                    refresh()
-                },
-                onClose: {
-                    isGitHubSkillInstallPresented = false
-                }
-            )
+            MacGitHubSkillInstallSheet(store: store, onInstalled: { refresh() }, onClose: { isGitHubSkillInstallPresented = false })
         }
-        .onDisappear {
-            catalog.invalidate()
-        }
+        .onDisappear { catalog.invalidate() }
         .animation(.easeOut(duration: 0.18), value: errorMessage)
     }
 
     private var catalogContent: some View {
         VStack(spacing: 0) {
             if showsPageHeader {
-                MacPageHeader(
-                    LocalizedStringKey(navigationTitle),
-                    symbol: "shippingbox",
-                    navigationAction: navigationAction
-                ) {
-                    EmptyView()
-                } actions: {
+                MacPageHeader(LocalizedStringKey(navigationTitle), symbol: "shippingbox", navigationAction: navigationAction) { EmptyView() } actions: {
                     if showsBrowserIntegration {
-                        Button {
-                            isChromeManagerPresented = true
-                        } label: {
+                        Button { isChromeManagerPresented = true } label: {
                             ZStack(alignment: .topTrailing) {
                                 Image(systemName: "globe")
-                                Circle()
-                                    .fill(chromeSnapshot.isExtensionConnected ? MacDesignColor.success : MacDesignColor.warning)
-                                    .frame(width: 7, height: 7)
-                                    .offset(x: 4, y: -3)
+                                Circle().fill(chromeSnapshot.isExtensionConnected ? MacDesignColor.success : MacDesignColor.warning).frame(width: 7, height: 7).offset(x: 4, y: -3)
                             }
-                        }
-                        .macToolbarIcon()
-                        .help(chromeConnectionDescription)
-                        .accessibilityLabel(macExtensionsText("mac.extensions.chrome.title", "Chrome Extension"))
-                        .accessibilityValue(chromeConnectionDescription)
+                        }.macToolbarIcon().help(chromeConnectionDescription)
+                            .accessibilityLabel(macExtensionsText("mac.extensions.chrome.title", "Chrome Extension")).accessibilityValue(chromeConnectionDescription)
                     }
-                    Button(action: refresh) {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .macToolbarIcon()
-                    .disabled(isLoading)
-                    .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
-                    .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
+                    Button(action: refresh) { Image(systemName: "arrow.clockwise") }
+                        .macToolbarIcon().disabled(isLoading)
+                        .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
+                        .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
                 }
             }
-
             if let errorMessage {
-                MacInlineNotice(
-                    title: macExtensionsText("mac.extensions.error.title", "Extensions Error"),
-                    message: errorMessage,
-                    kind: .failure,
-                    dismiss: { self.errorMessage = nil }
-                )
-                .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
-                .padding(.vertical, MacDesignTokens.Spacing.sm)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                MacInlineNotice(title: macExtensionsText("mac.extensions.error.title", "Extensions Error"), message: errorMessage, kind: .failure, dismiss: { self.errorMessage = nil })
+                    .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, MacDesignTokens.Spacing.sm).transition(.opacity.combined(with: .move(edge: .top)))
             }
-
             catalogToolbar
             Divider().opacity(0.55)
             if isLoading && items.isEmpty {
-                MacLoadingState(
-                    macExtensionsText("mac.extensions.loading", "Discovering extensions…")
-                )
+                MacLoadingState(macExtensionsText("mac.extensions.loading", "Discovering extensions…"))
             } else {
-                MacExtensionGallery(
-                    items: filteredItems,
-                    emptyDescription: emptyDescription,
-                    onSelect: { selectedID = $0.id },
-                    onEnabledChange: { item, enabled in
-                        setEnabled(enabled, for: item)
-                    },
-                    onRemove: { pendingRemoval = $0 },
-                    onEditMCP: { openMCPEditor(for: $0) }
-                )
+                MacExtensionGallery(items: filteredItems, emptyDescription: emptyDescription, onSelect: { selectedID = $0.id },
+                                    onEnabledChange: { setEnabled($1, for: $0) }, onRemove: { pendingRemoval = $0 }, onEditMCP: { openMCPEditor(for: $0) })
             }
-        }
-        .background(MacPageBackground())
+        }.background(MacPageBackground())
     }
 
     @ViewBuilder
@@ -629,47 +507,30 @@ struct MacExtensionsCenterView: View {
     private func remove(_ item: MacExtensionItem) {
         pendingRemoval = nil
         let store = self.store
-        if let id = item.installedSkillID {
-            Task {
-                do {
+        let work: (@Sendable () async throws -> Void)? = {
+            if let id = item.installedSkillID {
+                return {
                     try await Task.detached(priority: .userInitiated) {
-                        guard let editor = try store.skillEditor(id), editor.record.gitHubSourceURL != nil else {
-                            throw MacExtensionsServiceError.contentUnavailable
-                        }
-                        _ = try store.deleteUserSkill(
-                            editor,
-                            deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
-                        )
+                        guard let editor = try store.skillEditor(id), editor.record.gitHubSourceURL != nil else { throw MacExtensionsServiceError.contentUnavailable }
+                        _ = try store.deleteUserSkill(editor, deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
                     }.value
-                    if selectedID == item.id { selectedID = nil }
-                    refresh()
-                } catch { errorMessage = error.localizedDescription }
-            }
-            return
-        }
-        if item.id.hasPrefix("managed-mcp:") {
-            Task {
-                do {
-                    _ = try await MacExtensionsService.shared.deleteManagedMCPServer(itemID: item.id, store: store)
-                    if selectedID == item.id { selectedID = nil }
-                    refresh()
-                } catch {
-                    errorMessage = error.localizedDescription
                 }
             }
-            return
-        }
-        guard let id = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) else { return }
+            if item.id.hasPrefix("managed-mcp:") {
+                return { _ = try await MacExtensionsService.shared.deleteManagedMCPServer(itemID: item.id, store: store) }
+            }
+            if let id = MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id) {
+                return { try await Task.detached(priority: .userInitiated) { try MacBuiltInSkillRegistry.remove(id, store: store) }.value }
+            }
+            return nil
+        }()
+        guard let work else { return }
         Task {
             do {
-                try await Task.detached(priority: .userInitiated) {
-                    try MacBuiltInSkillRegistry.remove(id, store: store)
-                }.value
+                try await work()
                 if selectedID == item.id { selectedID = nil }
                 refresh()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 }
@@ -1142,62 +1003,35 @@ private struct MacChromeExtensionManagerView: View {
     private func performPrimaryAction() {
         guard !isPerformingAction else { return }
         switch snapshot.phase {
-        case .chromeUnavailable:
-            NSWorkspace.shared.open(URL(string: "https://www.google.com/chrome/")!)
+        case .chromeUnavailable: NSWorkspace.shared.open(URL(string: "https://www.google.com/chrome/")!)
         case .connected:
             isPerformingAction = true
             Task {
-                let result = await Task.detached {
-                    MacChromeMessagingService.shared.checkConnection()
-                }.value
-                checkMessage = result.message
-                isPerformingAction = false
-                refresh()
+                checkMessage = await Task.detached { MacChromeMessagingService.shared.checkConnection() }.value.message
+                isPerformingAction = false; refresh()
             }
         case .waitingForChrome, .installationRequired, .serviceStopped, .failed:
             isPerformingAction = true
             Task {
-                let outcome = await Task.detached { () -> Result<String, Error> in
-                    do {
-                        return .success(try MacChromeMessagingService.shared.beginExtensionInstallation())
-                    } catch {
-                        return .failure(error)
-                    }
-                }.value
+                let outcome = await Task.detached { Result { try MacChromeMessagingService.shared.beginExtensionInstallation() } }.value
                 switch outcome {
                 case .success(let path):
-                    checkMessage = String(
-                        format: macExtensionsText(
-                            "mac.extensions.chrome.setup_opened",
-                            "Chrome Extensions is open. Turn on Developer mode, choose Load unpacked, and select %@. The path is already copied."
-                        ),
-                        path
-                    )
-                case .failure(let error):
-                    errorMessage = error.localizedDescription
+                    checkMessage = String(format: macExtensionsText("mac.extensions.chrome.setup_opened", "Chrome Extensions is open. Turn on Developer mode, choose Load unpacked, and select %@. The path is already copied."), path)
+                case .failure(let error): errorMessage = error.localizedDescription
                 }
-                isPerformingAction = false
-                refresh()
+                isPerformingAction = false; refresh()
             }
         }
     }
 
     private func instruction(number: Int, text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Text(String(number))
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 20, height: 20)
-                .background(Color.accentColor.opacity(0.10), in: Circle())
-            Text(text)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+            Text(String(number)).font(.system(size: 9.5, weight: .bold, design: .rounded)).foregroundStyle(Color.accentColor)
+                .frame(width: 20, height: 20).background(Color.accentColor.opacity(0.10), in: Circle())
+            Text(text).font(.system(size: 11.5)).foregroundStyle(.secondary)
         }
     }
-
-    private func refresh() {
-        snapshot = MacChromeMessagingService.shared.snapshot()
-    }
+    private func refresh() { snapshot = MacChromeMessagingService.shared.snapshot() }
 }
 
 @MainActor
@@ -1260,127 +1094,64 @@ private struct MacExtensionDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button(action: requestClose) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .macToolbarIcon()
-                .disabled(isSaving)
-                .help(macExtensionsText("mac.extensions.action.back", "Back"))
-                .accessibilityLabel(macExtensionsText("mac.extensions.action.back", "Back"))
-
-                Image(systemName: detailSymbol)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(detailTint)
-                    .frame(width: 38, height: 38)
-                    .background(detailTint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                Button(action: requestClose) { Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold)) }
+                    .macToolbarIcon().disabled(isSaving)
+                    .help(macExtensionsText("mac.extensions.action.back", "Back")).accessibilityLabel(macExtensionsText("mac.extensions.action.back", "Back"))
+                Image(systemName: detailSymbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(detailTint)
+                    .frame(width: 38, height: 38).background(detailTint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title)
-                        .font(.system(size: 17, weight: .semibold))
-                    Text("\(item.kind.title) · \(item.source.title)")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                    Text(item.title).font(.system(size: 17, weight: .semibold))
+                    Text("\(item.kind.title) · \(item.source.title)").font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if let document {
                     MacStatusBadge(
-                        title: document.isEditable
-                            ? macExtensionsText("mac.extensions.detail.editable", "Editable")
-                            : macExtensionsText("mac.extensions.detail.read_only", "Read Only"),
-                        tint: document.isEditable ? detailTint : Color.secondary,
-                        symbol: document.isEditable ? "pencil.line" : "lock.fill"
-                    )
+                        title: document.isEditable ? macExtensionsText("mac.extensions.detail.editable", "Editable") : macExtensionsText("mac.extensions.detail.read_only", "Read Only"),
+                        tint: document.isEditable ? detailTint : Color.secondary, symbol: document.isEditable ? "pencil.line" : "lock.fill")
                 }
-            }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 15)
-
+            }.padding(.horizontal, 22).padding(.vertical, 15)
             Divider()
-
             if let visibleErrorMessage {
-                MacInlineNotice(
-                    title: macExtensionsText("mac.extensions.error.title", "Extensions Error"),
-                    message: visibleErrorMessage,
-                    kind: .failure,
-                    dismiss: {
-                        errorMessage = nil
-                        externalErrorMessage = nil
-                    }
-                )
-                .padding(.horizontal, 22)
-                .padding(.vertical, MacDesignTokens.Spacing.sm)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                MacInlineNotice(title: macExtensionsText("mac.extensions.error.title", "Extensions Error"), message: visibleErrorMessage, kind: .failure,
+                                dismiss: { errorMessage = nil; externalErrorMessage = nil })
+                    .padding(.horizontal, 22).padding(.vertical, MacDesignTokens.Spacing.sm).transition(.opacity.combined(with: .move(edge: .top)))
             }
-
             HStack(spacing: 14) {
                 Text(item.detail.isEmpty ? macExtensionsText("mac.extensions.detail.no_description", "No description provided.") : item.detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .textSelection(.enabled)
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
                 Spacer()
                 if item.source == .builtIn || (item.source != .connectedHost && (item.kind == .skill || item.kind == .mcp)) {
                     HStack(spacing: 8) {
-                        Text(item.isEnabled
-                            ? macExtensionsText("mac.extensions.status.enabled", "Enabled")
-                            : macExtensionsText("mac.extensions.status.disabled", "Disabled"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Toggle(
-                            macExtensionsText("mac.extensions.status.enabled", "Enabled"),
-                            isOn: Binding(
-                                get: { item.isEnabled },
-                                set: onEnabledChange
-                            )
-                        )
-                        .toggleStyle(.macSwitchControl)
-                        .accessibilityLabel(item.title)
+                        Text(item.isEnabled ? macExtensionsText("mac.extensions.status.enabled", "Enabled") : macExtensionsText("mac.extensions.status.disabled", "Disabled"))
+                            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+                        Toggle(macExtensionsText("mac.extensions.status.enabled", "Enabled"), isOn: Binding(get: { item.isEnabled }, set: onEnabledChange))
+                            .toggleStyle(.macSwitchControl).accessibilityLabel(item.title)
                     }
                 }
                 if item.source == .builtIn || item.installedSkillID != nil || item.id.hasPrefix("managed-mcp:") {
                     Menu {
-                        Button(macExtensionsText("mac.extensions.action.remove", "Remove"), role: .destructive) {
-                            requestExit(onRemove)
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .menuStyle(MacToolbarMenuStyle())
-                    .disabled(isSaving)
-                    .help(macExtensionsText("mac.extensions.action.remove", "Remove"))
-                    .accessibilityLabel(macExtensionsText("mac.extensions.action.remove", "Remove"))
+                        Button(macExtensionsText("mac.extensions.action.remove", "Remove"), role: .destructive) { requestExit(onRemove) }
+                    } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(MacToolbarMenuStyle()).disabled(isSaving)
+                        .help(macExtensionsText("mac.extensions.action.remove", "Remove")).accessibilityLabel(macExtensionsText("mac.extensions.action.remove", "Remove"))
                 }
-            }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 11)
-
+            }.padding(.horizontal, 22).padding(.vertical, 11)
             Divider()
-
             contentPanel
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(MacPageBackground())
-        .background(MacEditorWindowCloseGuard(
-            shouldPreventClose: { hasUnsavedChanges || isSaving },
-            onCloseAttempt: {},
-            onCloseAttemptWithWindow: { window in requestExit { window.performClose(nil) } }
-        ).frame(width: 0, height: 0))
+        .frame(maxWidth: .infinity, maxHeight: .infinity).background(MacPageBackground())
+        .background(MacEditorWindowCloseGuard(shouldPreventClose: { hasUnsavedChanges || isSaving }, onCloseAttempt: {},
+                                              onCloseAttemptWithWindow: { window in requestExit { window.performClose(nil) } }).frame(width: 0, height: 0))
         .onAppear { navigation.leaveHandler = requestExit }
         .onDisappear { navigation.leaveHandler = nil; exitState.cancel() }
         .task(id: item.installedSkillID != nil && item.isEnabled) {
-            if !(item.source == .connectedHost && item.mcpSummary != nil) {
-                await loadDocument(preservingDraft: item.installedSkillID != nil)
-            }
+            if !(item.source == .connectedHost && item.mcpSummary != nil) { await loadDocument(preservingDraft: item.installedSkillID != nil) }
         }
         .confirmationDialog(macExtensionsText("mac.extensions.detail.discard_title", "Discard unsaved changes?"),
-                            isPresented: Binding(get: { exitState.needsConfirmation }, set: { if !$0 { exitState.cancel() } }),
-                            titleVisibility: .visible) {
-            Button(macExtensionsText("mac.extensions.detail.discard", "Discard Changes"), role: .destructive) {
-                exitState.discard(isSaving: isSaving) { draft = savedContent }
-            }
+                            isPresented: Binding(get: { exitState.needsConfirmation }, set: { if !$0 { exitState.cancel() } }), titleVisibility: .visible) {
+            Button(macExtensionsText("mac.extensions.detail.discard", "Discard Changes"), role: .destructive) { exitState.discard(isSaving: isSaving) { draft = savedContent } }
             Button(macExtensionsText("mac.extensions.action.cancel", "Cancel"), role: .cancel) { exitState.cancel() }
-        }
-        .animation(.easeOut(duration: 0.18), value: visibleErrorMessage)
+        }.animation(.easeOut(duration: 0.18), value: visibleErrorMessage)
     }
 
     private var visibleErrorMessage: String? { errorMessage ?? externalErrorMessage }
@@ -1485,60 +1256,37 @@ private struct MacExtensionDetail: View {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: summary.state == .connected ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(summary.state == .connected ? MacDesignColor.success : MacDesignColor.warning)
+                        .font(.system(size: 20, weight: .semibold)).foregroundStyle(summary.state == .connected ? MacDesignColor.success : MacDesignColor.warning)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(macExtensionsText("mac.extensions.mcp.catalog", "Capability Catalog"))
-                            .font(.system(size: 14, weight: .semibold))
-                        Text(macMCPSummaryText(summary))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                        if let protocolVersion = summary.protocolVersion, !protocolVersion.isEmpty {
-                            Text("MCP \(protocolVersion)")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
+                        Text(macExtensionsText("mac.extensions.mcp.catalog", "Capability Catalog")).font(.system(size: 14, weight: .semibold))
+                        Text(macMCPSummaryText(summary)).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        if let v = summary.protocolVersion, !v.isEmpty { Text("MCP \(v)").font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.tertiary) }
                     }
                 }
-
                 mcpNamesSection(String(localized: "Tools"), symbol: "hammer", names: summary.tools)
                 mcpNamesSection(macExtensionsText("mac.extensions.mcp.resources", "Resources"), symbol: "doc.text", names: summary.resources)
                 mcpNamesSection(macExtensionsText("mac.extensions.mcp.templates", "Templates"), symbol: "square.stack.3d.up", names: summary.resourceTemplates)
                 mcpNamesSection(macExtensionsText("mac.extensions.mcp.prompts", "Prompts"), symbol: "text.bubble", names: summary.prompts)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(22)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
         }
     }
 
     private static let mcpCollapsedLimit = 24
-
     private func mcpNamesSection(_ title: String, symbol: String, names: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("\(title) · \(names.count)", systemImage: symbol)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            if names.isEmpty {
-                Text("—")
-                    .foregroundStyle(.tertiary)
-            } else {
+            Label("\(title) · \(names.count)", systemImage: symbol).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+            if names.isEmpty { Text("—").foregroundStyle(.tertiary) }
+            else {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(expandedMCPSections.contains(title) ? names : Array(names.prefix(Self.mcpCollapsedLimit)), id: \.self) { name in
-                        Text(name)
-                            .font(.system(size: 11, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
+                        Text(name).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10).padding(.vertical, 7).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
                     }
                     if names.count > Self.mcpCollapsedLimit {
                         let expanded = expandedMCPSections.contains(title)
                         Button(expanded ? String(localized: "Show less") : String(localized: "Show all (\(names.count))")) {
                             if expanded { expandedMCPSections.remove(title) } else { expandedMCPSections.insert(title) }
-                        }
-                        .buttonStyle(.link)
-                        .font(.system(size: 11.5))
+                        }.buttonStyle(.link).font(.system(size: 11.5))
                     }
                 }
             }
@@ -1647,19 +1395,12 @@ extension OpenSettingsAction {
 
 struct MacExpertsAndSkillsCenterView: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case experts
-        case skills
-        case mcp
-        case tools
-        case plugins
-
+        case experts, skills, mcp, tools, plugins
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .experts: String(localized: "Experts")
-            case .skills: String(localized: "Skills")
-            case .mcp: String(localized: "MCP")
-            case .tools: macExtensionsText("mac.extensions.tab.tools", "Tools & Toolsets")
+            case .experts: String(localized: "Experts"); case .skills: String(localized: "Skills")
+            case .mcp: String(localized: "MCP"); case .tools: macExtensionsText("mac.extensions.tab.tools", "Tools & Toolsets")
             case .plugins: String(localized: "Plugins")
             }
         }
@@ -1681,45 +1422,23 @@ struct MacExpertsAndSkillsCenterView: View {
     @State private var expertsHasUnsavedChanges = false
     @State private var pendingExpertLeaveAction: (() -> Void)?
 
-    init(
-        roomWorkspace: MacAgentRoomWorkspace,
-        remoteHost: any MacRemoteHostManaging,
-        skillsNavigation: MacExtensionsNavigationState,
-        activeWorkspaceURL: URL? = nil, pluginLibrary: MacDesktopPluginLibrary? = nil,
-        pluginLibraryError: String? = nil, onOpenPluginPage: @escaping (MacDesktopPluginPage) -> Void = { _ in }
-    ) {
-        self.pluginLibrary = pluginLibrary
-        self.pluginLibraryError = pluginLibraryError
-        self.onOpenPluginPage = onOpenPluginPage
-        self.roomWorkspace = roomWorkspace
-        self.remoteHost = remoteHost
-        self.skillsNavigation = skillsNavigation
-        self.activeWorkspaceURL = activeWorkspaceURL
-
+    init(roomWorkspace: MacAgentRoomWorkspace, remoteHost: any MacRemoteHostManaging, skillsNavigation: MacExtensionsNavigationState,
+         activeWorkspaceURL: URL? = nil, pluginLibrary: MacDesktopPluginLibrary? = nil, pluginLibraryError: String? = nil,
+         onOpenPluginPage: @escaping (MacDesktopPluginPage) -> Void = { _ in }) {
+        self.pluginLibrary = pluginLibrary; self.pluginLibraryError = pluginLibraryError; self.onOpenPluginPage = onOpenPluginPage
+        self.roomWorkspace = roomWorkspace; self.remoteHost = remoteHost; self.skillsNavigation = skillsNavigation; self.activeWorkspaceURL = activeWorkspaceURL
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                MacSegmentedTabBar(
-                    options: Tab.allCases,
-                    selection: Binding(get: { skillsNavigation.centerTab }, set: { next in
-                        guard next != skillsNavigation.centerTab else { return }
-                        requestLeaveActiveTab { skillsNavigation.centerTab = next }
-                    }),
-                    title: \.title
-                )
-                .accessibilityIdentifier("workspace.extensions.tabs")
+                MacSegmentedTabBar(options: Tab.allCases, selection: Binding(get: { skillsNavigation.centerTab }, set: { next in
+                    guard next != skillsNavigation.centerTab else { return }
+                    requestLeaveActiveTab { skillsNavigation.centerTab = next }
+                }), title: \.title).accessibilityIdentifier("workspace.extensions.tabs")
                 Spacer(minLength: 0)
-            }
-            .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
-            .padding(.vertical, 10)
-            .background(MacDesignColor.canvas)
-
-            Rectangle()
-                .fill(MacDesignColor.borderSubtle)
-                .frame(height: 1)
-
+            }.padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, 10).background(MacDesignColor.canvas)
+            Rectangle().fill(MacDesignColor.borderSubtle).frame(height: 1)
             switch skillsNavigation.centerTab {
             case .plugins:
                 ScrollView {
@@ -1727,103 +1446,44 @@ struct MacExpertsAndSkillsCenterView: View {
                         MacRuntimePluginManagerView(library: pluginLibrary, libraryError: pluginLibraryError,
                             openPage: onOpenPluginPage, openPairedHost: openPairedPlugins, openingPairedHost: openingPlugins)
                         if openingPlugins {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text(String(localized: "Loading…"))
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.vertical, 6)
+                            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(String(localized: "Loading…")).font(.callout).foregroundStyle(.secondary) }.padding(.vertical, 6)
                         }
                         if let pluginError { Text(pluginError).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(MacDesignTokens.Layout.pageGutter)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(MacDesignTokens.Layout.pageGutter)
                 }
-            case .experts:
-                MacExpertDirectoryManagementView(
-                    workspace: roomWorkspace,
-                    showsCloseButton: false,
-                    onUnsavedChangesChanged: { expertsHasUnsavedChanges = $0 }
-                )
-            case .skills:
-                MacExtensionsCenterView(
-                    remoteHost: remoteHost,
-                    kinds: [.skill],
-                    showsPageHeader: false,
-                    navigation: skillsTabNavigation,
-                    activeWorkspaceURL: activeWorkspaceURL
-                )
-            case .mcp:
-                MacExtensionsCenterView(
-                    remoteHost: remoteHost,
-                    kinds: [.mcp],
-                    showsPageHeader: false,
-                    navigation: mcpNavigation,
-                    activeWorkspaceURL: activeWorkspaceURL
-                )
-            case .tools:
-                AppleCustomToolsAndToolsetsView()
+            case .experts: MacExpertDirectoryManagementView(workspace: roomWorkspace, showsCloseButton: false, onUnsavedChangesChanged: { expertsHasUnsavedChanges = $0 })
+            case .skills: MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.skill], showsPageHeader: false, navigation: skillsTabNavigation, activeWorkspaceURL: activeWorkspaceURL)
+            case .mcp: MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.mcp], showsPageHeader: false, navigation: mcpNavigation, activeWorkspaceURL: activeWorkspaceURL)
+            case .tools: AppleCustomToolsAndToolsetsView()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(MacPageBackground())
-        .onAppear {
-            skillsNavigation.leaveHandler = requestLeaveActiveTab
-        }
-        .onDisappear {
-            skillsNavigation.leaveHandler = nil
-            pendingExpertLeaveAction = nil
-        }
-        .confirmationDialog(
-            String(localized: "Discard unsaved changes?"),
-            isPresented: Binding(
-                get: { pendingExpertLeaveAction != nil },
-                set: { if !$0 { pendingExpertLeaveAction = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(MacPageBackground())
+        .onAppear { skillsNavigation.leaveHandler = requestLeaveActiveTab }
+        .onDisappear { skillsNavigation.leaveHandler = nil; pendingExpertLeaveAction = nil }
+        .confirmationDialog(String(localized: "Discard unsaved changes?"),
+                            isPresented: Binding(get: { pendingExpertLeaveAction != nil }, set: { if !$0 { pendingExpertLeaveAction = nil } }), titleVisibility: .visible) {
             Button(String(localized: "Discard Changes"), role: .destructive) {
-                let action = pendingExpertLeaveAction
-                pendingExpertLeaveAction = nil
-                expertsHasUnsavedChanges = false
-                action?()
+                let action = pendingExpertLeaveAction; pendingExpertLeaveAction = nil; expertsHasUnsavedChanges = false; action?()
             }
-            Button(String(localized: "Keep Editing"), role: .cancel) {
-                pendingExpertLeaveAction = nil
-            }
+            Button(String(localized: "Keep Editing"), role: .cancel) { pendingExpertLeaveAction = nil }
         }
     }
 
     private func requestLeaveActiveTab(_ action: @escaping () -> Void) {
-        MacExtensionsNavigationState.routeTabLeave(
-            activeTab: skillsNavigation.centerTab,
-            skillsNavigation: skillsTabNavigation,
-            mcpNavigation: mcpNavigation,
-            expertsHasUnsavedChanges: expertsHasUnsavedChanges,
-            onConfirmExpertsLeave: { pendingExpertLeaveAction = $0 },
-            action: action
-        )
+        MacExtensionsNavigationState.routeTabLeave(activeTab: skillsNavigation.centerTab, skillsNavigation: skillsTabNavigation,
+            mcpNavigation: mcpNavigation, expertsHasUnsavedChanges: expertsHasUnsavedChanges, onConfirmExpertsLeave: { pendingExpertLeaveAction = $0 }, action: action)
     }
     private func openPairedPlugins() {
         guard !openingPlugins else { return }
-        openingPlugins = true
-        pluginError = nil
+        openingPlugins = true; pluginError = nil
         Task { @MainActor in
             defer { openingPlugins = false }
             do {
-                guard await remoteHost.isConfigured() else {
-                    openSettings.openHostConnections()
-                    return
-                }
-                let url = try await remoteHost.requestWebManagementURL(target: "/capabilities?tab=plugins")
-                openURL(url)
-            } catch {
-                pluginError = error.localizedDescription
-            }
+                guard await remoteHost.isConfigured() else { openSettings.openHostConnections(); return }
+                openURL(try await remoteHost.requestWebManagementURL(target: "/capabilities?tab=plugins"))
+            } catch { pluginError = error.localizedDescription }
         }
     }
-
 }
 
 private enum MacMCPServerEditorMode: Identifiable {
@@ -2094,75 +1754,39 @@ private struct MacGitHubSkillInstallSheet: View {
     private func performSearch() {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        searchTask?.cancel()
-        isSearching = true
-        errorMessage = nil
-        let store = self.store
-        let cancellation = MacApplicationQueryCancellation()
+        searchTask?.cancel(); isSearching = true; errorMessage = nil
+        let store = self.store, cancellation = MacApplicationQueryCancellation()
         searchTask = Task {
             do {
                 let worker = Task.detached(priority: .userInitiated) {
                     try Task.checkCancellation()
                     return try store.searchGitHubSkills(query: trimmed, limit: 10, cancellation: cancellation)
                 }
-                let results = try await withTaskCancellationHandler {
-                    try await worker.value
-                } onCancel: {
-                    cancellation.cancel()
-                    worker.cancel()
-                }
+                let results = try await withTaskCancellationHandler { try await worker.value } onCancel: { cancellation.cancel(); worker.cancel() }
                 guard !Task.isCancelled else { return }
-                searchResults = results
-                hasSearched = true
-                isSearching = false
-            } catch is CancellationError {
-                isSearching = false
-            } catch {
-                guard !Task.isCancelled else { return }
-                isSearching = false
-                hasSearched = true
-                errorMessage = error.localizedDescription
-            }
+                searchResults = results; hasSearched = true; isSearching = false
+            } catch is CancellationError { isSearching = false }
+            catch { guard !Task.isCancelled else { return }; isSearching = false; hasSearched = true; errorMessage = error.localizedDescription }
         }
     }
 
     private func installDirect() {
-        let trimmedSource = directSource.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSource = directSource.trimmingCharacters(in: .whitespacesAndNewlines), trimmedPath = directSkillPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSource.isEmpty else { return }
-        let trimmedPath = directSkillPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        install(
-            source: trimmedSource,
-            skillPath: trimmedPath.isEmpty ? nil : trimmedPath,
-            targetKey: "__direct__"
-        )
+        install(source: trimmedSource, skillPath: trimmedPath.isEmpty ? nil : trimmedPath, targetKey: "__direct__")
     }
 
     private func install(source: String, skillPath: String?, targetKey: String) {
         guard installingTarget == nil else { return }
-        installingTarget = targetKey
-        errorMessage = nil
-        successMessage = nil
-        let store = self.store
+        installingTarget = targetKey; errorMessage = nil; successMessage = nil; let store = self.store
         Task {
             do {
-                let installed = try await Task.detached(priority: .userInitiated) {
-                    try store.installGitHubSkill(source: source, skillPath: skillPath)
-                }.value
-                installingTarget = nil
-                installedTargets.insert(source)
-                if let repo = installed.repo, !repo.isEmpty {
-                    installedTargets.insert(repo)
-                }
-                let displayName = installed.loadName ?? installed.name
-                successMessage = String(
-                    format: macExtensionsText("mac.extensions.github_skill.installed_message", "Installed %1$@."),
-                    displayName
-                )
+                let installed = try await Task.detached(priority: .userInitiated) { try store.installGitHubSkill(source: source, skillPath: skillPath) }.value
+                installingTarget = nil; installedTargets.insert(source)
+                if let repo = installed.repo, !repo.isEmpty { installedTargets.insert(repo) }
+                successMessage = String(format: macExtensionsText("mac.extensions.github_skill.installed_message", "Installed %1$@."), installed.loadName ?? installed.name)
                 onInstalled()
-            } catch {
-                installingTarget = nil
-                errorMessage = error.localizedDescription
-            }
+            } catch { installingTarget = nil; errorMessage = error.localizedDescription }
         }
     }
 }

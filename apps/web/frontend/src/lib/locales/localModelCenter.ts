@@ -3,8 +3,6 @@ import type { Locale } from '../i18n';
 const languages: readonly Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 type Translations = readonly [string, string, string, string, string, string, string, string, string];
 const entries: Record<string, Translations> = {
-    'local.noInstalled': ['尚未安装 {engine} 模型', 'No {engine} models installed', 'Keine Modelle für {engine} installiert', 'Ningún modelo de {engine} instalado', 'Aucun modèle {engine} installé', '{engine} モデルはまだインストールされていません', 'Для {engine} нет установленных моделей', '尚未安裝 {engine} 模型', '설치된 {engine} 모델 없음'],
-    'local.reviewDownloadPlan': ['重新查看下载方案', 'Review download plan', 'Downloadplan prüfen', 'Revisar el plan de descarga', 'Vérifier le plan de téléchargement', 'ダウンロード内容を再確認', 'Проверить план загрузки', '重新檢視下載方案', '다운로드 계획 다시 확인'],
     'local.find': ['查找本地模型', 'Find a local model', 'Lokales Modell suchen', 'Buscar un modelo local', 'Rechercher un modèle local', 'ローカルモデルを探す', 'Найти локальную модель', '尋找本機模型', '로컬 모델 찾기'],
     'local.engine': ['推理引擎', 'Inference engine', 'Inferenz-Engine', 'Motor de inferencia', 'Moteur d’inférence', '推論エンジン', 'Движок инференса', '推論引擎', '추론 엔진'],
     'local.source': ['下载来源', 'Download source', 'Downloadquelle', 'Fuente de descarga', 'Source de téléchargement', 'ダウンロード元', 'Источник загрузки', '下載來源', '다운로드 소스'],
@@ -13,7 +11,6 @@ const entries: Record<string, Translations> = {
     'local.refreshRecommendations': ['刷新推荐', 'Refresh recommendations', 'Empfehlungen aktualisieren', 'Actualizar recomendaciones', 'Actualiser les suggestions', 'おすすめを更新', 'Обновить рекомендации', '重新整理推薦', '추천 새로고침'],
     'local.catalogFallback': ['已改用 {source} 目录，按本机硬件筛选。', 'Using the {source} catalog as a fallback, filtered for this host.', 'Ersatzweise wird der {source}-Katalog nach Host-Hardware gefiltert.', 'Se usa el catálogo de {source} como alternativa, filtrado para este equipo.', 'Le catalogue {source} sert de repli, filtré pour cet hôte.', '代替として {source} のカタログからこのホストに適したモデルを表示します。', 'Резервный каталог {source} отфильтрован для этого устройства.', '已改用 {source} 目錄作為備援，並依此主機硬體篩選。', '대체 소스로 {source} 카탈로그를 사용하며, 이 호스트 하드웨어에 맞게 필터링되었습니다.'],
     'local.recommend': ['推荐适合的模型', 'Recommend models', 'Modelle empfehlen', 'Recomendar modelos', 'Recommander des modèles', 'おすすめを調べる', 'Подобрать модели', '推薦適合的模型', '적합한 모델 추천'],
-    'local.optionalModel': ['可留空，按硬件推荐', 'Optional for recommendations', 'Für Empfehlungen optional', 'Opcional para recomendaciones', 'Facultatif pour les suggestions', '空欄でおすすめを表示', 'Необязательно для подбора', '可留空，依硬體推薦', '비워 두면 하드웨어 기준 추천'],
     'local.confirmDownload': ['确认下载', 'Confirm download', 'Download bestätigen', 'Confirmar descarga', 'Confirmer le téléchargement', 'ダウンロードを確定', 'Подтвердить загрузку', '確認下載', '다운로드 확인'],
     'local.hardware': ['宿主机硬件', 'Host hardware', 'Host-Hardware', 'Hardware del equipo', 'Matériel de l’hôte', 'ホストのハードウェア', 'Оборудование устройства', '主機硬體', '호스트 하드웨어'],
     'local.cores': ['{count} 核', '{count} cores', '{count} Kerne', '{count} núcleos', '{count} cœurs', '{count} コア', 'Ядра: {count}', '{count} 核心', '{count}코어'],
@@ -59,7 +56,6 @@ const entries: Record<string, Translations> = {
     'local.setup.removingRuntime': ['正在移除 {engine} 运行时…', 'Removing {engine} runtime…', '{engine}-Laufzeit wird entfernt…', 'Eliminando entorno de {engine}…', 'Suppression du moteur {engine}…', '{engine} ランタイムを削除中…', 'Удаление среды {engine}…', '正在移除 {engine} 執行環境…', '{engine} 런타임 제거 중…'],
     'local.engineReady': ['{engine} 已就绪', '{engine} is ready', '{engine} ist bereit', '{engine} está listo', '{engine} est prêt', '{engine} を利用できます', '{engine} готов', '{engine} 已就緒', '{engine} 준비됨'],
     'local.engineMissing': ['未找到 {engine}', '{engine} was not found', '{engine} wurde nicht gefunden', 'No se encontró {engine}', '{engine} est introuvable', '{engine} が見つかりません', '{engine} не найден', '找不到 {engine}', '{engine}을(를) 찾을 수 없음'],
-    'local.recommended': ['适合这台设备', 'Recommended for this host', 'Für diesen Host empfohlen', 'Recomendado para este equipo', 'Recommandé pour cet hôte', 'このホストにおすすめ', 'Рекомендуется для этого устройства', '適合這台裝置', '이 호스트에 추천'],
     'local.memory': ['设备内存', 'Host memory', 'Host-Speicher', 'Memoria del equipo', 'Mémoire de l’hôte', 'ホストのメモリ', 'Память устройства', '主機記憶體', '호스트 메모리'],
     'local.unslothQuant': ['Unsloth 量化版', 'Unsloth quantization', 'Unsloth-Quantisierung', 'Cuantización de Unsloth', 'Quantification Unsloth', 'Unsloth 量子化版', 'Квантизация Unsloth', 'Unsloth 量化版', 'Unsloth 양자화'],
     'local.contextTarget': ['上下文目标 256K（{tokens} tokens）', 'Context target 256K ({tokens} tokens)', 'Kontextziel 256K ({tokens} Tokens)', 'Objetivo de contexto 256K ({tokens} tokens)', 'Contexte cible 256K ({tokens} tokens)', '目標コンテキスト 256K（{tokens} トークン）', 'Цель контекста 256K ({tokens} токенов)', '上下文目標 256K（{tokens} tokens）', '목표 컨텍스트 256K ({tokens} 토큰)'],
@@ -73,7 +69,6 @@ const entries: Record<string, Translations> = {
     'local.context': ['上下文', 'Context', 'Kontext', 'Contexto', 'Contexte', 'コンテキスト', 'Контекст', '上下文', '컨텍스트'],
     'local.runtime': ['预计运行内存', 'Estimated runtime memory', 'Geschätzter Laufzeitspeicher', 'Memoria estimada en uso', 'Mémoire d’exécution estimée', '推定実行メモリ', 'Оценка памяти при работе', '預估執行記憶體', '예상 실행 메모리'],
     'local.download_size': ['预计下载', 'Estimated download', 'Geschätzter Download', 'Descarga estimada', 'Téléchargement estimé', '推定ダウンロード', 'Оценка загрузки', '預估下載大小', '예상 다운로드 크기'],
-    'local.required_memory': ['建议内存', 'Recommended memory', 'Empfohlener Speicher', 'Memoria recomendada', 'Mémoire recommandée', '推奨メモリ', 'Рекомендуемая память', '建議記憶體', '권장 메모리'],
     'local.engine_status': ['运行状态', 'Runtime status', 'Laufzeitstatus', 'Estado de ejecución', 'État de l’exécution', '実行状態', 'Состояние запуска', '執行狀態', '실행 상태'],
     'local.running_model': ['正在运行：{name}', 'Running: {name}', 'Aktiv: {name}', 'En ejecución: {name}', 'En cours : {name}', '実行中：{name}', 'Запущена: {name}', '執行中：{name}', '실행 중: {name}'],
     'local.storage': ['本地模型存储', 'Local model storage', 'Lokaler Modellspeicher', 'Almacenamiento local de modelos', 'Stockage local des modèles', 'ローカルモデルの保存先', 'Хранилище локальных моделей', '本機模型儲存空間', '로컬 모델 저장소'],

@@ -15,16 +15,11 @@ nonisolated struct MacGitHubSkillSearchResult: Decodable, Identifiable, Equatabl
     let url: String?
     let defaultBranch: String?
     let updatedAt: String?
-
     var id: String { repo }
 
     private enum CodingKeys: String, CodingKey {
-        case repo
-        case description
-        case stars
-        case url
-        case defaultBranch = "default_branch"
-        case updatedAt = "updated_at"
+        case repo, description, stars, url
+        case defaultBranch = "default_branch", updatedAt = "updated_at"
     }
 }
 
@@ -45,13 +40,8 @@ nonisolated struct MacGitHubSkillInstallResult: Decodable, Equatable, Sendable {
     let path: String?
 
     private enum CodingKeys: String, CodingKey {
-        case name
-        case loadName = "load_name"
-        case description
-        case repo
-        case branch
-        case skillPath = "skill_path"
-        case path
+        case name, description, repo, branch, path
+        case loadName = "load_name", skillPath = "skill_path"
     }
 }
 
@@ -61,55 +51,28 @@ nonisolated struct MacGitHubSkillInstallResponse: Decodable, Sendable {
 }
 
 nonisolated enum MacApplicationServiceError: LocalizedError, Sendable {
-    case executableUnavailable
-    case launchFailed(String)
-    case incompatibleStore(String)
-    case connectionFailed(String)
-    case invalidResponse
+    case executableUnavailable, invalidResponse
+    case launchFailed(String), incompatibleStore(String), connectionFailed(String), rejected(String)
     case outcomePending(requestID: String)
-    case rejected(String)
     case revisionConflict(scope: String, expected: UInt64, actual: UInt64)
 
     var errorDescription: String? {
         switch self {
-        case .executableUnavailable:
-            return String(localized: "The Nola Application Service is unavailable.")
-        case .launchFailed(let detail):
-            return String(
-                format: String(localized: "The Nola Application Service could not start: %@"),
-                detail
-            )
-        case .incompatibleStore(let detail):
-            return detail
-        case .connectionFailed(let detail):
-            return String(
-                format: String(localized: "The Nola Application Service connection failed: %@"),
-                detail
-            )
-        case .invalidResponse:
-            return String(localized: "The Nola Application Service returned an invalid response.")
-        case .outcomePending(let requestID):
-            return String(format: String(localized: "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again."), requestID)
-        case .rejected(let message):
-            return message
+        case .executableUnavailable: return String(localized: "The Nola Application Service is unavailable.")
+        case .launchFailed(let detail): return String(format: String(localized: "The Nola Application Service could not start: %@"), detail)
+        case .incompatibleStore(let detail): return detail
+        case .connectionFailed(let detail): return String(format: String(localized: "The Nola Application Service connection failed: %@"), detail)
+        case .invalidResponse: return String(localized: "The Nola Application Service returned an invalid response.")
+        case .outcomePending(let requestID): return String(format: String(localized: "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again."), requestID)
+        case .rejected(let message): return message
         case .revisionConflict(let scope, let expected, let actual):
-            return String(
-                format: String(localized: "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)."),
-                scope,
-                expected,
-                actual
-            )
+            return String(format: String(localized: "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)."), scope, expected, actual)
         }
     }
 }
 
-/// Process ownership is an application lifecycle concern, not an actor task.
-/// AppKit does not wait for asynchronous termination observers while quitting,
-/// so every long-lived child is registered here and stopped synchronously from
-/// `applicationWillTerminate`.
 nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
     static let shared = MacOwnedChildProcessRegistry()
-
     private let lock = NSLock()
     private var processes: [Int32: Process] = [:]
     private var shuttingDown = false
@@ -117,15 +80,13 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
     init() {}
 
     func register(_ process: Process) {
-        let processID = process.processIdentifier
-        guard processID > 0 else { return }
+        let pid = process.processIdentifier
+        guard pid > 0 else { return }
         lock.lock()
         let stopImmediately = shuttingDown
-        if !stopImmediately { processes[processID] = process }
+        if !stopImmediately { processes[pid] = process }
         lock.unlock()
-        // waitUntilExit pumps the main run loop and can re-enter SwiftUI layout.
         if stopImmediately { stop(process, gracePeriod: 0) }
-
     }
 
     func unregister(_ process: Process) {
@@ -135,20 +96,17 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
     }
 
     func stop(_ process: Process, gracePeriod: TimeInterval = 1) {
-        Self.stopProcess(process, gracePeriod: gracePeriod)
+        if process.isRunning {
+            process.terminate()
+            Self.waitUntilExited([process], gracePeriod: gracePeriod)
+            Self.forceKillIfRunning(process)
+        }
         observeExit(process)
     }
 
     private func observeExit(_ process: Process) {
-        guard process.isRunning else {
-            unregister(process)
-            return
-        }
-        // Foundation owns waitpid. Keep ownership until it observes termination,
-        // without blocking the caller or a worker in waitUntilExit/run-loop work.
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) { [self, process] in
-            observeExit(process)
-        }
+        guard process.isRunning else { unregister(process); return }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) { [self, process] in observeExit(process) }
     }
 
     func stopAll(gracePeriod: TimeInterval = 1) {
@@ -156,82 +114,60 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
         shuttingDown = true
         let owned = Array(processes.values)
         lock.unlock()
-        // Send SIGTERM to all owned child processes in parallel, then wait once
-        // against a single shared deadline instead of blocking serially per child.
-        for process in owned where process.isRunning {
-            process.terminate()
-        }
-        let deadline = Date().addingTimeInterval(max(0, gracePeriod))
-        while Date() < deadline, owned.contains(where: \.isRunning) {
-            Thread.sleep(forTimeInterval: 0.02)
-        }
+        for process in owned where process.isRunning { process.terminate() }
+        Self.waitUntilExited(owned, gracePeriod: gracePeriod)
         for process in owned {
-            if process.isRunning {
-                let pid = process.processIdentifier
-                if pid > 0 {
-                    let pgid = Darwin.getpgid(pid)
-                    if pgid > 0, pgid != Darwin.getpgrp() {
-                        _ = Darwin.kill(-pgid, SIGKILL)
-                    }
-                    _ = Darwin.kill(pid, SIGKILL)
-                }
-            }
+            Self.forceKillIfRunning(process)
             observeExit(process)
         }
     }
 
-    private static func stopProcess(_ process: Process, gracePeriod: TimeInterval) {
-        guard process.isRunning else { return }
-        process.terminate()
+    private static func waitUntilExited(_ processes: [Process], gracePeriod: TimeInterval) {
         let deadline = Date().addingTimeInterval(max(0, gracePeriod))
-        while process.isRunning, Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
+        var pollDelay: TimeInterval = 0.005
+        while Date() < deadline, processes.contains(where: \.isRunning) {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            Thread.sleep(forTimeInterval: min(pollDelay, remaining))
+            pollDelay = min(pollDelay * 2, 0.05)
         }
-        if process.isRunning {
-            let pid = process.processIdentifier
-            if pid > 0 {
-                let pgid = Darwin.getpgid(pid)
-                if pgid > 0, pgid != Darwin.getpgrp() {
-                    _ = Darwin.kill(-pgid, SIGKILL)
-                }
-                _ = Darwin.kill(pid, SIGKILL)
-            }
-        }
+    }
+
+    private static func forceKillIfRunning(_ process: Process) {
+        guard process.isRunning else { return }
+        let pid = process.processIdentifier
+        guard pid > 0 else { return }
+        let pgid = Darwin.getpgid(pid)
+        if pgid > 0, pgid != Darwin.getpgrp() { _ = Darwin.kill(-pgid, SIGKILL) }
+        _ = Darwin.kill(pid, SIGKILL)
     }
 }
 
-/// Owns only cancellation, never socket lifetime. Shutdown and unregister
-/// share a lock so cancellation cannot affect an already recycled descriptor.
 nonisolated final class MacApplicationQueryCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var descriptor: Int32?
 
     func cancel() {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
         cancelled = true
         if let descriptor { _ = Darwin.shutdown(descriptor, SHUT_RDWR) }
     }
 
     fileprivate func register(_ descriptor: Int32) throws {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
         if cancelled { throw CancellationError() }
         self.descriptor = descriptor
     }
 
     fileprivate func unregister(_ descriptor: Int32) {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
         if self.descriptor == descriptor { self.descriptor = nil }
     }
 
     fileprivate func checkCancellation() throws {
-        lock.lock()
-        let cancelled = cancelled
-        lock.unlock()
-        if cancelled { throw CancellationError() }
+        lock.lock(); let isCancelled = cancelled; lock.unlock()
+        if isCancelled { throw CancellationError() }
     }
 }
 
@@ -241,8 +177,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
     #if !canImport(NolaCore)
     #error("NolaMac requires NolaCore.framework for its Application Service protocol identity")
     #endif
-    /// Client contracts do not adapt to whichever framework happens to link.
-    /// Keep this pure check testable without opening a store or starting a writer.
+
     static func validateLinkedContract(abiVersion: UInt32, serviceProtocol: UInt32) throws {
         guard abiVersion == applicationABIVersion, serviceProtocol == UInt32(protocolVersion) else {
             throw MacApplicationServiceError.rejected(
@@ -252,13 +187,10 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
 
     private static func requireLinkedContract() throws {
         try validateLinkedContract(abiVersion: nola_core_application_abi_version(),
-            serviceProtocol: nola_core_application_service_protocol_version())
+                                   serviceProtocol: nola_core_application_service_protocol_version())
     }
+
     private static let maximumFrameBytes = 16 * 1_024 * 1_024
-    // Commands and responses share the same newline-delimited transport
-    // envelope. Keep this aligned with nola-application's frame contract so
-    // bounded transcript-import batches are not rejected by the client before
-    // Core can validate them.
     private static let maximumCommandBytes = maximumFrameBytes
 
     let databaseURL: URL
@@ -270,77 +202,66 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
     init(databaseURL: URL) throws {
         try Self.requireLinkedContract()
         self.databaseURL = databaseURL
-        expertHostJournal = Self.makeExpertHostJournal(databaseURL)
+        self.expertHostJournal = Self.makeExpertHostJournal(databaseURL)
         let hash = Self.databaseIdentityHash(for: databaseURL)
-        socketURL = Self.serviceSocketURL(for: databaseURL)
-        clientID = Self.serviceClientID(hash: hash)
-        try FileManager.default.createDirectory(
-            at: databaseURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try MacApplicationServiceSupervisor.shared.ensureRunning(
-            databaseURL: databaseURL,
-            socketURL: socketURL
-        )
+        self.socketURL = Self.serviceSocketURL(for: databaseURL)
+        self.clientID = Self.serviceClientID(hash: hash)
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try MacApplicationServiceSupervisor.shared.ensureRunning(databaseURL: databaseURL, socketURL: socketURL)
         MacApplicationServiceSupervisor.shared.retainClient(socketURL: socketURL)
         ownsSupervisorReference = true
     }
 
     deinit {
-        if ownsSupervisorReference {
-            MacApplicationServiceSupervisor.shared.releaseClient(socketURL: socketURL)
-        }
+        if ownsSupervisorReference { MacApplicationServiceSupervisor.shared.releaseClient(socketURL: socketURL) }
     }
 
     private init(databaseURL: URL, socketURL: URL, clientID: String? = nil, retainsSupervisor: Bool = false) {
         self.databaseURL = databaseURL
-        expertHostJournal = Self.makeExpertHostJournal(databaseURL)
+        self.expertHostJournal = Self.makeExpertHostJournal(databaseURL)
         self.socketURL = socketURL
         self.clientID = clientID ?? Self.serviceClientID(for: databaseURL)
-        ownsSupervisorReference = retainsSupervisor
-        if retainsSupervisor {
-            MacApplicationServiceSupervisor.shared.retainClient(socketURL: socketURL)
-        }
+        self.ownsSupervisorReference = retainsSupervisor
+        if retainsSupervisor { MacApplicationServiceSupervisor.shared.retainClient(socketURL: socketURL) }
     }
 
-    /// Creating the application dependency graph must not perform fallible IO.
-    /// Startup and individual commands surface connection errors to their caller.
     static func deferred(databaseURL: URL) -> MacApplicationServiceClient {
         let hash = databaseIdentityHash(for: databaseURL)
-        return MacApplicationServiceClient(
-            databaseURL: databaseURL,
-            socketURL: serviceSocketURL(for: databaseURL),
-            clientID: serviceClientID(hash: hash),
-            retainsSupervisor: true
-        )
+        return MacApplicationServiceClient(databaseURL: databaseURL, socketURL: serviceSocketURL(for: databaseURL),
+                                           clientID: serviceClientID(hash: hash), retainsSupervisor: true)
     }
 
     func prepare() throws {
         try Self.requireLinkedContract()
-        try MacApplicationServiceSupervisor.shared.ensureRunning(
-            databaseURL: databaseURL,
-            socketURL: socketURL,
-            verifyExisting: true
-        )
+        try MacApplicationServiceSupervisor.shared.ensureRunning(databaseURL: databaseURL, socketURL: socketURL, verifyExisting: true)
     }
 
     func archiveIncompatibleStoreAndPrepare() throws -> URL? {
         try Self.requireLinkedContract()
-        return try MacApplicationServiceSupervisor.shared.archiveIncompatibleStoreAndStart(
-            databaseURL: databaseURL,
-            socketURL: socketURL
-        )
+        return try MacApplicationServiceSupervisor.shared.archiveIncompatibleStoreAndStart(databaseURL: databaseURL, socketURL: socketURL)
     }
 
-    fileprivate static func unstarted(
-        databaseURL: URL,
-        socketURL: URL
-    ) -> MacApplicationServiceClient {
+    fileprivate static func unstarted(databaseURL: URL, socketURL: URL) -> MacApplicationServiceClient {
         MacApplicationServiceClient(databaseURL: databaseURL, socketURL: socketURL)
     }
 
     static func isProjectionQuery(commandType: String, arguments: [String: Any]) -> Bool {
         AppleCommandContract.isObservation(commandType, arguments: arguments)
+    }
+
+    private func matchesEnvelope(_ response: [String: Any], requestID: String) -> Bool {
+        response["request_id"] as? String == requestID
+            && response["client_id"] as? String == clientID
+            && response["protocol_version"] as? Int == Self.protocolVersion
+    }
+
+    private func makeEnvelope(requestID: String, commandType: String, arguments: [String: Any], expectedRevision: UInt64? = nil) -> [String: Any] {
+        var request: [String: Any] = [
+            "protocol_version": Self.protocolVersion, "request_id": requestID, "client_id": clientID,
+            "command": ["type": commandType, "arguments": arguments],
+        ]
+        if let expectedRevision { request["expected_revision"] = expectedRevision }
+        return request
     }
 
     func execute(
@@ -351,92 +272,46 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         onCommittedRevision: ((UInt64?) -> Void)? = nil
     ) throws -> Data {
         try Self.requireLinkedContract()
-        // Establish a live writer before sending this stable operation
-        // identity. A transport failure is recovered by querying its durable
-        // receipt; the write command itself is never replayed implicitly.
         try queryCancellation?.checkCancellation()
-        try MacApplicationServiceSupervisor.shared.ensureRunning(
-            databaseURL: databaseURL,
-            socketURL: socketURL
-        )
-        guard var command = try JSONSerialization.jsonObject(
-            with: commandData,
-            options: [.fragmentsAllowed]
-        ) as? [String: Any],
-              let commandType = command.removeValue(forKey: "type") as? String,
-              !commandType.isEmpty else {
+        try MacApplicationServiceSupervisor.shared.ensureRunning(databaseURL: databaseURL, socketURL: socketURL)
+        guard var command = try JSONSerialization.jsonObject(with: commandData, options: [.fragmentsAllowed]) as? [String: Any],
+              let commandType = command.removeValue(forKey: "type") as? String, !commandType.isEmpty else {
             throw MacApplicationServiceError.invalidResponse
         }
         let isProjectionQuery = Self.isProjectionQuery(commandType: commandType, arguments: command)
-        guard queryCancellation == nil || isProjectionQuery else {
-            throw MacApplicationServiceError.invalidResponse
-        }
-        var request: [String: Any] = [
-            "protocol_version": Self.protocolVersion,
-            "request_id": requestID,
-            "client_id": clientID,
-            "command": [
-                "type": commandType,
-                "arguments": command,
-            ],
-        ]
-        if let expectedRevision {
-            request["expected_revision"] = expectedRevision
-        }
+        guard queryCancellation == nil || isProjectionQuery else { throw MacApplicationServiceError.invalidResponse }
+        let request = makeEnvelope(requestID: requestID, commandType: commandType, arguments: command, expectedRevision: expectedRevision)
         var response: [String: Any]
         var attemptedReceiptRecovery = false
         do {
             response = try send(request, queryCancellation: queryCancellation)
         } catch {
             try queryCancellation?.checkCancellation()
-            // Queries have no durable receipt. Their caller can reload the
-            // current projection; receipt recovery is reserved for mutations.
             if isProjectionQuery { throw error }
             let originalError = error
-            try? MacApplicationServiceSupervisor.shared.ensureRunning(
-                databaseURL: databaseURL,
-                socketURL: socketURL,
-                verifyExisting: true
-            )
+            try? MacApplicationServiceSupervisor.shared.ensureRunning(databaseURL: databaseURL, socketURL: socketURL, verifyExisting: true)
             let recovered: [String: Any]?
-            do {
-                attemptedReceiptRecovery = true
-                recovered = try recoverReceipt(requestID: requestID)
-            } catch {
-                throw originalError
-            }
+            do { attemptedReceiptRecovery = true; recovered = try recoverReceipt(requestID: requestID) }
+            catch { throw originalError }
             guard let recovered else { throw originalError }
             response = recovered
         }
-        guard response["request_id"] as? String == requestID,
-              response["client_id"] as? String == clientID,
-              response["protocol_version"] as? Int == Self.protocolVersion else {
-            throw MacApplicationServiceError.invalidResponse
-        }
+        guard matchesEnvelope(response, requestID: requestID) else { throw MacApplicationServiceError.invalidResponse }
         if response["status"] as? String == "accepted" {
             guard !isProjectionQuery else { throw MacApplicationServiceError.invalidResponse }
-            guard !attemptedReceiptRecovery else {
-                throw MacApplicationServiceError.outcomePending(requestID: requestID)
-            }
-            guard let recovered = try recoverReceipt(requestID: requestID) else {
+            guard !attemptedReceiptRecovery, let recovered = try recoverReceipt(requestID: requestID) else {
                 throw MacApplicationServiceError.outcomePending(requestID: requestID)
             }
             response = recovered
-            guard response["request_id"] as? String == requestID,
-                  response["client_id"] as? String == clientID,
-                  response["protocol_version"] as? Int == Self.protocolVersion else {
-                throw MacApplicationServiceError.invalidResponse
-            }
+            guard matchesEnvelope(response, requestID: requestID) else { throw MacApplicationServiceError.invalidResponse }
         }
         switch response["status"] as? String {
         case "committed":
             onCommittedRevision?((response["committed_revision"] as? NSNumber)?.uint64Value)
-            let result = response["result"] ?? NSNull()
-            return try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
+            return try JSONSerialization.data(withJSONObject: response["result"] ?? NSNull(), options: [.fragmentsAllowed])
         case "rejected":
             guard let error = AppleApplicationErrorReceipt.validated(response["error"]) else {
-                if isProjectionQuery { throw MacApplicationServiceError.invalidResponse }
-                throw MacApplicationServiceError.outcomePending(requestID: requestID)
+                throw isProjectionQuery ? MacApplicationServiceError.invalidResponse : MacApplicationServiceError.outcomePending(requestID: requestID)
             }
             throw MacApplicationServiceError.rejected(error.message)
         case "conflict":
@@ -446,29 +321,20 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
                   let actual = (conflict["actual_revision"] as? NSNumber)?.uint64Value else {
                 throw MacApplicationServiceError.invalidResponse
             }
-            throw MacApplicationServiceError.revisionConflict(
-                scope: scope,
-                expected: expected,
-                actual: actual
-            )
-        case "accepted":
-            throw MacApplicationServiceError.outcomePending(requestID: requestID)
-        default:
-            throw MacApplicationServiceError.invalidResponse
+            throw MacApplicationServiceError.revisionConflict(scope: scope, expected: expected, actual: actual)
+        case "accepted": throw MacApplicationServiceError.outcomePending(requestID: requestID)
+        default: throw MacApplicationServiceError.invalidResponse
         }
     }
 
     private static func makeExpertHostJournal(_ database: URL) -> ApplePendingCommandJournal {
-        ApplePendingCommandJournal(databaseURL: database, namespace: .expertHost,
-            validateOwners: AppleExpertHostIntentScope.validateJournalOwners)
+        ApplePendingCommandJournal(databaseURL: database, namespace: .expertHost, validateOwners: AppleExpertHostIntentScope.validateJournalOwners)
     }
 
-    /// Native Host-only typed channel. Transport IDs are distinct from business
-    /// intent IDs; uncertain requests retain their exact original envelope.
     func expertHostOperation<Result: Decodable>(_ operation: AppleExpertHostOperation<MacCanonicalJSONValue>) throws -> Result {
         try Self.requireLinkedContract()
         try MacApplicationServiceSupervisor.shared.ensureRunning(databaseURL: databaseURL, socketURL: socketURL)
-        guard let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(operation)) as? [String: Any] else {
+        guard let encoded = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(operation)) as? [String: Any] else {
             throw MacApplicationServiceError.invalidResponse
         }
         func rejected(_ error: [String: Any]?) -> MacApplicationServiceError {
@@ -479,29 +345,20 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             }
         }
         func decode(_ response: [String: Any], requestID: String) throws -> Result {
-            guard response["request_id"] as? String == requestID,
-                  response["client_id"] as? String == clientID,
-                  response["protocol_version"] as? Int == Self.protocolVersion else {
-                throw MacApplicationServiceError.outcomePending(requestID: requestID)
-            }
-            guard response["status"] as? String == "committed" else {
-                throw MacApplicationServiceError.invalidResponse
-            }
+            guard matchesEnvelope(response, requestID: requestID) else { throw MacApplicationServiceError.outcomePending(requestID: requestID) }
+            guard response["status"] as? String == "committed" else { throw MacApplicationServiceError.invalidResponse }
             let data = try JSONSerialization.data(withJSONObject: response["result"] ?? NSNull(), options: [.fragmentsAllowed])
             if !operation.isReadOnly { try Self.validateExpertMutationResult(data, operation: operation) }
-            return try JSONDecoder().decode(Result.self, from: data)
+            return try AppleJSONCodec.decoder.decode(Result.self, from: data)
         }
         func request(_ id: String) -> [String: Any] {
-            ["protocol_version": Self.protocolVersion, "request_id": id, "client_id": clientID,
-             "command": ["type": "host_expert_template_operation", "arguments": ["operation": encoded]]]
+            makeEnvelope(requestID: id, commandType: "host_expert_template_operation", arguments: ["operation": encoded])
         }
         if operation.isReadOnly {
             let id = UUID().uuidString.lowercased()
             let response = try send(request(id))
             if response["status"] as? String == "rejected" {
-                guard response["request_id"] as? String == id, response["client_id"] as? String == clientID,
-                      response["protocol_version"] as? Int == Self.protocolVersion,
-                      AppleApplicationErrorReceipt.validated(response["error"]) != nil else {
+                guard matchesEnvelope(response, requestID: id), AppleApplicationErrorReceipt.validated(response["error"]) != nil else {
                     throw MacApplicationServiceError.invalidResponse
                 }
                 throw rejected(response["error"] as? [String: Any])
@@ -519,60 +376,46 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
                 throw MacApplicationServiceError.outcomePending(requestID: key)
             }
             let original = try AppleExpertHostIntentScope.operation(in: saved)
-            if try AppleExpertHostIntentScope.stableIdentity(original) == stable {
-                existing = (key, saved)
-            } else if AppleExpertHostIntentScope.intersects(original, encoded) {
-                throw MacApplicationServiceError.outcomePending(requestID: key)
-            }
+            if try AppleExpertHostIntentScope.stableIdentity(original) == stable { existing = (key, saved) }
+            else if AppleExpertHostIntentScope.intersects(original, encoded) { throw MacApplicationServiceError.outcomePending(requestID: key) }
         }
         let hadPending = existing != nil
-        let envelope: [String: Any]
         let id: String
+        let envelope: [String: Any]
         if let existing { id = existing.0; envelope = existing.1 }
-        else {
-            id = UUID().uuidString.lowercased(); envelope = request(id)
-            pending[id] = envelope
-            try scope.save(pending)
-        }
+        else { id = UUID().uuidString.lowercased(); envelope = request(id); pending[id] = envelope; try scope.save(pending) }
         let response: [String: Any]
         do {
             if hadPending, let receipt = try recoverReceipt(requestID: id) { response = receipt }
             else { response = try send(envelope) }
         } catch { throw MacApplicationServiceError.outcomePending(requestID: id) }
-        guard response["request_id"] as? String == id,
-              response["client_id"] as? String == clientID,
-              response["protocol_version"] as? Int == Self.protocolVersion else {
-            throw MacApplicationServiceError.outcomePending(requestID: id)
-        }
+        guard matchesEnvelope(response, requestID: id) else { throw MacApplicationServiceError.outcomePending(requestID: id) }
         switch response["status"] as? String {
         case "committed":
             let value: Result
-            do { value = try decode(response, requestID: id) }
-            catch { throw MacApplicationServiceError.outcomePending(requestID: id) }
+            do { value = try decode(response, requestID: id) } catch { throw MacApplicationServiceError.outcomePending(requestID: id) }
             pending[id] = nil; try scope.save(pending)
             return value
         case "rejected":
             let failure = response["error"] as? [String: Any]
-            guard let checked = AppleApplicationErrorReceipt.validated(failure),
-                  !Self.expertOutcomeNeedsReopen(checked.code) else {
+            guard let checked = AppleApplicationErrorReceipt.validated(failure), !Self.expertOutcomeNeedsReopen(checked.code) else {
                 throw MacApplicationServiceError.outcomePending(requestID: id)
             }
             pending[id] = nil; try scope.save(pending)
             throw rejected(failure)
-        default:
-            throw MacApplicationServiceError.outcomePending(requestID: id)
+        default: throw MacApplicationServiceError.outcomePending(requestID: id)
         }
     }
 
     func resumePendingExpertAdmission<Result: Decodable>(_ input: AppleAdmitExpertConversationMessage) throws -> Result? {
         let scope = try expertHostJournal.beginTransaction()
         let pending: [String: [String: Any]]
-        do { pending = try scope.load(); scope.close() }
-        catch { scope.close(); throw error }
+        do { pending = try scope.load(); scope.close() } catch { scope.close(); throw error }
         let authority = AppleExpertTemplateAuthority.local()
-        let replay = AppleExpertHostOperation<MacCanonicalJSONValue>.admit(input: input,
-            context: .init(actor: authority.actor, request_host_id: authority.request_host_id, selections: [], builtins: []))
-        guard let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(replay)) as? [String: Any] else {
+        let replay = AppleExpertHostOperation<MacCanonicalJSONValue>.admit(
+            input: input, context: .init(actor: authority.actor, request_host_id: authority.request_host_id, selections: [], builtins: [])
+        )
+        guard let encoded = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(replay)) as? [String: Any] else {
             throw MacApplicationServiceError.invalidResponse
         }
         let stable = try AppleExpertHostIntentScope.stableIdentity(encoded)
@@ -582,12 +425,9 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
                   saved["protocol_version"] as? Int == Self.protocolVersion else {
                 throw MacApplicationServiceError.outcomePending(requestID: key)
             }
-            let original = try AppleExpertHostIntentScope.operation(in: saved)
-            if try AppleExpertHostIntentScope.stableIdentity(original) == stable { found = true }
+            if try AppleExpertHostIntentScope.stableIdentity(AppleExpertHostIntentScope.operation(in: saved)) == stable { found = true }
         }
         guard found else { return nil }
-        // expertHostOperation will replay the saved exact envelope and transport
-        // ID. The empty execution context above is only a stable-intent probe.
         return try expertHostOperation(replay)
     }
 
@@ -598,17 +438,15 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
          "command_savepoint_rollback_failed", "command_savepoint_release_failed"].contains(code)
     }
 
-    private static func validateExpertMutationResult(_ data: Data,
-        operation: AppleExpertHostOperation<MacCanonicalJSONValue>) throws {
+    private static func validateExpertMutationResult(_ data: Data, operation: AppleExpertHostOperation<MacCanonicalJSONValue>) throws {
         switch operation {
         case .admit(let input, _):
-            let value = try JSONDecoder().decode(AppleExpertMessageManifest<MacCanonicalJSONValue>.self, from: data)
-            guard value.version == 1, value.input == input,
-                  value.entries.map(\.participant) == input.selected_participants else {
+            let value = try AppleJSONCodec.decoder.decode(AppleExpertMessageManifest<MacCanonicalJSONValue>.self, from: data)
+            guard value.version == 1, value.input == input, value.entries.map(\.participant) == input.selected_participants else {
                 throw MacApplicationServiceError.invalidResponse
             }
         case .prepareResend(let input, _):
-            let value = try JSONDecoder().decode(ApplePreparedExpertResend<MacCanonicalJSONValue>.self, from: data)
+            let value = try AppleJSONCodec.decoder.decode(ApplePreparedExpertResend<MacCanonicalJSONValue>.self, from: data)
             guard value.input == input else { throw MacApplicationServiceError.invalidResponse }
         default: throw MacApplicationServiceError.invalidResponse
         }
@@ -620,37 +458,21 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         var acceptedReceipt: [String: Any]?
         repeat {
             let lookupRequestID = UUID().uuidString.lowercased()
-            let response = try send([
-                "protocol_version": Self.protocolVersion,
-                "request_id": lookupRequestID,
-                "client_id": clientID,
-                "command": [
-                    "type": "command_receipt",
-                    "arguments": ["request_id": requestID],
-                ],
-            ], deadline: DispatchTime.now().uptimeNanoseconds + UInt64(max(0, deadline.timeIntervalSinceNow) * 1_000_000_000))
-            guard response["request_id"] as? String == lookupRequestID,
-                  response["client_id"] as? String == clientID,
-                  response["protocol_version"] as? Int == Self.protocolVersion,
-                  response["status"] as? String == "committed" else {
+            let response = try send(
+                makeEnvelope(requestID: lookupRequestID, commandType: "command_receipt", arguments: ["request_id": requestID]),
+                deadline: DispatchTime.now().uptimeNanoseconds + UInt64(max(0, deadline.timeIntervalSinceNow) * 1_000_000_000)
+            )
+            guard matchesEnvelope(response, requestID: lookupRequestID), response["status"] as? String == "committed" else {
                 throw MacApplicationServiceError.invalidResponse
             }
             if response["result"] is NSNull {
-                Thread.sleep(forTimeInterval: retryDelay)
-                retryDelay = min(retryDelay * 2, 0.25)
-                continue
+                Thread.sleep(forTimeInterval: retryDelay); retryDelay = min(retryDelay * 2, 0.25); continue
             }
-            guard let receipt = response["result"] as? [String: Any],
-                  receipt["request_id"] as? String == requestID,
-                  receipt["client_id"] as? String == clientID,
-                  receipt["protocol_version"] as? Int == Self.protocolVersion else {
+            guard let receipt = response["result"] as? [String: Any], matchesEnvelope(receipt, requestID: requestID) else {
                 throw MacApplicationServiceError.invalidResponse
             }
             if receipt["status"] as? String == "accepted" {
-                acceptedReceipt = receipt
-                Thread.sleep(forTimeInterval: retryDelay)
-                retryDelay = min(retryDelay * 2, 0.25)
-                continue
+                acceptedReceipt = receipt; Thread.sleep(forTimeInterval: retryDelay); retryDelay = min(retryDelay * 2, 0.25); continue
             }
             return receipt
         } while Date() < deadline
@@ -660,215 +482,97 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
     func healthCheck() throws {
         try Self.requireLinkedContract()
         let requestID = UUID().uuidString.lowercased()
-        let response = try send([
-            "protocol_version": Self.protocolVersion,
-            "request_id": requestID,
-            "client_id": clientID,
-            "command": [
-                "type": "health",
-                "arguments": [:],
-            ],
-        ], deadline: DispatchTime.now().uptimeNanoseconds + 250_000_000)
-        guard response["request_id"] as? String == requestID,
-              response["client_id"] as? String == clientID,
-              response["protocol_version"] as? Int == Self.protocolVersion,
-              response["status"] as? String == "committed" else {
+        let response = try send(makeEnvelope(requestID: requestID, commandType: "health", arguments: [:]),
+                                deadline: DispatchTime.now().uptimeNanoseconds + 250_000_000)
+        guard matchesEnvelope(response, requestID: requestID), response["status"] as? String == "committed" else {
             throw MacApplicationServiceError.invalidResponse
         }
     }
 
-    func conversationRuntimeSnapshot(
-        conversationID: String,
-        queryCancellation: MacApplicationQueryCancellation? = nil
-    ) throws -> AppleConversationRuntimeSnapshot {
-        let payload: [String: Any] = [
-            "type": "conversation_runtime_snapshot",
-            "conversation_id": conversationID,
-        ]
-        let commandData = try JSONSerialization.data(withJSONObject: payload)
-        let data = try execute(commandData: commandData, queryCancellation: queryCancellation)
-        return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: data)
+    private struct ExecutionBackendsResponse: Decodable {
+        let backends: [MacRemoteExecutionBackend]
+        private enum CodingKeys: String, CodingKey { case backends }
+        init(from decoder: Decoder) throws {
+            backends = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent([MacRemoteExecutionBackend].self, forKey: .backends) ?? []
+        }
     }
 
-    func patchConversationControlState(
-        conversationID: String,
-        patch: AppleConversationControlPatch
-    ) throws -> AppleConversationRuntimeSnapshot {
-        struct PatchCommand: Encodable {
-            let type = "conversation_control_patch"
-            let conversation_id: String
-            let patch: AppleConversationControlPatch
-        }
-        let commandData = try JSONEncoder().encode(
-            PatchCommand(conversation_id: conversationID, patch: patch)
-        )
-        let data = try execute(commandData: commandData)
-        return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: data)
+    func conversationRuntimeSnapshot(conversationID: String, queryCancellation: MacApplicationQueryCancellation? = nil) throws -> AppleConversationRuntimeSnapshot {
+        let data = try execute(commandData: try JSONSerialization.data(withJSONObject: ["type": "conversation_runtime_snapshot", "conversation_id": conversationID]),
+                               queryCancellation: queryCancellation)
+        return try AppleJSONCodec.decoder.decode(AppleConversationRuntimeSnapshot.self, from: data)
     }
 
-    func executionBackendsList(
-        withUsage: Bool = true,
-        queryCancellation: MacApplicationQueryCancellation? = nil
-    ) throws -> [MacRemoteExecutionBackend] {
-        struct ListResponse: Decodable {
-            let backends: [MacRemoteExecutionBackend]
-            private enum CodingKeys: String, CodingKey { case backends }
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.backends = try container.decodeIfPresent([MacRemoteExecutionBackend].self, forKey: .backends) ?? []
-            }
-        }
-        let payload: [String: Any] = [
-            "type": "execution_backends_list",
-            "with_usage": withUsage,
-        ]
-        let commandData = try JSONSerialization.data(withJSONObject: payload)
-        let data = try execute(commandData: commandData, queryCancellation: queryCancellation)
-        return try JSONDecoder().decode(ListResponse.self, from: data).backends
+    func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) throws -> AppleConversationRuntimeSnapshot {
+        struct PatchCommand: Encodable { let type = "conversation_control_patch"; let conversation_id: String; let patch: AppleConversationControlPatch }
+        let data = try execute(commandData: try AppleJSONCodec.encoder.encode(PatchCommand(conversation_id: conversationID, patch: patch)))
+        return try AppleJSONCodec.decoder.decode(AppleConversationRuntimeSnapshot.self, from: data)
     }
 
-    func executionBackendsUsage(
-        backendID: String? = nil,
-        refresh: Bool = false,
-        queryCancellation: MacApplicationQueryCancellation? = nil
-    ) throws -> [MacRemoteExecutionBackend] {
-        struct UsageResponse: Decodable {
-            let backends: [MacRemoteExecutionBackend]
-            private enum CodingKeys: String, CodingKey { case backends }
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.backends = try container.decodeIfPresent([MacRemoteExecutionBackend].self, forKey: .backends) ?? []
-            }
-        }
-        var payload: [String: Any] = [
-            "type": "execution_backends_usage",
-            "refresh": refresh,
-        ]
-        if let trimmed = backendID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            payload["backend_id"] = trimmed
-        }
-        let commandData = try JSONSerialization.data(withJSONObject: payload)
-        let data = try execute(commandData: commandData, queryCancellation: queryCancellation)
-        return try JSONDecoder().decode(UsageResponse.self, from: data).backends
+    func executionBackendsList(withUsage: Bool = true, queryCancellation: MacApplicationQueryCancellation? = nil) throws -> [MacRemoteExecutionBackend] {
+        let data = try execute(commandData: try JSONSerialization.data(withJSONObject: ["type": "execution_backends_list", "with_usage": withUsage]),
+                               queryCancellation: queryCancellation)
+        return try AppleJSONCodec.decoder.decode(ExecutionBackendsResponse.self, from: data).backends
     }
 
-    func searchGitHubSkills(
-        query: String,
-        limit: Int = 10,
-        queryCancellation: MacApplicationQueryCancellation? = nil
-    ) throws -> [MacGitHubSkillSearchResult] {
-        struct SearchPayload: Encodable {
-            let type = "github_search"
-            let query: String
-            let limit: Int
-        }
-        struct Envelope: Encodable {
-            let type = "skill"
-            let command: SearchPayload
-        }
-        let commandData = try JSONEncoder().encode(
-            Envelope(command: SearchPayload(query: query, limit: limit))
-        )
-        let data = try execute(commandData: commandData, queryCancellation: queryCancellation)
-        return try JSONDecoder().decode(MacGitHubSkillSearchResponse.self, from: data).results
+    func executionBackendsUsage(backendID: String? = nil, refresh: Bool = false, queryCancellation: MacApplicationQueryCancellation? = nil) throws -> [MacRemoteExecutionBackend] {
+        var payload: [String: Any] = ["type": "execution_backends_usage", "refresh": refresh]
+        if let trimmed = backendID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty { payload["backend_id"] = trimmed }
+        let data = try execute(commandData: try JSONSerialization.data(withJSONObject: payload), queryCancellation: queryCancellation)
+        return try AppleJSONCodec.decoder.decode(ExecutionBackendsResponse.self, from: data).backends
     }
 
-    func installGitHubSkill(
-        source: String,
-        skillPath: String? = nil,
-        ref: String? = nil,
-        name: String? = nil
-    ) throws -> MacGitHubSkillInstallResult {
+    func searchGitHubSkills(query: String, limit: Int = 10, queryCancellation: MacApplicationQueryCancellation? = nil) throws -> [MacGitHubSkillSearchResult] {
+        struct SearchPayload: Encodable { let type = "github_search"; let query: String; let limit: Int }
+        struct Envelope: Encodable { let type = "skill"; let command: SearchPayload }
+        let data = try execute(commandData: try AppleJSONCodec.encoder.encode(Envelope(command: SearchPayload(query: query, limit: limit))),
+                               queryCancellation: queryCancellation)
+        return try AppleJSONCodec.decoder.decode(MacGitHubSkillSearchResponse.self, from: data).results
+    }
+
+    func installGitHubSkill(source: String, skillPath: String? = nil, ref: String? = nil, name: String? = nil) throws -> MacGitHubSkillInstallResult {
         struct InstallPayload: Encodable {
-            let type = "github_install"
-            let source: String
-            let skillPath: String?
-            let ref: String?
-            let name: String?
-
-            private enum CodingKeys: String, CodingKey {
-                case type
-                case source
-                case skillPath = "skill_path"
-                case ref
-                case name
-            }
+            let type = "github_install"; let source: String; let skillPath: String?; let ref: String?; let name: String?
+            private enum CodingKeys: String, CodingKey { case type, source, ref, name; case skillPath = "skill_path" }
         }
-        struct Envelope: Encodable {
-            let type = "skill"
-            let command: InstallPayload
+        struct Envelope: Encodable { let type = "skill"; let command: InstallPayload }
+        func clean(_ value: String?) -> String? {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed?.isEmpty == true ? nil : trimmed
         }
-        let trimmedPath = skillPath?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedRef = ref?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let commandData = try JSONEncoder().encode(
-            Envelope(command: InstallPayload(
-                source: source.trimmingCharacters(in: .whitespacesAndNewlines),
-                skillPath: trimmedPath?.isEmpty == true ? nil : trimmedPath,
-                ref: trimmedRef?.isEmpty == true ? nil : trimmedRef,
-                name: trimmedName?.isEmpty == true ? nil : trimmedName
-            ))
-        )
-        let data = try execute(commandData: commandData)
-        return try JSONDecoder().decode(MacGitHubSkillInstallResponse.self, from: data).installed
+        let commandData = try AppleJSONCodec.encoder.encode(Envelope(command: InstallPayload(
+            source: source.trimmingCharacters(in: .whitespacesAndNewlines), skillPath: clean(skillPath), ref: clean(ref), name: clean(name)
+        )))
+        return try AppleJSONCodec.decoder.decode(MacGitHubSkillInstallResponse.self, from: execute(commandData: commandData)).installed
     }
 
-    func send(
-        _ request: [String: Any],
-        queryCancellation: MacApplicationQueryCancellation? = nil,
-        deadline requestedDeadline: UInt64? = nil
-    ) throws -> [String: Any] {
+    func send(_ request: [String: Any], queryCancellation: MacApplicationQueryCancellation? = nil, deadline requestedDeadline: UInt64? = nil) throws -> [String: Any] {
         #if DEBUG
-        let diagnoseMainThread = Thread.isMainThread
-            && ProcessInfo.processInfo.environment["NOLA_DIAGNOSE_MAIN_SERVICE"] == "1"
+        let diagnoseMainThread = Thread.isMainThread && ProcessInfo.processInfo.environment["NOLA_DIAGNOSE_MAIN_SERVICE"] == "1"
         let diagnosticStart = SuspendingClock.now
         defer {
             if diagnoseMainThread {
                 let elapsed = diagnosticStart.duration(to: .now)
                 if elapsed > .milliseconds(5) {
-                    // Never include request bodies, credentials or resource paths.
                     print("main_service_timing elapsed=\(elapsed) stack=\(Thread.callStackSymbols.prefix(22).joined(separator: " | "))")
                 }
             }
         }
         #endif
-        // One monotonic deadline covers connect, write and read. Receiving a
-        // partial frame must not reset the budget or keep a client thread alive.
         let deadline: UInt64? = requestedDeadline ?? (DispatchTime.now().uptimeNanoseconds + 30_000_000_000)
         try queryCancellation?.checkCancellation()
         let payload = try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys])
-        guard payload.count < Self.maximumCommandBytes else {
-            throw MacApplicationServiceError.connectionFailed("request exceeds the command limit")
-        }
-        guard payload.count < Self.maximumFrameBytes else {
-            throw MacApplicationServiceError.connectionFailed("request exceeds the frame limit")
-        }
-        var framed = payload
-        framed.append(0x0A)
-
+        guard payload.count < Self.maximumCommandBytes else { throw MacApplicationServiceError.connectionFailed("request exceeds the command limit") }
+        guard payload.count < Self.maximumFrameBytes else { throw MacApplicationServiceError.connectionFailed("request exceeds the frame limit") }
+        var framed = payload; framed.append(0x0A)
         let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard descriptor >= 0 else {
-            throw MacApplicationServiceError.connectionFailed(Self.posixMessage())
-        }
-        defer {
-            queryCancellation?.unregister(descriptor)
-            Darwin.close(descriptor)
-        }
+        guard descriptor >= 0 else { throw MacApplicationServiceError.connectionFailed(Self.posixMessage()) }
+        defer { queryCancellation?.unregister(descriptor); Darwin.close(descriptor) }
         var noSignal: Int32 = 1
-        _ = withUnsafePointer(to: &noSignal) {
-            Darwin.setsockopt(
-                descriptor,
-                SOL_SOCKET,
-                SO_NOSIGPIPE,
-                $0,
-                socklen_t(MemoryLayout<Int32>.size)
-            )
-        }
+        _ = withUnsafePointer(to: &noSignal) { Darwin.setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, $0, socklen_t(MemoryLayout<Int32>.size)) }
         if deadline != nil {
             let flags = Darwin.fcntl(descriptor, F_GETFL)
-            guard flags >= 0, Darwin.fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else {
-                throw MacApplicationServiceError.connectionFailed(Self.posixMessage())
-            }
+            guard flags >= 0, Darwin.fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { throw MacApplicationServiceError.connectionFailed(Self.posixMessage()) }
         }
         try queryCancellation?.register(descriptor)
         try Self.connect(descriptor, path: socketURL.path, deadline: deadline)
@@ -881,16 +585,11 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
                 try Self.waitForSocket(descriptor, events: Int16(POLLOUT), deadline: deadline)
                 let count = Darwin.write(descriptor, base.advanced(by: sent), rawBuffer.count - sent)
                 try queryCancellation?.checkCancellation()
-                if count < 0, errno == EINTR || (deadline != nil && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                    continue
-                }
-                guard count > 0 else {
-                    throw MacApplicationServiceError.connectionFailed(Self.posixMessage())
-                }
+                if count < 0, errno == EINTR || (deadline != nil && (errno == EAGAIN || errno == EWOULDBLOCK)) { continue }
+                guard count > 0 else { throw MacApplicationServiceError.connectionFailed(Self.posixMessage()) }
                 sent += count
             }
         }
-
         var response = Data()
         var buffer = Self.readBufferPool.checkout()
         defer { Self.readBufferPool.checkin(buffer) }
@@ -898,9 +597,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         while response.count <= Self.maximumFrameBytes {
             try queryCancellation?.checkCancellation()
             try Self.waitForSocket(descriptor, events: Int16(POLLIN), deadline: deadline)
-            let count = buffer.withUnsafeMutableBytes { rawBuffer in
-                Darwin.read(descriptor, rawBuffer.baseAddress, rawBuffer.count)
-            }
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
             try queryCancellation?.checkCancellation()
             if count == 0 { break }
             guard count > 0 else {
@@ -908,15 +605,10 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
                 throw MacApplicationServiceError.connectionFailed(Self.posixMessage())
             }
             let chunk = buffer[0..<count]
-            if let newline = chunk.firstIndex(of: 0x0A) {
-                response.append(contentsOf: chunk[..<newline])
-                reachedFrameEnd = true
-                break
-            }
+            if let newline = chunk.firstIndex(of: 0x0A) { response.append(contentsOf: chunk[..<newline]); reachedFrameEnd = true; break }
             response.append(contentsOf: chunk)
         }
-        guard reachedFrameEnd, !response.isEmpty,
-              response.count <= Self.maximumFrameBytes,
+        guard reachedFrameEnd, !response.isEmpty, response.count <= Self.maximumFrameBytes,
               let object = try JSONSerialization.jsonObject(with: response) as? [String: Any] else {
             throw MacApplicationServiceError.invalidResponse
         }
@@ -927,15 +619,12 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
         guard let deadline else { return }
         while true {
             let now = DispatchTime.now().uptimeNanoseconds
-            guard now < deadline else {
-                throw MacApplicationServiceError.connectionFailed("service request timed out")
-            }
+            guard now < deadline else { throw MacApplicationServiceError.connectionFailed("service request timed out") }
             let remainingMS = min((deadline - now + 999_999) / 1_000_000, UInt64(Int32.max))
             var descriptorState = pollfd(fd: descriptor, events: events, revents: 0)
             let result = Darwin.poll(&descriptorState, 1, Int32(remainingMS))
             if result > 0 { return }
-            if result == 0 { continue }
-            if errno == EINTR { continue }
+            if result == 0 || errno == EINTR { continue }
             throw MacApplicationServiceError.connectionFailed(posixMessage())
         }
     }
@@ -947,15 +636,13 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             throw MacApplicationServiceError.connectionFailed("service socket path is too long")
         }
         address.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &address.sun_path) { destination in
-            destination.initializeMemory(as: UInt8.self, repeating: 0)
-            destination.copyBytes(from: pathBytes)
+        withUnsafeMutableBytes(of: &address.sun_path) {
+            $0.initializeMemory(as: UInt8.self, repeating: 0)
+            $0.copyBytes(from: pathBytes)
         }
         let length = socklen_t(MemoryLayout<sa_family_t>.size + pathBytes.count + 1)
-        let result = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(descriptor, $0, length)
-            }
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(descriptor, $0, length) }
         }
         if result != 0, deadline != nil, errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK {
             try waitForSocket(descriptor, events: Int16(POLLOUT), deadline: deadline)
@@ -964,97 +651,48 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
             guard Darwin.getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &socketError, &size) == 0 else {
                 throw MacApplicationServiceError.connectionFailed(posixMessage())
             }
-            guard socketError == 0 else {
-                throw MacApplicationServiceError.connectionFailed(String(cString: strerror(socketError)))
-            }
+            guard socketError == 0 else { throw MacApplicationServiceError.connectionFailed(String(cString: strerror(socketError))) }
             return
         }
-        guard result == 0 else {
-            throw MacApplicationServiceError.connectionFailed(posixMessage())
-        }
+        guard result == 0 else { throw MacApplicationServiceError.connectionFailed(posixMessage()) }
     }
 
     static func serviceSocketURL(for databaseURL: URL) -> URL {
-        if let discovered = readDiscoveredSocketURL(for: databaseURL) {
-            return discovered
-        }
-        return serviceSocketURL(hash: databaseIdentityHash(for: databaseURL))
+        readDiscoveredSocketURL(for: databaseURL) ?? serviceSocketURL(hash: databaseIdentityHash(for: databaseURL))
     }
 
-    /// Reads `<db>.service.json` written atomically by `nola-store::ServiceLock`,
-    /// validating symlink safety (`O_NOFOLLOW`), owner EUID, permissions, live PID,
-    /// and target socket ownership (`S_ISSOCK` + same EUID) before trusting the socket path.
     private static func readDiscoveredSocketURL(for databaseURL: URL) -> URL? {
-        let discoveryPath = "\(databaseURL.path).service.json"
-        let fd = Darwin.open(discoveryPath, O_RDONLY | O_NOFOLLOW)
+        let fd = Darwin.open("\(databaseURL.path).service.json", O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
-
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_uid == Darwin.geteuid(),
-              (st.st_mode & 0o077) == 0,
-              st.st_size > 0,
-              st.st_size <= 16_384 else {
-            return nil
-        }
-
+        guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_uid == Darwin.geteuid(),
+              (st.st_mode & 0o077) == 0, st.st_size > 0, st.st_size <= 16_384 else { return nil }
         var bytes = [UInt8](repeating: 0, count: Int(st.st_size))
-        let readCount = bytes.withUnsafeMutableBytes { buf in
-            Darwin.read(fd, buf.baseAddress, buf.count)
-        }
-        guard readCount > 0 else { return nil }
-        let data = Data(bytes[0..<readCount])
-
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let proto = obj["protocol_version"] as? Int,
-              proto == protocolVersion,
-              let euid = (obj["euid"] as? NSNumber)?.uint32Value,
-              euid == Darwin.geteuid(),
-              let pid = (obj["pid"] as? NSNumber)?.int32Value,
-              pid > 0,
-              Darwin.kill(pid, 0) == 0,
-              let socketPath = obj["socket_path"] as? String,
-              !socketPath.isEmpty else {
-            return nil
-        }
-
+        let readCount = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+        guard readCount > 0,
+              let obj = try? JSONSerialization.jsonObject(with: Data(bytes[0..<readCount])) as? [String: Any],
+              obj["protocol_version"] as? Int == protocolVersion,
+              (obj["euid"] as? NSNumber)?.uint32Value == Darwin.geteuid(),
+              let pid = (obj["pid"] as? NSNumber)?.int32Value, pid > 0, Darwin.kill(pid, 0) == 0,
+              let socketPath = obj["socket_path"] as? String, !socketPath.isEmpty else { return nil }
         var sockStat = stat()
-        guard Darwin.lstat(socketPath, &sockStat) == 0,
-              (sockStat.st_mode & S_IFMT) == S_IFSOCK,
-              sockStat.st_uid == Darwin.geteuid() else {
-            return nil
-        }
+        guard Darwin.lstat(socketPath, &sockStat) == 0, (sockStat.st_mode & S_IFMT) == S_IFSOCK,
+              sockStat.st_uid == Darwin.geteuid() else { return nil }
         return URL(fileURLWithPath: socketPath, isDirectory: false)
     }
 
     private static func serviceSocketURL(hash: UInt64) -> URL {
-        // This is a protocol identity shared with nola-service-client. Both the
-        // native app and Agent Host must address the same single writer for a
-        // database; a platform-specific socket name starts competing services
-        // and produces revision conflicts during transcript reconciliation.
-        let hexadecimal = String(format: "%016llx", hash)
-        return URL(fileURLWithPath: "/tmp", isDirectory: true).appendingPathComponent(
-            "nola-application-v\(protocolVersion)-\(hexadecimal).sock",
-            isDirectory: false
-        )
+        URL(fileURLWithPath: "/tmp", isDirectory: true)
+            .appendingPathComponent("nola-application-v\(protocolVersion)-\(String(format: "%016llx", hash)).sock", isDirectory: false)
     }
 
-    static func serviceClientID(for databaseURL: URL) -> String {
-        serviceClientID(hash: databaseIdentityHash(for: databaseURL))
-    }
-
-    private static func serviceClientID(hash: UInt64) -> String {
-        String(format: "nola-local-%016llx", hash)
-    }
+    static func serviceClientID(for databaseURL: URL) -> String { serviceClientID(hash: databaseIdentityHash(for: databaseURL)) }
+    private static func serviceClientID(hash: UInt64) -> String { String(format: "nola-local-%016llx", hash) }
 
     private static func databaseIdentityHash(for databaseURL: URL) -> UInt64 {
         var hash: UInt64 = 14_695_981_039_346_656_037
-        for byte in databaseIdentityPath(for: databaseURL).utf8 {
-            hash ^= UInt64(byte)
-            hash &*= 1_099_511_628_211
-        }
+        for byte in databaseIdentityPath(for: databaseURL).utf8 { hash ^= UInt64(byte); hash &*= 1_099_511_628_211 }
         return hash
     }
 
@@ -1074,10 +712,7 @@ nonisolated final class MacApplicationServiceClient: @unchecked Sendable {
     }
 
     private static let readBufferPool = MacReadBufferPool(bufferSize: 64 * 1_024, maxCached: 8)
-
-    private static func posixMessage() -> String {
-        String(cString: strerror(errno))
-    }
+    private static func posixMessage() -> String { String(cString: strerror(errno)) }
 }
 
 nonisolated private final class MacReadBufferPool: @unchecked Sendable {
@@ -1086,31 +721,19 @@ nonisolated private final class MacReadBufferPool: @unchecked Sendable {
     private let bufferSize: Int
     private let maxCached: Int
 
-    init(bufferSize: Int, maxCached: Int) {
-        self.bufferSize = bufferSize
-        self.maxCached = maxCached
-    }
+    init(bufferSize: Int, maxCached: Int) { self.bufferSize = bufferSize; self.maxCached = maxCached }
 
     func checkout() -> [UInt8] {
-        lock.lock()
-        let reused = available.popLast()
-        lock.unlock()
+        lock.lock(); let reused = available.popLast(); lock.unlock()
         return reused ?? [UInt8](repeating: 0, count: bufferSize)
     }
 
     func checkin(_ buffer: [UInt8]) {
         guard buffer.count == bufferSize else { return }
-        lock.lock()
-        if available.count < maxCached {
-            available.append(buffer)
-        }
-        lock.unlock()
+        lock.lock(); if available.count < maxCached { available.append(buffer) }; lock.unlock()
     }
 }
 
-/// Drain stderr for the entire child lifetime, not only after startup fails.
-/// Otherwise a full pipe can stall a healthy service, and a synchronous read
-/// during recovery can wait indefinitely for a still-open writer.
 nonisolated private final class MacApplicationServiceStderr: @unchecked Sendable {
     let pipe = Pipe()
     private let lock = NSLock()
@@ -1120,24 +743,17 @@ nonisolated private final class MacApplicationServiceStderr: @unchecked Sendable
     init() {
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else {
-                handle.readabilityHandler = nil
-                return
-            }
+            guard !data.isEmpty else { handle.readabilityHandler = nil; return }
             self?.append(data)
         }
     }
 
-    deinit {
-        pipe.fileHandleForReading.readabilityHandler = nil
-    }
+    deinit { pipe.fileHandleForReading.readabilityHandler = nil }
 
     private func append(_ data: Data) {
-        lock.lock()
-        defer { lock.unlock() }
-        if data.count >= limit {
-            tail = Data(data.suffix(limit))
-        } else {
+        lock.lock(); defer { lock.unlock() }
+        if data.count >= limit { tail = Data(data.suffix(limit)) }
+        else {
             let overflow = tail.count + data.count - limit
             if overflow > 0 { tail.removeFirst(overflow) }
             tail.append(data)
@@ -1145,11 +761,8 @@ nonisolated private final class MacApplicationServiceStderr: @unchecked Sendable
     }
 
     func diagnostic() -> String {
-        lock.lock()
-        let data = tail
-        lock.unlock()
-        return String(decoding: data, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock(); let data = tail; lock.unlock()
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -1157,41 +770,22 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
     static let shared = MacApplicationServiceSupervisor()
 
     static func serviceArguments(
-        databaseURL: URL,
-        socketURL: URL,
-        parentPID: Int32 = ProcessInfo.processInfo.processIdentifier,
-        archiveIncompatibleStoreAt archiveURL: URL? = nil,
-        projectURL: URL? = nil
+        databaseURL: URL, socketURL: URL, parentPID: Int32 = ProcessInfo.processInfo.processIdentifier,
+        archiveIncompatibleStoreAt archiveURL: URL? = nil, projectURL: URL? = nil
     ) -> [String] {
-        var arguments = [
-            "server",
-            "--database", databaseURL.path,
-            "--socket", socketURL.path,
-            "--parent-pid", String(parentPID),
-        ]
+        var arguments = ["server", "--database", databaseURL.path, "--socket", socketURL.path, "--parent-pid", String(parentPID)]
         if let projectURL {
             let standardized = projectURL.standardizedFileURL.path
-            if !standardized.isEmpty, standardized != "/" {
-                arguments.append(contentsOf: ["--project", standardized])
-            }
+            if !standardized.isEmpty, standardized != "/" { arguments.append(contentsOf: ["--project", standardized]) }
         }
-        if let archiveURL {
-            arguments.append(contentsOf: ["--archive-incompatible-store", archiveURL.path])
-        }
+        if let archiveURL { arguments.append(contentsOf: ["--archive-incompatible-store", archiveURL.path]) }
         return arguments
     }
 
     private static func resolvedServiceWorkingDirectoryURL(databaseURL: URL) -> URL {
-        let candidates = [
-            MacAppEnvironment.shared.scratchWorkspaceURL,
-            databaseURL.deletingLastPathComponent(),
-            FileManager.default.temporaryDirectory
-        ]
-        for candidate in candidates {
+        for candidate in [MacAppEnvironment.shared.scratchWorkspaceURL, databaseURL.deletingLastPathComponent(), FileManager.default.temporaryDirectory] {
             let standardized = candidate.standardizedFileURL.path
-            if !standardized.isEmpty, standardized != "/" {
-                return candidate.standardizedFileURL
-            }
+            if !standardized.isEmpty, standardized != "/" { return candidate.standardizedFileURL }
         }
         return FileManager.default.temporaryDirectory
     }
@@ -1200,23 +794,15 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
     private var ownedProcesses: [String: Process] = [:]
     private var stderrBuffers: [String: MacApplicationServiceStderr] = [:]
     private var clientReferences: [String: Int] = [:]
-    private final class WeakLifecycleGate {
-        weak var value: NSRecursiveLock?
-        init(_ value: NSRecursiveLock) { self.value = value }
-    }
+    private final class WeakLifecycleGate { weak var value: NSRecursiveLock?; init(_ value: NSRecursiveLock) { self.value = value } }
     private var lifecycleGates: [String: WeakLifecycleGate] = [:]
     private var activeStopOperations = 0
     private var terminating = false
 
-    var isStoppingServices: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return terminating || activeStopOperations > 0
-    }
+    var isStoppingServices: Bool { lock.lock(); defer { lock.unlock() }; return terminating || activeStopOperations > 0 }
 
     private func lifecycleGate(for socketURL: URL) -> NSRecursiveLock {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
         if let existing = lifecycleGates[socketURL.path]?.value { return existing }
         lifecycleGates = lifecycleGates.filter { $0.value.value != nil }
         let gate = NSRecursiveLock()
@@ -1226,149 +812,67 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
 
     private init() {}
 
-    func ensureRunning(
-        databaseURL: URL,
-        socketURL: URL,
-        verifyExisting: Bool = false
-    ) throws {
-        _ = try ensureRunning(
-            databaseURL: databaseURL,
-            socketURL: socketURL,
-            verifyExisting: verifyExisting,
-            archiveIncompatibleStoreAt: nil
-        )
+    func ensureRunning(databaseURL: URL, socketURL: URL, verifyExisting: Bool = false) throws {
+        _ = try ensureRunning(databaseURL: databaseURL, socketURL: socketURL, verifyExisting: verifyExisting, archiveIncompatibleStoreAt: nil)
     }
 
-    func archiveIncompatibleStoreAndStart(
-        databaseURL: URL,
-        socketURL: URL
-    ) throws -> URL? {
-        let archiveRoot = databaseURL.deletingLastPathComponent()
-            .appendingPathComponent("Recovered Stores", isDirectory: true)
-        let archiveURL = archiveRoot.appendingPathComponent(
-            "incompatible-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.lowercased())",
-            isDirectory: true
-        )
-        let archived = try ensureRunning(
-            databaseURL: databaseURL,
-            socketURL: socketURL,
-            verifyExisting: true,
-            archiveIncompatibleStoreAt: archiveURL
-        )
-        return archived && FileManager.default.fileExists(atPath: archiveURL.path)
-            ? archiveURL
-            : nil
+    func archiveIncompatibleStoreAndStart(databaseURL: URL, socketURL: URL) throws -> URL? {
+        let archiveURL = databaseURL.deletingLastPathComponent().appendingPathComponent("Recovered Stores", isDirectory: true)
+            .appendingPathComponent("incompatible-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let archived = try ensureRunning(databaseURL: databaseURL, socketURL: socketURL, verifyExisting: true, archiveIncompatibleStoreAt: archiveURL)
+        return archived && FileManager.default.fileExists(atPath: archiveURL.path) ? archiveURL : nil
     }
 
-    private func ensureRunning(
-        databaseURL: URL,
-        socketURL: URL,
-        verifyExisting: Bool,
-        archiveIncompatibleStoreAt archiveURL: URL?
-    ) throws -> Bool {
+    private func ensureRunning(databaseURL: URL, socketURL: URL, verifyExisting: Bool, archiveIncompatibleStoreAt archiveURL: URL?) throws -> Bool {
         if !verifyExisting && archiveURL == nil {
             lock.lock()
             let stopping = terminating || activeStopOperations > 0
             let running = ownedProcesses[socketURL.path]?.isRunning == true
             lock.unlock()
-            if stopping {
-                throw CancellationError()
-            }
-            if running {
-                return false
-            }
+            if stopping { throw CancellationError() }
+            if running { return false }
         }
         let gate = lifecycleGate(for: socketURL)
-        gate.lock()
-        defer { gate.unlock() }
+        gate.lock(); defer { gate.unlock() }
         lock.lock()
-        guard !terminating, activeStopOperations == 0 else {
-            lock.unlock()
-            throw CancellationError()
-        }
+        guard !terminating, activeStopOperations == 0 else { lock.unlock(); throw CancellationError() }
         let existing = ownedProcesses[socketURL.path]
         lock.unlock()
-
-        if !verifyExisting, let existing, existing.isRunning {
-            return false
-        }
-        let client = MacApplicationServiceClient.unstarted(
-            databaseURL: databaseURL,
-            socketURL: socketURL
-        )
+        if !verifyExisting, let existing, existing.isRunning { return false }
+        let client = MacApplicationServiceClient.unstarted(databaseURL: databaseURL, socketURL: socketURL)
         if (try? client.healthCheck()) != nil { return false }
-
-        if let existing, existing.isRunning {
-            try waitUntilHealthy(client: client, process: existing)
-            return false
-        }
-        // Match nola-service-client's process lock. The in-process gate
-        // cannot serialize a concurrent Agent Host launch for this database.
+        if let existing, existing.isRunning { try waitUntilHealthy(client: client, process: existing); return false }
         let startupLock = try Self.acquireStartupLock(for: socketURL)
         defer { close(startupLock) }
         if (try? client.healthCheck()) != nil { return false }
-
-        guard let executableURL = Self.executableURL() else {
-            throw MacApplicationServiceError.executableUnavailable
-        }
-        try FileManager.default.createDirectory(
-            at: databaseURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        guard let executableURL = Self.executableURL() else { throw MacApplicationServiceError.executableUnavailable }
+        try FileManager.default.createDirectory(at: databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let workingDirectoryURL = Self.resolvedServiceWorkingDirectoryURL(databaseURL: databaseURL)
-        try? FileManager.default.createDirectory(
-            at: workingDirectoryURL,
-            withIntermediateDirectories: true
-        )
+        try? FileManager.default.createDirectory(at: workingDirectoryURL, withIntermediateDirectories: true)
         let process = Process()
         process.executableURL = executableURL
         process.currentDirectoryURL = workingDirectoryURL
-        process.arguments = Self.serviceArguments(
-            databaseURL: databaseURL,
-            socketURL: socketURL,
-            archiveIncompatibleStoreAt: archiveURL,
-            projectURL: workingDirectoryURL
-        )
-        process.environment = MacAppEnvironment.shared.launchAgentEnvironment(
-            projectURL: workingDirectoryURL
-        )
-        if MacProcessRuntimePolicy.allowsStartupIntegrations {
-            process.environment?["NOLA_MAC_SCHEDULER_OWNER"] = "application"
-        }
+        process.arguments = Self.serviceArguments(databaseURL: databaseURL, socketURL: socketURL, archiveIncompatibleStoreAt: archiveURL, projectURL: workingDirectoryURL)
+        process.environment = MacAppEnvironment.shared.launchAgentEnvironment(projectURL: workingDirectoryURL)
+        if MacProcessRuntimePolicy.allowsStartupIntegrations { process.environment?["NOLA_MAC_SCHEDULER_OWNER"] = "application" }
         #if DEBUG
-        if ProcessInfo.processInfo.environment["NOLA_SERVICE_QUERY_TIMING"] == "1" {
-            process.environment?["NOLA_SERVICE_QUERY_TIMING"] = "1"
-        }
+        if ProcessInfo.processInfo.environment["NOLA_SERVICE_QUERY_TIMING"] == "1" { process.environment?["NOLA_SERVICE_QUERY_TIMING"] = "1" }
         #endif
         let stderr = MacApplicationServiceStderr()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = stderr.pipe
-        do {
-            try process.run()
-        } catch {
-            throw MacApplicationServiceError.launchFailed(error.localizedDescription)
-        }
+        do { try process.run() } catch { throw MacApplicationServiceError.launchFailed(error.localizedDescription) }
         MacOwnedChildProcessRegistry.shared.register(process)
-        lock.lock()
-        ownedProcesses[socketURL.path] = process
-        stderrBuffers[socketURL.path] = stderr
-        lock.unlock()
+        lock.lock(); ownedProcesses[socketURL.path] = process; stderrBuffers[socketURL.path] = stderr; lock.unlock()
         do {
             try waitUntilHealthy(client: client, process: process)
         } catch {
-            // Only this launch belongs to this failure. Never leave a failed
-            // child registered, and never wait for EOF from inherited pipes.
-            lock.lock()
-            ownedProcesses.removeValue(forKey: socketURL.path)
-            stderrBuffers.removeValue(forKey: socketURL.path)
-            lock.unlock()
+            lock.lock(); ownedProcesses.removeValue(forKey: socketURL.path); stderrBuffers.removeValue(forKey: socketURL.path); lock.unlock()
             Self.stop(process)
             let detail = stderr.diagnostic()
             if !detail.isEmpty {
-                if let classified = Self.classifiedStartupFailure(from: detail) {
-                    throw classified
-                }
+                if let classified = Self.classifiedStartupFailure(from: detail) { throw classified }
                 throw MacApplicationServiceError.launchFailed(detail)
             }
             throw error
@@ -1379,29 +883,23 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
     static func acquireStartupLock(for socketURL: URL) throws -> Int32 {
         let path = socketURL.deletingPathExtension().appendingPathExtension("startup.lock").path
         let descriptor = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
-        guard descriptor >= 0 else {
-            throw MacApplicationServiceError.launchFailed(String(cString: strerror(errno)))
-        }
+        guard descriptor >= 0 else { throw MacApplicationServiceError.launchFailed(String(cString: strerror(errno))) }
         var acquired = false
         defer { if !acquired { close(descriptor) } }
         var metadata = stat()
-        guard fstat(descriptor, &metadata) == 0,
-              metadata.st_mode & S_IFMT == S_IFREG,
+        guard fstat(descriptor, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
               metadata.st_uid == geteuid(), metadata.st_mode & 0o077 == 0 else {
             throw MacApplicationServiceError.launchFailed("Application Service startup lock is not a private regular file.")
         }
         let deadline = ContinuousClock.now + .seconds(5)
+        var pollDelay: TimeInterval = 0.005
         while ContinuousClock.now < deadline {
-            if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
-                acquired = true
-                return descriptor
-            }
+            if flock(descriptor, LOCK_EX | LOCK_NB) == 0 { acquired = true; return descriptor }
             let code = errno
             if code == EINTR { continue }
-            guard code == EWOULDBLOCK else {
-                throw MacApplicationServiceError.launchFailed(String(cString: strerror(code)))
-            }
-            Thread.sleep(forTimeInterval: 0.01)
+            guard code == EWOULDBLOCK else { throw MacApplicationServiceError.launchFailed(String(cString: strerror(code))) }
+            Thread.sleep(forTimeInterval: pollDelay)
+            pollDelay = min(pollDelay * 2, 0.05)
         }
         throw MacApplicationServiceError.launchFailed("Application Service startup coordination timed out.")
     }
@@ -1412,15 +910,11 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   object["type"] as? String == "nola.service.startup_failure",
                   (object["protocol_version"] as? NSNumber)?.intValue == 1,
-                  let code = object["code"] as? String,
-                  let detail = object["detail"] as? String else { continue }
+                  let code = object["code"] as? String, let detail = object["detail"] as? String else { continue }
             switch code {
-            case "incompatible_canonical_store":
-                return .incompatibleStore(detail)
-            case "service_startup_failed", "invalid_service_arguments":
-                return .launchFailed(detail)
-            default:
-                return nil
+            case "incompatible_canonical_store": return .incompatibleStore(detail)
+            case "service_startup_failed", "invalid_service_arguments": return .launchFailed(detail)
+            default: return nil
             }
         }
         return nil
@@ -1428,50 +922,35 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
 
     func retainClient(socketURL: URL) {
         let gate = lifecycleGate(for: socketURL)
-        gate.lock()
-        defer { gate.unlock() }
-        lock.lock()
-        clientReferences[socketURL.path, default: 0] += 1
-        lock.unlock()
+        gate.lock(); defer { gate.unlock() }
+        lock.lock(); clientReferences[socketURL.path, default: 0] += 1; lock.unlock()
     }
 
     func releaseClient(socketURL: URL) {
         let gate = lifecycleGate(for: socketURL)
-        gate.lock()
-        defer { gate.unlock() }
+        gate.lock(); defer { gate.unlock() }
         let process: Process?
         let stderr: MacApplicationServiceStderr?
         lock.lock()
         let key = socketURL.path
-        guard let referenceCount = clientReferences[key] else {
-            lock.unlock()
-            return
-        }
-        let remaining = referenceCount - 1
-        if remaining == 0 {
+        guard let referenceCount = clientReferences[key] else { lock.unlock(); return }
+        if referenceCount - 1 == 0 {
             clientReferences.removeValue(forKey: key)
             process = ownedProcesses.removeValue(forKey: key)
             stderr = stderrBuffers.removeValue(forKey: key)
         } else {
-            clientReferences[key] = remaining
-            process = nil
-            stderr = nil
+            clientReferences[key] = referenceCount - 1; process = nil; stderr = nil
         }
         lock.unlock()
-        if let process {
-            withExtendedLifetime(stderr) { Self.stop(process) }
-        }
+        if let process { withExtendedLifetime(stderr) { Self.stop(process) } }
     }
 
     func ownsProcessForTesting(socketURL: URL) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return ownedProcesses[socketURL.path]?.isRunning == true
+        lock.lock(); defer { lock.unlock() }; return ownedProcesses[socketURL.path]?.isRunning == true
     }
 
     func ownedProcessIdentifier(socketURL: URL) -> Int32? {
-        lock.lock()
-        defer { lock.unlock() }
+        lock.lock(); defer { lock.unlock() }
         guard let process = ownedProcesses[socketURL.path], process.isRunning else { return nil }
         return process.processIdentifier
     }
@@ -1479,18 +958,13 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
     #if DEBUG
     func queryTimingsForTesting(databaseURL: URL) -> String {
         let socket = MacApplicationServiceClient.serviceSocketURL(for: databaseURL)
-        lock.lock()
-        let buffer = stderrBuffers[socket.path]
-        lock.unlock()
-        return (buffer?.diagnostic() ?? "").split(separator: "\n")
-            .filter { $0.hasPrefix("nola_query_timing command=") }.joined(separator: "\n")
+        lock.lock(); let buffer = stderrBuffers[socket.path]; lock.unlock()
+        return (buffer?.diagnostic() ?? "").split(separator: "\n").filter { $0.hasPrefix("nola_query_timing command=") }.joined(separator: "\n")
     }
     #endif
 
     func stopOwnedProcesses(permanently: Bool = false) {
         lock.lock()
-        // AppKit may request a final layout after applicationWillTerminate.
-        // A normal service restart can reopen the gate, application exit cannot.
         if permanently { terminating = true }
         activeStopOperations += 1
         let keys = Set(ownedProcesses.keys).union(lifecycleGates.keys).sorted()
@@ -1501,63 +975,40 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
             return gate
         }
         lock.unlock()
-        // Startup/release holds one gate only. Acquire the stop snapshot in a
-        // stable order without holding the shared metadata lock during waits.
         for gate in gates { gate.lock() }
         defer {
-            lock.lock()
-            activeStopOperations -= 1
-            lock.unlock()
+            lock.lock(); activeStopOperations -= 1; lock.unlock()
             for gate in gates.reversed() { gate.unlock() }
         }
         lock.lock()
         let processes = Array(ownedProcesses.values)
         let buffers = Array(stderrBuffers.values)
-        ownedProcesses.removeAll()
-        stderrBuffers.removeAll()
-        // Clients can outlive an explicit stop and later restart their service.
-        // Keep their references so the last release still reclaims that writer.
+        ownedProcesses.removeAll(); stderrBuffers.removeAll()
         lock.unlock()
-        withExtendedLifetime(buffers) {
-            for process in processes {
-                Self.stop(process)
-            }
-        }
+        withExtendedLifetime(buffers) { for process in processes { Self.stop(process) } }
     }
 
-    private static func stop(_ process: Process) {
-        MacOwnedChildProcessRegistry.shared.stop(process, gracePeriod: 2)
-    }
+    private static func stop(_ process: Process) { MacOwnedChildProcessRegistry.shared.stop(process, gracePeriod: 2) }
 
-    private func waitUntilHealthy(
-        client: MacApplicationServiceClient,
-        process: Process
-    ) throws {
+    private func waitUntilHealthy(client: MacApplicationServiceClient, process: Process) throws {
         let deadline = Date().addingTimeInterval(5)
+        var pollDelay: TimeInterval = 0.01
         repeat {
             if (try? client.healthCheck()) != nil { return }
-            if !process.isRunning {
-                throw MacApplicationServiceError.launchFailed(
-                    "service exited with status \(process.terminationStatus)"
-                )
-            }
-            Thread.sleep(forTimeInterval: 0.02)
+            if !process.isRunning { throw MacApplicationServiceError.launchFailed("service exited with status \(process.terminationStatus)") }
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { break }
+            Thread.sleep(forTimeInterval: min(pollDelay, remaining))
+            pollDelay = min(pollDelay * 2, 0.1)
         } while Date() < deadline
-        // Readiness failure is not authority to kill an existing writer.
-        // The new-launch caller alone owns cleanup of its failed child.
         throw MacApplicationServiceError.launchFailed("startup timed out")
     }
 
     private static func executableURL() -> URL? {
         if let configured = ProcessInfo.processInfo.environment["NOLA_APPLICATION_SERVICE_EXECUTABLE"],
-           FileManager.default.isExecutableFile(atPath: configured) {
-            return URL(fileURLWithPath: configured)
-        }
-        if let bundled = Bundle.main.url(forAuxiliaryExecutable: "nola-runtime") {
-            return bundled
-        }
-        let adjacent = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/MacOS/nola-runtime", isDirectory: false)
+           FileManager.default.isExecutableFile(atPath: configured) { return URL(fileURLWithPath: configured) }
+        if let bundled = Bundle.main.url(forAuxiliaryExecutable: "nola-runtime") { return bundled }
+        let adjacent = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/nola-runtime", isDirectory: false)
         return FileManager.default.isExecutableFile(atPath: adjacent.path) ? adjacent : nil
     }
 }

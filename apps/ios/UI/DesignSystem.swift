@@ -1,34 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-// File Overview:
-// - Purpose: Implements DesignSystem logic in the iOS UI layer.
-// - Interfaces:
-//   - DesignTokens
-//   - NolaPage
-//   - NolaPageHeader
-//   - NolaCard
-//   - NolaDivider
-//   - NolaBadge
-//   - NolaIconBadge
-//   - NolaInlineEmptyState
-//   - NolaTactilePressStyle
-// - APIs:
-//   - none
-//
 import SwiftUI
 import UIKit
 
 // MARK: - Nola Design System
 
 struct DesignTokens {
-    // Shared semantic colors for reading, navigation and interactive controls.
     private static func mobileColor(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in
             let rgb = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(red: CGFloat((rgb >> 16) & 255) / 255,
-                           green: CGFloat((rgb >> 8) & 255) / 255,
-                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+            return UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
         })
     }
+
     static let primaryColor = mobileColor(0x111113, 0xF5F5F7)
     static let actionColor = mobileColor(0x18181B, 0xF5F5F7)
     static let contentColor = primaryColor
@@ -44,7 +27,6 @@ struct DesignTokens {
     static let dangerColor = Color("NolaDanger")
     static let infoColor = mobileColor(0x2563EB, 0x6CA8FF)
 
-    // Both Apple clients align fallback surfaces with canonical Liquid Obsidian & Porcelain tokens.
     static let backgroundColor = mobileColor(0xF6F6F8, 0x000000)
     static let chromeColor = mobileColor(0xF6F6F8, 0x000000)
     static let surfaceColor = mobileColor(0xFFFFFF, 0x1C1C1E)
@@ -54,9 +36,7 @@ struct DesignTokens {
     static let choiceFillColor = mobileColor(0xEFEFF2, 0x26262A)
     static let choiceSelectedFillColor = mobileColor(0x18181B, 0x2C2C2E)
     static let choiceSelectedForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
-    static let choiceSelectedBorderColor = Color(uiColor: UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.18) : .clear
-    })
+    static let choiceSelectedBorderColor = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.18) : .clear })
     static let userBubbleColor = mobileColor(0x18181B, 0x2C2C2E)
     static let userBubbleForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
     static let userBubbleBorderColor = mobileColor(0x18181B, 0x3A3A3D)
@@ -67,33 +47,16 @@ struct DesignTokens {
     static let strongBorderColor = Color("NolaControlOutline")
     static let separatorColor = mobileColor(0xE5E5EA, 0x323238)
 
-    static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.075)
-    }
-
-    static func glassRimColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.09)
-    }
-
+    static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.075) }
+    static func glassRimColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.09) }
     static func glassTintColor(for colorScheme: ColorScheme, strong: Bool = false) -> Color {
-        if colorScheme == .dark {
-            return Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255).opacity(strong ? 0.72 : 0.56)
-        }
-        return Color.white.opacity(strong ? 0.76 : 0.62)
+        colorScheme == .dark
+            ? Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255).opacity(strong ? 0.72 : 0.56)
+            : Color.white.opacity(strong ? 0.76 : 0.62)
     }
-
-    static func dashedBorderColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.17) : Color.black.opacity(0.16)
-    }
-
-    static func floatingShadowColor(for colorScheme: ColorScheme) -> Color {
-        Color.black.opacity(colorScheme == .dark ? 0.52 : 0.08)
-    }
-
-    static func focusBorderColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.22)
-    }
-
+    static func dashedBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.17) : Color.black.opacity(0.16) }
+    static func floatingShadowColor(for colorScheme: ColorScheme) -> Color { Color.black.opacity(colorScheme == .dark ? 0.52 : 0.08) }
+    static func focusBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.22) }
     static func choiceSelectedBorderColor(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.24) : Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255)
     }
@@ -131,43 +94,22 @@ struct DesignTokens {
     static let streamRevealDuration = 0.12
     static let maximumVisualBacklog = 0.32
 
-    static var disclosureAnimation: Animation {
-        .timingCurve(0.20, 0.74, 0.24, 1.00, duration: motionBase)
-    }
-
-    static var streamRevealAnimation: Animation {
-        .timingCurve(0.16, 0.76, 0.22, 1.00, duration: streamRevealDuration)
-    }
-
-    static var responsiveAnimation: Animation {
-        .snappy(duration: motionBase, extraBounce: 0)
-    }
-
-    static var revealAnimation: Animation {
-        .smooth(duration: motionSlow)
-    }
+    static var disclosureAnimation: Animation { .timingCurve(0.20, 0.74, 0.24, 1.00, duration: motionBase) }
+    static var streamRevealAnimation: Animation { .timingCurve(0.16, 0.76, 0.22, 1.00, duration: streamRevealDuration) }
+    static var responsiveAnimation: Animation { .snappy(duration: motionBase, extraBounce: 0) }
+    static var revealAnimation: Animation { .smooth(duration: motionSlow) }
 }
 
 extension View {
-    /// Content stays on its reading axis.
-    func nolaDisclosureTransition() -> some View {
-        transition(.opacity)
-    }
+    func nolaDisclosureTransition() -> some View { transition(.opacity) }
 }
 
-/// A platform-native disclosure with one motion contract across management
-/// pages. Keeping expansion in our design system avoids relying on the
-/// OS-version-specific animation used by `DisclosureGroup`.
 struct NolaDisclosure<Label: View, Content: View>: View {
     @Binding private var isExpanded: Bool
     private let label: Label
     private let content: Content
 
-    init(
-        isExpanded: Binding<Bool>,
-        @ViewBuilder content: () -> Content,
-        @ViewBuilder label: () -> Label
-    ) {
+    init(isExpanded: Binding<Bool>, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
         _isExpanded = isExpanded
         self.label = label()
         self.content = content()
@@ -176,13 +118,10 @@ struct NolaDisclosure<Label: View, Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(DesignTokens.disclosureAnimation) {
-                    isExpanded.toggle()
-                }
+                withAnimation(DesignTokens.disclosureAnimation) { isExpanded.toggle() }
             } label: {
                 HStack(spacing: DesignTokens.spacing_sm) {
-                    label
-                        .foregroundStyle(DesignTokens.contentColor)
+                    label.foregroundStyle(DesignTokens.contentColor)
                     Spacer(minLength: DesignTokens.spacing_sm)
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
@@ -193,14 +132,9 @@ struct NolaDisclosure<Label: View, Content: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(
-                isExpanded ? Text("Expanded") : Text("Collapsed")
-            )
+            .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
 
-            if isExpanded {
-                content
-                    .nolaDisclosureTransition()
-            }
+            if isExpanded { content.nolaDisclosureTransition() }
         }
     }
 }
@@ -211,30 +145,34 @@ enum NolaHaptics {
     private static let actionGenerator = UIImpactFeedbackGenerator(style: .light)
     private static let notificationGenerator = UINotificationFeedbackGenerator()
 
-    static func selection() {
-        selectionGenerator.selectionChanged()
-        selectionGenerator.prepare()
-    }
+    static func selection() { selectionGenerator.selectionChanged(); selectionGenerator.prepare() }
+    static func send() { actionGenerator.impactOccurred(intensity: 0.48); actionGenerator.prepare() }
+    static func primaryAction() { actionGenerator.impactOccurred(intensity: 0.72); actionGenerator.prepare() }
+    static func success() { notificationGenerator.notificationOccurred(.success); notificationGenerator.prepare() }
+    static func warning() { notificationGenerator.notificationOccurred(.warning); notificationGenerator.prepare() }
+}
 
-    static func send() {
-        actionGenerator.impactOccurred(intensity: 0.48)
-        actionGenerator.prepare()
-    }
-
-    static func primaryAction() {
-        actionGenerator.impactOccurred(intensity: 0.72)
-        actionGenerator.prepare()
-    }
-
-    static func success() {
-        notificationGenerator.notificationOccurred(.success)
-        notificationGenerator.prepare()
-    }
-
-    static func warning() {
-        notificationGenerator.notificationOccurred(.warning)
-        notificationGenerator.prepare()
-    }
+private func styledNolaButton(
+    _ configuration: ButtonStyleConfiguration,
+    colorScheme: ColorScheme,
+    isEnabled: Bool,
+    isPrimary: Bool,
+    cornerRadius: CGFloat,
+    horizontalPadding: CGFloat = 0
+) -> some View {
+    let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    let palette = AppleButtonTokens.palette(for: colorScheme)
+    let variant = configuration.role == .destructive ? palette.destructive : (isPrimary ? palette.primary : palette.secondary)
+    let fill = !isEnabled ? variant.disabledFill : (configuration.isPressed ? variant.pressedFill : variant.fill)
+    return configuration.label
+        .foregroundStyle(isEnabled ? variant.foreground : variant.disabledForeground)
+        .padding(.horizontal, horizontalPadding)
+        .frame(minWidth: 44, minHeight: 44)
+        .background(fill, in: shape)
+        .overlay(shape.strokeBorder(isEnabled ? variant.border : variant.disabledBorder, lineWidth: 1))
+        .contentShape(shape)
+        .scaleEffect(configuration.isPressed ? 0.98 : 1)
+        .animation(.easeOut(duration: DesignTokens.motionFast), value: configuration.isPressed)
 }
 
 struct NolaPrimaryButtonStyle: ButtonStyle {
@@ -243,25 +181,7 @@ struct NolaPrimaryButtonStyle: ButtonStyle {
     var cornerRadius: CGFloat = DesignTokens.radius_md
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let palette = AppleButtonTokens.palette(for: colorScheme)
-        let variant = configuration.role == .destructive ? palette.destructive : palette.primary
-        let fill = !isEnabled ? variant.disabledFill : (configuration.isPressed ? variant.pressedFill : variant.fill)
-        let fg = isEnabled ? variant.foreground : variant.disabledForeground
-        let border = isEnabled ? variant.border : variant.disabledBorder
-        configuration.label
-            .foregroundStyle(fg)
-            .frame(minWidth: 44, minHeight: 44)
-            .background(fill, in: shape)
-            .overlay(
-                shape.strokeBorder(border, lineWidth: 1)
-            )
-            .contentShape(shape)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(
-                .easeOut(duration: DesignTokens.motionFast),
-                value: configuration.isPressed
-            )
+        styledNolaButton(configuration, colorScheme: colorScheme, isEnabled: isEnabled, isPrimary: true, cornerRadius: cornerRadius)
     }
 }
 
@@ -272,26 +192,7 @@ struct NolaSecondaryButtonStyle: ButtonStyle {
     var horizontalPadding: CGFloat = 14
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let palette = AppleButtonTokens.palette(for: colorScheme)
-        let variant = configuration.role == .destructive ? palette.destructive : palette.secondary
-        let fill = !isEnabled ? variant.disabledFill : (configuration.isPressed ? variant.pressedFill : variant.fill)
-        let fg = isEnabled ? variant.foreground : variant.disabledForeground
-        let border = isEnabled ? variant.border : variant.disabledBorder
-        configuration.label
-            .foregroundStyle(fg)
-            .padding(.horizontal, horizontalPadding)
-            .frame(minWidth: 44, minHeight: 44)
-            .background(fill, in: shape)
-            .overlay(
-                shape.strokeBorder(border, lineWidth: 1)
-            )
-            .contentShape(shape)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(
-                .easeOut(duration: DesignTokens.motionFast),
-                value: configuration.isPressed
-            )
+        styledNolaButton(configuration, colorScheme: colorScheme, isEnabled: isEnabled, isPrimary: false, cornerRadius: cornerRadius, horizontalPadding: horizontalPadding)
     }
 }
 
@@ -303,91 +204,51 @@ struct NolaPressableButtonStyle: ButtonStyle {
         configuration.label
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-            .background(
-                configuration.isPressed ? ghost.pressedFill : ghost.fill,
-                in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
-            )
-            .animation(
-                .easeOut(duration: DesignTokens.motionFast),
-                value: configuration.isPressed
-            )
+            .background(configuration.isPressed ? ghost.pressedFill : ghost.fill, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
+            .animation(.easeOut(duration: DesignTokens.motionFast), value: configuration.isPressed)
     }
 }
 
 struct NolaTactilePressStyle: ButtonStyle {
     enum Preset {
-        case control
-        case card
-
-        var pressedScale: CGFloat {
-            switch self {
-            case .control: return 0.94
-            case .card: return 0.98
-            }
-        }
-
-        var pressedOpacity: Double {
-            switch self {
-            case .control: return 0.86
-            case .card: return 0.92
-            }
-        }
+        case control, card
+        var pressedScale: CGFloat { self == .control ? 0.94 : 0.98 }
+        var pressedOpacity: Double { self == .control ? 0.86 : 0.92 }
     }
 
     let preset: Preset
-
-    init(preset: Preset = .control) {
-        self.preset = preset
-    }
+    init(preset: Preset = .control) { self.preset = preset }
 
     func makeBody(configuration: Configuration) -> some View {
-        let isPressed = configuration.isPressed
         configuration.label
-            .scaleEffect(isPressed ? preset.pressedScale : 1)
-            .opacity(isPressed ? preset.pressedOpacity : 1)
-            .animation(
-                .spring(response: 0.22, dampingFraction: 0.72),
-                value: isPressed
-            )
+            .scaleEffect(configuration.isPressed ? preset.pressedScale : 1)
+            .opacity(configuration.isPressed ? preset.pressedOpacity : 1)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
 
 extension ButtonStyle where Self == NolaTactilePressStyle {
-    static var nolaTactileControl: NolaTactilePressStyle {
-        NolaTactilePressStyle(preset: .control)
-    }
-
-    static var nolaTactileCard: NolaTactilePressStyle {
-        NolaTactilePressStyle(preset: .card)
-    }
+    static var nolaTactileControl: NolaTactilePressStyle { NolaTactilePressStyle(preset: .control) }
+    static var nolaTactileCard: NolaTactilePressStyle { NolaTactilePressStyle(preset: .card) }
 }
 
 struct NolaPageBackground: View {
-    var body: some View {
-        DesignTokens.backgroundColor
-            .ignoresSafeArea()
-            .accessibilityHidden(true)
-    }
+    var body: some View { DesignTokens.backgroundColor.ignoresSafeArea().accessibilityHidden(true) }
 }
 
 struct NolaPage<Content: View>: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: DesignTokens.spacing_xl) {
-                content
-            }
-            .frame(maxWidth: DesignTokens.pageMaxWidth, alignment: .leading)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.horizontal, horizontalSizeClass == .regular ? DesignTokens.spacing_xl : DesignTokens.spacing_lg)
-            .padding(.top, DesignTokens.spacing_lg)
-            .padding(.bottom, DesignTokens.pageBottomInset)
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_xl) { content }
+                .frame(maxWidth: DesignTokens.pageMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.horizontal, horizontalSizeClass == .regular ? DesignTokens.spacing_xl : DesignTokens.spacing_lg)
+                .padding(.top, DesignTokens.spacing_lg)
+                .padding(.bottom, DesignTokens.pageBottomInset)
         }
         .scrollContentBackground(.hidden)
         .clipped()
@@ -403,45 +264,21 @@ struct NolaPageHeader: View {
     var tint: Color = DesignTokens.primaryColor
     var trailing: AnyView?
 
-    init<Trailing: View>(
-        icon: String? = nil,
-        title: String,
-        subtitle: String? = nil,
-        tint: Color = DesignTokens.primaryColor,
-        @ViewBuilder trailing: () -> Trailing
-    ) {
-        self.icon = icon
-        self.title = title
-        self.subtitle = subtitle
-        self.tint = tint
-        self.trailing = AnyView(trailing())
+    init<Trailing: View>(icon: String? = nil, title: String, subtitle: String? = nil, tint: Color = DesignTokens.primaryColor, @ViewBuilder trailing: () -> Trailing) {
+        self.icon = icon; self.title = title; self.subtitle = subtitle; self.tint = tint; self.trailing = AnyView(trailing())
     }
 
     init(icon: String? = nil, title: String, subtitle: String? = nil, tint: Color = DesignTokens.primaryColor) {
-        self.icon = icon
-        self.title = title
-        self.subtitle = subtitle
-        self.tint = tint
-        self.trailing = nil
+        self.icon = icon; self.title = title; self.subtitle = subtitle; self.tint = tint; self.trailing = nil
     }
 
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
-                heading
-                if let trailing { trailing }
-            }
+            VStack(alignment: .leading, spacing: DesignTokens.spacing_md) { heading; if let trailing { trailing } }
         } else if let trailing {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: DesignTokens.spacing_md) {
-                    heading
-                    Spacer(minLength: 0)
-                    trailing.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
-                    heading
-                    trailing
-                }
+                HStack(alignment: .center, spacing: DesignTokens.spacing_md) { heading; Spacer(minLength: 0); trailing.fixedSize() }
+                VStack(alignment: .leading, spacing: DesignTokens.spacing_md) { heading; trailing }
             }
         } else {
             heading
@@ -455,30 +292,17 @@ struct NolaPageHeader: View {
         return layout {
             if let icon, !icon.isEmpty {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(tint.opacity(0.09))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: icon)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(tint)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint.opacity(0.09)).frame(width: 40, height: 40)
+                    Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundColor(tint)
                 }
             }
-
             VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(.title2, design: .default, weight: .semibold))
-                    .foregroundColor(DesignTokens.contentColor)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.system(.title2, design: .default, weight: .semibold)).foregroundColor(DesignTokens.contentColor).fixedSize(horizontal: false, vertical: true)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(subtitle).font(.subheadline).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: DesignTokens.spacing_sm) }
-
         }
     }
 }
@@ -486,22 +310,15 @@ struct NolaPageHeader: View {
 struct NolaCard<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.spacing_md) {
-            content
-        }
-        .padding(DesignTokens.spacing_lg)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
-        )
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+        return VStack(alignment: .leading, spacing: DesignTokens.spacing_md) { content }
+            .padding(DesignTokens.spacing_lg)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.surfaceColor, in: shape)
+            .overlay(shape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
     }
 }
 
@@ -513,9 +330,7 @@ struct NolaPressableStyle: ButtonStyle {
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
             .background(
-                configuration.isPressed
-                    ? (colorScheme == .dark ? Color.white.opacity(0.09) : DesignTokens.rowFillColor)
-                    : Color.clear,
+                configuration.isPressed ? (colorScheme == .dark ? Color.white.opacity(0.09) : DesignTokens.rowFillColor) : Color.clear,
                 in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
             )
             .animation(DesignTokens.responsiveAnimation, value: configuration.isPressed)
@@ -542,20 +357,13 @@ struct NolaBadge: View {
     let tint: Color
 
     init(_ text: String, icon: String? = nil, tint: Color = DesignTokens.primaryColor) {
-        self.text = text
-        self.icon = icon
-        self.tint = tint
+        self.text = text; self.icon = icon; self.tint = tint
     }
 
     var body: some View {
         HStack(spacing: 5) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.caption2.weight(.bold))
-            }
-            Text(text)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
+            if let icon { Image(systemName: icon).font(.caption2.weight(.bold)) }
+            Text(text).font(.caption.weight(.semibold)).lineLimit(1)
         }
         .foregroundColor(tint)
         .padding(.horizontal, 9)
@@ -575,10 +383,7 @@ struct NolaIconBadge: View {
             .font(.system(size: max(12, size * 0.45), weight: .semibold))
             .foregroundColor(tint)
             .frame(width: size, height: size)
-            .background(
-                Circle()
-                    .fill(tint.opacity(DesignTokens.overlayMediumOpacity))
-            )
+            .background(Circle().fill(tint.opacity(DesignTokens.overlayMediumOpacity)))
     }
 }
 
@@ -592,47 +397,25 @@ struct NolaInlineEmptyState: View {
     var actionTitle: String?
     var action: (() -> Void)?
 
-    init(
-        icon: String,
-        title: String,
-        message: String? = nil,
-        tint: Color = DesignTokens.primaryColor,
-        actionTitle: String? = nil,
-        action: (() -> Void)? = nil
-    ) {
-        self.icon = icon
-        self.title = title
-        self.message = message
-        self.tint = tint
-        self.actionTitle = actionTitle
-        self.action = action
+    init(icon: String, title: String, message: String? = nil, tint: Color = DesignTokens.primaryColor, actionTitle: String? = nil, action: (() -> Void)? = nil) {
+        self.icon = icon; self.title = title; self.message = message; self.tint = tint; self.actionTitle = actionTitle; self.action = action
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: DesignTokens.spacing_md))
             : AnyLayout(HStackLayout(alignment: .top, spacing: DesignTokens.spacing_md))
         return layout {
             NolaIconBadge(icon: icon, tint: tint, size: DesignTokens.iconBadgeSizeLarge)
-
             VStack(alignment: .leading, spacing: 5) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundColor(.primary).fixedSize(horizontal: false, vertical: true)
                 if let message, !message.isEmpty {
-                    Text(message)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(message).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }
                 if let actionTitle, let action {
                     Button(action: action) {
-                        Text(actionTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: DesignTokens.rowHeightCompact)
-                            .contentShape(Rectangle())
+                        Text(actionTitle).font(.subheadline.weight(.semibold)).frame(minHeight: DesignTokens.rowHeightCompact).contentShape(Rectangle())
                     }
                     .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: DesignTokens.radius_sm))
                     .padding(.top, 2)
@@ -642,44 +425,27 @@ struct NolaInlineEmptyState: View {
         }
         .padding(DesignTokens.spacing_md)
         .frame(maxWidth: .infinity, minHeight: DesignTokens.rowHeightStandard, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                .fill(DesignTokens.rowFillColor)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_lg, style: .continuous)
-                .stroke(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 1)
-        )
+        .background(shape.fill(DesignTokens.rowFillColor))
+        .overlay(shape.stroke(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 1))
     }
 }
 
 struct NolaSectionTitle: View {
     let icon: String?
     let title: String
-
-    init(icon: String? = nil, title: String) {
-        self.icon = icon
-        self.title = title
-    }
+    init(icon: String? = nil, title: String) { self.icon = icon; self.title = title }
 
     var body: some View {
         HStack(spacing: 8) {
             if let icon, !icon.isEmpty {
-                Image(systemName: icon)
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(DesignTokens.primaryColor)
-                    .frame(width: 14)
+                Image(systemName: icon).font(.caption.weight(.bold)).foregroundColor(DesignTokens.primaryColor).frame(width: 14)
             }
-            Text(title.uppercased())
-                .font(.caption.weight(.bold))
-                .foregroundColor(.secondary)
-                .tracking(0.8)
+            Text(title.uppercased()).font(.caption.weight(.bold)).foregroundColor(.secondary).tracking(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-/// Minimum interaction bounds live inside the button label, not outside its action.
 struct NolaActionButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var colorScheme
@@ -688,31 +454,24 @@ struct NolaActionButtonStyle: ButtonStyle {
         configuration.label
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
-            .background(
-                NolaSurfaceBackground(
-                    fill: configuration.isPressed
-                        ? (colorScheme == .dark ? Color.white.opacity(0.09) : DesignTokens.rowFillColor)
-                        : DesignTokens.surfaceColor,
-                    border: DesignTokens.hairlineBorderColor(for: colorScheme),
-                    cornerRadius: DesignTokens.radius_sm,
-                    raised: false
-                )
-            )
+            .background(NolaSurfaceBackground(
+                fill: configuration.isPressed ? (colorScheme == .dark ? Color.white.opacity(0.09) : DesignTokens.rowFillColor) : DesignTokens.surfaceColor,
+                border: DesignTokens.hairlineBorderColor(for: colorScheme),
+                cornerRadius: DesignTokens.radius_sm,
+                raised: false
+            ))
             .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.45)
     }
 }
 
 struct NolaSwitchToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Toggle(isOn: configuration.$isOn) {
-            configuration.label
-        }
-        .toggleStyle(.switch)
-        .tint(DesignTokens.switchTintColor)
+        Toggle(isOn: configuration.$isOn) { configuration.label }
+            .toggleStyle(.switch)
+            .tint(DesignTokens.switchTintColor)
     }
 }
 
-/// The title, chevron and trailing whitespace are one accessible disclosure action.
 struct NolaRowDisclosureStyle: DisclosureGroupStyle {
     var isReasoning = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -721,24 +480,17 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: isReasoning ? 0 : 4) {
             let toggleButton = Button {
-                if isReasoning {
-                    configuration.isExpanded.toggle()
-                } else {
-                    withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
-                        configuration.isExpanded.toggle()
-                    }
-                }
+                if isReasoning { configuration.isExpanded.toggle() }
+                else { withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) { configuration.isExpanded.toggle() } }
             } label: {
                 HStack(spacing: 8) {
-                    configuration.label
-                        .foregroundStyle(DesignTokens.contentColor)
+                    configuration.label.foregroundStyle(DesignTokens.contentColor)
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(DesignTokens.secondaryContentColor)
                         .rotationEffect(.degrees(configuration.isExpanded ? 180 : 0))
-                        .animation(reduceMotion ? nil : (isReasoning ? ReasoningMotion.reveal : DesignTokens.disclosureAnimation),
-                                   value: configuration.isExpanded)
+                        .animation(reduceMotion ? nil : (isReasoning ? ReasoningMotion.reveal : DesignTokens.disclosureAnimation), value: configuration.isExpanded)
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, DesignTokens.spacing_sm)
@@ -746,15 +498,12 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
                 .contentShape(Rectangle())
             }
             .accessibilityValue(configuration.isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
-            if isPlain || isReasoning {
-                toggleButton.buttonStyle(.plain)
-            } else {
-                toggleButton.buttonStyle(NolaActionButtonStyle())
-            }
+
+            if isPlain || isReasoning { toggleButton.buttonStyle(.plain) }
+            else { toggleButton.buttonStyle(NolaActionButtonStyle()) }
+
             if isReasoning {
-                ReasoningReveal(expanded: configuration.isExpanded) {
-                    configuration.content.padding(.top, 4)
-                }
+                ReasoningReveal(expanded: configuration.isExpanded) { configuration.content.padding(.top, 4) }
             } else if configuration.isExpanded {
                 configuration.content.nolaDisclosureTransition()
             }
@@ -764,24 +513,10 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
 
 extension View {
     func glassSurface<S: InsettableShape>(
-        in shape: S,
-        strong: Bool = false,
-        showShadow: Bool = true,
-        borderColor: Color? = nil,
-        borderWidth: CGFloat = 1,
-        interactive: Bool = true
+        in shape: S, strong: Bool = false, showShadow: Bool = true,
+        borderColor: Color? = nil, borderWidth: CGFloat = 1, interactive: Bool = true
     ) -> some View {
-        modifier(
-            AppleGlassSurface(
-                shape: shape,
-                strong: strong,
-                showShadow: showShadow,
-                borderColor: borderColor,
-                borderWidth: borderWidth,
-                interactive: interactive,
-                opaqueFill: DesignTokens.surfaceColor
-            )
-        )
+        modifier(AppleGlassSurface(shape: shape, strong: strong, showShadow: showShadow, borderColor: borderColor, borderWidth: borderWidth, interactive: interactive, opaqueFill: DesignTokens.surfaceColor))
     }
 
     func nolaGroupedSurface() -> some View {
@@ -790,18 +525,10 @@ extension View {
             .presentationBackground(DesignTokens.backgroundColor)
     }
 
-    /// Replaces UIKit `.roundedBorder` UITextField chrome that renders pure black in Dark mode.
     func nolaInputFieldSurface() -> some View {
         textFieldStyle(.plain)
             .padding(.horizontal, DesignTokens.spacing_md)
             .frame(minHeight: 44)
-            .background(
-                NolaSurfaceBackground(
-                    fill: DesignTokens.surfaceColor,
-                    border: DesignTokens.borderColor,
-                    cornerRadius: 10,
-                    raised: false
-                )
-            )
+            .background(NolaSurfaceBackground(fill: DesignTokens.surfaceColor, border: DesignTokens.borderColor, cornerRadius: 10, raised: false))
     }
 }

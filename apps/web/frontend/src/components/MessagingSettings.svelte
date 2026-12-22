@@ -17,9 +17,10 @@
     import { locale, t } from '../lib/i18n';
     import { latestRequest } from '../lib/latestRequest';
     import { resultTime } from '../lib/results';
-    import { workerSnapshot, workerDraft, workerPayload, channelsSnapshot, channelDraft, channelPayload, channelReceipt, callbackURL, messagingErrorKey, providerFields, channelKinds, isNativeImKind } from '../lib/messagingSettings';
-    import type { WorkerDraft, ChannelDraft, ChannelAccessConfig, PairingCodeRecord } from '../lib/messagingSettings';
+    import { workerSnapshot, workerDraft, workerPayload, channelsSnapshot, channelDraft, channelPayload, channelReceipt, callbackURL, messagingErrorKey, providerFields, channelKinds, isNativeImKind, listMessagingChannelConversations, listMessagingChannelMessages } from '../lib/messagingSettings';
+    import type { WorkerDraft, ChannelDraft, ChannelAccessConfig, PairingCodeRecord, MessagingChannelConversation, MessagingChannelMessage } from '../lib/messagingSettings';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import Markdown from './Markdown.svelte';
 
     let confirmation: ConfirmationDialog, dialog: HTMLDialogElement;
     let settings = $state<WorkerSettings | undefined>(cachedSettings), draft = $state<WorkerDraft | undefined>(cachedSettings ? workerDraft(cachedSettings) : undefined);
@@ -31,11 +32,22 @@
     let testingId = $state('');
     let channels = $state<Channel[]>(cachedChannels), channelsLoaded = $state(cachedChannelsLoaded);
     let editing = $state<ChannelDraft>(), baseline = $state<Channel>();
+    let editorTab = $state<'config' | 'history'>('config');
+    let historyConversations = $state<MessagingChannelConversation[]>([]);
+    let historyLoading = $state(false);
+    let historyError = $state('');
+    let selectedHistorySessionId = $state('');
+    let historyMessages = $state<MessagingChannelMessage[]>([]);
+    let historyMessagesLoading = $state(false);
+    let historyMessagesError = $state('');
+    let historyVersion = 0;
     let wizardStep = $state<1 | 2 | 3 | 4>(1);
     let wizardChecklist = $state<Record<string, boolean>>({});
     let wizardCreatedChannel = $state<Channel | undefined>(undefined);
     let channelSecret = $state('');
-    let accessOpenDm = $state(false);
+    let blockUnknownDm = $state(true);
+    let accessLoading = $state(false);
+    let accessSaving = $state(false);
     let accessAllowedUsersText = $state('');
     let pendingPairings = $state<PairingCodeRecord[]>([]);
     let qrLoading = $state(false);
@@ -48,7 +60,7 @@
     let disposed = false, workerVersion = 0, channelsVersion = 0, editorVersion = 0;
 
     const workerRead = latestRequest<WorkerSettings>(), channelsRead = latestRequest<Channel[]>();
-    const busy = $derived(saving || confirming);
+    const busy = $derived(saving || confirming || accessSaving);
     const wizardMode = $derived(!!editing && !baseline);
     const workerDirty = $derived(!!draft && !!settings && (JSON.stringify(draft) !== JSON.stringify(workerDraft(settings)) || !!token || clearToken));
     const editorDirty = $derived(!!editing && (!wizardMode || wizardStep !== 4) && (JSON.stringify(editing) !== savedDraft || !!channelSecret.trim()));
@@ -192,11 +204,12 @@
     }
 
     async function loadChannelAccess(channelId: string, version: number) {
+        accessLoading = true;
         try {
             const res = await api<{ config?: ChannelAccessConfig; pending_pairings?: PairingCodeRecord[] }>(`/api/messaging-channels/${encodeURIComponent(channelId)}/access`);
             if (disposed || version !== editorVersion) return;
             const cfg = res?.config;
-            accessOpenDm = Boolean(cfg?.open_dm);
+            blockUnknownDm = !Boolean(cfg?.open_dm);
             accessAllowedUsersText = Array.isArray(cfg?.allowed_users) ? cfg.allowed_users.join(', ') : '';
             pendingPairings = Array.isArray(res?.pending_pairings) ? res.pending_pairings : [];
             if (editing && cfg) {
@@ -207,8 +220,31 @@
             }
         } catch {
             if (!disposed && version === editorVersion) {
-                accessOpenDm = false; accessAllowedUsersText = ''; pendingPairings = [];
+                blockUnknownDm = true; accessAllowedUsersText = ''; pendingPairings = [];
             }
+        } finally {
+            if (!disposed && version === editorVersion) accessLoading = false;
+        }
+    }
+    async function persistBlockUnknownDmChange() {
+        if (!baseline?.connection_id || !editing || !isNativeImKind(editing.kind) || accessLoading || busy) return;
+        const version = editorVersion;
+        const nextBlock = blockUnknownDm;
+        const channelId = baseline.connection_id;
+        accessSaving = true;
+        editorError = '';
+        try {
+            await api(`/api/messaging-channels/${encodeURIComponent(channelId)}/access`, {
+                method: 'PUT',
+                body: JSON.stringify({ open_dm: !nextBlock }),
+            });
+        } catch (cause) {
+            if (!disposed && version === editorVersion) {
+                blockUnknownDm = !nextBlock;
+                editorError = messagingErrorKey(cause);
+            }
+        } finally {
+            if (!disposed && version === editorVersion) accessSaving = false;
         }
     }
     async function approvePairing(code: string) {
@@ -328,20 +364,109 @@
         } catch (cause) { if (!disposed) workerError = messagingErrorKey(cause); }
         finally { if (!disposed) saving = false; }
     }
-    async function open(channel?: Channel, preferredKind?: string) {
+    function formatEpochMs(ms: number): string {
+        if (!ms || !Number.isFinite(ms)) return '';
+        try {
+            return resultTime(new Date(ms).toISOString(), $locale);
+        } catch {
+            return '';
+        }
+    }
+
+    async function loadChannelHistory(channelId: string) {
+        const version = ++historyVersion;
+        historyLoading = true;
+        historyError = '';
+        try {
+            const list = await listMessagingChannelConversations(channelId, api);
+            if (disposed || version !== historyVersion) return;
+            historyConversations = list;
+            if (list.length === 0) {
+                selectedHistorySessionId = '';
+                historyMessages = [];
+                historyMessagesError = '';
+            } else {
+                const keep = list.some(c => c.session_id === selectedHistorySessionId);
+                const nextId = keep ? selectedHistorySessionId : list[0].session_id;
+                await selectHistoryConversation(channelId, nextId, version);
+            }
+        } catch (cause) {
+            if (!disposed && version === historyVersion) {
+                historyError = messagingErrorKey(cause);
+            }
+        } finally {
+            if (!disposed && version === historyVersion) historyLoading = false;
+        }
+    }
+
+    async function selectHistoryConversation(channelId: string, sessionId: string, expectedVersion = historyVersion) {
+        selectedHistorySessionId = sessionId;
+        historyMessagesLoading = true;
+        historyMessagesError = '';
+        try {
+            const msgs = await listMessagingChannelMessages(channelId, sessionId, api);
+            if (disposed || expectedVersion !== historyVersion || selectedHistorySessionId !== sessionId) return;
+            historyMessages = msgs;
+        } catch (cause) {
+            if (!disposed && expectedVersion === historyVersion && selectedHistorySessionId === sessionId) {
+                historyMessagesError = messagingErrorKey(cause);
+                historyMessages = [];
+            }
+        } finally {
+            if (!disposed && expectedVersion === historyVersion && selectedHistorySessionId === sessionId) {
+                historyMessagesLoading = false;
+            }
+        }
+    }
+
+    function resetTransientEditorState() {
+        wizardChecklist = {}; wizardCreatedChannel = undefined;
+        channelSecret = ''; blockUnknownDm = true; accessLoading = false; accessSaving = false;
+        accessAllowedUsersText = ''; pendingPairings = [];
+        qrLoading = false; qrCodeUrl = ''; qrStatusKey = ''; qrCopyNotice = '';
+        editorError = ''; copyNotice = '';
+    }
+    function resetHistoryState() {
+        historyConversations = []; historyLoading = false; historyError = '';
+        selectedHistorySessionId = ''; historyMessages = []; historyMessagesLoading = false; historyMessagesError = '';
+        ++historyVersion;
+    }
+    async function persistChannelAccess(payload: ReturnType<typeof channelPayload>, includeWeixinBase = false) {
+        if (!isNativeImKind(payload.kind)) return;
+        const pc = payload.provider_config;
+        const body: Record<string, unknown> = { open_dm: !blockUnknownDm };
+        if (payload.kind !== 'weixin' || includeWeixinBase) {
+            body.allowed_users = accessAllowedUsersText.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+            if (typeof pc.app_id === 'string' && pc.app_id.trim()) body.feishu_app_id = pc.app_id.trim();
+            if (typeof pc.domain === 'string' && pc.domain.trim()) body.feishu_domain = pc.domain.trim();
+            if (includeWeixinBase && typeof pc.base_url === 'string' && pc.base_url.trim()) body.weixin_base_url = pc.base_url.trim();
+        }
+        await api(`/api/messaging-channels/${encodeURIComponent(payload.connection_id)}/access`, { method: 'PUT', body: JSON.stringify(body) });
+    }
+    function upsertLocalChannel(receipt: Channel) {
+        channels = channels.some(c => c.connection_id === receipt.connection_id)
+            ? channels.map(c => c.connection_id === receipt.connection_id ? receipt : c)
+            : [...channels, receipt];
+        cachedChannels = channels;
+    }
+
+    async function open(channel?: Channel, preferredKind?: string, initialTab: 'config' | 'history' = 'config') {
         if (busy || editing || (workerLoading && !settings) || workerUncertain) return;
         const snapshot = channel ? $state.snapshot(channel) : undefined;
         baseline = snapshot ? structuredClone(snapshot) : undefined;
         editing = snapshot ? channelDraft(snapshot) : defaultChannelDraft(preferredKind ?? 'telegram');
         savedDraft = JSON.stringify(editing);
+        editorTab = snapshot ? initialTab : 'config';
+        resetHistoryState();
         wizardStep = snapshot ? 1 : (preferredKind ? 2 : 1);
-        wizardChecklist = {};
-        wizardCreatedChannel = undefined;
-        channelSecret = ''; accessOpenDm = false; accessAllowedUsersText = ''; pendingPairings = []; qrLoading = false; qrCodeUrl = ''; qrStatusKey = ''; qrCopyNotice = '';
-        editorError = ''; connectionNotice = ''; copyNotice = '';
+        resetTransientEditorState();
+        connectionNotice = '';
         const version = ++editorVersion;
         await tick(); if (!disposed) dialog.showModal();
-        if (snapshot?.connection_id) void loadChannelAccess(snapshot.connection_id, version);
+        if (snapshot?.connection_id) {
+            void loadChannelAccess(snapshot.connection_id, version);
+            if (initialTab === 'history') void loadChannelHistory(snapshot.connection_id);
+        }
     }
     function resetWizardForAnother() {
         if (busy) return;
@@ -349,18 +474,7 @@
         editing = defaultChannelDraft('telegram');
         savedDraft = JSON.stringify(editing);
         wizardStep = 1;
-        wizardChecklist = {};
-        wizardCreatedChannel = undefined;
-        channelSecret = '';
-        accessOpenDm = false;
-        accessAllowedUsersText = '';
-        pendingPairings = [];
-        qrLoading = false;
-        qrCodeUrl = '';
-        qrStatusKey = '';
-        qrCopyNotice = '';
-        editorError = '';
-        copyNotice = '';
+        resetTransientEditorState();
         ++editorVersion;
     }
     async function close(event?: Event) {
@@ -368,7 +482,8 @@
         const version = editorVersion;
         if (editorDirty && !await confirmDiscard()) return;
         if (disposed || editorVersion !== version) return;
-        dialog.close(); editing = undefined; baseline = undefined; wizardCreatedChannel = undefined; wizardChecklist = {}; wizardStep = 1; channelSecret = ''; qrCodeUrl = ''; qrStatusKey = ''; ++editorVersion;
+        dialog.close(); editing = undefined; baseline = undefined; wizardStep = 1; editorTab = 'config';
+        resetHistoryState(); resetTransientEditorState(); ++editorVersion;
     }
     async function saveWizardChannel(event?: SubmitEvent) {
         event?.preventDefault();
@@ -380,36 +495,14 @@
         saving = true; editorError = ''; channelsRead.cancel(); ++channelsVersion; channelsLoading = false;
         try {
             const receipt = channelReceipt(await api('/api/messaging-channels', { method: 'PUT', body: JSON.stringify(payload) }), payload);
-            if (isNativeImKind(payload.kind)) {
-                const allowedUsers = accessAllowedUsersText.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
-                const pc = payload.provider_config;
-                await api(`/api/messaging-channels/${encodeURIComponent(payload.connection_id)}/access`, {
-                    method: 'PUT',
-                    body: JSON.stringify({
-                        open_dm: accessOpenDm,
-                        allowed_users: allowedUsers,
-                        ...(typeof pc.app_id === 'string' && pc.app_id.trim() ? { feishu_app_id: pc.app_id.trim() } : {}),
-                        ...(typeof pc.domain === 'string' && pc.domain.trim() ? { feishu_domain: pc.domain.trim() } : {}),
-                        ...(typeof pc.base_url === 'string' && pc.base_url.trim() ? { weixin_base_url: pc.base_url.trim() } : {}),
-                    }),
-                });
-            }
+            await persistChannelAccess(payload, false);
             if (disposed) return;
-            channels = channels.some(channel => channel.connection_id === receipt.connection_id)
-                ? channels.map(channel => channel.connection_id === receipt.connection_id ? receipt : channel)
-                : [...channels, receipt];
-            cachedChannels = channels;
-            wizardCreatedChannel = receipt;
-            savedDraft = JSON.stringify(editing);
-            channelSecret = '';
-            connectionNotice = 'messaging.saved';
-            wizardStep = 4;
+            upsertLocalChannel(receipt);
+            wizardCreatedChannel = receipt; savedDraft = JSON.stringify(editing); channelSecret = '';
+            connectionNotice = 'messaging.saved'; wizardStep = 4;
             void loadChannels();
-        } catch (cause) {
-            if (!disposed) editorError = messagingErrorKey(cause);
-        } finally {
-            if (!disposed) saving = false;
-        }
+        } catch (cause) { if (!disposed) editorError = messagingErrorKey(cause); }
+        finally { if (!disposed) saving = false; }
     }
     async function saveChannel(event: SubmitEvent) {
         event.preventDefault(); if (busy || !editing) return;
@@ -424,23 +517,9 @@
         saving = true; editorError = ''; channelsRead.cancel(); ++channelsVersion; channelsLoading = false;
         try {
             const receipt = channelReceipt(await api('/api/messaging-channels', { method: 'PUT', body: JSON.stringify(payload) }), payload);
-            if (isNativeImKind(payload.kind)) {
-                const allowedUsers = accessAllowedUsersText.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
-                const pc = payload.provider_config;
-                await api(`/api/messaging-channels/${encodeURIComponent(payload.connection_id)}/access`, {
-                    method: 'PUT',
-                    body: JSON.stringify({
-                        open_dm: accessOpenDm,
-                        allowed_users: allowedUsers,
-                        ...(typeof pc.app_id === 'string' && pc.app_id.trim() ? { feishu_app_id: pc.app_id.trim() } : {}),
-                        ...(typeof pc.domain === 'string' && pc.domain.trim() ? { feishu_domain: pc.domain.trim() } : {}),
-                        ...(typeof pc.base_url === 'string' && pc.base_url.trim() ? { weixin_base_url: pc.base_url.trim() } : {}),
-                    }),
-                });
-            }
+            await persistChannelAccess(payload, true);
             if (disposed) return;
-            channels = channels.some(channel => channel.connection_id === receipt.connection_id) ? channels.map(channel => channel.connection_id === receipt.connection_id ? receipt : channel) : [...channels, receipt];
-            cachedChannels = channels;
+            upsertLocalChannel(receipt);
             baseline = receipt; editing = channelDraft(receipt); savedDraft = JSON.stringify(editing); channelSecret = ''; connectionNotice = 'messaging.saved';
             dialog.close(); editing = undefined; baseline = undefined; ++editorVersion; await loadChannels();
         } catch (cause) { if (!disposed) editorError = messagingErrorKey(cause); }
@@ -493,6 +572,62 @@
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
 
+{#snippet providerIcon(kind: string, size = 18, large = false)}
+    <span class="im-icon-badge" class:im-icon-lg={large} data-accent={providerAccent(kind)} aria-hidden="true">
+        {#if kind === 'telegram'}
+            <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+        {:else if kind === 'feishu' || kind === 'lark'}
+            <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+        {:else}
+            <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        {/if}
+    </span>
+{/snippet}
+
+{#snippet checkSvg(size = 12)}
+    <svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
+{/snippet}
+
+{#snippet setupGuideCard(kind: string)}
+    {#if setupGuideSteps(kind).length > 0}
+        <section class="im-guide-card" aria-label={t($locale, 'messaging.guide.title')}>
+            <h4 class="im-card-title">{t($locale, 'messaging.guide.title')}</h4>
+            <ol class="im-guide-steps">
+                {#each setupGuideSteps(kind) as stepKey, index (stepKey)}
+                    <li class="im-guide-step">
+                        <span class="im-step-badge" data-accent={providerAccent(kind)} aria-hidden="true">{index + 1}</span>
+                        <span class="im-step-text">{t($locale, stepKey)}</span>
+                    </li>
+                {/each}
+            </ol>
+        </section>
+    {/if}
+{/snippet}
+
+{#snippet qrLinkRow(centered = false)}
+    {#if qrCodeUrl}
+        <div class="im-qr-link-row" class:im-qr-link-centered={centered}>
+            <code>{qrCodeUrl}</code>
+            <button type="button" onclick={copyQrLink}>{t($locale, 'messaging.copyLink')}</button>
+        </div>
+        {#if qrCopyNotice}<p role="status" class="muted">{t($locale, qrCopyNotice)}</p>{/if}
+    {/if}
+{/snippet}
+
+{#snippet pairingToggle(livePersist = false)}
+    <div class="im-pairing-row-head">
+        <label class="toggle im-pairing-toggle">
+            <input type="checkbox" role="switch" disabled={livePersist ? (accessLoading || accessSaving || busy) : false} bind:checked={blockUnknownDm} onchange={livePersist ? (() => void persistBlockUnknownDmChange()) : undefined} />
+            <span>{t($locale, 'messaging.blockUnknownDmPairing')}</span>
+        </label>
+        <span class="im-pairing-pill" data-state={blockUnknownDm ? 'on' : 'off'}>
+            <span class="im-status-dot" aria-hidden="true"></span>
+            {t($locale, blockUnknownDm ? 'messaging.pairingStatusOn' : 'messaging.pairingStatusOff')}
+        </span>
+    </div>
+    <p class="muted im-helper-text">{t($locale, 'messaging.blockUnknownDmPairingDetail')}</p>
+{/snippet}
+
 <section class="card im-section" id="channels">
     <header class="im-header">
         <div>
@@ -510,15 +645,7 @@
         <div class="im-quick-grid">
             {#each quickPlatforms as p (p.kind)}
                 <button type="button" class="im-quick-card" disabled={busy || (workerLoading && !settings) || workerUncertain} onclick={() => open(undefined, p.kind)}>
-                    <span class="im-icon-badge" data-accent={p.accent} aria-hidden="true">
-                        {#if p.kind === 'telegram'}
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                        {:else if p.kind === 'feishu'}
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                        {:else}
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                        {/if}
-                    </span>
+                    {@render providerIcon(p.kind, 18)}
                     <span class="im-quick-meta">
                         <strong>{t($locale, p.labelKey)}</strong>
                         <small>{t($locale, p.tagKey)}</small>
@@ -538,15 +665,7 @@
             {#each channels as channel (channel.connection_id)}
                 <article class="im-channel-card">
                     <div class="im-channel-main">
-                        <span class="im-icon-badge" data-accent={providerAccent(channel.kind)} aria-hidden="true">
-                            {#if channel.kind === 'telegram'}
-                                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                            {:else if channel.kind === 'feishu' || channel.kind === 'lark'}
-                                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                            {:else}
-                                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                            {/if}
-                        </span>
+                        {@render providerIcon(channel.kind, 17)}
                         <div class="im-channel-info">
                             <div class="im-channel-title-row">
                                 <strong>{channel.display_name || channel.connection_id}</strong>
@@ -571,7 +690,8 @@
                         </div>
                     </div>
                     <div class="im-channel-actions">
-                        <button type="button" disabled={busy || (workerLoading && !settings) || !!testingId} onclick={() => open(channel)}>{t($locale, 'messaging.configure')}</button>
+                        <button type="button" disabled={busy || (workerLoading && !settings) || !!testingId} onclick={() => open(channel, undefined, 'config')}>{t($locale, 'messaging.configure')}</button>
+                        <button type="button" disabled={busy || (workerLoading && !settings) || !!testingId} onclick={() => open(channel, undefined, 'history')}>{t($locale, 'messaging.tabHistory')}</button>
                         <button type="button" disabled={busy || (workerLoading && !settings) || !!testingId} onclick={() => void testChannel(channel)}>{t($locale, testingId === channel.connection_id ? 'messaging.testing' : 'messaging.test')}</button>
                     </div>
                 </article>
@@ -624,20 +744,12 @@
                         {/if}
                         {#if clickable}
                             <button type="button" class="im-step-node" class:completed class:active onclick={() => { editorError = ''; wizardStep = item.step; }}>
-                                <span class="im-step-dot" aria-hidden="true">
-                                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-                                </span>
+                                <span class="im-step-dot" aria-hidden="true">{@render checkSvg()}</span>
                                 <span class="im-step-label">{t($locale, item.key)}</span>
                             </button>
                         {:else}
                             <div class="im-step-node" class:completed class:active aria-current={active ? 'step' : undefined}>
-                                <span class="im-step-dot" aria-hidden="true">
-                                    {#if completed}
-                                        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-                                    {:else}
-                                        {item.step}
-                                    {/if}
-                                </span>
+                                <span class="im-step-dot" aria-hidden="true">{#if completed}{@render checkSvg()}{:else}{item.step}{/if}</span>
                                 <span class="im-step-label">{t($locale, item.key)}</span>
                             </div>
                         {/if}
@@ -658,18 +770,8 @@
                             {@const selected = editing.kind === p.kind}
                             <button type="button" class="im-platform-card" class:selected aria-pressed={selected} onclick={() => selectWizardPlatform(p.kind)}>
                                 <div class="im-platform-card-top">
-                                    <span class="im-icon-badge im-icon-lg" data-accent={p.accent} aria-hidden="true">
-                                        {#if p.kind === 'telegram'}
-                                            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                                        {:else if p.kind === 'feishu' || p.kind === 'lark'}
-                                            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                                        {:else}
-                                            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                                        {/if}
-                                    </span>
-                                    <span class="im-platform-check" class:visible={selected} aria-hidden="true">
-                                        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-                                    </span>
+                                    {@render providerIcon(p.kind, 22, true)}
+                                    <span class="im-platform-check" class:visible={selected} aria-hidden="true">{@render checkSvg()}</span>
                                 </div>
                                 <strong class="im-platform-name">{t($locale, p.labelKey)}</strong>
                                 <div class="im-platform-badges">
@@ -684,15 +786,7 @@
                     {@const extLink = externalConsoleLink(editing.kind)}
                     <div class="im-prep-banner">
                         <div class="im-prep-banner-left">
-                            <span class="im-icon-badge" data-accent={providerAccent(editing.kind)} aria-hidden="true">
-                                {#if editing.kind === 'telegram'}
-                                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                                {:else if editing.kind === 'feishu' || editing.kind === 'lark'}
-                                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                                {:else}
-                                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                                {/if}
-                            </span>
+                            {@render providerIcon(editing.kind, 18)}
                             <div>
                                 <h3>{t($locale, 'messaging.wizard.step2Title', { platform: providerName(editing.kind) })}</h3>
                                 <p class="muted">{providerTransportBadge(editing.kind)}</p>
@@ -708,19 +802,7 @@
                         {/if}
                     </div>
 
-                    {#if setupGuideSteps(editing.kind).length > 0}
-                        <section class="im-guide-card" aria-label={t($locale, 'messaging.guide.title')}>
-                            <h4 class="im-card-title">{t($locale, 'messaging.guide.title')}</h4>
-                            <ol class="im-guide-steps">
-                                {#each setupGuideSteps(editing.kind) as stepKey, index (stepKey)}
-                                    <li class="im-guide-step">
-                                        <span class="im-step-badge" data-accent={providerAccent(editing.kind)} aria-hidden="true">{index + 1}</span>
-                                        <span class="im-step-text">{t($locale, stepKey)}</span>
-                                    </li>
-                                {/each}
-                            </ol>
-                        </section>
-                    {/if}
+                    {@render setupGuideCard(editing.kind)}
 
                     <section class="im-checklist-card">
                         <div class="im-checklist-head">
@@ -733,11 +815,7 @@
                             {#each wizardChecklistKeys(editing.kind) as checkKey (checkKey)}
                                 <label class="im-check-item" class:checked={Boolean(wizardChecklist[checkKey])}>
                                     <input type="checkbox" checked={Boolean(wizardChecklist[checkKey])} onchange={e => { wizardChecklist = { ...wizardChecklist, [checkKey]: e.currentTarget.checked }; }} />
-                                    <span class="im-check-box" aria-hidden="true">
-                                        {#if wizardChecklist[checkKey]}
-                                            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-                                        {/if}
-                                    </span>
+                                    <span class="im-check-box" aria-hidden="true">{#if wizardChecklist[checkKey]}{@render checkSvg(11)}{/if}</span>
                                     <span class="im-check-text">{t($locale, checkKey)}</span>
                                 </label>
                             {/each}
@@ -768,24 +846,21 @@
 
                             {#if qrStatusKey}
                                 <p role="status" class="im-weixin-poll-pill" data-state={qrStatusKey === 'messaging.weixinQrConfirmed' ? 'ok' : qrStatusKey === 'messaging.weixinQrExpired' ? 'warn' : 'waiting'}>
-                                    {#if qrLoading && qrStatusKey === 'messaging.weixinQrWaiting'}
-                                        <span class="im-pulse-dot" aria-hidden="true"></span>
-                                    {/if}
+                                    {#if qrLoading && qrStatusKey === 'messaging.weixinQrWaiting'}<span class="im-pulse-dot" aria-hidden="true"></span>{/if}
                                     {t($locale, qrStatusKey)}
                                 </p>
                             {/if}
 
-                            {#if qrCodeUrl}
-                                <div class="im-qr-link-row im-qr-link-centered">
-                                    <code>{qrCodeUrl}</code>
-                                    <button type="button" onclick={copyQrLink}>{t($locale, 'messaging.copyLink')}</button>
-                                </div>
-                                {#if qrCopyNotice}<p role="status" class="muted">{t($locale, qrCopyNotice)}</p>{/if}
-                            {/if}
+                            {@render qrLinkRow(true)}
 
                             <button type="button" class="primary" disabled={busy || qrLoading} onclick={() => void startWeixinQr()}>
                                 {qrCodeUrl ? t($locale, 'messaging.wizard.weixinQrRetry') : t($locale, 'messaging.weixinQrStart')}
                             </button>
+                        </div>
+
+                        <div class="im-group-card">
+                            <h4 class="im-card-title">{t($locale, 'messaging.accessTitle')}</h4>
+                            {@render pairingToggle(false)}
                         </div>
                     {:else}
                         <form id="im-wizard-cred-form" onsubmit={saveWizardChannel} aria-busy={saving}>
@@ -828,6 +903,11 @@
                                     </div>
                                 </div>
 
+                                <div class="im-group-card">
+                                    <h4 class="im-card-title">{t($locale, 'messaging.accessTitle')}</h4>
+                                    {@render pairingToggle(false)}
+                                </div>
+
                                 <div class="im-vault-note">
                                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                                     <span>{t($locale, 'messaging.wizard.vaultNote')}</span>
@@ -847,15 +927,7 @@
 
                     {#if created}
                         <div class="im-done-summary">
-                            <span class="im-icon-badge" data-accent={providerAccent(created.kind)} aria-hidden="true">
-                                {#if created.kind === 'telegram'}
-                                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                                {:else if created.kind === 'feishu' || created.kind === 'lark'}
-                                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                                {:else}
-                                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                                {/if}
-                            </span>
+                            {@render providerIcon(created.kind, 18)}
                             <div class="im-channel-info">
                                 <div class="im-channel-title-row">
                                     <strong>{created.display_name || created.connection_id}</strong>
@@ -919,25 +991,169 @@
         <form onsubmit={saveChannel} aria-busy={saving}>
             <header class="im-dialog-header">
                 <div class="im-dialog-title">
-                    <span class="im-icon-badge" data-accent={providerAccent(editing.kind)} aria-hidden="true">
-                        {#if editing.kind === 'telegram'}
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                        {:else if editing.kind === 'feishu' || editing.kind === 'lark'}
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-                        {:else}
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
-                        {/if}
-                    </span>
+                    {@render providerIcon(editing.kind, 18)}
                     <div>
-                        <h2 id="messaging-editor-title">{providerName(editing.kind)}</h2>
-                        <p class="muted">{providerTransportBadge(editing.kind)} · {editing.connection_id || t($locale, 'messaging.add')}</p>
+                        <h2 id="messaging-editor-title">{editing.display_name || providerName(editing.kind)}</h2>
+                        <p class="muted">{providerName(editing.kind)} · {providerTransportBadge(editing.kind)} · {editing.connection_id || t($locale, 'messaging.add')}</p>
                     </div>
                 </div>
                 <button type="button" class="im-close-btn" aria-label={t($locale, 'shell.cancel')} disabled={busy} onclick={() => close()}>✕</button>
             </header>
 
+            {#if baseline}
+                <div class="im-subtab-bar" role="tablist" aria-label={t($locale, 'messaging.title')}>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={editorTab === 'config'}
+                        class:active={editorTab === 'config'}
+                        onclick={() => { editorTab = 'config'; }}
+                    >
+                        {t($locale, 'messaging.tabConfig')}
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={editorTab === 'history'}
+                        class:active={editorTab === 'history'}
+                        onclick={() => {
+                            editorTab = 'history';
+                            if (baseline?.connection_id && historyConversations.length === 0 && !historyLoading) {
+                                void loadChannelHistory(baseline.connection_id);
+                            }
+                        }}
+                    >
+                        {t($locale, 'messaging.tabHistory')}
+                        {#if historyConversations.length > 0}
+                            <span class="im-subtab-count">{historyConversations.length}</span>
+                        {/if}
+                    </button>
+                </div>
+            {/if}
+
             {#if editorError}<p class="error" role="alert">{t($locale, editorError)}</p>{/if}
 
+            {#if editorTab === 'history' && baseline}
+                {@const activeConv = historyConversations.find(c => c.session_id === selectedHistorySessionId)}
+                <section class="im-history-panel">
+                    <div class="im-history-toolbar">
+                        <span class="im-history-count muted">
+                            {historyConversations.length > 0 ? `${historyConversations.length}` : ''}
+                        </span>
+                        <button type="button" disabled={historyLoading} onclick={() => baseline && void loadChannelHistory(baseline.connection_id)}>
+                            {t($locale, 'messaging.historyRefresh')}
+                        </button>
+                    </div>
+
+                    {#if historyError}<p class="error" role="alert">{t($locale, historyError)}</p>{/if}
+                    {#if historyLoading && historyConversations.length === 0}
+                        <p role="status" class="muted">{t($locale, 'remote.loading')}</p>
+                    {:else if historyConversations.length === 0}
+                        <p class="muted im-empty">{t($locale, 'messaging.historyEmpty')}</p>
+                    {:else}
+                        <div class="im-history-grid">
+                            <div class="im-history-list">
+                                {#each historyConversations as conv (conv.session_id)}
+                                    {@const isSelected = conv.session_id === selectedHistorySessionId}
+                                    <button
+                                        type="button"
+                                        class="im-conv-item"
+                                        class:selected={isSelected}
+                                        onclick={() => baseline && void selectHistoryConversation(baseline.connection_id, conv.session_id)}
+                                    >
+                                        <div class="im-conv-top">
+                                            <strong class="im-conv-title">{conv.title || conv.sender || conv.chat_id || conv.session_id}</strong>
+                                            <span class="im-meta-pill">{t($locale, 'messaging.messageCount', { count: String(conv.message_count) })}</span>
+                                        </div>
+                                        {#if conv.sender || conv.chat_id}
+                                            <div class="im-conv-meta">
+                                                {#if conv.sender}<span>{conv.sender}</span>{/if}
+                                                {#if conv.sender && conv.chat_id && conv.sender !== conv.chat_id}<span aria-hidden="true">·</span>{/if}
+                                                {#if conv.chat_id && conv.chat_id !== conv.sender}<code>{conv.chat_id}</code>{/if}
+                                            </div>
+                                        {/if}
+                                        {#if conv.last_message_preview}
+                                            <p class="im-conv-preview">{conv.last_message_preview}</p>
+                                        {/if}
+                                        {#if conv.updated_at_ms || conv.created_at_ms}
+                                            <span class="im-conv-time">{formatEpochMs(conv.updated_at_ms || conv.created_at_ms)}</span>
+                                        {/if}
+                                    </button>
+                                {/each}
+                            </div>
+
+                            <div class="im-transcript-pane">
+                                {#if activeConv}
+                                    <div class="im-transcript-head">
+                                        <div class="im-transcript-head-info">
+                                            <strong>{activeConv.title || activeConv.sender || activeConv.chat_id || activeConv.session_id}</strong>
+                                            <span class="muted">{activeConv.sender || activeConv.chat_id || activeConv.session_id}</span>
+                                        </div>
+                                        <a
+                                            class="im-open-chat-btn"
+                                            href={`/chat?conversation=${encodeURIComponent(activeConv.session_id)}`}
+                                        >
+                                            {t($locale, 'messaging.openInChat')}
+                                        </a>
+                                    </div>
+
+                                    {#if historyMessagesError}
+                                        <p class="error" role="alert">{t($locale, historyMessagesError)}</p>
+                                    {:else if historyMessagesLoading}
+                                        <p role="status" class="muted">{t($locale, 'remote.loading')}</p>
+                                    {:else if historyMessages.length === 0}
+                                        <p class="muted im-empty">{t($locale, 'messaging.historyMessagesEmpty')}</p>
+                                    {:else}
+                                        <div class="im-transcript-list">
+                                            {#each historyMessages as msg (`${msg.seq}-${msg.created_at_ms}`)}
+                                                {@const isOutbound = msg.direction === 'outbound'}
+                                                {#if isOutbound}
+                                                    <article class="im-chat-msg assistant">
+                                                        <div class="im-nola-mark">
+                                                            <span class="im-nola-glyph" aria-hidden="true">n</span>
+                                                            <span class="im-nola-name">Nola</span>
+                                                        </div>
+                                                        <div class="im-chat-prose">
+                                                            <Markdown prose source={msg.text} streaming={false} />
+                                                        </div>
+                                                        {#if msg.created_at_ms}
+                                                            <div class="im-chat-meta">
+                                                                <time>{formatEpochMs(msg.created_at_ms)}</time>
+                                                            </div>
+                                                        {/if}
+                                                    </article>
+                                                {:else}
+                                                    <article class="im-chat-msg user">
+                                                        <div class="im-user-bubble">
+                                                            <p class="im-user-text">{msg.text}</p>
+                                                        </div>
+                                                        <div class="im-chat-meta user-meta">
+                                                            <span>{msg.sender || t($locale, 'messaging.inboundLabel')}</span>
+                                                            {#if msg.created_at_ms}
+                                                                <span aria-hidden="true">·</span>
+                                                                <time>{formatEpochMs(msg.created_at_ms)}</time>
+                                                            {/if}
+                                                        </div>
+                                                    </article>
+                                                {/if}
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                {:else}
+                                    <p class="muted im-empty">{t($locale, 'messaging.historySelectPrompt')}</p>
+                                {/if}
+                            </div>
+                        </div>
+                    {/if}
+                </section>
+
+                <footer class="im-dialog-footer">
+                    <div></div>
+                    <div class="actions">
+                        <button type="button" class="primary" onclick={() => close()}>{t($locale, 'messaging.wizard.finish')}</button>
+                    </div>
+                </footer>
+            {:else}
             <fieldset disabled={busy}>
                 {#if !baseline}
                     <label>{t($locale, 'messaging.kind')}
@@ -947,19 +1163,7 @@
                     </label>
                 {/if}
 
-                {#if setupGuideSteps(editing.kind).length > 0}
-                    <section class="im-guide-card" aria-label={t($locale, 'messaging.guide.title')}>
-                        <h4 class="im-card-title">{t($locale, 'messaging.guide.title')}</h4>
-                        <ol class="im-guide-steps">
-                            {#each setupGuideSteps(editing.kind) as stepKey, index (stepKey)}
-                                <li class="im-guide-step">
-                                    <span class="im-step-badge" data-accent={providerAccent(editing.kind)} aria-hidden="true">{index + 1}</span>
-                                    <span class="im-step-text">{t($locale, stepKey)}</span>
-                                </li>
-                            {/each}
-                        </ol>
-                    </section>
-                {/if}
+                {@render setupGuideCard(editing.kind)}
 
                 <div class="im-group-card">
                     <div class="fields">
@@ -987,20 +1191,14 @@
                         {#if qrStatusKey}
                             <p role="status" class="im-qr-status" data-confirmed={qrStatusKey === 'messaging.weixinQrConfirmed'}>{t($locale, qrStatusKey)}</p>
                         {/if}
-                        {#if qrCodeUrl}
-                            <div class="im-qr-link-row">
-                                <code>{qrCodeUrl}</code>
-                                <button type="button" onclick={copyQrLink}>{t($locale, 'messaging.copyLink')}</button>
-                            </div>
-                            {#if qrCopyNotice}<p role="status" class="muted">{t($locale, qrCopyNotice)}</p>{/if}
-                        {/if}
+                        {@render qrLinkRow(false)}
                     </div>
                 {/if}
 
                 {#if isNativeImKind(editing.kind)}
                     <div class="im-group-card">
                         <h4 class="im-card-title">{t($locale, 'messaging.accessTitle')}</h4>
-                        <label class="toggle"><input type="checkbox" role="switch" bind:checked={accessOpenDm} />{t($locale, 'messaging.openDm')}</label>
+                        {@render pairingToggle(true)}
                         <label>{t($locale, 'messaging.allowedUsers')}<input bind:value={accessAllowedUsersText} placeholder={t($locale, 'messaging.allowedUsersPlaceholder')} autocomplete="off" spellcheck="false" /></label>
                         {#if pendingPairings.length > 0}
                             <div class="im-pairings">
@@ -1036,532 +1234,209 @@
                     <button type="submit" class="primary" disabled={busy}>{t($locale, saving ? 'models.saving' : editing.enabled ? 'messaging.apply' : 'models.save')}</button>
                 </div>
             </footer>
+            {/if}
         </form>
     {/if}
 </dialog>
 
 <style>
-    .im-section { display: grid; gap: 18px; }
-    .im-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
-    .im-header h2, .im-header p { margin: 0; }
-    .im-header p { margin-top: 4px; font-size: var(--text-detail, 0.85rem); }
-    .im-header-actions { display: flex; align-items: center; gap: 8px; }
-
-    .im-eyebrow { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; color: var(--muted); }
-    .im-quick-block { display: grid; gap: 10px; }
-    .im-quick-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
-    .im-quick-card {
-        display: flex; align-items: center; gap: 12px; padding: 12px 14px;
-        border-radius: var(--radius-panel, 16px); border: 1px solid var(--border);
-        background: var(--control-bg); color: var(--content); text-align: start;
-        transition: border-color var(--motion-fast, 100ms), background var(--motion-fast, 100ms), transform var(--motion-fast, 100ms);
-    }
+    .im-section { display: grid; gap: 20px; font-size: 14px; }
+    .im-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }
+    .im-header h2, .im-header p, .im-card-title, .im-dialog-title h2, .im-wizard-head-row h2, .im-wizard-section-head h3, .im-prep-banner-left h3, .im-done-hero h3, p { margin: 0; }
+    .im-header h2 { font-size: 1.25rem; line-height: 1.3; }
+    .im-header p { margin-top: 6px; font-size: 14px; line-height: 1.5; }
+    .im-header-actions { display: flex; align-items: center; gap: 10px; }
+    .im-eyebrow { font-size: 13px; font-weight: 600; letter-spacing: 0.02em; color: var(--muted); }
+    .im-quick-block, .im-channel-list { display: grid; gap: 12px; }
+    .im-quick-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .im-quick-card { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: var(--radius-panel, 16px); border: 1px solid var(--border); background: var(--control-bg); color: var(--content); text-align: start; transition: border-color var(--motion-fast, 100ms), background var(--motion-fast, 100ms), transform var(--motion-fast, 100ms); }
     .im-quick-card:hover:not(:disabled) { border-color: var(--control-hover-border); background: var(--hover); transform: translateY(-1px); }
-    .im-quick-meta { flex: 1; min-width: 0; display: grid; gap: 2px; }
-    .im-quick-meta strong { font-size: 0.9rem; font-weight: 600; }
-    .im-quick-meta small { font-size: 0.76rem; color: var(--muted); }
-    .im-quick-plus { font-size: 1.1rem; color: var(--muted); font-weight: 500; }
-
-    .im-icon-badge {
-        width: 36px; height: 36px; border-radius: 11px; flex-shrink: 0;
-        display: inline-flex; align-items: center; justify-content: center;
-        background: var(--accent-subtle); color: var(--content);
-    }
+    .im-quick-meta { flex: 1; min-width: 0; display: grid; gap: 3px; }
+    .im-quick-meta strong { font-size: 15px; font-weight: 600; }
+    .im-quick-meta small { font-size: 13px; color: var(--muted); }
+    .im-quick-plus { font-size: 1.2rem; color: var(--muted); font-weight: 500; }
+    .im-icon-badge { width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-subtle); color: var(--content); }
     .im-icon-badge[data-accent='tg'] { background: rgba(34, 158, 217, 0.14); color: #229ED9; }
     .im-icon-badge[data-accent='fs'] { background: rgba(51, 112, 255, 0.14); color: #3370FF; }
     .im-icon-badge[data-accent='lk'] { background: rgba(0, 168, 150, 0.14); color: #009988; }
     .im-icon-badge[data-accent='wx'] { background: rgba(7, 193, 96, 0.14); color: #07C160; }
-    .im-icon-lg { width: 44px; height: 44px; border-radius: 13px; }
-
-    .im-channel-list { display: grid; gap: 10px; }
-    .im-channel-card {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
-        padding: 14px 16px; border-radius: var(--radius-panel, 16px);
-        border: 1px solid var(--border); background: var(--surface);
-    }
-    .im-channel-main { display: flex; align-items: center; gap: 12px; flex: 1 1 280px; min-width: 0; }
-    .im-channel-info { display: grid; gap: 4px; min-width: 0; }
+    .im-icon-lg { width: 46px; height: 46px; border-radius: 13px; }
+    .im-channel-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 16px 18px; border-radius: var(--radius-panel, 16px); border: 1px solid var(--border); background: var(--surface); }
+    .im-channel-main { display: flex; align-items: center; gap: 14px; flex: 1 1 300px; min-width: 0; }
+    .im-channel-info { display: grid; gap: 5px; min-width: 0; }
     .im-channel-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .im-channel-title-row strong { font-size: 0.94rem; }
-    .im-channel-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--muted); }
-    .im-channel-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-
-    .im-status-pill {
-        display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
-        border-radius: 999px; font-size: 0.74rem; font-weight: 500;
-        background: var(--surface-subtle); color: var(--muted);
-    }
-    .im-status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-    .im-status-pill[data-tone='ok'] { background: rgba(22, 110, 67, 0.12); color: var(--success, #166E43); }
-    .im-status-pill[data-tone='warn'] { background: rgba(148, 84, 10, 0.12); color: var(--warning, #94540A); }
-    .im-meta-pill {
-        display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-        font-size: 0.72rem; font-weight: 500; background: var(--surface-subtle); color: var(--muted);
-        border: 1px solid var(--hairline);
-    }
-    .im-notice { padding: 8px 12px; border-radius: 10px; background: rgba(22, 110, 67, 0.10); color: var(--success, #166E43); font-size: 0.85rem; margin: 0; }
-    .im-empty { padding: 14px; text-align: center; border: 1px dashed var(--dashed-border); border-radius: var(--radius-panel, 16px); margin: 0; }
-    .im-worker-disclosure { border-top: 1px solid var(--hairline); padding-top: 12px; }
-
-    .im-dialog { max-width: 680px; width: min(680px, calc(100vw - 32px)); padding: 22px; border-radius: var(--radius-card, 20px); }
-    .im-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--hairline); }
-    .im-dialog-title { display: flex; align-items: center; gap: 12px; }
-    .im-dialog-title h2 { margin: 0; font-size: 1.1rem; }
-    .im-dialog-title p { margin: 2px 0 0; font-size: 0.8rem; }
-    .im-close-btn { width: 32px; height: 32px; padding: 0; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; }
-
-    form, fieldset { display: grid; gap: 14px; }
+    .im-channel-title-row strong { font-size: 15px; }
+    .im-channel-sub, .im-conv-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+    .im-channel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
+    .im-status-pill, .im-meta-pill { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 13px; font-weight: 500; background: var(--surface-subtle); color: var(--muted); }
+    .im-status-pill { gap: 6px; }
+    .im-meta-pill { border: 1px solid var(--hairline); }
+    .im-status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .im-status-pill[data-tone='ok'], .im-checklist-count.all-done, .im-weixin-poll-pill[data-state='ok'] { background: rgba(22, 110, 67, 0.12); border-color: transparent; color: var(--success, #166E43); }
+    .im-status-pill[data-tone='warn'], .im-weixin-poll-pill[data-state='warn'] { background: rgba(148, 84, 10, 0.12); border-color: transparent; color: var(--warning, #94540A); }
+    .im-notice { padding: 10px 14px; border-radius: 10px; background: rgba(22, 110, 67, 0.10); color: var(--success, #166E43); font-size: 14px; }
+    .im-empty { padding: 18px; text-align: center; border: 1px dashed var(--dashed-border); border-radius: var(--radius-panel, 16px); font-size: 14px; }
+    .im-worker-disclosure { border-top: 1px solid var(--hairline); padding-top: 14px; font-size: 14px; }
+    .im-dialog { max-width: 860px; width: min(860px, calc(100vw - 32px)); padding: 24px; border-radius: var(--radius-card, 20px); font-size: 14px; }
+    .im-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--hairline); }
+    .im-dialog-title { display: flex; align-items: center; gap: 14px; }
+    .im-dialog-title h2 { font-size: 1.2rem; }
+    .im-dialog-title p { margin-top: 3px; font-size: 13px; }
+    .im-close-btn { width: 34px; height: 34px; padding: 0; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; }
+    .im-subtab-bar { display: inline-flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--glass-track-bg, rgba(128, 128, 128, 0.08)); width: fit-content; max-width: 100%; }
+    .im-subtab-bar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 6px 16px; border-radius: 999px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 14px; font-weight: 500; box-shadow: none; }
+    .im-subtab-bar button:not(.active):hover:not(:disabled) { color: var(--content); background: var(--surface-subtle); }
+    .im-subtab-bar button.active { background: var(--glass-pill-bg, var(--surface)); border-color: var(--hairline); color: var(--content); font-weight: 600; }
+    .im-subtab-count { font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); }
+    form, fieldset { display: grid; gap: 16px; }
     fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
-    p { margin: 0; }
-    .im-group-card {
-        display: grid; gap: 12px; padding: 14px 16px;
-        border-radius: var(--radius-panel, 16px);
-        background: var(--surface-subtle); border: 1px solid var(--hairline);
-    }
-    .im-card-title { margin: 0; font-size: 0.88rem; font-weight: 600; }
-    .im-guide-card {
-        display: grid; gap: 10px; padding: 14px 16px;
-        border-radius: var(--radius-panel, 16px);
-        background: var(--surface); border: 1px solid var(--border);
-    }
-    .im-guide-steps {
-        list-style: none; margin: 0; padding: 0;
-        display: grid; gap: 10px;
-    }
-    .im-guide-step {
-        display: flex; align-items: flex-start; gap: 10px;
-        font-size: 0.83rem; line-height: 1.5; color: var(--content);
-    }
-    .im-step-badge {
-        width: 22px; height: 22px; border-radius: 999px; flex-shrink: 0;
-        display: inline-flex; align-items: center; justify-content: center;
-        font-size: 0.74rem; font-weight: 700; margin-top: 1px;
-        background: var(--accent-subtle); color: var(--content);
-    }
+    .im-group-card, .im-guide-card { display: grid; padding: 16px 18px; border-radius: var(--radius-panel, 16px); }
+    .im-group-card { gap: 14px; background: var(--surface-subtle); border: 1px solid var(--hairline); }
+    .im-guide-card { gap: 12px; background: var(--surface); border: 1px solid var(--border); }
+    .im-card-title { font-size: 15px; font-weight: 600; }
+    .im-guide-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+    .im-guide-step { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; line-height: 1.55; color: var(--content); }
+    .im-step-badge { width: 24px; height: 24px; border-radius: 999px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; margin-top: 1px; background: var(--accent-subtle); color: var(--content); }
     .im-step-badge[data-accent='tg'] { background: rgba(34, 158, 217, 0.16); color: #167db0; }
     .im-step-badge[data-accent='fs'] { background: rgba(51, 112, 255, 0.16); color: #2457d6; }
+    .im-step-badge[data-accent='lk'] { background: rgba(0, 168, 150, 0.16); color: #007d6e; }
     .im-step-badge[data-accent='wx'] { background: rgba(7, 193, 96, 0.16); color: #058a44; }
-    :global(:root[data-appearance='dark']) .im-step-badge[data-accent='tg'] { background: rgba(34, 158, 217, 0.24); color: #6bc8f5; }
-    :global(:root[data-appearance='dark']) .im-step-badge[data-accent='fs'] { background: rgba(51, 112, 255, 0.24); color: #85abff; }
-    :global(:root[data-appearance='dark']) .im-step-badge[data-accent='wx'] { background: rgba(7, 193, 96, 0.24); color: #47e08d; }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .im-step-badge[data-accent='tg'] { background: rgba(34, 158, 217, 0.24); color: #6bc8f5; }
-        :global(:root:not([data-appearance='light'])) .im-step-badge[data-accent='fs'] { background: rgba(51, 112, 255, 0.24); color: #85abff; }
-        :global(:root:not([data-appearance='light'])) .im-step-badge[data-accent='wx'] { background: rgba(7, 193, 96, 0.24); color: #47e08d; }
-    }
     .im-step-text { flex: 1; min-width: 0; }
     .im-span-full { grid-column: 1 / -1; }
-    .toggle { display: flex; align-items: center; gap: 8px; }
+    .toggle { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500; }
     .toggle input { width: auto; }
-
+    .im-pairing-row-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .im-pairing-toggle { font-size: 14.5px; font-weight: 600; }
+    .im-pairing-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+    .im-pairing-pill[data-state='on'] { background: rgba(22, 110, 67, 0.13); color: var(--success, #166E43); }
+    .im-pairing-pill[data-state='off'] { background: rgba(180, 92, 10, 0.13); color: var(--warning, #94540A); }
+    .im-helper-text { font-size: 13px; line-height: 1.5; margin-top: -6px; }
     .im-qr-panel { border-style: dashed; }
-    .im-qr-status { font-size: 0.84rem; color: var(--muted); }
+    .im-qr-status { font-size: 14px; color: var(--muted); }
     .im-qr-status[data-confirmed='true'] { color: var(--success, #166E43); font-weight: 600; }
-    .im-qr-link-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
-    .im-qr-link-row code { flex: 1 1 200px; font-size: 0.78rem; overflow-wrap: anywhere; }
-
-    .im-pairings { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
-    .im-pairing-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
-    .im-pairing-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .im-pairing-code { font-weight: 700; letter-spacing: 0.08em; padding: 2px 8px; border-radius: 6px; background: var(--accent-subtle); }
-
-    .im-dialog-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px solid var(--hairline); }
+    .im-qr-link-row, .im-pairing-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); }
+    .im-qr-link-row { flex-wrap: wrap; }
+    .im-qr-link-row code { flex: 1 1 200px; font-size: 13px; overflow-wrap: anywhere; }
+    .im-pairings { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+    .im-pairing-info { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 14px; }
+    .im-pairing-code { font-weight: 700; font-size: 14px; letter-spacing: 0.08em; padding: 3px 10px; border-radius: 6px; background: var(--accent-subtle); }
+    .im-history-panel { display: grid; gap: 14px; }
+    .im-history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .im-history-count, .im-transcript-head-info span { font-size: 13px; }
+    .im-history-grid { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 14px; min-height: 360px; max-height: 58vh; }
+    .im-history-list { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding-right: 4px; }
+    .im-conv-item { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--content); text-align: start; cursor: pointer; }
+    .im-conv-item:hover { border-color: var(--control-hover-border); background: var(--hover); }
+    .im-conv-item.selected { border-color: var(--accent); background: var(--accent-subtle); }
+    .im-conv-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .im-conv-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .im-conv-preview { font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.45; }
+    .im-conv-time { font-size: 12.5px; color: var(--muted); }
+    .im-transcript-pane { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--hairline); background: var(--surface-subtle); overflow-y: auto; min-width: 0; }
+    .im-transcript-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--hairline); }
+    .im-transcript-head-info { display: grid; gap: 2px; min-width: 0; }
+    .im-transcript-head-info strong { font-size: 15px; }
+    .im-open-chat-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 14px; border-radius: 10px; font-size: 13.5px; font-weight: 600; background: var(--accent); color: #ffffff; text-decoration: none; }
+    .im-open-chat-btn:hover { opacity: 0.92; }
+    .im-transcript-list { display: flex; flex-direction: column; gap: 18px; padding-block: 4px; }
+    .im-chat-msg { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .im-chat-msg.user { align-self: flex-end; align-items: flex-end; max-width: min(78%, 560px); width: fit-content; }
+    .im-chat-msg.assistant { width: 100%; align-items: flex-start; padding: 2px; }
+    .im-user-bubble { max-width: 100%; min-width: 0; padding: 11px 16px; border-radius: 20px 20px 6px 20px; border: 1px solid var(--user-bubble-border, var(--border)); background: var(--user-bubble, var(--content)); color: var(--user-bubble-ink, #ffffff); box-shadow: 0 2px 6px rgb(0 0 0 / 0.06); }
+    .im-user-text { font-size: 14.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .im-nola-mark { display: inline-flex; align-items: center; gap: 7px; color: var(--content); font-size: 14px; font-weight: 600; line-height: 1.25; }
+    .im-nola-glyph { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: color-mix(in srgb, var(--content) 7%, transparent); border: 1px solid color-mix(in srgb, var(--content) 20%, transparent); color: var(--content); font-family: var(--font-display, inherit); font-size: 12.5px; font-weight: 600; line-height: 1; flex: none; }
+    .im-chat-prose { width: 100%; min-width: 0; color: var(--content); }
+    .im-chat-meta { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .im-chat-meta.user-meta { justify-content: flex-end; }
+    .im-dialog-footer, .im-wizard-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--hairline); }
+    .im-dialog-footer { padding-top: 14px; }
+    .im-wizard-footer { padding: 14px 24px; background: var(--surface); }
     code { overflow-wrap: anywhere; }
-
-    /* 4-Step Guided Setup Wizard Modal */
-    .im-wizard-dialog {
-        --wizard-accent: #4F6BED;
-        --wizard-accent-soft: rgba(79, 107, 237, 0.12);
-        --wizard-accent-glow: rgba(79, 107, 237, 0.22);
-        width: min(760px, 94vw);
-        max-width: 760px;
-        min-height: 540px;
-        padding: 0;
-        overflow: hidden;
-    }
-    :global(:root[data-appearance='dark']) .im-wizard-dialog {
-        --wizard-accent: #7C9BFF;
-        --wizard-accent-soft: rgba(124, 155, 255, 0.16);
-        --wizard-accent-glow: rgba(124, 155, 255, 0.26);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .im-wizard-dialog {
-            --wizard-accent: #7C9BFF;
-            --wizard-accent-soft: rgba(124, 155, 255, 0.16);
-            --wizard-accent-glow: rgba(124, 155, 255, 0.26);
-        }
-    }
-
-    .im-wizard-shell {
-        display: flex;
-        flex-direction: column;
-        min-height: 540px;
-        max-height: min(88vh, 760px);
-    }
-    .im-wizard-top {
-        display: grid;
-        gap: 16px;
-        padding: 20px 24px 16px;
-        border-bottom: 1px solid var(--hairline);
-        background: var(--surface);
-    }
-    .im-wizard-head-row {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 12px;
-    }
-    .im-wizard-head-row h2 { margin: 0; font-size: 1.15rem; }
-    .im-wizard-head-row p { margin: 3px 0 0; font-size: 0.82rem; }
-
-    .im-stepper {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-    .im-step-node {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        padding: 4px 8px 4px 4px;
-        border-radius: 999px;
-        border: 0;
-        background: transparent;
-        color: var(--muted);
-        font-size: 0.8rem;
-        font-weight: 500;
-        white-space: nowrap;
-        flex-shrink: 0;
-    }
+    .im-wizard-dialog { --wizard-accent: #4F6BED; --wizard-accent-soft: rgba(79, 107, 237, 0.12); --wizard-accent-glow: rgba(79, 107, 237, 0.22); width: min(760px, 94vw); max-width: 760px; min-height: 540px; padding: 0; overflow: hidden; }
+    .im-wizard-shell { display: flex; flex-direction: column; min-height: 540px; max-height: min(88vh, 760px); }
+    .im-wizard-top { display: grid; gap: 16px; padding: 20px 24px 16px; border-bottom: 1px solid var(--hairline); background: var(--surface); }
+    .im-wizard-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .im-wizard-head-row h2 { font-size: 1.25rem; }
+    .im-wizard-head-row p { margin-top: 4px; font-size: 13.5px; }
+    .im-stepper { display: flex; align-items: center; gap: 8px; }
+    .im-step-node { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); font-size: 13.5px; font-weight: 500; white-space: nowrap; flex-shrink: 0; }
     button.im-step-node { cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     button.im-step-node:hover { background: var(--surface-subtle); color: var(--content); }
     .im-step-node.active { color: var(--content); font-weight: 600; }
     .im-step-node.completed { color: var(--content); }
-    .im-step-dot {
-        width: 24px;
-        height: 24px;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 0.74rem;
-        font-weight: 700;
-        background: var(--surface-subtle);
-        border: 1px solid var(--border);
-        color: var(--muted);
-        flex-shrink: 0;
-    }
-    .im-step-node.active .im-step-dot {
-        background: var(--wizard-accent);
-        border-color: var(--wizard-accent);
-        color: #ffffff;
-        box-shadow: 0 0 0 3px var(--wizard-accent-glow);
-    }
-    .im-step-node.completed .im-step-dot {
-        background: var(--wizard-accent-soft);
-        border-color: var(--wizard-accent);
-        color: var(--wizard-accent);
-    }
-    .im-step-line {
-        flex: 1 1 16px;
-        height: 2px;
-        border-radius: 999px;
-        background: var(--hairline);
-        min-width: 10px;
-    }
+    .im-step-dot { width: 24px; height: 24px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; background: var(--surface-subtle); border: 1px solid var(--border); color: var(--muted); flex-shrink: 0; }
+    .im-step-node.active .im-step-dot { background: var(--wizard-accent); border-color: var(--wizard-accent); color: #ffffff; box-shadow: 0 0 0 3px var(--wizard-accent-glow); }
+    .im-step-node.completed .im-step-dot { background: var(--wizard-accent-soft); border-color: var(--wizard-accent); color: var(--wizard-accent); }
+    .im-step-line { flex: 1 1 16px; height: 2px; border-radius: 999px; background: var(--hairline); min-width: 10px; }
     .im-step-line.done { background: var(--wizard-accent); }
-
-    .im-wizard-body {
-        flex: 1 1 auto;
-        overflow-y: auto;
-        padding: 20px 24px;
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-    }
-    .im-wizard-section-head h3 { margin: 0; font-size: 1rem; font-weight: 650; }
-    .im-wizard-section-head p { margin: 4px 0 0; font-size: 0.83rem; }
-
-    .im-platform-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px;
-    }
-    .im-platform-card {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 8px;
-        padding: 16px;
-        border-radius: 16px;
-        border: 1.5px solid var(--border);
-        background: var(--surface);
-        color: var(--content);
-        text-align: start;
-        cursor: pointer;
-        transition: border-color 150ms ease, box-shadow 150ms ease, transform 140ms ease, background-color 150ms ease;
-    }
-    .im-platform-card:hover {
-        border-color: var(--wizard-accent);
-        transform: translateY(-1px);
-    }
-    .im-platform-card.selected {
-        border-color: var(--wizard-accent);
-        background: color-mix(in srgb, var(--wizard-accent) 5%, var(--surface));
-        box-shadow: 0 0 0 3px var(--wizard-accent-glow);
-    }
-    .im-platform-card-top {
-        width: 100%;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-    }
-    .im-platform-check {
-        width: 22px;
-        height: 22px;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: var(--wizard-accent);
-        color: #ffffff;
-        opacity: 0;
-        transform: scale(0.85);
-        transition: opacity 140ms ease, transform 140ms ease;
-    }
+    .im-wizard-body { flex: 1 1 auto; overflow-y: auto; padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+    .im-wizard-section-head h3 { font-size: 1.1rem; font-weight: 650; }
+    .im-wizard-section-head p { margin-top: 5px; font-size: 14px; }
+    .im-platform-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .im-platform-card { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px; border-radius: 16px; border: 1.5px solid var(--border); background: var(--surface); color: var(--content); text-align: start; cursor: pointer; transition: border-color 150ms ease, box-shadow 150ms ease, transform 140ms ease, background-color 150ms ease; }
+    .im-platform-card:hover { border-color: var(--wizard-accent); transform: translateY(-1px); }
+    .im-platform-card.selected { border-color: var(--wizard-accent); background: color-mix(in srgb, var(--wizard-accent) 5%, var(--surface)); box-shadow: 0 0 0 3px var(--wizard-accent-glow); }
+    .im-platform-card-top { width: 100%; display: flex; align-items: center; justify-content: space-between; }
+    .im-platform-check { width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: var(--wizard-accent); color: #ffffff; opacity: 0; transform: scale(0.85); transition: opacity 140ms ease, transform 140ms ease; }
     .im-platform-check.visible { opacity: 1; transform: scale(1); }
-    .im-platform-name { font-size: 0.96rem; font-weight: 650; }
+    .im-platform-name { font-size: 15px; font-weight: 650; }
     .im-platform-badges { display: flex; flex-wrap: wrap; gap: 6px; }
-    .im-platform-summary { font-size: 0.8rem; line-height: 1.45; color: var(--muted); }
-
-    .im-prep-banner {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 14px 16px;
-        border-radius: 14px;
-        background: var(--surface-subtle);
-        border: 1px solid var(--hairline);
-    }
+    .im-platform-summary { font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+    .im-prep-banner, .im-checklist-card, .im-done-summary { padding: 14px 16px; border-radius: 14px; background: var(--surface-subtle); border: 1px solid var(--hairline); }
+    .im-prep-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
     .im-prep-banner-left { display: flex; align-items: center; gap: 12px; }
-    .im-prep-banner-left h3 { margin: 0; font-size: 0.95rem; }
-    .im-prep-banner-left p { margin: 2px 0 0; font-size: 0.78rem; }
-    .im-ext-link {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 7px 12px;
-        border-radius: 10px;
-        border: 1px solid var(--wizard-accent);
-        background: var(--wizard-accent-soft);
-        color: var(--wizard-accent);
-        font-size: 0.82rem;
-        font-weight: 600;
-        text-decoration: none;
-        transition: background-color 140ms ease;
-    }
+    .im-prep-banner-left h3 { font-size: 15.5px; }
+    .im-prep-banner-left p { margin-top: 2px; font-size: 13px; }
+    .im-ext-link { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--wizard-accent); background: var(--wizard-accent-soft); color: var(--wizard-accent); font-size: 13.5px; font-weight: 600; text-decoration: none; transition: background-color 140ms ease; }
     .im-ext-link:hover { background: var(--wizard-accent-glow); }
-
-    .im-checklist-card {
-        display: grid;
-        gap: 10px;
-        padding: 14px 16px;
-        border-radius: 14px;
-        background: var(--surface-subtle);
-        border: 1px solid var(--hairline);
-    }
-    .im-checklist-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-    .im-checklist-count {
-        font-size: 0.74rem;
-        font-weight: 650;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        color: var(--muted);
-    }
-    .im-checklist-count.all-done {
-        background: rgba(22, 110, 67, 0.12);
-        border-color: transparent;
-        color: var(--success, #166E43);
-    }
+    .im-checklist-card { display: grid; gap: 10px; }
+    .im-checklist-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .im-checklist-count { font-size: 13px; font-weight: 650; padding: 2px 9px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
     .im-checklist-items { display: grid; gap: 8px; }
-    .im-check-item {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 9px 12px;
-        border-radius: 10px;
-        border: 1px solid var(--border);
-        background: var(--surface);
-        cursor: pointer;
-        font-size: 0.83rem;
-        transition: border-color 140ms ease, background-color 140ms ease;
-    }
+    .im-check-item { display: flex; align-items: center; gap: 10px; padding: 10px 13px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; font-size: 14px; transition: border-color 140ms ease, background-color 140ms ease; }
     .im-check-item input { position: absolute; opacity: 0; pointer-events: none; }
     .im-check-item:hover { border-color: var(--wizard-accent); }
-    .im-check-item.checked {
-        border-color: color-mix(in srgb, var(--wizard-accent) 45%, var(--border));
-        background: color-mix(in srgb, var(--wizard-accent) 5%, var(--surface));
-    }
-    .im-check-box {
-        width: 18px;
-        height: 18px;
-        border-radius: 6px;
-        border: 1.5px solid var(--border);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        background: var(--surface);
-        color: #ffffff;
-        transition: background-color 140ms ease, border-color 140ms ease;
-    }
-    .im-check-item.checked .im-check-box {
-        background: var(--wizard-accent);
-        border-color: var(--wizard-accent);
-    }
+    .im-check-item.checked { border-color: color-mix(in srgb, var(--wizard-accent) 45%, var(--border)); background: color-mix(in srgb, var(--wizard-accent) 5%, var(--surface)); }
+    .im-check-box { width: 18px; height: 18px; border-radius: 6px; border: 1.5px solid var(--border); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: var(--surface); color: #ffffff; transition: background-color 140ms ease, border-color 140ms ease; }
+    .im-check-item.checked .im-check-box { background: var(--wizard-accent); border-color: var(--wizard-accent); }
     .im-check-text { flex: 1; min-width: 0; line-height: 1.4; }
     .im-check-item.checked .im-check-text { color: var(--muted); text-decoration: line-through; }
-
-    .im-format-hint {
-        display: block;
-        margin-top: 4px;
-        font-size: 0.77rem;
-        font-weight: 500;
-    }
+    .im-format-hint { display: block; margin-top: 4px; font-size: 13px; font-weight: 500; }
     .im-format-hint[data-tone='valid'] { color: var(--success, #166E43); }
     .im-format-hint[data-tone='warn'] { color: var(--warning, #94540A); }
-
-    .im-vault-note {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        padding: 10px 14px;
-        border-radius: 12px;
-        background: var(--wizard-accent-soft);
-        color: var(--content);
-        font-size: 0.8rem;
-    }
+    .im-vault-note { display: flex; align-items: center; gap: 10px; padding: 12px 15px; border-radius: 12px; background: var(--wizard-accent-soft); color: var(--content); font-size: 13.5px; }
     .im-vault-note svg { color: var(--wizard-accent); flex-shrink: 0; }
-
-    .im-weixin-qr-hero {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        text-align: center;
-        gap: 14px;
-        padding: 26px 20px;
-        border-radius: 16px;
-        border: 1.5px dashed var(--border);
-        background: var(--surface-subtle);
-    }
-    .im-weixin-qr-icon {
-        width: 68px;
-        height: 68px;
-        border-radius: 18px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: rgba(7, 193, 96, 0.14);
-        color: #07C160;
-    }
-    .im-weixin-qr-icon[data-confirmed='true'] {
-        background: rgba(22, 110, 67, 0.16);
-        color: var(--success, #166E43);
-    }
-    .im-weixin-poll-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        padding: 6px 12px;
-        border-radius: 999px;
-        font-size: 0.82rem;
-        font-weight: 500;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        color: var(--content);
-    }
-    .im-weixin-poll-pill[data-state='ok'] {
-        background: rgba(22, 110, 67, 0.12);
-        border-color: transparent;
-        color: var(--success, #166E43);
-    }
-    .im-weixin-poll-pill[data-state='warn'] {
-        background: rgba(148, 84, 10, 0.12);
-        border-color: transparent;
-        color: var(--warning, #94540A);
-    }
-    .im-pulse-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: var(--wizard-accent);
-        animation: imPulse 1.4s ease-in-out infinite;
-    }
-    @keyframes imPulse {
-        0%, 100% { opacity: 1; transform: scale(1); }
-        50% { opacity: 0.4; transform: scale(0.8); }
-    }
+    .im-weixin-qr-hero { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 14px; padding: 26px 20px; border-radius: 16px; border: 1.5px dashed var(--border); background: var(--surface-subtle); }
+    .im-weixin-qr-icon { width: 68px; height: 68px; border-radius: 18px; display: inline-flex; align-items: center; justify-content: center; background: rgba(7, 193, 96, 0.14); color: #07C160; }
+    .im-weixin-qr-icon[data-confirmed='true'] { background: rgba(22, 110, 67, 0.16); color: var(--success, #166E43); }
+    .im-weixin-poll-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 500; background: var(--surface); border: 1px solid var(--border); color: var(--content); }
+    .im-pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--wizard-accent); animation: imPulse 1.4s ease-in-out infinite; }
+    @keyframes imPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.8); } }
     .im-qr-link-centered { width: 100%; max-width: 560px; text-align: start; }
-
-    .im-done-hero {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        text-align: center;
-        gap: 8px;
-        padding: 12px 0 4px;
-    }
-    .im-done-badge {
-        width: 56px;
-        height: 56px;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        background: rgba(22, 110, 67, 0.14);
-        color: var(--success, #166E43);
-    }
-    .im-done-hero h3 { margin: 0; font-size: 1.12rem; }
+    .im-done-hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 12px 0 4px; }
+    .im-done-badge { width: 56px; height: 56px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: rgba(22, 110, 67, 0.14); color: var(--success, #166E43); }
+    .im-done-hero h3 { font-size: 1.12rem; }
     .im-done-hero p { font-size: 0.84rem; }
-    .im-done-summary {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 14px 16px;
-        border-radius: 14px;
-        background: var(--surface-subtle);
-        border: 1px solid var(--hairline);
-    }
-
-    .im-wizard-footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 14px 24px;
-        border-top: 1px solid var(--hairline);
-        background: var(--surface);
-    }
-
-    .im-step-badge[data-accent='lk'] { background: rgba(0, 168, 150, 0.16); color: #007d6e; }
+    .im-done-summary { display: flex; align-items: center; gap: 12px; }
+    :global(:root[data-appearance='dark']) .im-step-badge[data-accent='tg'] { background: rgba(34, 158, 217, 0.24); color: #6bc8f5; }
+    :global(:root[data-appearance='dark']) .im-step-badge[data-accent='fs'] { background: rgba(51, 112, 255, 0.24); color: #85abff; }
     :global(:root[data-appearance='dark']) .im-step-badge[data-accent='lk'] { background: rgba(0, 168, 150, 0.24); color: #5ce6d3; }
+    :global(:root[data-appearance='dark']) .im-step-badge[data-accent='wx'] { background: rgba(7, 193, 96, 0.24); color: #47e08d; }
+    :global(:root[data-appearance='dark']) .im-pairing-pill[data-state='on'] { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; }
+    :global(:root[data-appearance='dark']) .im-pairing-pill[data-state='off'] { background: rgba(251, 146, 60, 0.18); color: #fdba74; }
+    :global(:root[data-appearance='dark']) .im-user-bubble { box-shadow: 0 2px 6px rgb(0 0 0 / 0.20); }
+    :global(:root[data-appearance='dark']) .im-wizard-dialog { --wizard-accent: #7C9BFF; --wizard-accent-soft: rgba(124, 155, 255, 0.16); --wizard-accent-glow: rgba(124, 155, 255, 0.26); }
     @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .im-step-badge[data-accent='tg'] { background: rgba(34, 158, 217, 0.24); color: #6bc8f5; }
+        :global(:root:not([data-appearance='light'])) .im-step-badge[data-accent='fs'] { background: rgba(51, 112, 255, 0.24); color: #85abff; }
         :global(:root:not([data-appearance='light'])) .im-step-badge[data-accent='lk'] { background: rgba(0, 168, 150, 0.24); color: #5ce6d3; }
+        :global(:root:not([data-appearance='light'])) .im-step-badge[data-accent='wx'] { background: rgba(7, 193, 96, 0.24); color: #47e08d; }
+        :global(:root:not([data-appearance='light'])) .im-pairing-pill[data-state='on'] { background: rgba(52, 211, 153, 0.18); color: #6ee7b7; }
+        :global(:root:not([data-appearance='light'])) .im-pairing-pill[data-state='off'] { background: rgba(251, 146, 60, 0.18); color: #fdba74; }
+        :global(:root:not([data-appearance='light'])) .im-user-bubble { box-shadow: 0 2px 6px rgb(0 0 0 / 0.20); }
+        :global(:root:not([data-appearance='light'])) .im-wizard-dialog { --wizard-accent: #7C9BFF; --wizard-accent-soft: rgba(124, 155, 255, 0.16); --wizard-accent-glow: rgba(124, 155, 255, 0.26); }
     }
-
-    @media (max-width: 620px) {
-        .im-platform-grid { grid-template-columns: 1fr; }
-        .im-step-label { display: none; }
-        .im-wizard-top, .im-wizard-body, .im-wizard-footer { padding-inline: 16px; }
-    }
+    @media (max-width: 720px) { .im-history-grid { grid-template-columns: 1fr; max-height: none; } }
+    @media (max-width: 620px) { .im-platform-grid { grid-template-columns: 1fr; } .im-step-label { display: none; } .im-wizard-top, .im-wizard-body, .im-wizard-footer { padding-inline: 16px; } }
 </style>

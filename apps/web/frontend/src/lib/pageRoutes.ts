@@ -35,14 +35,10 @@ export function pageLoader(path: string): (() => Promise<PageModule>) | undefine
         if (cached) return Promise.resolve(cached);
         const inflight = inflightLoads.get(path);
         if (inflight) return inflight;
-        const promise = pages[path]().then(mod => {
-            resolvedModules.set(path, mod);
-            inflightLoads.delete(path);
-            return mod;
-        }, err => {
-            inflightLoads.delete(path);
-            throw err;
-        });
+        const promise = pages[path]().then(
+            mod => { resolvedModules.set(path, mod); inflightLoads.delete(path); return mod; },
+            err => { inflightLoads.delete(path); throw err; },
+        );
         inflightLoads.set(path, promise);
         return promise;
     };
@@ -50,25 +46,23 @@ export function pageLoader(path: string): (() => Promise<PageModule>) | undefine
 
 let prefetched = false;
 
-/** Pre-warm primary desktop sidebar routes during browser idle time for zero-flash switching. */
+/** Pre-warm primary desktop sidebar routes during browser idle time without competing with cold /chat startup. */
 export function prefetchPrimaryPages(): void {
     if (prefetched || typeof window === 'undefined') return;
-    const nav = navigator as Navigator & { connection?: { saveData?: boolean } };
-    if (nav.connection?.saveData) return;
+    if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return;
     prefetched = true;
     const primary = ['/models', '/capabilities', '/automations', '/data-sources', '/settings'];
     const run = () => {
         for (const route of primary) {
             const loader = pageLoader(route);
-            if (loader && !resolvedModules.has(route)) {
-                void loader().catch(() => {});
-            }
+            if (loader && !resolvedModules.has(route)) void loader().catch(() => {});
         }
     };
-    const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
-    if (typeof ric === 'function') {
-        ric(run, { timeout: 2500 });
-    } else {
-        setTimeout(run, 1200);
-    }
+    const schedule = () => {
+        const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+        if (typeof ric === 'function') ric(run, { timeout: 3500 });
+        else setTimeout(run, 3500);
+    };
+    if (document.readyState === 'complete') schedule();
+    else window.addEventListener('load', schedule, { once: true });
 }

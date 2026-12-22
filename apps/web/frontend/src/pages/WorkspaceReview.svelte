@@ -463,68 +463,29 @@
 
             <div class="summary-controls">
                 <div class="summary-drawer-toggles">
-                    <button
-                        type="button"
-                        class="pill-toggle"
-                        class:active={showCheckpoints}
-                        aria-expanded={showCheckpoints}
-                        onclick={() => (showCheckpoints = !showCheckpoints)}
-                    >
+                    <button type="button" class="pill-toggle" class:active={showCheckpoints} aria-expanded={showCheckpoints} onclick={() => (showCheckpoints = !showCheckpoints)}>
                         <span>{t($locale, 'chatInspector.checkpoints')}</span>
-                        {#if checkpoints.length}
-                            <span class="pill-count">{checkpoints.length}</span>
-                        {/if}
+                        {#if checkpoints.length}<span class="pill-count">{checkpoints.length}</span>{/if}
                     </button>
-                    <button
-                        type="button"
-                        class="pill-toggle"
-                        class:active={showWorktrees}
-                        aria-expanded={showWorktrees}
-                        onclick={() => (showWorktrees = !showWorktrees)}
-                    >
+                    <button type="button" class="pill-toggle" class:active={showWorktrees} aria-expanded={showWorktrees} onclick={() => (showWorktrees = !showWorktrees)}>
                         <span>{t($locale, 'chatInspector.worktrees')}</span>
                     </button>
                     {#if orchestrationRuns.length}
-                        <button
-                            type="button"
-                            class="pill-toggle"
-                            class:active={showOrchestration}
-                            aria-expanded={showOrchestration}
-                            onclick={() => (showOrchestration = !showOrchestration)}
-                        >
+                        <button type="button" class="pill-toggle" class:active={showOrchestration} aria-expanded={showOrchestration} onclick={() => (showOrchestration = !showOrchestration)}>
                             <span>{t($locale, 'chatInspector.orchestrationTitle')}</span>
                             <span class="pill-count">{orchestrationRuns.length}</span>
                         </button>
                     {/if}
                 </div>
-
                 <div class="summary-actions">
                     {#if review?.isGitRepository}
-                        <button
-                            type="button"
-                            class="compact-control"
-                            onclick={() => void runCheckpointAction('undo')}
-                            disabled={(loading && !review) || checkpointBusy || !selected}
-                        >
-                            {t($locale, 'chatInspector.undo')}
-                        </button>
-                        <button
-                            type="button"
-                            class="compact-control"
-                            onclick={() => void runCheckpointAction('redo')}
-                            disabled={(loading && !review) || checkpointBusy || !selected}
-                        >
-                            {t($locale, 'chatInspector.redo')}
-                        </button>
+                        {#each (['undo', 'redo'] as const) as act}
+                            <button type="button" class="compact-control" onclick={() => void runCheckpointAction(act)} disabled={(loading && !review) || checkpointBusy || !selected}>
+                                {t($locale, `chatInspector.${act}`)}
+                            </button>
+                        {/each}
                     {/if}
-                    <button
-                        type="button"
-                        class="compact-control"
-                        onclick={() => void load()}
-                        disabled={loading || !selected}
-                    >
-                        {t($locale, 'chatPage.refresh')}
-                    </button>
+                    <button type="button" class="compact-control" onclick={() => void load()} disabled={loading || !selected}>{t($locale, 'chatPage.refresh')}</button>
                 </div>
             </div>
         </div>
@@ -598,44 +559,20 @@
                                     <div class="orch-item-row">
                                         <div class="orch-item-meta">
                                             <span class="orch-item-title">{item.title}</span>
-                                            <span class="badge">
-                                                {(item.role_kind ?? item.role) === 'expert'
-                                                    ? item.expert_name || t($locale, 'chatInspector.orchestrationExpert')
-                                                    : t($locale, 'chatInspector.orchestrationSubagent')}
-                                            </span>
+                                            <span class="badge">{(item.role_kind ?? item.role) === 'expert' ? item.expert_name || t($locale, 'chatInspector.orchestrationExpert') : t($locale, 'chatInspector.orchestrationSubagent')}</span>
                                             <span class="badge">{formatOrchestrationBackend(item.backend)}</span>
                                             <span class="badge">{formatOrchestrationStatus(item.status)}</span>
                                             {#if item.branch}<code class="orch-branch">{item.branch}</code>{/if}
                                         </div>
                                         <div class="summary-actions">
                                             {#if item.branch}
-                                                <button
-                                                    type="button"
-                                                    class="compact-control"
-                                                    onclick={() => void toggleWorkDiff(item.id)}
-                                                >
-                                                    {diffEntry
-                                                        ? t($locale, 'chatInspector.orchestrationHideDiff')
-                                                        : t($locale, 'chatInspector.orchestrationDiff')}
+                                                <button type="button" class="compact-control" onclick={() => void toggleWorkDiff(item.id)}>
+                                                    {diffEntry ? t($locale, 'chatInspector.orchestrationHideDiff') : t($locale, 'chatInspector.orchestrationDiff')}
                                                 </button>
                                             {/if}
                                             {#if item.status === 'ready_to_merge'}
-                                                <button
-                                                    type="button"
-                                                    class="compact-control"
-                                                    disabled={!!orchestrationBusyId}
-                                                    onclick={() => void runOrchestrationAction('merge', item.id)}
-                                                >
-                                                    {t($locale, 'chatInspector.orchestrationMerge')}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    class="compact-control"
-                                                    disabled={!!orchestrationBusyId}
-                                                    onclick={() => void runOrchestrationAction('discard', item.id)}
-                                                >
-                                                    {t($locale, 'chatInspector.orchestrationDiscard')}
-                                                </button>
+                                                <button type="button" class="compact-control" disabled={!!orchestrationBusyId} onclick={() => void runOrchestrationAction('merge', item.id)}>{t($locale, 'chatInspector.orchestrationMerge')}</button>
+                                                <button type="button" class="compact-control" disabled={!!orchestrationBusyId} onclick={() => void runOrchestrationAction('discard', item.id)}>{t($locale, 'chatInspector.orchestrationDiscard')}</button>
                                             {/if}
                                         </div>
                                     </div>
@@ -813,71 +750,29 @@
                                     {/if}
                                 </div>
                                 <div class="diff-header-actions">
-                                    <button
-                                        type="button"
-                                        class="diff-tool-btn"
-                                        class:active={wrapLines}
-                                        aria-pressed={wrapLines}
-                                        onclick={() => (wrapLines = !wrapLines)}
-                                    >
-                                        {t($locale, 'chatInspector.reviewWrapLines')}
-                                    </button>
+                                    <button type="button" class="diff-tool-btn" class:active={wrapLines} aria-pressed={wrapLines} onclick={() => (wrapLines = !wrapLines)}>{t($locale, 'chatInspector.reviewWrapLines')}</button>
                                     {#if activeFile.diff?.rawText}
-                                        <button
-                                            type="button"
-                                            class="diff-tool-btn"
-                                            onclick={() => void handleCopyActiveDiff()}
-                                        >
-                                            {t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')}
-                                        </button>
+                                        <button type="button" class="diff-tool-btn" onclick={() => void handleCopyActiveDiff()}>{t($locale, copiedDiff ? 'chatInspector.copied' : 'chatInspector.reviewCopyDiff')}</button>
                                     {/if}
                                 </div>
                             </div>
-
                             <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable diff supports keyboard reading.) -->
-                            <div
-                                class="diff-scroll-body"
-                                class:wrap-lines={wrapLines}
-                                tabindex="0"
-                                role="region"
-                                aria-label={activeFile.path}
-                            >
+                            <div class="diff-scroll-body" class:wrap-lines={wrapLines} tabindex="0" role="region" aria-label={activeFile.path}>
                                 {#if activeFile.group === 'untracked' && !activeFile.diff}
-                                    <div class="diff-empty-state">
-                                        <p class="muted">{t($locale, 'chatInspector.reviewUntrackedPreview')}</p>
-                                    </div>
+                                    <div class="diff-empty-state"><p class="muted">{t($locale, 'chatInspector.reviewUntrackedPreview')}</p></div>
                                 {:else if activeFile.diff?.isBinary}
-                                    <div class="diff-empty-state">
-                                        <p class="muted">{t($locale, 'chatInspector.reviewBinaryFile')}</p>
-                                    </div>
+                                    <div class="diff-empty-state"><p class="muted">{t($locale, 'chatInspector.reviewBinaryFile')}</p></div>
                                 {:else if !activeFile.diff || activeFile.diff.hunks.length === 0}
-                                    <div class="diff-empty-state">
-                                        <p class="muted">{t($locale, 'chatInspector.reviewNoDiffContent')}</p>
-                                    </div>
+                                    <div class="diff-empty-state"><p class="muted">{t($locale, 'chatInspector.reviewNoDiffContent')}</p></div>
                                 {:else}
                                     <div class="diff-code-table" role="table">
                                         {#each activeFile.diff.hunks as hunk, hunkIdx (`${activeFile.key}-h-${hunkIdx}`)}
-                                            <div class="diff-hunk-row" role="row">
-                                                <span class="diff-hunk-gutter" aria-hidden="true">···</span>
-                                                <code class="diff-hunk-header">{hunk.header}</code>
-                                            </div>
+                                            <div class="diff-hunk-row" role="row"><span class="diff-hunk-gutter" aria-hidden="true">···</span><code class="diff-hunk-header">{hunk.header}</code></div>
                                             {#each hunk.lines as line, lineIdx (`${activeFile.key}-h-${hunkIdx}-l-${lineIdx}`)}
                                                 <div class="diff-line" data-kind={line.kind} role="row">
-                                                    <span
-                                                        class="diff-ln diff-ln-old"
-                                                        aria-label={t($locale, 'chatInspector.reviewOldLine')}
-                                                    >
-                                                        {line.oldLine ?? ''}
-                                                    </span>
-                                                    <span
-                                                        class="diff-ln diff-ln-new"
-                                                        aria-label={t($locale, 'chatInspector.reviewNewLine')}
-                                                    >
-                                                        {line.newLine ?? ''}
-                                                    </span>
-                                                    <span class="diff-sign" aria-hidden="true">
-                                                        {line.kind === 'add' ? '+' : line.kind === 'delete' ? '-' : line.kind === 'meta' ? '\\' : ' '}
-                                                    </span>
+                                                    <span class="diff-ln diff-ln-old" aria-label={t($locale, 'chatInspector.reviewOldLine')}>{line.oldLine ?? ''}</span>
+                                                    <span class="diff-ln diff-ln-new" aria-label={t($locale, 'chatInspector.reviewNewLine')}>{line.newLine ?? ''}</span>
+                                                    <span class="diff-sign" aria-hidden="true">{line.kind === 'add' ? '+' : line.kind === 'delete' ? '-' : line.kind === 'meta' ? '\\' : ' '}</span>
                                                     <span class="diff-code">{line.content || ' '}</span>
                                                 </div>
                                             {/each}

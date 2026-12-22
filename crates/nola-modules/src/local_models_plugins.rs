@@ -29,15 +29,9 @@ use crate::tool_helpers::{
 use crate::ModulesSuite;
 
 fn env_non_empty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    std::env::var(key).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
-
-fn env_any_non_empty(keys: &[&str]) -> Option<String> {
-    keys.iter().find_map(|k| env_non_empty(k))
-}
+fn env_any_non_empty(keys: &[&str]) -> Option<String> { keys.iter().find_map(|k| env_non_empty(k)) }
 
 fn read_bounded_body(resp: reqwest::blocking::Response, limit: u64) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
@@ -55,9 +49,7 @@ const KV_MODEL_DOWNLOAD_STATUS: &str = "local_model_download_status";
 const KV_MODEL_DOWNLOADS_V2: &str = "local_model_downloads_v2";
 const KV_PLUGIN_SIDEBAR_PREFS: &str = "plugin_sidebar_prefs";
 
-/// Unified default context window for local models (256K tokens).
 pub const DEFAULT_LOCAL_CONTEXT_TOKENS: u32 = 262_144;
-/// Unified minimum configurable context window for local models (64K tokens).
 pub const MIN_LOCAL_CONTEXT_TOKENS: u32 = 65_536;
 
 fn canonical_managed_engine(engine: &str) -> Option<&'static str> {
@@ -70,20 +62,14 @@ fn canonical_managed_engine(engine: &str) -> Option<&'static str> {
 }
 
 fn resolve_hub_mirror_base(mirror_base: Option<&str>) -> String {
-    mirror_base
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    mirror_base.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
         .or_else(|| env_non_empty("NOLA_HF_MIRROR"))
         .unwrap_or_else(|| "https://huggingface.co".to_string())
 }
 
 fn validate_normal_rel_path<'a>(raw: &'a str, err_msg: impl FnOnce() -> String) -> Result<&'a Path, String> {
     let rel = Path::new(raw);
-    if rel.is_absolute()
-        || rel.components().count() == 0
-        || rel.components().any(|c| !matches!(c, Component::Normal(_)))
-    {
+    if rel.is_absolute() || rel.components().count() == 0 || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
         return Err(err_msg());
     }
     Ok(rel)
@@ -92,7 +78,6 @@ fn validate_normal_rel_path<'a>(raw: &'a str, err_msg: impl FnOnce() -> String) 
 pub fn effective_default_local_context(native: Option<u32>) -> u32 {
     native.filter(|&n| n > 0).map_or(DEFAULT_LOCAL_CONTEXT_TOKENS, |n| DEFAULT_LOCAL_CONTEXT_TOKENS.min(n))
 }
-
 pub fn effective_min_local_context(native: Option<u32>) -> u32 {
     native.filter(|&n| n > 0).map_or(MIN_LOCAL_CONTEXT_TOKENS, |n| MIN_LOCAL_CONTEXT_TOKENS.min(n))
 }
@@ -100,109 +85,51 @@ pub fn effective_min_local_context(native: Option<u32>) -> u32 {
 pub const KIND_LOCAL_MODEL: &str = "local_model";
 pub const KIND_PLUGIN: &str = "plugin";
 
-/// Probe real host hardware specs (OS, arch, CPU, cores, RAM, free disk, GPU).
-/// Matches both native diagnostics and `LocalModelSearch.svelte` (`LocalHardware`).
 pub fn probe_hardware() -> Value {
-    let os = std::env::consts::OS;
-    let arch = std::env::consts::ARCH;
-    let cpu_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-
-    let cpu_model = detect_cpu_model();
+    let cpu_cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let (memory_bytes, available_memory_bytes) = detect_memory_bytes();
-    let free_disk_bytes = detect_free_disk_bytes();
     let (gpu_name, gpu_memory_bytes, unified_memory) = detect_gpu(memory_bytes);
-
     json!({
-        "os": os,
-        "arch": arch,
-        "cpu": cpu_model,
-        "cores": cpu_cores,
-        "cpu_cores": cpu_cores,
-        "memoryBytes": memory_bytes,
-        "availableMemoryBytes": available_memory_bytes,
-        "freeDiskBytes": free_disk_bytes,
-        "gpu": gpu_name,
-        "gpuMemoryBytes": gpu_memory_bytes,
-        "unifiedMemory": unified_memory
+        "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "cpu": detect_cpu_model(),
+        "cores": cpu_cores, "cpu_cores": cpu_cores,
+        "memoryBytes": memory_bytes, "availableMemoryBytes": available_memory_bytes,
+        "freeDiskBytes": detect_free_disk_bytes(),
+        "gpu": gpu_name, "gpuMemoryBytes": gpu_memory_bytes, "unifiedMemory": unified_memory
     })
 }
 
 fn detect_cpu_model() -> Option<String> {
     #[cfg(target_os = "linux")]
-    {
-        if let Ok(raw) = fs::read_to_string("/proc/cpuinfo") {
-            for line in raw.lines() {
-                if let Some((k, v)) = line.split_once(':') {
-                    let key = k.trim();
-                    if key == "model name" || key == "Hardware" || key == "Processor" {
-                        let val = v.trim();
-                        if !val.is_empty() {
-                            return Some(val.to_string());
-                        }
-                    }
+    if let Ok(raw) = fs::read_to_string("/proc/cpuinfo") {
+        for line in raw.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                if matches!(k.trim(), "model name" | "Hardware" | "Processor") && !v.trim().is_empty() {
+                    return Some(v.trim().to_string());
                 }
             }
         }
     }
     #[cfg(target_os = "macos")]
-    {
-        if let Ok(out) = Command::new("sysctl")
-            .args(["-n", "machdep.cpu.brand_string"])
-            .output()
-        {
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return Some(s);
-                }
-            }
+    if let Ok(out) = Command::new("sysctl").args(["-n", "machdep.cpu.brand_string"]).output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() { return Some(s); }
         }
     }
     #[cfg(target_os = "windows")]
-    {
-        if let Ok(val) = std::env::var("PROCESSOR_IDENTIFIER") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
+    if let Some(s) = env_non_empty("PROCESSOR_IDENTIFIER") { return Some(s); }
     Some(format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH))
 }
 
 fn detect_memory_bytes() -> (Option<u64>, Option<u64>) {
     #[cfg(target_os = "linux")]
-    {
-        if let Ok(raw) = fs::read_to_string("/proc/meminfo") {
-            let mut total_kib: Option<u64> = None;
-            let mut avail_kib: Option<u64> = None;
-            for line in raw.lines() {
-                if let Some(rest) = line.strip_prefix("MemTotal:") {
-                    total_kib = rest
-                        .split_whitespace()
-                        .next()
-                        .and_then(|n| n.parse::<u64>().ok());
-                } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                    avail_kib = rest
-                        .split_whitespace()
-                        .next()
-                        .and_then(|n| n.parse::<u64>().ok());
-                }
-            }
-            return (
-                total_kib.map(|k| k.saturating_mul(1024)),
-                avail_kib.map(|k| k.saturating_mul(1024)),
-            );
-        }
+    if let Ok(raw) = fs::read_to_string("/proc/meminfo") {
+        let parse = |prefix: &str| raw.lines().find_map(|l| l.strip_prefix(prefix)?.split_whitespace().next()?.parse::<u64>().ok()).map(|k| k.saturating_mul(1024));
+        return (parse("MemTotal:"), parse("MemAvailable:"));
     }
     #[cfg(target_os = "macos")]
     {
-        let total = Command::new("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()
+        let total = Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok()
             .filter(|o| o.status.success())
             .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok());
         return (total, total);
@@ -211,33 +138,17 @@ fn detect_memory_bytes() -> (Option<u64>, Option<u64>) {
     {
         #[repr(C)]
         struct MemoryStatusEx {
-            dw_length: u32,
-            dw_memory_load: u32,
-            ull_total_phys: u64,
-            ull_avail_phys: u64,
-            ull_total_page_file: u64,
-            ull_avail_page_file: u64,
-            ull_total_virtual: u64,
-            ull_avail_virtual: u64,
-            ull_avail_extended_virtual: u64,
+            dw_length: u32, dw_memory_load: u32, ull_total_phys: u64, ull_avail_phys: u64,
+            ull_total_page_file: u64, ull_avail_page_file: u64, ull_total_virtual: u64,
+            ull_avail_virtual: u64, ull_avail_extended_virtual: u64,
         }
-        extern "system" {
-            fn GlobalMemoryStatusEx(lpBuffer: *mut MemoryStatusEx) -> i32;
-        }
-        let mut status = MemoryStatusEx {
-            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
-            dw_memory_load: 0,
-            ull_total_phys: 0,
-            ull_avail_phys: 0,
-            ull_total_page_file: 0,
-            ull_avail_page_file: 0,
-            ull_total_virtual: 0,
-            ull_avail_virtual: 0,
-            ull_avail_extended_virtual: 0,
+        extern "system" { fn GlobalMemoryStatusEx(lpBuffer: *mut MemoryStatusEx) -> i32; }
+        let mut s = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32, dw_memory_load: 0, ull_total_phys: 0, ull_avail_phys: 0,
+            ull_total_page_file: 0, ull_avail_page_file: 0, ull_total_virtual: 0, ull_avail_virtual: 0, ull_avail_extended_virtual: 0,
         };
-        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-        if ok != 0 && status.ull_total_phys > 0 {
-            return (Some(status.ull_total_phys), Some(status.ull_avail_phys));
+        if unsafe { GlobalMemoryStatusEx(&mut s) } != 0 && s.ull_total_phys > 0 {
+            return (Some(s.ull_total_phys), Some(s.ull_avail_phys));
         }
     }
     #[allow(unreachable_code)]
@@ -247,84 +158,43 @@ fn detect_memory_bytes() -> (Option<u64>, Option<u64>) {
 fn detect_free_disk_bytes() -> Option<u64> {
     #[cfg(unix)]
     {
-        let out = Command::new("df")
-            .args(["-P", "-k", "."])
-            .env("LC_ALL", "C")
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
+        let out = Command::new("df").args(["-P", "-k", "."]).env("LC_ALL", "C").output().ok()?;
+        if !out.status.success() { return None; }
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let data_line = stdout.lines().skip(1).find(|l| !l.trim().is_empty())?;
-        let cols: Vec<&str> = data_line.split_whitespace().collect();
-        // Standard POSIX `df -k`: Filesystem 1024-blocks Used Available Capacity Mounted
-        if cols.len() >= 4 {
-            if let Ok(avail_kib) = cols[3].parse::<u64>() {
-                return Some(avail_kib.saturating_mul(1024));
-            }
-        }
+        let cols: Vec<&str> = stdout.lines().skip(1).find(|l| !l.trim().is_empty())?.split_whitespace().collect();
+        return cols.get(3)?.parse::<u64>().ok().map(|k| k.saturating_mul(1024));
     }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::ffi::OsStrExt;
-        extern "system" {
-            fn GetDiskFreeSpaceExW(
-                lpDirectoryName: *const u16,
-                lpFreeBytesAvailableToCaller: *mut u64,
-                lpTotalNumberOfBytes: *mut u64,
-                lpTotalNumberOfFreeBytes: *mut u64,
-            ) -> i32;
-        }
-        let cwd = std::env::current_dir().ok()?;
-        let wide: Vec<u16> = cwd.as_os_str().encode_wide().chain(Some(0)).collect();
-        let mut avail: u64 = 0;
-        let mut total: u64 = 0;
-        let mut free: u64 = 0;
-        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-        if ok != 0 {
-            return Some(avail);
-        }
+        extern "system" { fn GetDiskFreeSpaceExW(d: *const u16, a: *mut u64, t: *mut u64, f: *mut u64) -> i32; }
+        let wide: Vec<u16> = std::env::current_dir().ok()?.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        if unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) } != 0 { return Some(avail); }
     }
+    #[allow(unreachable_code)]
     None
 }
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Suppress console window popups when spawning non-interactive subprocesses on Windows.
 pub fn hide_console_window(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    { use std::os::windows::process::CommandExt; cmd.creation_flags(CREATE_NO_WINDOW); }
     cmd
 }
 
 fn detect_gpu(total_memory_bytes: Option<u64>) -> (Option<String>, Option<u64>, bool) {
     if let Ok(out) = hide_console_window(&mut Command::new("nvidia-smi"))
-        .args([
-            "--query-gpu=name,memory.total",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
+        .args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]).output()
     {
         if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            if let Some(first) = stdout.lines().find(|l| !l.trim().is_empty()) {
+            if let Some(first) = String::from_utf8_lossy(&out.stdout).lines().find(|l| !l.trim().is_empty()) {
                 let mut parts = first.split(',');
                 let name = parts.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-                let vram_mib = parts
-                    .next()
-                    .and_then(|s| s.trim().parse::<u64>().ok());
-                if name.is_some() {
-                    return (
-                        name,
-                        vram_mib.map(|m| m.saturating_mul(1024 * 1024)),
-                        false,
-                    );
-                }
+                let vram_mib = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
+                if name.is_some() { return (name, vram_mib.map(|m| m.saturating_mul(1024 * 1024)), false); }
             }
         }
     }
@@ -336,19 +206,11 @@ fn detect_gpu(total_memory_bytes: Option<u64>) -> (Option<String>, Option<u64>, 
 
 #[cfg(windows)]
 fn windows_executable_extensions() -> Vec<String> {
-    let mut exts: Vec<String> = ["exe", "com", "cmd", "bat"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    let mut exts: Vec<String> = ["exe", "com", "cmd", "bat"].into_iter().map(String::from).collect();
     if let Some(pathext) = std::env::var_os("PATHEXT") {
         for raw in pathext.to_string_lossy().split(';') {
-            let trimmed = raw.trim().trim_start_matches('.');
-            if !trimmed.is_empty() {
-                let lower = trimmed.to_ascii_lowercase();
-                if !exts.contains(&lower) {
-                    exts.push(lower);
-                }
-            }
+            let lower = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            if !lower.is_empty() && !exts.contains(&lower) { exts.push(lower); }
         }
     }
     exts
@@ -357,247 +219,111 @@ fn windows_executable_extensions() -> Vec<String> {
 #[cfg(windows)]
 fn resolve_windows_executable_candidate(base: &Path, exts: &[String]) -> Option<PathBuf> {
     if let Some(ext) = base.extension().and_then(|e| e.to_str()) {
-        let lower = ext.to_ascii_lowercase();
-        if exts.iter().any(|e| e == &lower) {
+        if exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
             return is_executable_file(base).then(|| base.to_path_buf());
         }
     }
-    let raw = base.as_os_str();
-    for ext in exts {
-        let mut with_ext = std::ffi::OsString::from(raw);
+    exts.iter().find_map(|ext| {
+        let mut with_ext = std::ffi::OsString::from(base.as_os_str());
         with_ext.push(".");
         with_ext.push(ext);
-        let candidate = PathBuf::from(with_ext);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+        let c = PathBuf::from(with_ext);
+        is_executable_file(&c).then_some(c)
+    })
 }
 
-/// Unwrap a Windows npm/pnpm/volta `.cmd` or `.bat` shim to `(node_exe, script_js)` so callers
-/// can spawn `node.exe <script.js>` directly via `CreateProcessW`, bypassing `cmd.exe`
-/// (avoiding CVE-2024-24576 `InvalidInput` on multi-line args and the 8,191-char command limit).
 pub fn unwrap_windows_npm_cmd_shim(bin_path: &Path) -> Option<(PathBuf, PathBuf)> {
     let ext = bin_path.extension().and_then(|e| e.to_str())?;
-    if !ext.eq_ignore_ascii_case("cmd") && !ext.eq_ignore_ascii_case("bat") {
-        return None;
-    }
+    if !ext.eq_ignore_ascii_case("cmd") && !ext.eq_ignore_ascii_case("bat") { return None; }
     let meta = fs::metadata(bin_path).ok()?;
-    if !meta.is_file() || meta.len() > 8192 {
-        return None;
-    }
+    if !meta.is_file() || meta.len() > 8192 { return None; }
     let parent = bin_path.parent()?;
     let content = fs::read_to_string(bin_path).ok()?;
-
-    let mut script_path: Option<PathBuf> = None;
-    for (idx, chunk) in content.split('"').enumerate() {
-        if idx % 2 == 0 {
-            continue;
-        }
+    let script_js = content.split('"').enumerate().filter(|(i, _)| i % 2 == 1).find_map(|(_, chunk)| {
         let lower = chunk.to_ascii_lowercase();
-        if !(lower.ends_with(".js") || lower.ends_with(".cjs") || lower.ends_with(".mjs")) {
-            continue;
-        }
-        let rel_opt = if lower.starts_with("%dp0%") {
-            Some(&chunk[5..])
-        } else if lower.starts_with("%~dp0") {
-            Some(&chunk[5..])
-        } else {
-            None
-        };
-        let Some(rel_raw) = rel_opt else {
-            continue;
-        };
-        let rel = rel_raw.trim_start_matches(['\\', '/']);
-        if rel.is_empty() {
-            continue;
-        }
-        let mut candidate = parent.to_path_buf();
-        for part in rel.split(['\\', '/']) {
-            if !part.is_empty() {
-                candidate.push(part);
-            }
-        }
-        if candidate.is_file() {
-            script_path = Some(candidate);
-            break;
-        }
-    }
-    let script_js = script_path?;
-
+        if !(lower.ends_with(".js") || lower.ends_with(".cjs") || lower.ends_with(".mjs")) { return None; }
+        let rel = (lower.starts_with("%dp0%") || lower.starts_with("%~dp0")).then(|| chunk[5..].trim_start_matches(['\\', '/']))?;
+        if rel.is_empty() { return None; }
+        let mut cand = parent.to_path_buf();
+        for part in rel.split(['\\', '/']).filter(|p| !p.is_empty()) { cand.push(part); }
+        cand.is_file().then_some(cand)
+    })?;
     let sibling_node = parent.join(if cfg!(windows) { "node.exe" } else { "node" });
-    let node_exe = if is_executable_file(&sibling_node) {
-        sibling_node
-    } else {
-        find_binary_on_path("node")?
-    };
+    let node_exe = if is_executable_file(&sibling_node) { sibling_node } else { find_binary_on_path("node")? };
     Some((node_exe, script_js))
 }
 
-/// Locate an executable binary by explicit path or searching `PATH`.
 pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
     let trimmed = binary.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+    if trimmed.is_empty() { return None; }
     #[cfg(windows)]
     let win_exts = windows_executable_extensions();
     let candidate = Path::new(trimmed);
     if candidate.components().count() > 1 {
-        #[cfg(windows)]
-        {
-            return resolve_windows_executable_candidate(candidate, &win_exts);
-        }
-        #[cfg(not(windows))]
-        {
-            return is_executable_file(candidate).then(|| candidate.to_path_buf());
-        }
+        #[cfg(windows)] { return resolve_windows_executable_candidate(candidate, &win_exts); }
+        #[cfg(not(windows))] { return is_executable_file(candidate).then(|| candidate.to_path_buf()); }
     }
-    let mut search_dirs: Vec<PathBuf> = Vec::new();
-    if let Some(path_var) = std::env::var_os("PATH") {
-        search_dirs.extend(std::env::split_paths(&path_var));
-    }
-    // GUI-launched desktop apps (e.g. macOS Finder/Dock) inherit a minimal PATH
-    // (`/usr/bin:/bin:/usr/sbin:/sbin`), missing Homebrew, nvm, npm, bun, cargo,
-    // and user-local CLI directories. Probe standard user bin locations as fallback.
+    let mut search_dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     #[cfg(unix)]
     {
-        let resolved_home = std::env::var_os("NOLA_REAL_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
-                    let s = h.to_string_lossy();
-                    if let Some((prefix, _)) = s.split_once("/Library/Application Support/Nola/") {
-                        if !prefix.is_empty() {
-                            return PathBuf::from(prefix);
-                        }
-                    }
-                    PathBuf::from(h)
-                })
-            });
+        let resolved_home = std::env::var_os("NOLA_REAL_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| {
+            std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
+                let s = h.to_string_lossy();
+                s.split_once("/Library/Application Support/Nola/").filter(|(p, _)| !p.is_empty()).map_or_else(|| PathBuf::from(&h), |(p, _)| PathBuf::from(p))
+            })
+        });
         if let Some(home) = resolved_home {
             for rel in [
-                ".local/bin",
-                ".gemini/antigravity-cli/bin",
-                ".claude/local",
-                ".opencode/bin",
-                ".npm-global/bin",
-                ".bun/bin",
-                ".cargo/bin",
-                ".volta/bin",
-                ".asdf/shims",
-                ".mise/shims",
-                "Library/pnpm",
-                ".local/share/pnpm",
-                "bin",
-            ] {
-                search_dirs.push(home.join(rel));
-            }
-            let nvm_dir = home.join(".nvm/versions/node");
-            if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
-                let mut versions: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path().join("bin"))
-                    .filter(|p| p.is_dir())
-                    .collect();
+                ".local/bin", ".gemini/antigravity-cli/bin", ".claude/local", ".opencode/bin",
+                ".npm-global/bin", ".bun/bin", ".cargo/bin", ".volta/bin", ".asdf/shims", ".mise/shims",
+                "Library/pnpm", ".local/share/pnpm", "bin",
+            ] { search_dirs.push(home.join(rel)); }
+            if let Ok(entries) = fs::read_dir(home.join(".nvm/versions/node")) {
+                let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path().join("bin")).filter(|p| p.is_dir()).collect();
                 versions.sort();
                 versions.reverse();
                 search_dirs.extend(versions);
             }
         }
-        for sys_dir in [
-            "/opt/homebrew/bin",
-            "/usr/local/bin",
-            "/Applications/Antigravity.app/Contents/Resources/app/bin",
-        ] {
-            search_dirs.push(PathBuf::from(sys_dir));
+        for d in ["/opt/homebrew/bin", "/usr/local/bin", "/Applications/Antigravity.app/Contents/Resources/app/bin"] {
+            search_dirs.push(PathBuf::from(d));
         }
     }
     #[cfg(windows)]
     {
-        if let Some(appdata) = std::env::var_os("APPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-        {
-            search_dirs.push(appdata.join("npm"));
+        for (env_k, rels) in [
+            ("APPDATA", &["npm"][..]),
+            ("LOCALAPPDATA", &["pnpm", r"Volta\bin", r"Microsoft\WinGet\Links", r"Programs\Antigravity\bin"]),
+            ("USERPROFILE", &[r".local\bin", r".cargo\bin", r".bun\bin", r".claude\local", r".opencode\bin", r".gemini\antigravity-cli\bin", r"scoop\shims", r"AppData\Roaming\npm"]),
+        ] {
+            if let Some(base) = std::env::var_os(env_k).filter(|v| !v.is_empty()).map(PathBuf::from) {
+                for r in rels { search_dirs.push(base.join(r)); }
+            }
         }
-        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-        {
-            search_dirs.push(local_appdata.join("pnpm"));
-            search_dirs.push(local_appdata.join("Volta\\bin"));
-            search_dirs.push(local_appdata.join("Microsoft\\WinGet\\Links"));
-            search_dirs.push(local_appdata.join("Programs\\Antigravity\\bin"));
-        }
-        if let Some(profile) = std::env::var_os("USERPROFILE")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-        {
-            search_dirs.push(profile.join(".local\\bin"));
-            search_dirs.push(profile.join(".cargo\\bin"));
-            search_dirs.push(profile.join(".bun\\bin"));
-            search_dirs.push(profile.join(".claude\\local"));
-            search_dirs.push(profile.join(".opencode\\bin"));
-            search_dirs.push(profile.join(".gemini\\antigravity-cli\\bin"));
-            search_dirs.push(profile.join("scoop\\shims"));
-            search_dirs.push(profile.join("AppData\\Roaming\\npm"));
-        }
-        search_dirs.push(PathBuf::from(r"C:\Program Files\nodejs"));
-        search_dirs.push(PathBuf::from(r"C:\Program Files\Git\cmd"));
+        search_dirs.extend([PathBuf::from(r"C:\Program Files\nodejs"), PathBuf::from(r"C:\Program Files\Git\cmd")]);
     }
     for dir in search_dirs {
         let direct = dir.join(trimmed);
-        #[cfg(windows)]
-        {
-            if let Some(found) = resolve_windows_executable_candidate(&direct, &win_exts) {
-                return Some(found);
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            if is_executable_file(&direct) {
-                return Some(direct);
-            }
-        }
+        #[cfg(windows)] if let Some(found) = resolve_windows_executable_candidate(&direct, &win_exts) { return Some(found); }
+        #[cfg(not(windows))] if is_executable_file(&direct) { return Some(direct); }
     }
     None
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    let Ok(meta) = fs::metadata(path) else { return false };
+    if !meta.is_file() { return false; }
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; meta.permissions().mode() & 0o111 != 0 }
+    #[cfg(not(unix))] { true }
 }
 
-/// Independent managed runtime root for a local inference engine
-/// (`~/.nola/runtimes/llama.cpp` or `~/.nola/runtimes/vllm`), decoupled from app packaging.
 pub fn managed_engine_runtime_dir(engine: &str) -> PathBuf {
     let lower = engine.trim().to_ascii_lowercase();
     let norm = canonical_managed_engine(&lower).unwrap_or(&lower);
-    let root = env_non_empty("NOLA_RUNTIMES_DIR")
-        .map(PathBuf::from)
+    let root = env_non_empty("NOLA_RUNTIMES_DIR").map(PathBuf::from)
         .or_else(|| env_non_empty("NOLA_HOME").map(|h| PathBuf::from(h).join("runtimes")))
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(|h| PathBuf::from(h).join(".nola").join("runtimes"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".nola").join("runtimes"));
+        .or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| PathBuf::from(h).join(".nola/runtimes")))
+        .unwrap_or_else(|| PathBuf::from(".nola/runtimes"));
     root.join(norm)
 }
 
@@ -610,60 +336,62 @@ fn find_managed_engine_binary(canonical_engine: &str) -> Option<PathBuf> {
             let b = dir.join("venv").join(if cfg!(windows) { "Scripts/vllm.exe" } else { "bin/vllm" });
             return is_executable_file(&b).then_some(b);
         }
-        "mlx" => {
-            let b = dir.join("venv/bin/mlx_lm.server");
-            return is_executable_file(&b).then_some(b);
-        }
+        "mlx" => { let b = dir.join("venv/bin/mlx_lm.server"); return is_executable_file(&b).then_some(b); }
         _ => return None,
     };
-    for candidate in [dir.join(bin_name), dir.join("bin").join(bin_name), dir.join("build/bin").join(bin_name)] {
-        if is_executable_file(&candidate) { return Some(candidate); }
+    for cand in [dir.join(bin_name), dir.join("bin").join(bin_name), dir.join("build/bin").join(bin_name)] {
+        if is_executable_file(&cand) { return Some(cand); }
     }
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for sub in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-            for candidate in [sub.join(bin_name), sub.join("bin").join(bin_name)] {
-                if is_executable_file(&candidate) { return Some(candidate); }
-            }
-        }
-    }
-    None
+    fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).find_map(|sub| {
+        [sub.join(bin_name), sub.join("bin").join(bin_name)].into_iter().find(|c| is_executable_file(c))
+    })
 }
 
-/// Truthfully probe whether a local inference engine binary is installed and ready.
-/// NEVER fakes `ready: true` when the binary is absent.
-pub fn probe_engine_status(engine: &str) -> Value {
-    let norm = engine.trim().to_ascii_lowercase();
-    let backend_env = env_non_empty("NOLA_LLAMA_BACKEND");
+struct EngineSpec {
+    canonical: &'static str,
+    env_var: &'static str,
+    bins: &'static [&'static str],
+    guide_url: Option<&'static str>,
+    default_backend: &'static str,
+}
 
-    let (canonical_engine, env_override, bin_candidates, guide_url, default_backend): (
-        &str, Option<String>, &[&str], Option<&str>, &str,
-    ) = match norm.as_str() {
-        "llama.cpp" | "llama-server" | "llama" => {
-            let def_backend = if std::env::consts::OS == "macos" && std::env::consts::ARCH == "aarch64" {
-                "metal"
-            } else if std::env::consts::OS == "windows" {
-                let (has_nvidia, has_amd_or_intel) = detect_gpu_vendor_flags(&probe_hardware());
-                if has_nvidia { "cuda" } else if has_amd_or_intel { "vulkan" } else { "cpu" }
-            } else {
-                "cpu"
-            };
-            ("llama.cpp", std::env::var("NOLA_LLAMA_SERVER").ok(), &["llama-server"], Some("https://github.com/ggml-org/llama.cpp"), def_backend)
-        }
-        "ollama" => ("ollama", std::env::var("NOLA_OLLAMA_BIN").ok(), &["ollama"], None, "ollama"),
-        "vllm" => ("vllm", std::env::var("NOLA_VLLM_BIN").ok(), &["vllm"], Some("https://docs.vllm.ai/en/latest/getting_started/installation.html"), "cuda"),
-        "mlx" | "mlx_lm" | "mlx_lm.server" => ("mlx", std::env::var("NOLA_MLX_SERVER").ok(), &["mlx_lm.server"], None, "metal"),
-        "lmstudio" | "lm-studio" | "lm_studio" | "lms" => ("lmstudio", std::env::var("NOLA_LMSTUDIO_BIN").ok(), &["lms"], Some("https://lmstudio.ai/download"), "lmstudio"),
-        _ => (engine.trim(), None, &[], None, "unknown"),
+const ENGINE_SPECS: &[EngineSpec] = &[
+    EngineSpec { canonical: "llama.cpp", env_var: "NOLA_LLAMA_SERVER", bins: &["llama-server"], guide_url: Some("https://github.com/ggml-org/llama.cpp"), default_backend: "cpu" },
+    EngineSpec { canonical: "ollama", env_var: "NOLA_OLLAMA_BIN", bins: &["ollama"], guide_url: None, default_backend: "ollama" },
+    EngineSpec { canonical: "vllm", env_var: "NOLA_VLLM_BIN", bins: &["vllm"], guide_url: Some("https://docs.vllm.ai/en/latest/getting_started/installation.html"), default_backend: "cuda" },
+    EngineSpec { canonical: "mlx", env_var: "NOLA_MLX_SERVER", bins: &["mlx_lm.server"], guide_url: None, default_backend: "metal" },
+    EngineSpec { canonical: "lmstudio", env_var: "NOLA_LMSTUDIO_BIN", bins: &["lms"], guide_url: Some("https://lmstudio.ai/download"), default_backend: "lmstudio" },
+];
+
+fn lookup_engine_spec(engine: &str) -> Option<&'static EngineSpec> {
+    let key = match engine.trim().to_ascii_lowercase().as_str() {
+        "llama.cpp" | "llama-server" | "llama" => "llama.cpp",
+        "ollama" => "ollama",
+        "vllm" => "vllm",
+        "mlx" | "mlx_lm" | "mlx_lm.server" => "mlx",
+        "lmstudio" | "lm-studio" | "lm_studio" | "lms" => "lmstudio",
+        _ => return None,
     };
+    ENGINE_SPECS.iter().find(|s| s.canonical == key)
+}
+
+pub fn probe_engine_status(engine: &str) -> Value {
+    let spec = lookup_engine_spec(engine);
+    let canonical_engine = spec.map_or(engine.trim(), |s| s.canonical);
+    let env_override = spec.and_then(|s| std::env::var(s.env_var).ok());
+    let bin_candidates: &[&str] = spec.map_or(&[], |s| s.bins);
+    let guide_url = spec.and_then(|s| s.guide_url);
+    let default_backend = if canonical_engine == "llama.cpp" {
+        if std::env::consts::OS == "macos" && std::env::consts::ARCH == "aarch64" { "metal" }
+        else if std::env::consts::OS == "windows" {
+            let (has_nv, has_amd) = detect_gpu_vendor_flags(&probe_hardware());
+            if has_nv { "cuda" } else if has_amd { "vulkan" } else { "cpu" }
+        } else { "cpu" }
+    } else { spec.map_or("unknown", |s| s.default_backend) };
 
     let managed_dir = managed_engine_runtime_dir(canonical_engine);
-    let managed_path = find_managed_engine_binary(canonical_engine);
-    let binary_path = env_override
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(find_binary_on_path)
-        .or(managed_path)
+    let binary_path = env_override.as_deref().map(str::trim).filter(|s| !s.is_empty()).and_then(find_binary_on_path)
+        .or_else(|| find_managed_engine_binary(canonical_engine))
         .or_else(|| bin_candidates.iter().find_map(|c| find_binary_on_path(c)));
     let managed_installed = binary_path.as_ref().is_some_and(|p| p.starts_with(&managed_dir));
     let runtime_dir = matches!(canonical_engine, "llama.cpp" | "vllm" | "mlx").then(|| managed_dir.display().to_string());
@@ -672,42 +400,27 @@ pub fn probe_engine_status(engine: &str) -> Value {
 
     let (mut lmstudio_endpoint, mut lmstudio_reachable) = (None, false);
     if canonical_engine == "lmstudio" {
-        let ep = env_non_empty("NOLA_LMSTUDIO_ENDPOINT")
-            .map(|s| s.trim_end_matches('/').to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "http://127.0.0.1:1234/v1".into());
-        if let Ok(parsed) = Url::parse(&format!("{ep}/models")) {
-            if is_loopback_parsed_url(&parsed) {
-                lmstudio_reachable = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_millis(400))
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .and_then(|c| c.get(parsed).send())
-                    .is_ok_and(|r| r.status().is_success());
-            }
+        let ep = env_non_empty("NOLA_LMSTUDIO_ENDPOINT").map(|s| s.trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty()).unwrap_or_else(|| "http://127.0.0.1:1234/v1".into());
+        if let Some(parsed) = Url::parse(&format!("{ep}/models")).ok().filter(is_loopback_parsed_url) {
+            lmstudio_reachable = reqwest::blocking::Client::builder().timeout(Duration::from_millis(400)).no_proxy()
+                .redirect(reqwest::redirect::Policy::none()).build().and_then(|c| c.get(parsed).send()).is_ok_and(|r| r.status().is_success());
         }
         lmstudio_endpoint = Some(ep);
     }
 
     let ready = binary_path.is_some() || lmstudio_reachable;
     let backend = if canonical_engine == "llama.cpp" {
-        backend_env
-            .or_else(|| llama_meta.as_ref().map(|m| m.backend.clone()))
-            .unwrap_or_else(|| default_backend.to_string())
-    } else {
-        default_backend.to_string()
-    };
-    let has_py_installer = ["uv", "python3", "python", "pip3", "pip"].iter().any(|b| find_binary_on_path(b).is_some());
+        env_non_empty("NOLA_LLAMA_BACKEND").or_else(|| llama_meta.as_ref().map(|m| m.backend.clone())).unwrap_or_else(|| default_backend.to_string())
+    } else { default_backend.to_string() };
+    let has_py = ["uv", "python3", "python", "pip3", "pip"].iter().any(|b| find_binary_on_path(b).is_some());
     let (can_install, not_ready_reason) = match canonical_engine {
-        "llama.cpp" => if !llama_variants.is_empty() { (true, "installable") } else { (false, "manual") },
+        "llama.cpp" => (!llama_variants.is_empty(), if !llama_variants.is_empty() { "installable" } else { "manual" }),
         "ollama" if cfg!(target_os = "macos") => if find_binary_on_path("brew").is_some() { (true, "installable") } else { (false, "homebrew_missing") },
         "ollama" if cfg!(target_os = "windows") => if find_binary_on_path("winget").is_some() { (true, "installable") } else { (false, "manual") },
         "ollama" => (true, "installable"),
-        "vllm" if cfg!(target_os = "windows") => (false, "unsupported"),
-        "vllm" => if has_py_installer { (true, "installable") } else { (false, "manual") },
-        "mlx" if cfg!(all(target_os = "macos", target_arch = "aarch64")) => if has_py_installer { (true, "installable") } else { (false, "manual") },
-        "mlx" => (false, "unsupported"),
+        "vllm" if !cfg!(target_os = "windows") => (has_py, if has_py { "installable" } else { "manual" }),
+        "mlx" if cfg!(all(target_os = "macos", target_arch = "aarch64")) => (has_py, if has_py { "installable" } else { "manual" }),
         "lmstudio" => (false, "manual"),
         _ => (false, "unsupported"),
     };
@@ -717,31 +430,17 @@ pub fn probe_engine_status(engine: &str) -> Value {
         None if bin_candidates.is_empty() => format!("unsupported local model engine '{engine}'"),
         None => format!("{canonical_engine} binary ({}) not found on PATH", bin_candidates.join(" / ")),
     };
-    let reason = if ready {
-        "ready"
-    } else if bin_candidates.is_empty() {
-        "unsupported"
-    } else if env_override.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
-        "invalid_override"
-    } else if canonical_engine == "lmstudio" {
-        "not_running"
-    } else {
-        not_ready_reason
-    };
+    let reason = if ready { "ready" }
+        else if bin_candidates.is_empty() { "unsupported" }
+        else if env_override.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) { "invalid_override" }
+        else if canonical_engine == "lmstudio" { "not_running" }
+        else { not_ready_reason };
 
     let mut status = json!({
-        "engine": canonical_engine,
-        "ready": ready,
-        "binaryPath": binary_path.map(|p| p.display().to_string()),
-        "runtimeDir": runtime_dir,
-        "managed": managed_installed,
-        "endpoint": lmstudio_endpoint,
-        "serverReachable": lmstudio_reachable,
-        "backend": backend,
-        "canInstall": can_install,
-        "guideUrl": guide_url,
-        "reason": reason,
-        "message": message
+        "engine": canonical_engine, "ready": ready, "binaryPath": binary_path.map(|p| p.display().to_string()),
+        "runtimeDir": runtime_dir, "managed": managed_installed, "endpoint": lmstudio_endpoint,
+        "serverReachable": lmstudio_reachable, "backend": backend, "canInstall": can_install,
+        "guideUrl": guide_url, "reason": reason, "message": message
     });
     if canonical_engine == "llama.cpp" {
         if let Some(obj) = status.as_object_mut() {
@@ -771,44 +470,20 @@ struct RunningLocalModel {
 }
 
 impl RunningLocalModel {
-    fn kill_and_wait(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-
-    fn recent_stderr_lines(&self) -> Vec<String> {
-        self.stderr_tail
-            .lock()
-            .map(|q| q.iter().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    fn recent_stderr_summary(&self) -> String {
-        self.recent_stderr_lines().join("\n")
-    }
-
+    fn kill_and_wait(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
+    fn recent_stderr_lines(&self) -> Vec<String> { self.stderr_tail.lock().map(|q| q.iter().cloned().collect()).unwrap_or_default() }
+    fn recent_stderr_summary(&self) -> String { self.recent_stderr_lines().join("\n") }
     fn to_json(&self) -> Value {
         let recent_stderr = self.recent_stderr_lines();
         let mut out = json!({
-            "id": self.id,
-            "engine": self.engine,
-            "model": self.model,
-            "port": self.port,
-            "endpoint": self.endpoint,
-            "pid": self.child.id(),
-            "binaryPath": self.binary_path,
-            "startedAtMs": self.started_at_ms
+            "id": self.id, "engine": self.engine, "model": self.model, "port": self.port,
+            "endpoint": self.endpoint, "pid": self.child.id(), "binaryPath": self.binary_path, "startedAtMs": self.started_at_ms
         });
-        if !recent_stderr.is_empty() {
-            if let Some(obj) = out.as_object_mut() {
-                obj.insert("recentStderr".into(), json!(recent_stderr));
-            }
-        }
+        if !recent_stderr.is_empty() { out["recentStderr"] = json!(recent_stderr); }
         out
     }
 }
 
-/// Manages local inference server child processes (`llama-server`, `ollama`, `vllm`, `mlx_lm.server`).
 pub struct LocalModelProcessManager {
     processes: Mutex<BTreeMap<String, RunningLocalModel>>,
     last_exit_stderr: Mutex<BTreeMap<String, String>>,
@@ -822,13 +497,7 @@ fn local_inference_launch(engine: &str, weights: &Path, args: &[String]) -> bool
             let mut flags = args.iter().peekable();
             while let Some(flag) = flags.next() {
                 match flag.as_str() {
-                    "--flash-attn" | "-fa" => {
-                        if let Some(next) = flags.peek() {
-                            if matches!(next.as_str(), "on" | "off" | "auto") {
-                                let _ = flags.next();
-                            }
-                        }
-                    }
+                    "--flash-attn" | "-fa" => { if flags.peek().is_some_and(|n| matches!(n.as_str(), "on" | "off" | "auto")) { let _ = flags.next(); } }
                     "--ctx-size" | "-c" | "--n-gpu-layers" | "-ngl" | "--threads" | "-t" | "--batch-size" | "-b"
                         if flags.next().is_some_and(|v| v.parse::<u64>().is_ok()) => {}
                     _ => return false,
@@ -840,10 +509,7 @@ fn local_inference_launch(engine: &str, weights: &Path, args: &[String]) -> bool
             if std::env::var_os("RAY_ADDRESS").is_some() { return false; }
             let mut flags = args.iter();
             while let Some(flag) = flags.next() {
-                match flag.as_str() {
-                    "--max-model-len" if flags.next().is_some_and(|v| v.parse::<u64>().is_ok()) => {}
-                    _ => return false,
-                }
+                if !(flag == "--max-model-len" && flags.next().is_some_and(|v| v.parse::<u64>().is_ok())) { return false; }
             }
             true
         }
@@ -855,329 +521,145 @@ fn local_inference_launch(engine: &str, weights: &Path, args: &[String]) -> bool
 fn owns_loopback_listener(pid: u32, port: u16) -> bool {
     #[cfg(unix)]
     {
-        let Some(lsof) = ["/usr/sbin/lsof", "/usr/bin/lsof", "/sbin/lsof"]
-            .into_iter()
-            .find(|p| Path::new(p).is_file())
-        else {
-            return false;
-        };
-        let result = Command::new(lsof)
-            .args([
-                "-nP",
-                "-a",
-                "-p",
-                &pid.to_string(),
-                &format!("-iTCP@127.0.0.1:{port}"),
-                "-sTCP:LISTEN",
-                "-Fp",
-            ])
-            .output();
-        result.is_ok_and(|out| {
-            out.status.success()
-                && String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .any(|p| p == format!("p{pid}"))
-        })
+        let Some(lsof) = ["/usr/sbin/lsof", "/usr/bin/lsof", "/sbin/lsof"].into_iter().find(|p| Path::new(p).is_file()) else { return false };
+        return Command::new(lsof)
+            .args(["-nP", "-a", "-p", &pid.to_string(), &format!("-iTCP@127.0.0.1:{port}"), "-sTCP:LISTEN", "-Fp"])
+            .output()
+            .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).lines().any(|p| p == format!("p{pid}")));
     }
     #[cfg(windows)]
     {
-        let Some(root) = std::env::var_os("SystemRoot") else {
-            return false;
-        };
-        let result = hide_console_window(&mut Command::new(
-            Path::new(&root).join("System32/netstat.exe"),
-        ))
-        .args(["-ano", "-p", "tcp"])
-        .output();
-        result.is_ok_and(|out| {
-            out.status.success()
-                && String::from_utf8_lossy(&out.stdout).lines().any(|line| {
-                    let fields: Vec<_> = line.split_whitespace().collect();
-                    fields.len() == 5
-                        && fields[0] == "TCP"
-                        && fields[1] == format!("127.0.0.1:{port}")
-                        && fields[3] == "LISTENING"
-                        && fields[4] == pid.to_string()
-                })
-        })
+        let Some(root) = std::env::var_os("SystemRoot") else { return false };
+        return hide_console_window(&mut Command::new(Path::new(&root).join("System32/netstat.exe")))
+            .args(["-ano", "-p", "tcp"]).output()
+            .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                let f: Vec<_> = line.split_whitespace().collect();
+                f.len() == 5 && f[0] == "TCP" && f[1] == format!("127.0.0.1:{port}") && f[3] == "LISTENING" && f[4] == pid.to_string()
+            }));
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        false
-    }
+    #[cfg(not(any(unix, windows)))] { false }
 }
 
-impl Default for LocalModelProcessManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+impl Default for LocalModelProcessManager { fn default() -> Self { Self::new() } }
 
 const MAX_MODEL_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024 * 1024;
 
 fn effective_model_download_cap(expected_bytes: Option<u64>) -> u64 {
-    expected_bytes
-        .filter(|&b| b > 0)
-        .map(|b| b.min(MAX_MODEL_DOWNLOAD_BYTES))
-        .unwrap_or(MAX_MODEL_DOWNLOAD_BYTES)
+    expected_bytes.filter(|&b| b > 0).map_or(MAX_MODEL_DOWNLOAD_BYTES, |b| b.min(MAX_MODEL_DOWNLOAD_BYTES))
 }
 
 fn validate_local_model_extra_args(extra_args: &[String]) -> Result<(), String> {
     for raw in extra_args {
         let arg = raw.trim();
-        let blocked = arg == "--host"
-            || arg.starts_with("--host=")
-            || arg == "-H"
-            || arg.starts_with("-H=")
+        let blocked = matches!(arg, "--host" | "-H" | "--port" | "-p")
+            || arg.starts_with("--host=") || arg.starts_with("-H=") || arg.starts_with("--port=") || arg.starts_with("-p=")
             || (arg.len() > 2 && arg.starts_with("-H"))
-            || arg == "--port"
-            || arg.starts_with("--port=")
-            || arg == "-p"
-            || arg.starts_with("-p=")
-            || (arg.len() > 2
-                && arg.starts_with("-p")
-                && arg[2..].chars().all(|c| c.is_ascii_digit()));
-        if blocked {
-            return Err(format!(
-                "extra_args cannot override loopback host/port flag '{arg}'"
-            ));
-        }
+            || (arg.len() > 2 && arg.starts_with("-p") && arg[2..].chars().all(|c| c.is_ascii_digit()));
+        if blocked { return Err(format!("extra_args cannot override loopback host/port flag '{arg}'")); }
     }
     Ok(())
 }
 
 impl LocalModelProcessManager {
-    pub fn new() -> Self {
-        Self {
-            processes: Mutex::new(BTreeMap::new()),
-            last_exit_stderr: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    /// Global singleton process manager shared by CLI/Web/Daemon hosts.
+    pub fn new() -> Self { Self { processes: Mutex::new(BTreeMap::new()), last_exit_stderr: Mutex::new(BTreeMap::new()) } }
     pub fn global() -> &'static Self {
         static GLOBAL: OnceLock<LocalModelProcessManager> = OnceLock::new();
         GLOBAL.get_or_init(LocalModelProcessManager::new)
     }
 
-    /// Only attest an inference process Nola started, still listening on the requested socket.
-    /// A localhost relay, externally managed service, or cloud-capable Ollama route stays external.
     pub fn verifies_local_route(route: &nola_types::ModelRouteConfig) -> bool {
-        if !matches!(
-            route.protocol,
-            nola_types::ModelProtocol::OpenAiChat | nola_types::ModelProtocol::OpenAiResponses
-        ) {
-            return false;
-        }
-        let Ok(url) = Url::parse(&route.endpoint) else {
-            return false;
-        };
-        if url.scheme() != "http"
-            || url.host_str() != Some("127.0.0.1")
-            || !matches!(url.path().trim_end_matches('/'), "" | "/v1")
-            || url.query().is_some()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return false;
-        }
-        let Some(port) = url.port_or_known_default() else {
-            return false;
-        };
-        let manager = Self::global();
-        let Ok(mut processes) = manager.processes.lock() else {
-            return false;
-        };
-        processes.values_mut().any(|entry| {
-            entry.port == port
-                && entry.local_inference
-                && matches!(entry.child.try_wait(), Ok(None))
-                && owns_loopback_listener(entry.child.id(), port)
-        })
+        if !matches!(route.protocol, nola_types::ModelProtocol::OpenAiChat | nola_types::ModelProtocol::OpenAiResponses) { return false; }
+        let Ok(url) = Url::parse(&route.endpoint) else { return false };
+        if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || !matches!(url.path().trim_end_matches('/'), "" | "/v1")
+            || url.query().is_some() || !url.username().is_empty() || url.password().is_some() { return false; }
+        let Some(port) = url.port_or_known_default() else { return false };
+        let Ok(mut processes) = Self::global().processes.lock() else { return false };
+        processes.values_mut().any(|e| e.port == port && e.local_inference && matches!(e.child.try_wait(), Ok(None)) && owns_loopback_listener(e.child.id(), port))
     }
 
-    /// Build `llama-server` CLI flags from persisted local model `parameters`
-    /// (`contextTokens`, `gpuLayers`, `threads`, `batchSize`, `flashAttention`),
-    /// skipping any flag already supplied in `existing_args`.
-    pub fn llama_server_args_from_parameters(
-        params: &Value,
-        existing_args: &[String],
-    ) -> Vec<String> {
-        let Some(obj) = params.as_object() else {
-            return Vec::new();
-        };
-        let has_flag = |names: &[&str]| -> bool {
-            existing_args.iter().any(|arg| {
-                names
-                    .iter()
-                    .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
-            })
-        };
+    pub fn llama_server_args_from_parameters(params: &Value, existing_args: &[String]) -> Vec<String> {
+        let Some(obj) = params.as_object() else { return Vec::new() };
+        let has_flag = |names: &[&str]| existing_args.iter().any(|arg| names.iter().any(|f| arg == f || arg.starts_with(&format!("{f}="))));
         let mut out = Vec::new();
-        let specs: &[(&[&str], &[&str], bool)] = &[
-            (&["--ctx-size", "-c"], &["contextTokens", "context_tokens", "ctxSize"], true),
+        for &(flags, keys, pos_only) in &[
+            (&["--ctx-size", "-c"][..], &["contextTokens", "context_tokens", "ctxSize"][..], true),
             (&["--n-gpu-layers", "--gpu-layers", "-ngl"], &["gpuLayers", "gpu_layers"], false),
             (&["--threads", "-t"], &["threads"], true),
             (&["--batch-size", "-b"], &["batchSize", "batch_size"], true),
-        ];
-        for (flags, keys, positive_only) in specs {
-            if has_flag(flags) {
-                continue;
-            }
-            let val = keys.iter().find_map(|k| obj.get(*k)).and_then(|v| {
-                if *positive_only {
-                    v.as_u64().filter(|&n| n > 0).map(|n| n.to_string())
-                } else {
-                    v.as_i64().filter(|&n| n >= 0).map(|n| n.to_string())
-                }
-            });
-            if let Some(s) = val {
-                out.push(flags[0].to_string());
-                out.push(s);
+        ] {
+            if has_flag(flags) { continue; }
+            if let Some(s) = keys.iter().find_map(|k| obj.get(*k)).and_then(|v| {
+                if pos_only { v.as_u64().filter(|&n| n > 0).map(|n| n.to_string()) }
+                else { v.as_i64().filter(|&n| n >= 0).map(|n| n.to_string()) }
+            }) {
+                out.extend([flags[0].to_string(), s]);
             }
         }
-        if !has_flag(&["--flash-attn", "-fa"])
-            && Args(params).bool_any(&["flashAttention", "flash_attention"], false)
-        {
-            out.extend(["--flash-attn".to_string(), "on".to_string()]);
+        if !has_flag(&["--flash-attn", "-fa"]) && Args(params).bool_any(&["flashAttention", "flash_attention"], false) {
+            out.extend(["--flash-attn".into(), "on".into()]);
         }
         out
     }
 
-    pub fn start_local_model(
-        &self,
-        id: &str,
-        engine: &str,
-        model_path: &str,
-        port: u16,
-        extra_args: &[String],
-    ) -> Result<Value, String> {
+    pub fn start_local_model(&self, id: &str, engine: &str, model_path: &str, port: u16, extra_args: &[String]) -> Result<Value, String> {
         validate_local_model_extra_args(extra_args)?;
         let status = probe_engine_status(engine);
-        let ready = status.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-        let Some(binary_path) = status
-            .get("binaryPath")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-        else {
-            return Err(status
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("local model engine binary not found")
-                .to_string());
+        let ready = status["ready"].as_bool().unwrap_or(false);
+        let Some(binary_path) = status["binaryPath"].as_str().map(ToString::to_string) else {
+            return Err(status["message"].as_str().unwrap_or("local model engine binary not found").to_string());
         };
-        if !ready {
-            return Err(format!("local model engine '{engine}' is not ready"));
-        }
+        if !ready { return Err(format!("local model engine '{engine}' is not ready")); }
         let model_trimmed = model_path.trim();
-        if model_trimmed.is_empty() {
-            return Err("model_path must not be empty".into());
-        }
-
-        let canonical_engine = status
-            .get("engine")
-            .and_then(|v| v.as_str())
-            .unwrap_or(engine);
+        if model_trimmed.is_empty() { return Err("model_path must not be empty".into()); }
+        let canonical_engine = status["engine"].as_str().unwrap_or(engine);
         let effective_port = if port == 0 { 8081 } else { port };
-        let entry_id = if id.trim().is_empty() {
-            new_id()
-        } else {
-            id.trim().to_string()
-        };
+        let entry_id = if id.trim().is_empty() { new_id() } else { id.trim().to_string() };
 
-        // Reap exited entries, kill any existing process with the same `id`, and reject port conflicts
-        // BEFORE spawning the new subprocess!
-        let mut guard = self
-            .processes
-            .lock()
-            .map_err(|_| "process manager lock poisoned".to_string())?;
-        guard.retain(|_, entry| !matches!(entry.child.try_wait(), Ok(Some(_))));
-        if let Some(mut old) = guard.remove(&entry_id) {
-            old.kill_and_wait();
-        }
+        let mut guard = self.processes.lock().map_err(|_| "process manager lock poisoned".to_string())?;
+        guard.retain(|_, e| !matches!(e.child.try_wait(), Ok(Some(_))));
+        if let Some(mut old) = guard.remove(&entry_id) { old.kill_and_wait(); }
         if let Some(conflict) = guard.values().find(|e| e.port == effective_port) {
-            return Err(format!(
-                "port {effective_port} is already held by running local model '{}'",
-                conflict.id
-            ));
+            return Err(format!("port {effective_port} is already held by running local model '{}'", conflict.id));
         }
 
         let port_str = effective_port.to_string();
         let mut cmd = Command::new(&binary_path);
         hide_console_window(&mut cmd);
         match canonical_engine {
-            "llama.cpp" | "mlx" => {
-                cmd.args(["--model", model_trimmed, "--host", "127.0.0.1", "--port", &port_str]);
-            }
-            "vllm" => {
-                cmd.args(["serve", model_trimmed, "--host", "127.0.0.1", "--port", &port_str]);
-            }
-            "ollama" => {
-                cmd.env("OLLAMA_HOST", format!("127.0.0.1:{effective_port}")).arg("serve");
-            }
-            "lmstudio" => {
-                cmd.args(["server", "start", "--port", &port_str]);
-            }
-            other => {
-                return Err(format!("cannot spawn unsupported local engine '{other}'"));
-            }
+            "llama.cpp" | "mlx" => { cmd.args(["--model", model_trimmed, "--host", "127.0.0.1", "--port", &port_str]); }
+            "vllm" => { cmd.args(["serve", model_trimmed, "--host", "127.0.0.1", "--port", &port_str]); }
+            "ollama" => { cmd.env("OLLAMA_HOST", format!("127.0.0.1:{effective_port}")).arg("serve"); }
+            "lmstudio" => { cmd.args(["server", "start", "--port", &port_str]); }
+            other => return Err(format!("cannot spawn unsupported local engine '{other}'")),
         }
-        cmd.args(extra_args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+        cmd.args(extra_args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::process::CommandExt;
-            unsafe {
-                cmd.pre_exec(|| {
-                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                    Ok(())
-                });
-            }
+            unsafe { cmd.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM); Ok(()) }); }
         }
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("failed to spawn '{binary_path}': {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("failed to spawn '{binary_path}': {e}"))?;
         let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOCAL_MODEL_STDERR_LINES)));
         if let Some(stderr) = child.stderr.take() {
             let tail_ref = Arc::clone(&stderr_tail);
-            let _ = std::thread::Builder::new()
-                .name(format!(
-                    "nola-local-stderr-{}",
-                    &entry_id[..entry_id.len().min(8)]
-                ))
-                .spawn(move || {
-                    let reader = BufReader::new(stderr);
-                    for line in reader.lines().map_while(Result::ok) {
-                        let trimmed = line.trim_end();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
+            let _ = std::thread::Builder::new().name(format!("nola-local-stderr-{}", &entry_id[..entry_id.len().min(8)])).spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let trimmed = line.trim_end();
+                    if !trimmed.is_empty() {
                         if let Ok(mut q) = tail_ref.lock() {
-                            if q.len() >= MAX_LOCAL_MODEL_STDERR_LINES {
-                                q.pop_front();
-                            }
+                            if q.len() >= MAX_LOCAL_MODEL_STDERR_LINES { q.pop_front(); }
                             q.push_back(trimmed.chars().take(512).collect());
                         }
                     }
-                });
+                }
+            });
         }
-        if let Ok(mut exited) = self.last_exit_stderr.lock() {
-            exited.remove(&entry_id);
-        }
+        if let Ok(mut exited) = self.last_exit_stderr.lock() { exited.remove(&entry_id); }
         let entry = RunningLocalModel {
-            id: entry_id.clone(),
-            engine: canonical_engine.to_string(),
-            model: model_trimmed.to_string(),
-            port: effective_port,
-            endpoint: format!("http://127.0.0.1:{effective_port}"),
-            binary_path,
-            started_at_ms: now_ms(),
-            child,
-            local_inference: local_inference_launch(canonical_engine, Path::new(model_trimmed), extra_args),
-            stderr_tail,
+            id: entry_id.clone(), engine: canonical_engine.to_string(), model: model_trimmed.to_string(),
+            port: effective_port, endpoint: format!("http://127.0.0.1:{effective_port}"), binary_path,
+            started_at_ms: now_ms(), child,
+            local_inference: local_inference_launch(canonical_engine, Path::new(model_trimmed), extra_args), stderr_tail,
         };
         let out = entry.to_json();
         guard.insert(entry_id, entry);
@@ -1186,147 +668,79 @@ impl LocalModelProcessManager {
 
     pub fn stop_all(&self) {
         if let Ok(mut guard) = self.processes.lock() {
-            for (_, mut proc_entry) in std::mem::take(&mut *guard) {
-                proc_entry.kill_and_wait();
-            }
+            for (_, mut p) in std::mem::take(&mut *guard) { p.kill_and_wait(); }
         }
     }
 
     pub fn stop_other_models_on_port(&self, port: u16, except_id: &str) -> Vec<String> {
         let effective_port = if port == 0 { 8081 } else { port };
-        let Ok(mut guard) = self.processes.lock() else {
-            return Vec::new();
-        };
-        let to_stop: Vec<String> = guard
-            .iter()
-            .filter(|(id, entry)| id.as_str() != except_id && entry.port == effective_port)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut stopped = Vec::new();
-        for id in to_stop {
-            if let Some(mut proc_entry) = guard.remove(&id) {
-                proc_entry.kill_and_wait();
-                stopped.push(id);
-            }
-        }
-        stopped
+        let Ok(mut guard) = self.processes.lock() else { return Vec::new() };
+        let to_stop: Vec<String> = guard.iter().filter(|(id, e)| id.as_str() != except_id && e.port == effective_port).map(|(id, _)| id.clone()).collect();
+        to_stop.into_iter().filter(|id| guard.remove(id).is_some_and(|mut p| { p.kill_and_wait(); true })).collect()
     }
 
     pub fn stop_local_model(&self, id: &str) -> Result<Value, String> {
-        let mut guard = self
-            .processes
-            .lock()
-            .map_err(|_| "process manager lock poisoned".to_string())?;
-        if let Some(mut proc_entry) = guard.remove(id) {
-            proc_entry.kill_and_wait();
-            Ok(json!({
-                "id": id,
-                "stopped": true,
-                "engine": proc_entry.engine,
-                "port": proc_entry.port
-            }))
+        let mut guard = self.processes.lock().map_err(|_| "process manager lock poisoned".to_string())?;
+        if let Some(mut p) = guard.remove(id) {
+            p.kill_and_wait();
+            Ok(json!({"id": id, "stopped": true, "engine": p.engine, "port": p.port}))
         } else {
-            Ok(json!({ "id": id, "stopped": false }))
+            Ok(json!({"id": id, "stopped": false}))
         }
     }
 
-    /// Wait for the same managed process to advertise its usable OpenAI model.
-    /// Engines serving several models must identify the configured model by name.
     pub fn wait_for_served_model(&self, id: &str, preferred: &str, timeout: Duration) -> Result<(String, String), String> {
-        let format_with_stderr = |base_msg: &str, tail: String| -> String {
-            let trimmed = tail.trim();
-            if trimmed.is_empty() {
-                base_msg.to_owned()
-            } else {
-                format!("{base_msg}\nstderr:\n{trimmed}")
-            }
-        };
+        let with_stderr = |base: &str, tail: String| if tail.trim().is_empty() { base.to_owned() } else { format!("{base}\nstderr:\n{}", tail.trim()) };
         let process = || {
             let mut entries = self.processes.lock().map_err(|_| "process manager lock poisoned".to_string())?;
             let Some(entry) = entries.get_mut(id) else {
-                let cached = self
-                    .last_exit_stderr
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(id).cloned())
-                    .unwrap_or_default();
-                return Err(format_with_stderr("local_model_not_running", cached));
+                let cached = self.last_exit_stderr.lock().ok().and_then(|m| m.get(id).cloned()).unwrap_or_default();
+                return Err(with_stderr("local_model_not_running", cached));
             };
             if let Some(status) = entry.child.try_wait().map_err(|e| e.to_string())? {
                 let tail = entry.recent_stderr_summary();
-                if !tail.is_empty() {
-                    if let Ok(mut exited) = self.last_exit_stderr.lock() {
-                        exited.insert(id.to_string(), tail.clone());
-                    }
-                }
-                let code_info = match status.code() {
-                    Some(c) => format!("local_model_stopped (exit code {c})"),
-                    None => "local_model_stopped (terminated by signal)".to_string(),
-                };
-                return Err(format_with_stderr(&code_info, tail));
+                if !tail.is_empty() { if let Ok(mut ex) = self.last_exit_stderr.lock() { ex.insert(id.to_string(), tail.clone()); } }
+                let msg = status.code().map_or_else(|| "local_model_stopped (terminated by signal)".into(), |c| format!("local_model_stopped (exit code {c})"));
+                return Err(with_stderr(&msg, tail));
             }
             Ok((entry.child.id(), entry.endpoint.clone()))
         };
         let (pid, endpoint) = process()?;
         let base = format!("{endpoint}/v1");
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(2))
-            .build()
-            .map_err(|e| e.to_string())?;
+        let client = reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2)).build().map_err(|e| e.to_string())?;
         let deadline = Instant::now() + timeout;
         loop {
-            if process()?.0 != pid {
-                return Err("local_model_stopped".into());
-            }
-            if let Ok(response) = client.get(format!("{base}/models")).send().and_then(|r| r.error_for_status()) {
-                if let Some(bytes) = read_bounded_body(response, MAX_PROBE_BODY_BYTES) {
-                    if let Ok(catalog) = serde_json::from_slice::<Value>(&bytes) {
-                        let models: Vec<&str> = catalog["data"].as_array().into_iter().flatten()
-                            .filter_map(|item| item["id"].as_str()).filter(|name| !name.is_empty()).collect();
-                        if let Some(name) = models.iter().find(|name| **name == preferred)
-                            .or_else(|| (models.len() == 1).then(|| &models[0])) {
-                            if process()?.0 == pid { return Ok((base, (*name).to_owned())); }
-                        }
+            if process()?.0 != pid { return Err("local_model_stopped".into()); }
+            if let Ok(resp) = client.get(format!("{base}/models")).send().and_then(|r| r.error_for_status()) {
+                if let Some(catalog) = read_bounded_body(resp, MAX_PROBE_BODY_BYTES).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+                    let models: Vec<&str> = catalog["data"].as_array().into_iter().flatten()
+                        .filter_map(|i| i["id"].as_str()).filter(|n| !n.is_empty()).collect();
+                    if let Some(name) = models.iter().find(|n| **n == preferred).or_else(|| (models.len() == 1).then(|| &models[0])) {
+                        if process()?.0 == pid { return Ok((base, (*name).to_owned())); }
                     }
                 }
             }
             if Instant::now() >= deadline {
-                let tail = self
-                    .processes
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.get(id).map(RunningLocalModel::recent_stderr_summary))
-                    .unwrap_or_default();
-                return Err(format_with_stderr("local_model_not_ready", tail));
+                let tail = self.processes.lock().ok().and_then(|m| m.get(id).map(RunningLocalModel::recent_stderr_summary)).unwrap_or_default();
+                return Err(with_stderr("local_model_not_ready", tail));
             }
             std::thread::sleep(Duration::from_millis(250));
         }
     }
 
     pub fn list_running_models(&self) -> Vec<Value> {
-        let Ok(mut guard) = self.processes.lock() else {
-            return Vec::new();
-        };
-        let mut exited_logs: Vec<(String, String)> = Vec::new();
-        guard.retain(|id, entry| {
-            if matches!(entry.child.try_wait(), Ok(Some(_))) {
-                let tail = entry.recent_stderr_summary();
-                if !tail.is_empty() {
-                    exited_logs.push((id.clone(), tail));
-                }
+        let Ok(mut guard) = self.processes.lock() else { return Vec::new() };
+        let mut exited_logs = Vec::new();
+        guard.retain(|id, e| {
+            if matches!(e.child.try_wait(), Ok(Some(_))) {
+                let tail = e.recent_stderr_summary();
+                if !tail.is_empty() { exited_logs.push((id.clone(), tail)); }
                 false
-            } else {
-                true
-            }
+            } else { true }
         });
         if !exited_logs.is_empty() {
-            if let Ok(mut exited) = self.last_exit_stderr.lock() {
-                for (id, tail) in exited_logs {
-                    exited.insert(id, tail);
-                }
-            }
+            if let Ok(mut ex) = self.last_exit_stderr.lock() { ex.extend(exited_logs); }
         }
         guard.values().map(RunningLocalModel::to_json).collect()
     }
@@ -1339,40 +753,16 @@ pub fn recommend_local_models(hardware: &Value) -> Value {
 }
 
 fn build_catalog_candidate(
-    engine: &str,
-    catalog_source: &str,
-    revision: &str,
-    device: &str,
-    repo: &str,
-    variant: &str,
-    quantized: bool,
-    dl_bytes: u64,
-    est_mem: u64,
-    native_ctx: u64,
-    files: Vec<Value>,
+    engine: &str, catalog_source: &str, revision: &str, device: &str, repo: &str,
+    variant: &str, quantized: bool, dl_bytes: u64, est_mem: u64, native_ctx: u64, files: Vec<Value>,
 ) -> Value {
     let eff_ctx = effective_default_local_context(u32::try_from(native_ctx).ok());
     let limit_reason = if eff_ctx >= DEFAULT_LOCAL_CONTEXT_TOKENS { "target_met" } else { "native_limit" };
     json!({
-        "repository": repo,
-        "revision": revision,
-        "source": catalog_source,
-        "variant": variant,
-        "quantized": quantized,
-        "downloadBytes": dl_bytes,
-        "estimatedMemoryBytes": est_mem,
-        "contextTokens": eff_ctx,
-        "nativeContextTokens": native_ctx,
-        "contextLimitReason": limit_reason,
-        "plan": {
-            "engine": engine,
-            "repository": repo,
-            "source": catalog_source,
-            "variant": variant,
-            "quantized": quantized,
-            "device": device,
-            "files": files
-        }
+        "repository": repo, "revision": revision, "source": catalog_source, "variant": variant,
+        "quantized": quantized, "downloadBytes": dl_bytes, "estimatedMemoryBytes": est_mem,
+        "contextTokens": eff_ctx, "nativeContextTokens": native_ctx, "contextLimitReason": limit_reason,
+        "plan": {"engine": engine, "repository": repo, "source": catalog_source, "variant": variant, "quantized": quantized, "device": device, "files": files}
     })
 }
 
@@ -1480,54 +870,20 @@ fn hub_metadata_client(url: &Url) -> Option<reqwest::blocking::Client> {
 }
 
 fn standalone_gguf_variant(metadata: &Value, preferred: Option<&str>) -> Option<(String, u64)> {
-    metadata
-        .get("siblings")?
-        .as_array()?
-        .iter()
-        .filter_map(|entry| {
-            let path = entry.get("rfilename")?.as_str()?;
-            let file = path.rsplit('/').next()?.to_ascii_lowercase();
-            let parts: Vec<_> = file.trim_end_matches(".gguf").split('-').collect();
-            let sharded = parts.windows(3).any(|s| {
-                s[1] == "of"
-                    && s[0].bytes().all(|c| c.is_ascii_digit())
-                    && s[2].bytes().all(|c| c.is_ascii_digit())
-            });
-            if !file.ends_with(".gguf")
-                || sharded
-                || path.split('/').any(|s| {
-                    s.is_empty()
-                        || s == "."
-                        || s == ".."
-                        || s.contains(['\\', '?', '#'])
-                        || s.chars().any(char::is_control)
-                })
-                || ["mmproj", "imatrix", "mtp", "projector", "adapter", "draft"]
-                    .iter()
-                    .any(|s| file.contains(s))
-            {
-                return None;
-            }
-            let bytes = entry
-                .pointer("/lfs/size")
-                .or_else(|| entry.get("size"))?
-                .as_u64()?;
-            if bytes == 0 {
-                return None;
-            }
-            let rank = if preferred.is_some_and(|name| name.eq_ignore_ascii_case(path)) {
-                0
-            } else if file.contains("ud-q4_k_xl") {
-                1
-            } else if file.contains("q4_k_m") {
-                2
-            } else {
-                3
-            };
-            Some((rank, bytes, path.to_owned()))
-        })
-        .min()
-        .map(|(_, bytes, path)| (path, bytes))
+    metadata.get("siblings")?.as_array()?.iter().filter_map(|entry| {
+        let path = entry.get("rfilename")?.as_str()?;
+        let file = path.rsplit('/').next()?.to_ascii_lowercase();
+        let parts: Vec<_> = file.trim_end_matches(".gguf").split('-').collect();
+        let sharded = parts.windows(3).any(|s| s[1] == "of" && s[0].bytes().all(|c| c.is_ascii_digit()) && s[2].bytes().all(|c| c.is_ascii_digit()));
+        if !file.ends_with(".gguf") || sharded
+            || path.split('/').any(|s| s.is_empty() || s == "." || s == ".." || s.contains(['\\', '?', '#']) || s.chars().any(char::is_control))
+            || ["mmproj", "imatrix", "mtp", "projector", "adapter", "draft"].iter().any(|s| file.contains(s))
+        { return None; }
+        let bytes = entry.pointer("/lfs/size").or_else(|| entry.get("size"))?.as_u64().filter(|&b| b > 0)?;
+        let rank = if preferred.is_some_and(|n| n.eq_ignore_ascii_case(path)) { 0 }
+            else if file.contains("ud-q4_k_xl") { 1 } else if file.contains("q4_k_m") { 2 } else { 3 };
+        Some((rank, bytes, path.to_owned()))
+    }).min().map(|(_, bytes, path)| (path, bytes))
 }
 
 /// Resolve model weights from the same hub as the search. Results without complete
@@ -1671,182 +1027,91 @@ pub struct ModelDownloadPlan {
     pub expected_bytes: Option<u64>,
 }
 
-fn default_download_engine() -> String {
-    "llama.cpp".into()
-}
-
-fn default_download_source() -> String {
-    "huggingface".into()
-}
+fn default_download_engine() -> String { "llama.cpp".into() }
+fn default_download_source() -> String { "huggingface".into() }
 
 fn derive_download_repo_and_source(parsed: &Url, fallback_name: &str) -> (String, String) {
-    let host = parsed
-        .host_str()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let segments: Vec<&str> = parsed
-        .path_segments()
-        .map(|s| s.filter(|seg| !seg.is_empty()).collect())
-        .unwrap_or_default();
-    if host == "modelscope.cn" || host == "www.modelscope.cn" {
-        let repo = if segments.len() >= 3 && segments[0].eq_ignore_ascii_case("models") {
-            format!("{}/{}", segments[1], segments[2])
-        } else {
-            fallback_name.to_string()
-        };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let segs: Vec<&str> = parsed.path_segments().map(|s| s.filter(|seg| !seg.is_empty()).collect()).unwrap_or_default();
+    if matches!(host.as_str(), "modelscope.cn" | "www.modelscope.cn") {
+        let repo = if segs.len() >= 3 && segs[0].eq_ignore_ascii_case("models") { format!("{}/{}", segs[1], segs[2]) } else { fallback_name.to_string() };
         return (repo, "modelscope".into());
     }
-    let repo = if (host == "huggingface.co"
-        || host == "www.huggingface.co"
-        || host == "hf-mirror.com")
-        && segments.len() >= 2
-    {
-        format!("{}/{}", segments[0], segments[1])
-    } else {
-        fallback_name.to_string()
-    };
+    let repo = if matches!(host.as_str(), "huggingface.co" | "www.huggingface.co" | "hf-mirror.com") && segs.len() >= 2 {
+        format!("{}/{}", segs[0], segs[1])
+    } else { fallback_name.to_string() };
     (repo, "huggingface".into())
 }
 
-/// Catalog and artifacts used by the desktop acquisition flow.
 pub fn acquisition_models_root(home: &Path) -> PathBuf {
-    if let Some(dir) = env_any_non_empty(&["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"]) {
-        return PathBuf::from(dir);
-    }
-    if cfg!(target_os = "macos") {
-        home.join("Library/Caches/models")
-    } else {
-        home.join(".nola/models")
-    }
+    if let Some(dir) = env_any_non_empty(&["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"]) { return PathBuf::from(dir); }
+    home.join(if cfg!(target_os = "macos") { "Library/Caches/models" } else { ".nola/models" })
 }
 
 fn default_models_dir() -> PathBuf {
-    if let Some(dir) = env_any_non_empty(&["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"]) {
-        return PathBuf::from(dir);
-    }
-    if let Some(nola_home) = env_non_empty("NOLA_HOME") {
-        return PathBuf::from(nola_home).join("models");
-    }
-    let home = env_any_non_empty(&["HOME", "USERPROFILE"])
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".nola/models")
+    env_any_non_empty(&["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"]).map(PathBuf::from)
+        .or_else(|| env_non_empty("NOLA_HOME").map(|h| PathBuf::from(h).join("models")))
+        .unwrap_or_else(|| env_any_non_empty(&["HOME", "USERPROFILE"]).map_or_else(|| PathBuf::from("."), PathBuf::from).join(".nola/models"))
 }
 
 fn allowed_model_base_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(home) = env_any_non_empty(&["NOLA_HOME", "HOME", "USERPROFILE"]) {
-        dirs.push(acquisition_models_root(Path::new(&home)));
-    }
-    for key in ["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"] {
-        if let Some(val) = env_non_empty(key) {
-            dirs.push(PathBuf::from(val));
-        }
-    }
-    if let Some(nola_home) = env_non_empty("NOLA_HOME") {
-        dirs.push(PathBuf::from(nola_home).join("models"));
-    }
-    if let Some(home) = env_any_non_empty(&["HOME", "USERPROFILE"]) {
-        dirs.push(PathBuf::from(home).join(".nola/models"));
-    }
-    if dirs.is_empty() {
-        dirs.push(default_models_dir());
-    }
+    if let Some(home) = env_any_non_empty(&["NOLA_HOME", "HOME", "USERPROFILE"]) { dirs.push(acquisition_models_root(Path::new(&home))); }
+    for key in ["NOLA_MODELS_ROOT", "NOLA_MODELS_DIR"] { if let Some(v) = env_non_empty(key) { dirs.push(PathBuf::from(v)); } }
+    if let Some(nola_home) = env_non_empty("NOLA_HOME") { dirs.push(PathBuf::from(nola_home).join("models")); }
+    if let Some(home) = env_any_non_empty(&["HOME", "USERPROFILE"]) { dirs.push(PathBuf::from(home).join(".nola/models")); }
+    if dirs.is_empty() { dirs.push(default_models_dir()); }
     dirs
 }
 
-fn reject_symlink_components(
-    base: &Path,
-    rel: &Path,
-    err_msg: impl Fn(&Path) -> String,
-) -> Result<PathBuf, String> {
+fn reject_symlink_components(base: &Path, rel: &Path, err_msg: impl Fn(&Path) -> String) -> Result<PathBuf, String> {
     let mut cur = base.to_path_buf();
     for comp in rel.components() {
         cur.push(comp);
-        if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(err_msg(&cur));
-        }
+        if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) { return Err(err_msg(&cur)); }
     }
     Ok(cur)
 }
 
-/// Safely join a relative model `filename` (or nested relative path with only normal segments)
-/// inside `base_dir`, rejecting `..`, absolute paths, symlinks, symlink escapes, and sensitive paths.
 pub fn safe_model_dest_path(base_dir: &Path, filename: &str) -> Result<PathBuf, String> {
     let trimmed = filename.trim();
     if trimmed.is_empty() { return Err("model destination filename must not be empty".into()); }
-    let rel = validate_normal_rel_path(trimmed, || {
-        format!("unsafe model destination filename '{trimmed}': must be a relative path with normal segments only")
-    })?;
+    let rel = validate_normal_rel_path(trimmed, || format!("unsafe model destination filename '{trimmed}': must be a relative path with normal segments only"))?;
     let candidate = base_dir.join(rel);
-    if crate::data_sources::is_sensitive_local_path(&candidate) {
-        return Err(format!("refused sensitive model destination path '{}'", candidate.display()));
-    }
-    if !path_within_workspace(base_dir, &candidate) {
-        return Err(format!("model destination '{}' escapes base directory '{}'", candidate.display(), base_dir.display()));
-    }
+    if crate::data_sources::is_sensitive_local_path(&candidate) { return Err(format!("refused sensitive model destination path '{}'", candidate.display())); }
+    if !path_within_workspace(base_dir, &candidate) { return Err(format!("model destination '{}' escapes base directory '{}'", candidate.display(), base_dir.display())); }
     reject_symlink_components(base_dir, rel, |cur| format!("model destination path '{}' traverses a symlink", cur.display()))?;
     Ok(candidate)
 }
 
 fn validate_model_dest_path(dest_trimmed: &str) -> Result<PathBuf, String> {
-    if dest_trimmed.is_empty() {
-        return Err("dest_path must not be empty".into());
-    }
+    if dest_trimmed.is_empty() { return Err("dest_path must not be empty".into()); }
     let raw = Path::new(dest_trimmed);
     if raw.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(format!(
-            "dest_path '{dest_trimmed}' must not contain '..' traversal components"
-        ));
+        return Err(format!("dest_path '{dest_trimmed}' must not contain '..' traversal components"));
     }
-    let candidate = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        safe_model_dest_path(&default_models_dir(), dest_trimmed)?
-    };
+    let candidate = if raw.is_absolute() { raw.to_path_buf() } else { safe_model_dest_path(&default_models_dir(), dest_trimmed)? };
     if crate::data_sources::is_sensitive_local_path(&candidate) {
-        return Err(format!(
-            "refused sensitive model destination path '{}'",
-            candidate.display()
-        ));
+        return Err(format!("refused sensitive model destination path '{}'", candidate.display()));
     }
     let bases = allowed_model_base_dirs();
-    let Some(matched_base) = bases
-        .iter()
-        .find(|base| path_within_workspace(base, &candidate))
-    else {
-        return Err(format!(
-            "dest_path '{}' must reside inside the managed models directory",
-            candidate.display()
-        ));
+    let Some(matched_base) = bases.iter().find(|base| path_within_workspace(base, &candidate)) else {
+        return Err(format!("dest_path '{}' must reside inside the managed models directory", candidate.display()));
     };
     if let Ok(rel) = candidate.strip_prefix(matched_base) {
-        reject_symlink_components(matched_base, rel, |cur| {
-            format!("dest_path '{}' traverses a symlink", cur.display())
-        })?;
+        reject_symlink_components(matched_base, rel, |cur| format!("dest_path '{}' traverses a symlink", cur.display()))?;
     }
     let part = PathBuf::from(format!("{}.part", candidate.display()));
     if fs::symlink_metadata(&part).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(format!(
-            "download staging file '{}' must not be a symlink",
-            part.display()
-        ));
+        return Err(format!("download staging file '{}' must not be a symlink", part.display()));
     }
     Ok(candidate)
 }
 
-fn validate_download_redirect_target(
-    current: &Url,
-    location: &str,
-) -> Result<(Url, String, Vec<std::net::SocketAddr>), String> {
-    let next = current
-        .join(location.trim())
-        .map_err(|e| format!("invalid redirect Location '{location}': {e}"))?;
+fn validate_download_redirect_target(current: &Url, location: &str) -> Result<(Url, String, Vec<std::net::SocketAddr>), String> {
+    let next = current.join(location.trim()).map_err(|e| format!("invalid redirect Location '{location}': {e}"))?;
     if next.scheme() != "https" {
-        return Err(format!(
-            "blocked redirect to non-HTTPS URL '{}' (model downloads require https:// on redirects)",
-            next
-        ));
+        return Err(format!("blocked redirect to non-HTTPS URL '{next}' (model downloads require https:// on redirects)"));
     }
     nola_tools::web::resolve_and_validate_public_url(next.as_str())
 }
@@ -1921,55 +1186,29 @@ fn sort_download_states(list: &mut [ModelDownloadState]) {
     });
 }
 
-fn persist_download_state(
-    manager_tasks: &Mutex<BTreeMap<String, ModelDownloadState>>,
-    store: &Store,
-    state: &ModelDownloadState,
-) {
-    let mut snapshot: Vec<ModelDownloadState> = Vec::new();
+fn persist_download_state(manager_tasks: &Mutex<BTreeMap<String, ModelDownloadState>>, store: &Store, state: &ModelDownloadState) {
+    let mut snapshot = Vec::new();
     if let Ok(mut guard) = manager_tasks.lock() {
         guard.insert(state.download_id.clone(), state.clone());
         if guard.len() > MAX_TRACKED_DOWNLOAD_TASKS {
-            let mut finished: Vec<(String, i64)> = guard
-                .iter()
-                .filter(|(_, s)| !is_download_active_status(&s.status))
-                .map(|(k, s)| (k.clone(), s.updated_at_ms))
-                .collect();
+            let mut finished: Vec<(String, i64)> = guard.iter().filter(|(_, s)| !is_download_active_status(&s.status)).map(|(k, s)| (k.clone(), s.updated_at_ms)).collect();
             finished.sort_by_key(|(_, ts)| *ts);
-            let excess = guard.len().saturating_sub(MAX_TRACKED_DOWNLOAD_TASKS);
-            for (old_id, _) in finished.into_iter().take(excess) {
-                guard.remove(&old_id);
-            }
+            for (old_id, _) in finished.into_iter().take(guard.len().saturating_sub(MAX_TRACKED_DOWNLOAD_TASKS)) { guard.remove(&old_id); }
         }
         snapshot.extend(guard.values().cloned());
     }
     sort_download_states(&mut snapshot);
-    if let Ok(val) = serde_json::to_value(state) {
-        let _ = store.set_kv(&format!("local_model_download:{}", state.download_id), &val);
-    }
-    if let Some(primary) = snapshot.first() {
-        if let Ok(val) = serde_json::to_value(primary) {
-            let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &val);
-        }
-    } else if let Ok(val) = serde_json::to_value(state) {
-        let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &val);
-    }
-    if let Ok(all_val) = serde_json::to_value(&snapshot) {
-        let _ = store.set_kv(KV_MODEL_DOWNLOADS_V2, &all_val);
-    }
+    if let Ok(val) = serde_json::to_value(state) { let _ = store.set_kv(&format!("local_model_download:{}", state.download_id), &val); }
+    if let Ok(val) = serde_json::to_value(snapshot.first().unwrap_or(state)) { let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &val); }
+    if let Ok(all_val) = serde_json::to_value(&snapshot) { let _ = store.set_kv(KV_MODEL_DOWNLOADS_V2, &all_val); }
 }
 
 fn stream_file_sha256_hex(path: &Path) -> Result<String, String> {
     let mut f = fs::File::open(path).map_err(|e| format!("failed to open downloaded file: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65_536];
+    let (mut hasher, mut buf) = (Sha256::new(), [0u8; 65_536]);
     loop {
-        let n = f
-            .read(&mut buf)
-            .map_err(|e| format!("failed reading file for SHA-256: {e}"))?;
-        if n == 0 {
-            break;
-        }
+        let n = f.read(&mut buf).map_err(|e| format!("failed reading file for SHA-256: {e}"))?;
+        if n == 0 { break; }
         hasher.update(&buf[..n]);
     }
     Ok(hex::encode(hasher.finalize()))
@@ -2272,58 +1511,27 @@ impl ModelDownloadManager {
         Ok(initial_state)
     }
 
-    /// Cooperatively cancel an active download by ID (or the most recent active download
-    /// when `download_id` is `None`), preserving `.part` for resume.
     pub fn cancel_download_for_path(&self, store: &Store, path: &str) {
         let trimmed = path.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let matching_ids: Vec<String> = self
-            .active_dests
-            .lock()
-            .ok()
-            .map(|guard| {
-                guard
-                    .iter()
-                    .filter(|(dest, _)| dest.as_str() == trimmed)
-                    .map(|(_, id)| id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for id in matching_ids {
-            let _ = self.cancel_download(store, Some(&id));
-        }
+        if trimmed.is_empty() { return; }
+        let ids: Vec<String> = self.active_dests.lock().ok()
+            .map(|g| g.iter().filter(|(d, _)| d.as_str() == trimmed).map(|(_, id)| id.clone()).collect()).unwrap_or_default();
+        for id in ids { let _ = self.cancel_download(store, Some(&id)); }
     }
 
     pub fn cancel_download(&self, store: &Store, download_id: Option<&str>) -> Result<Value, String> {
-        let target_id = download_id
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
+        let target_id = download_id.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)
             .or_else(|| self.list_downloads().into_iter().find(|d| is_download_active_status(&d.status)).map(|d| d.download_id))
             .unwrap_or_default();
-
         let mut found = false;
         if !target_id.is_empty() {
-            if let Ok(guard) = self.cancels.lock() {
-                if let Some(flag) = guard.get(&target_id) {
-                    flag.store(true, Ordering::Relaxed);
-                    found = true;
-                }
-            }
-            let updated_mem = self.tasks.lock().ok().and_then(|mut guard| {
-                let st = guard.get_mut(&target_id)?;
-                if is_download_active_status(&st.status) {
-                    st.status = "cancelled".into();
-                    st.speed_bytes_per_sec = None;
-                    st.updated_at_ms = now_ms();
-                    Some(st.clone())
-                } else {
-                    None
-                }
+            if let Ok(g) = self.cancels.lock() { if let Some(f) = g.get(&target_id) { f.store(true, Ordering::Relaxed); found = true; } }
+            let updated = self.tasks.lock().ok().and_then(|mut g| {
+                let st = g.get_mut(&target_id).filter(|s| is_download_active_status(&s.status))?;
+                st.status = "cancelled".into(); st.speed_bytes_per_sec = None; st.updated_at_ms = now_ms();
+                Some(st.clone())
             });
-            if let Some(st) = updated_mem {
+            if let Some(st) = updated {
                 persist_download_state(&self.tasks, store, &st);
             } else if let Ok(Some(mut st)) = store.get_kv(&format!("local_model_download:{target_id}")) {
                 if let Some(obj) = st.as_object_mut().filter(|o| o.get("status").and_then(Value::as_str) == Some("downloading")) {
@@ -2334,36 +1542,23 @@ impl ModelDownloadManager {
                 }
             }
         }
-        Ok(json!({ "downloadId": target_id, "cancelRequested": found }))
+        Ok(json!({"downloadId": target_id, "cancelRequested": found}))
     }
 
-    /// Return the latest download status (preferring most recent active live task, falling back to KV).
     pub fn current_status(&self, store: &Store) -> Value {
-        if let Some(v) = self.list_downloads().first().and_then(|p| serde_json::to_value(p).ok()) {
-            return v;
-        }
-        let mut val = store.get_kv(KV_MODEL_DOWNLOAD_STATUS).ok().flatten().unwrap_or_else(|| json!({ "status": "idle" }));
-        if let Some(obj) = val.as_object_mut() {
-            let status = obj.get("status").and_then(Value::as_str).unwrap_or("idle");
-            if status != "idle" {
-                if status == "completed" {
-                    obj.insert("status".into(), json!("installed"));
-                }
-                if !obj.contains_key("id") {
-                    if let Some(dl_id) = obj.get("downloadId").cloned() { obj.insert("id".into(), dl_id); }
-                }
-                if obj.get("repository").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
-                    let name = obj.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                    let (repo, src) = obj
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .and_then(|u| Url::parse(u).ok())
-                        .map_or_else(|| (name.clone(), default_download_source()), |u| derive_download_repo_and_source(&u, &name));
-                    obj.insert("repository".into(), json!(repo));
-                    obj.entry("source").or_insert_with(|| json!(src));
-                } else {
-                    obj.entry("source").or_insert_with(|| json!(default_download_source()));
-                }
+        if let Some(v) = self.list_downloads().first().and_then(|p| serde_json::to_value(p).ok()) { return v; }
+        let mut val = store.get_kv(KV_MODEL_DOWNLOAD_STATUS).ok().flatten().unwrap_or_else(|| json!({"status": "idle"}));
+        if let Some(obj) = val.as_object_mut().filter(|o| o.get("status").and_then(Value::as_str).unwrap_or("idle") != "idle") {
+            if obj.get("status").and_then(Value::as_str) == Some("completed") { obj.insert("status".into(), json!("installed")); }
+            if !obj.contains_key("id") { if let Some(dl_id) = obj.get("downloadId").cloned() { obj.insert("id".into(), dl_id); } }
+            if obj.get("repository").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
+                let name = obj.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let (repo, src) = obj.get("url").and_then(Value::as_str).and_then(|u| Url::parse(u).ok())
+                    .map_or_else(|| (name.clone(), default_download_source()), |u| derive_download_repo_and_source(&u, &name));
+                obj.insert("repository".into(), json!(repo));
+                obj.entry("source").or_insert_with(|| json!(src));
+            } else {
+                obj.entry("source").or_insert_with(|| json!(default_download_source()));
             }
         }
         val
@@ -2413,24 +1608,15 @@ fn llama_cpp_cuda_version() -> String {
 }
 
 fn detect_gpu_vendor_flags(hardware: &Value) -> (bool, bool) {
-    let gpu = hardware
-        .get("gpu")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let has_nvidia = gpu.contains("nvidia")
-        || gpu.contains("geforce")
-        || gpu.contains("rtx")
-        || gpu.contains("quadro")
-        || gpu.contains("tesla");
-    let has_amd_or_intel = gpu.contains("radeon") || gpu.contains("amd") || gpu.contains("intel");
-    (has_nvidia, has_amd_or_intel)
+    let gpu = hardware["gpu"].as_str().unwrap_or("").to_ascii_lowercase();
+    (
+        ["nvidia", "geforce", "rtx", "quadro", "tesla"].iter().any(|k| gpu.contains(k)),
+        ["radeon", "amd", "intel"].iter().any(|k| gpu.contains(k)),
+    )
 }
 
 fn read_managed_runtime_meta(engine: &str) -> Option<ManagedRuntimeMeta> {
-    let meta_path = managed_engine_runtime_dir(engine).join("runtime-meta.json");
-    let raw = fs::read_to_string(meta_path).ok()?;
-    serde_json::from_str(&raw).ok()
+    serde_json::from_str(&fs::read_to_string(managed_engine_runtime_dir(engine).join("runtime-meta.json")).ok()?).ok()
 }
 
 pub fn available_llama_cpp_variants_for(
@@ -2463,14 +1649,8 @@ pub fn available_llama_cpp_variants_for(
 }
 
 pub fn available_llama_cpp_variants() -> Vec<LlamaRuntimeVariant> {
-    let hw = probe_hardware();
-    let (has_nvidia, has_amd_or_intel) = detect_gpu_vendor_flags(&hw);
-    available_llama_cpp_variants_for(
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        has_nvidia,
-        has_amd_or_intel,
-    )
+    let (has_nvidia, has_amd_or_intel) = detect_gpu_vendor_flags(&probe_hardware());
+    available_llama_cpp_variants_for(std::env::consts::OS, std::env::consts::ARCH, has_nvidia, has_amd_or_intel)
 }
 
 /// Live progress state for managed local engine runtime installation (`llama.cpp`, `vllm`, `mlx`).
@@ -2911,27 +2091,9 @@ pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value
     run_engine_setup_with_opt_in_and_variant(engine, opt_in_install, None)
 }
 
-fn setup_response(
-    canonical: &str,
-    ready: bool,
-    attempted_install: bool,
-    status: Value,
-    steps: &[String],
-    message: String,
-    error: Option<String>,
-) -> Value {
-    let mut val = json!({
-        "engine": canonical,
-        "ready": ready,
-        "installed": ready,
-        "attemptedInstall": attempted_install,
-        "status": status,
-        "steps": steps,
-        "message": message
-    });
-    if let Some(err) = error {
-        val["error"] = json!(err);
-    }
+fn setup_response(canonical: &str, ready: bool, attempted_install: bool, status: Value, steps: &[String], message: String, error: Option<String>) -> Value {
+    let mut val = json!({"engine": canonical, "ready": ready, "installed": ready, "attemptedInstall": attempted_install, "status": status, "steps": steps, "message": message});
+    if let Some(err) = error { val["error"] = json!(err); }
     val
 }
 
@@ -2947,11 +2109,7 @@ fn setup_cmd_response(canonical: &str, cmd_str: String, out: std::process::Outpu
     val
 }
 
-pub fn run_engine_setup_with_opt_in_and_variant(
-    engine: &str,
-    opt_in_install: bool,
-    variant: Option<&str>,
-) -> Value {
+pub fn run_engine_setup_with_opt_in_and_variant(engine: &str, opt_in_install: bool, variant: Option<&str>) -> Value {
     let probed = probe_engine_status(engine);
     let canonical = probed["engine"].as_str().unwrap_or(engine).to_string();
     let ready = probed["ready"].as_bool().unwrap_or(false);
@@ -2960,39 +2118,16 @@ pub fn run_engine_setup_with_opt_in_and_variant(
         let msg = probed["message"].as_str().unwrap_or("engine ready").to_string();
         return setup_response(&canonical, true, false, probed, &[], msg, None);
     }
-
     let runtime_dir = managed_engine_runtime_dir(&canonical);
-    let (steps, auto_cmd): (Vec<String>, Option<(&str, Vec<&str>)>) = match canonical.as_str() {
-        "llama.cpp" => (
-            vec![
-                format!("Download official llama.cpp release ({LLAMA_CPP_RELEASE_TAG}) into {}", runtime_dir.display()),
-                "Verify installation: llama-server --version".into(),
-            ],
-            None,
-        ),
-        "ollama" if std::env::consts::OS == "macos" => (
-            vec!["Install Ollama via Homebrew: brew install ollama".into(), "Start daemon: ollama serve".into()],
-            Some(("brew", vec!["install", "ollama"])),
-        ),
-        "ollama" => (
-            vec!["Install Ollama: curl -fsSL https://ollama.com/install.sh | sh".into(), "Start daemon: ollama serve".into()],
-            None,
-        ),
-        "vllm" => (
-            vec![format!("Install vLLM into isolated venv: {}", runtime_dir.join("venv").display()), "Verify installation: vllm --help".into()],
-            None,
-        ),
-        "mlx" => (
-            vec![format!("Install MLX-LM into isolated venv: {}", runtime_dir.join("venv").display()), "Verify installation: mlx_lm.server --help".into()],
-            None,
-        ),
-        "lmstudio" => (
-            vec!["Download LM Studio from https://lmstudio.ai/download".into(), "Install `lms` CLI or start LM Studio Local Server on http://127.0.0.1:1234/v1".into()],
-            None,
-        ),
+    let (steps, auto_cmd): (Vec<String>, Option<(&str, &[&str])>) = match canonical.as_str() {
+        "llama.cpp" => (vec![format!("Download official llama.cpp release ({LLAMA_CPP_RELEASE_TAG}) into {}", runtime_dir.display()), "Verify installation: llama-server --version".into()], None),
+        "ollama" if std::env::consts::OS == "macos" => (vec!["Install Ollama via Homebrew: brew install ollama".into(), "Start daemon: ollama serve".into()], Some(("brew", &["install", "ollama"]))),
+        "ollama" => (vec!["Install Ollama: curl -fsSL https://ollama.com/install.sh | sh".into(), "Start daemon: ollama serve".into()], None),
+        "vllm" => (vec![format!("Install vLLM into isolated venv: {}", runtime_dir.join("venv").display()), "Verify installation: vllm --help".into()], None),
+        "mlx" => (vec![format!("Install MLX-LM into isolated venv: {}", runtime_dir.join("venv").display()), "Verify installation: mlx_lm.server --help".into()], None),
+        "lmstudio" => (vec!["Download LM Studio from https://lmstudio.ai/download".into(), "Install `lms` CLI or start LM Studio Local Server on http://127.0.0.1:1234/v1".into()], None),
         _ => (vec!["Unsupported local engine; choose llama.cpp, ollama, vllm, mlx, or lmstudio.".into()], None),
     };
-
     if opt_in_install {
         if canonical == "llama.cpp" {
             return match install_managed_llama_cpp_runtime_variant(requested_variant) {
@@ -3010,22 +2145,20 @@ pub fn run_engine_setup_with_opt_in_and_variant(
             };
         }
         if matches!(canonical.as_str(), "vllm" | "mlx") {
-            let pkg = if canonical == "vllm" { "vllm" } else { "mlx-lm" };
-            return match install_managed_python_venv_engine(&canonical, pkg) {
+            return match install_managed_python_venv_engine(&canonical, if canonical == "vllm" { "vllm" } else { "mlx-lm" }) {
                 Ok((cmd_str, out)) => setup_cmd_response(&canonical, cmd_str, out, &steps),
                 Err(e) => setup_response(&canonical, false, true, probed, &steps, format!("Managed {canonical} runtime install failed: {e}"), Some(e)),
             };
         }
         if let Some((bin, cmd_args)) = auto_cmd {
             if let Some(bin_path) = find_binary_on_path(bin) {
-                return match hide_console_window(&mut Command::new(&bin_path)).args(&cmd_args).output() {
+                return match hide_console_window(&mut Command::new(&bin_path)).args(cmd_args).output() {
                     Ok(out) => setup_cmd_response(&canonical, format!("{bin} {}", cmd_args.join(" ")), out, &steps),
                     Err(e) => setup_response(&canonical, false, true, probed, &steps, format!("Automatic install via {bin} failed: {e}"), Some(format!("failed to execute {bin}: {e}"))),
                 };
             }
         }
     }
-
     let msg = probed["message"].as_str().unwrap_or("engine not installed").to_string();
     setup_response(&canonical, false, false, probed, &steps, msg, None)
 }
@@ -3072,194 +2205,80 @@ pub struct PluginModelProviderSpec {
     pub supports_discovery: bool,
 }
 
-fn parse_plugin_model_providers(
-    manifest: &Value,
-    plugin_id: &str,
-    errors: &mut Vec<String>,
-) -> Vec<PluginModelProviderSpec> {
-    let Some(arr) = manifest.get("providers").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut seen_ids = std::collections::HashSet::new();
+fn parse_plugin_model_providers(manifest: &Value, plugin_id: &str, errors: &mut Vec<String>) -> Vec<PluginModelProviderSpec> {
+    let Some(arr) = manifest.get("providers").and_then(Value::as_array) else { return Vec::new() };
+    let (mut out, mut seen_ids) = (Vec::new(), std::collections::HashSet::new());
     for (idx, raw) in arr.iter().enumerate() {
-        let Some(obj) = raw.as_object() else {
-            errors.push(format!("providers[{idx}]: expected object"));
-            continue;
-        };
-        let id = obj
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("");
-        if id.is_empty() {
-            errors.push(format!("providers[{idx}]: missing non-empty 'id'"));
+        if !raw.is_object() { errors.push(format!("providers[{idx}]: expected object")); continue; }
+        let a = Args(raw);
+        let Some(id) = a.str_trimmed("id") else { errors.push(format!("providers[{idx}]: missing non-empty 'id'")); continue; };
+        if !seen_ids.insert(id.to_string()) { errors.push(format!("providers[{idx}]: duplicate provider id '{id}'")); continue; }
+        let endpoint = a.str_any_trimmed(&["endpoint", "base_url", "baseUrl"]).unwrap_or("");
+        if !reqwest::Url::parse(endpoint).ok().is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()) {
+            errors.push(format!("provider '{id}': invalid endpoint '{endpoint}' (expected http:// or https:// URL)"));
             continue;
         }
-        if !seen_ids.insert(id.to_string()) {
-            errors.push(format!("providers[{idx}]: duplicate provider id '{id}'"));
-            continue;
-        }
-        let endpoint = obj
-            .get("endpoint")
-            .or_else(|| obj.get("base_url"))
-            .or_else(|| obj.get("baseUrl"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        let valid_url = reqwest::Url::parse(endpoint)
-            .ok()
-            .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
-        if !valid_url {
-            errors.push(format!(
-                "provider '{id}': invalid endpoint '{endpoint}' (expected http:// or https:// URL)"
-            ));
-            continue;
-        }
-        let raw_proto = obj
-            .get("protocol")
-            .or_else(|| obj.get("wire_protocol"))
-            .or_else(|| obj.get("wireProtocol"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("chat_completions");
+        let raw_proto = a.str_any_trimmed(&["protocol", "wire_protocol", "wireProtocol"]).unwrap_or("chat_completions");
         let Some(parsed_proto) = nola_types::ModelProtocol::parse(raw_proto) else {
-            errors.push(format!(
-                "provider '{id}': unsupported protocol '{raw_proto}' (expected chat_completions, responses, anthropic, or gemini)"
-            ));
+            errors.push(format!("provider '{id}': unsupported protocol '{raw_proto}' (expected chat_completions, responses, anthropic, or gemini)"));
             continue;
         };
         if parsed_proto == nola_types::ModelProtocol::AntigravityAcp {
-            errors.push(format!(
-                "provider '{id}': protocol 'antigravity_acp' is not supported for HTTP provider plugins"
-            ));
+            errors.push(format!("provider '{id}': protocol 'antigravity_acp' is not supported for HTTP provider plugins"));
             continue;
         }
-        let name = obj
-            .get("name")
-            .or_else(|| obj.get("display_name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(id)
-            .to_string();
-        let api_key_env = obj
-            .get("api_key_env")
-            .or_else(|| obj.get("apiKeyEnv"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
         let mut headers = BTreeMap::new();
-        if let Some(hmap) = obj.get("headers").and_then(Value::as_object) {
+        if let Some(hmap) = raw.get("headers").and_then(Value::as_object) {
             for (k, v) in hmap {
                 let key = k.trim();
                 if let Some(val) = v.as_str().map(str::trim) {
-                    if !key.is_empty() && !key.contains('\r') && !key.contains('\n') && !val.contains('\r') && !val.contains('\n') {
+                    if !key.is_empty() && !key.contains(['\r', '\n']) && !val.contains(['\r', '\n']) {
                         headers.insert(key.to_string(), val.to_string());
                     }
                 }
             }
         }
-        let default_model = obj
-            .get("default_model")
-            .or_else(|| obj.get("defaultModel"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        let supports_discovery = obj
-            .get("supports_discovery")
-            .or_else(|| obj.get("supportsDiscovery"))
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
         let mut models = Vec::new();
-        if let Some(m_arr) = obj.get("models").and_then(Value::as_array) {
+        if let Some(m_arr) = raw.get("models").and_then(Value::as_array) {
             for m in m_arr {
                 if let Some(mid) = m.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    models.push(PluginModelEntrySpec { id: mid.to_string(), tool_calls: true, ..Default::default() });
+                } else if m.is_object() {
+                    let ma = Args(m);
+                    let Some(mid) = ma.str_trimmed("id") else { continue };
                     models.push(PluginModelEntrySpec {
                         id: mid.to_string(),
-                        display_name: None,
-                        context_window: None,
-                        max_output_tokens: None,
-                        reasoning: false,
-                        tool_calls: true,
-                        vision: false,
-                    });
-                } else if let Some(mo) = m.as_object() {
-                    let Some(mid) = mo
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    models.push(PluginModelEntrySpec {
-                        id: mid.to_string(),
-                        display_name: mo
-                            .get("display_name")
-                            .or_else(|| mo.get("name"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToString::to_string),
-                        context_window: mo
-                            .get("context_window")
-                            .or_else(|| mo.get("contextWindow"))
-                            .and_then(Value::as_u64)
-                            .map(|n| n as usize),
-                        max_output_tokens: mo
-                            .get("max_output_tokens")
-                            .or_else(|| mo.get("maxOutputTokens"))
-                            .and_then(Value::as_u64)
-                            .map(|n| n as usize),
-                        reasoning: mo.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
-                        tool_calls: mo
-                            .get("tool_calls")
-                            .or_else(|| mo.get("toolCalls"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true),
-                        vision: mo.get("vision").and_then(Value::as_bool).unwrap_or(false),
+                        display_name: ma.str_any_trimmed(&["display_name", "name"]).map(ToString::to_string),
+                        context_window: ma.u64("context_window").or_else(|| ma.u64("contextWindow")).map(|n| n as usize),
+                        max_output_tokens: ma.u64("max_output_tokens").or_else(|| ma.u64("maxOutputTokens")).map(|n| n as usize),
+                        reasoning: ma.bool("reasoning", false),
+                        tool_calls: ma.bool_any(&["tool_calls", "toolCalls"], true),
+                        vision: ma.bool("vision", false),
                     });
                 }
             }
         }
         out.push(PluginModelProviderSpec {
-            plugin_id: plugin_id.to_string(),
-            id: id.to_string(),
-            name,
-            protocol: parsed_proto.as_str().to_string(),
-            endpoint: endpoint.to_string(),
-            api_key_env,
-            headers,
-            default_model,
-            models,
-            supports_discovery,
+            plugin_id: plugin_id.to_string(), id: id.to_string(),
+            name: a.str_any_trimmed(&["name", "display_name"]).unwrap_or(id).to_string(),
+            protocol: parsed_proto.as_str().to_string(), endpoint: endpoint.to_string(),
+            api_key_env: a.str_any_trimmed(&["api_key_env", "apiKeyEnv"]).map(ToString::to_string),
+            headers, default_model: a.str_any_trimmed(&["default_model", "defaultModel"]).map(ToString::to_string),
+            models, supports_discovery: a.bool_any(&["supports_discovery", "supportsDiscovery"], true),
         });
     }
     out
 }
 
-/// List all universal model providers declared by enabled Nola plugins (both workspace
-/// `.nola/plugins/*` and store-managed staged plugin directories).
 pub fn list_plugin_model_providers(store: &Store, workspace_root: &Path) -> Vec<PluginModelProviderSpec> {
     let mut providers = reconcile_enabled_plugins(store, workspace_root).providers;
-    let mut seen: std::collections::HashSet<(String, String)> = providers
-        .iter()
-        .map(|p| (p.plugin_id.clone(), p.id.clone()))
-        .collect();
+    let mut seen: std::collections::HashSet<(String, String)> = providers.iter().map(|p| (p.plugin_id.clone(), p.id.clone())).collect();
     if let Ok(records) = store.list_module_records::<PluginRecord>(KIND_PLUGIN) {
         for rec in records.into_iter().filter(|r| r.enabled) {
-            if let Some(dir) = resolve_plugin_dir_for_id(store, workspace_root, &rec.id) {
-                if let Some(manifest) = read_json_file(&dir.join("nola-plugin.json")) {
-                    let mut errs = Vec::new();
-                    for p in parse_plugin_model_providers(&manifest, &rec.id, &mut errs) {
-                        if seen.insert((p.plugin_id.clone(), p.id.clone())) {
-                            providers.push(p);
-                        }
-                    }
+            if let Some(manifest) = resolve_plugin_dir_for_id(store, workspace_root, &rec.id).and_then(|d| read_json_file(&d.join("nola-plugin.json"))) {
+                let mut errs = Vec::new();
+                for p in parse_plugin_model_providers(&manifest, &rec.id, &mut errs) {
+                    if seen.insert((p.plugin_id.clone(), p.id.clone())) { providers.push(p); }
                 }
             }
         }
@@ -3268,7 +2287,6 @@ pub fn list_plugin_model_providers(store: &Store, workspace_root: &Path) -> Vec<
     providers
 }
 
-/// Summary of reconciled enabled plugins' declared runtime contributions.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginRuntimeSummary {
     pub enabled_plugins: Vec<Value>,
@@ -3280,70 +2298,50 @@ pub struct PluginRuntimeSummary {
 }
 
 fn sanitize_plugin_dir_name(raw: &str) -> String {
-    let cleaned: String = raw
-        .replace('/', "-")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(64)
-        .collect();
-    cleaned.trim_matches('-').to_string()
+    raw.replace('/', "-").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect::<String>().trim_matches('-').to_string()
+}
+
+fn augmented_node_path(bin: &Path) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = bin.parent().map(Path::to_path_buf).into_iter().collect();
+    if let Some(node_dir) = find_binary_on_path("node").and_then(|p| p.parent().map(Path::to_path_buf)) {
+        if !dirs.contains(&node_dir) { dirs.push(node_dir); }
+    }
+    if let Some(existing) = std::env::var_os("PATH") { dirs.extend(std::env::split_paths(&existing)); }
+    std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+fn plugin_staging_root(store: &Store, workspace_root: &Path) -> Result<PathBuf, String> {
+    let base = store.database_path().ok().flatten()
+        .map(|p| p.with_extension("plugins").join("staged"))
+        .unwrap_or_else(|| workspace_root.join(".nola/plugins/.staged"));
+    fs::create_dir_all(&base).map_err(|e| format!("failed to create plugin staging root: {e}"))?;
+    Ok(base)
 }
 
 fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, String), String> {
     fs::create_dir_all(dest_dir).map_err(|e| format!("failed to create plugin dir: {e}"))?;
     let source_root = src_dir.canonicalize().map_err(|e| e.to_string())?;
-    let mut total_bytes: u64 = 0;
-    let mut stack = vec![source_root.clone()];
-    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let (mut total_bytes, mut stack, mut files) = (0u64, vec![source_root.clone()], Vec::new());
     while let Some(cur) = stack.pop() {
-        let entries = fs::read_dir(&cur).map_err(|e| format!("failed reading plugin source: {e}"))?;
-        for entry in entries.flatten() {
+        for entry in fs::read_dir(&cur).map_err(|e| format!("failed reading plugin source: {e}"))?.flatten() {
             let path = entry.path();
-            let meta = fs::symlink_metadata(&path)
-                .map_err(|e| format!("failed reading entry metadata: {e}"))?;
-            if meta.file_type().is_symlink() {
-                continue;
-            }
+            let meta = fs::symlink_metadata(&path).map_err(|e| format!("failed reading entry metadata: {e}"))?;
+            if meta.file_type().is_symlink() { continue; }
             if meta.is_dir() {
-                let skip_name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|name| matches!(name, ".git" | "node_modules"));
-                if skip_name {
-                    continue;
-                }
-                // When installing from the project root, exclude the package destination tree.
-                if Some(path.as_path()) != dest_dir.parent() {
+                if !path.file_name().and_then(|s| s.to_str()).is_some_and(|n| matches!(n, ".git" | "node_modules")) && Some(path.as_path()) != dest_dir.parent() {
                     stack.push(path);
                 }
             } else if meta.is_file() {
-                if files.len() >= MAX_PLUGIN_STAGED_FILES {
-                    return Err(format!(
-                        "plugin exceeds maximum of {MAX_PLUGIN_STAGED_FILES} files"
-                    ));
-                }
+                if files.len() >= MAX_PLUGIN_STAGED_FILES { return Err(format!("plugin exceeds maximum of {MAX_PLUGIN_STAGED_FILES} files")); }
                 if meta.len() > MAX_PLUGIN_STAGED_FILE_BYTES {
-                    return Err(format!(
-                        "plugin file '{}' exceeds {} MiB limit",
-                        path.display(),
-                        MAX_PLUGIN_STAGED_FILE_BYTES / (1024 * 1024)
-                    ));
+                    return Err(format!("plugin file '{}' exceeds {} MiB limit", path.display(), MAX_PLUGIN_STAGED_FILE_BYTES / (1024 * 1024)));
                 }
                 total_bytes = total_bytes.saturating_add(meta.len());
                 if total_bytes > MAX_PLUGIN_STAGED_TOTAL_BYTES {
-                    return Err(format!(
-                        "plugin exceeds maximum total size of {} MiB",
-                        MAX_PLUGIN_STAGED_TOTAL_BYTES / (1024 * 1024)
-                    ));
+                    return Err(format!("plugin exceeds maximum total size of {} MiB", MAX_PLUGIN_STAGED_TOTAL_BYTES / (1024 * 1024)));
                 }
-                let rel = path
-                    .strip_prefix(&source_root)
-                    .map_err(|_| "plugin file escaped source directory".to_string())?
-                    .to_path_buf();
-                if rel
-                    .components()
-                    .any(|c| !matches!(c, Component::Normal(_)))
-                {
+                let rel = path.strip_prefix(&source_root).map_err(|_| "plugin file escaped source directory".to_string())?.to_path_buf();
+                if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
                     return Err(format!("unsafe plugin relative path '{}'", rel.display()));
                 }
                 files.push((rel, path));
@@ -3351,16 +2349,11 @@ fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, Str
         }
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
-
     let mut hasher = Sha256::new();
     for (rel, abs) in &files {
         let target = dest_dir.join(rel);
-        if !path_within_workspace(dest_dir, &target) {
-            return Err(format!("plugin path '{}' escapes destination", rel.display()));
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("failed creating dir: {e}"))?;
-        }
+        if !path_within_workspace(dest_dir, &target) { return Err(format!("plugin path '{}' escapes destination", rel.display())); }
+        if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| format!("failed creating dir: {e}"))?; }
         let bytes = fs::read(abs).map_err(|e| format!("failed reading plugin file: {e}"))?;
         hasher.update(rel.to_string_lossy().as_bytes());
         hasher.update(b"\0");
@@ -3425,205 +2418,79 @@ fn is_git_http_url(src: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
-fn clone_git_plugin_source(
-    store: &Store,
-    workspace_root: &Path,
-    url_str: &str,
-) -> Result<(PathBuf, String), String> {
-    if url_str.starts_with('-') {
-        return Err("invalid plugin URL: must not start with '-'".into());
-    }
+fn clone_git_plugin_source(store: &Store, workspace_root: &Path, url_str: &str) -> Result<(PathBuf, String), String> {
+    if url_str.starts_with('-') { return Err("invalid plugin URL: must not start with '-'".into()); }
     let parsed = Url::parse(url_str).map_err(|e| format!("invalid plugin URL: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(format!(
-            "unsupported plugin URL scheme '{}': only http:// and https:// are allowed",
-            parsed.scheme()
-        ));
+        return Err(format!("unsupported plugin URL scheme '{}': only http:// and https:// are allowed", parsed.scheme()));
     }
-    // Block loopback, private RFC1918, link-local, and cloud metadata SSRF targets.
-    nola_tools::web::resolve_and_validate_public_url(url_str)
-        .map_err(|e| format!("plugin URL blocked by SSRF guard: {e}"))?;
-
-    let repo_hint = parsed
-        .path_segments()
-        .and_then(|segs| segs.filter(|s| !s.is_empty()).next_back())
-        .map(|s| s.strip_suffix(".git").unwrap_or(s))
-        .map(sanitize_plugin_dir_name)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "git-plugin".to_string());
-
-    let git_bin = find_binary_on_path("git")
-        .ok_or_else(|| "git is not installed on PATH; install git to clone plugin repositories".to_string())?;
-
-    let staging_base = store
-        .database_path()
-        .ok()
-        .flatten()
-        .map(|p| p.with_extension("plugins").join("staged"))
-        .unwrap_or_else(|| workspace_root.join(".nola/plugins/.staged"));
-    fs::create_dir_all(&staging_base)
-        .map_err(|e| format!("failed to create plugin staging root: {e}"))?;
-    let clone_dir = staging_base.join(format!("_clone_{}_{}", repo_hint, new_id()));
-
-    let output = hide_console_window(&mut Command::new(git_bin))
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["clone", "--depth", "1", "--", url_str])
-        .arg(&clone_dir)
-        .output()
-        .map_err(|e| format!("failed to invoke git clone: {e}"))?;
-    if !output.status.success() {
+    nola_tools::web::resolve_and_validate_public_url(url_str).map_err(|e| format!("plugin URL blocked by SSRF guard: {e}"))?;
+    let repo_hint = parsed.path_segments().and_then(|s| s.filter(|p| !p.is_empty()).next_back())
+        .map(|s| sanitize_plugin_dir_name(s.strip_suffix(".git").unwrap_or(s))).filter(|s| !s.is_empty()).unwrap_or_else(|| "git-plugin".into());
+    let git_bin = find_binary_on_path("git").ok_or_else(|| "git is not installed on PATH; install git to clone plugin repositories".to_string())?;
+    let clone_dir = plugin_staging_root(store, workspace_root)?.join(format!("_clone_{repo_hint}_{}", new_id()));
+    let out = hide_console_window(&mut Command::new(git_bin)).env("GIT_TERMINAL_PROMPT", "0")
+        .args(["clone", "--depth", "1", "--", url_str]).arg(&clone_dir).output().map_err(|e| format!("failed to invoke git clone: {e}"))?;
+    if !out.status.success() {
         let _ = fs::remove_dir_all(&clone_dir);
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("git clone failed ({}): {stderr}", output.status));
+        return Err(format!("git clone failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok((clone_dir, repo_hint))
 }
 
-fn fetch_npm_plugin_source(
-    store: &Store,
-    workspace_root: &Path,
-    raw_spec: &str,
-) -> Result<(PathBuf, String), String> {
+fn fetch_npm_plugin_source(store: &Store, workspace_root: &Path, raw_spec: &str) -> Result<(PathBuf, String), String> {
     let spec = raw_spec.trim().strip_prefix("npm:").unwrap_or(raw_spec.trim()).trim();
-    if spec.is_empty()
-        || spec.starts_with('-')
-        || spec.contains("..")
+    if spec.is_empty() || spec.starts_with('-') || spec.contains("..")
         || spec.chars().any(|c| c.is_whitespace() || !(c.is_ascii_alphanumeric() || matches!(c, '@' | '/' | '.' | '_' | '-' | '+' | '~' | '^')))
-    {
-        return Err(format!("invalid npm plugin package spec '{raw_spec}'"));
-    }
-    let pkg_base = spec
-        .rfind('@')
-        .filter(|i| *i > 0)
-        .map_or(spec, |i| &spec[..i]);
+    { return Err(format!("invalid npm plugin package spec '{raw_spec}'")); }
+    let pkg_base = spec.rfind('@').filter(|i| *i > 0).map_or(spec, |i| &spec[..i]);
     let pkg_hint = sanitize_plugin_dir_name(pkg_base);
-    if pkg_hint.is_empty() {
-        return Err(format!("could not derive plugin name from '{raw_spec}'"));
-    }
+    if pkg_hint.is_empty() { return Err(format!("could not derive plugin name from '{raw_spec}'")); }
 
-    let staging_base = store
-        .database_path()
-        .ok()
-        .flatten()
-        .map(|p| p.with_extension("plugins").join("staged"))
-        .unwrap_or_else(|| workspace_root.join(".nola/plugins/.staged"));
-    fs::create_dir_all(&staging_base)
-        .map_err(|e| format!("failed to create plugin staging root: {e}"))?;
-    let work_dir = staging_base.join(format!("_npm_{}_{}", pkg_hint, new_id()));
-    let pack_dir = work_dir.join("pack");
-    let extract_dir = work_dir.join("extract");
+    let work_dir = plugin_staging_root(store, workspace_root)?.join(format!("_npm_{pkg_hint}_{}", new_id()));
+    let (pack_dir, extract_dir) = (work_dir.join("pack"), work_dir.join("extract"));
     fs::create_dir_all(&pack_dir).map_err(|e| e.to_string())?;
     fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
-
-    let cleanup = |err: String| -> Result<(PathBuf, String), String> {
-        let _ = fs::remove_dir_all(&work_dir);
-        Err(err)
-    };
-
-    let augmented_node_path = |bin: &Path| -> std::ffi::OsString {
-        let mut dirs: Vec<PathBuf> = Vec::new();
-        if let Some(p) = bin.parent() { dirs.push(p.to_path_buf()); }
-        if let Some(node_dir) = find_binary_on_path("node").and_then(|p| p.parent().map(Path::to_path_buf)) {
-            if !dirs.contains(&node_dir) { dirs.push(node_dir); }
-        }
-        if let Some(existing) = std::env::var_os("PATH") {
-            dirs.extend(std::env::split_paths(&existing));
-        }
-        std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
-    };
+    let cleanup = |err: String| -> Result<(PathBuf, String), String> { let _ = fs::remove_dir_all(&work_dir); Err(err) };
 
     let tgz_path: PathBuf = if let Some(npm_bin) = find_binary_on_path("npm") {
-        let out = hide_console_window(&mut Command::new(&npm_bin))
-            .env("PATH", augmented_node_path(&npm_bin))
-            .current_dir(&pack_dir)
-            .args(["pack", "--silent", "--", spec])
-            .output()
-            .map_err(|e| format!("failed to run npm pack: {e}"))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return cleanup(format!("npm pack '{spec}' failed ({}): {stderr}", out.status));
-        }
-        let found = fs::read_dir(&pack_dir)
-            .ok()
-            .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().and_then(|e| e.to_str()) == Some("tgz")));
-        match found {
+        let out = hide_console_window(&mut Command::new(&npm_bin)).env("PATH", augmented_node_path(&npm_bin))
+            .current_dir(&pack_dir).args(["pack", "--silent", "--", spec]).output().map_err(|e| format!("failed to run npm pack: {e}"))?;
+        if !out.status.success() { return cleanup(format!("npm pack '{spec}' failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim())); }
+        match fs::read_dir(&pack_dir).ok().and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().and_then(|e| e.to_str()) == Some("tgz"))) {
             Some(p) => p,
             None => return cleanup(format!("npm pack '{spec}' produced no tarball")),
         }
     } else if let Some(curl_bin) = find_binary_on_path("curl") {
-        let (pkg_name, version_part) = match spec.rfind('@').filter(|i| *i > 0) {
-            Some(idx) => (&spec[..idx], &spec[idx + 1..]),
-            None => (spec, "latest"),
-        };
+        let (pkg_name, ver) = spec.rfind('@').filter(|i| *i > 0).map_or((spec, "latest"), |i| (&spec[..i], &spec[i + 1..]));
         let is_scoped = pkg_name.starts_with('@');
-        let meta_url = if is_scoped {
-            format!("https://registry.npmjs.org/{}", pkg_name.replace('/', "%2f"))
-        } else {
-            format!("https://registry.npmjs.org/{pkg_name}/{version_part}")
-        };
-        nola_tools::web::resolve_and_validate_public_url(&meta_url)
-            .map_err(|e| format!("npm registry URL blocked: {e}"))?;
-        let meta_out = hide_console_window(&mut Command::new(&curl_bin))
-            .args(["-fsSL", "--max-time", "30", "--", &meta_url])
-            .output()
-            .map_err(|e| format!("failed to query npm registry: {e}"))?;
-        if !meta_out.status.success() {
-            return cleanup(format!("npm registry lookup failed for '{spec}'"));
-        }
-        let meta_json: Value = match serde_json::from_slice(&meta_out.stdout) {
-            Ok(v) => v,
-            Err(e) => return cleanup(format!("invalid npm registry metadata: {e}")),
-        };
-        let tarball_url_opt = if is_scoped {
-            let resolved_ver = meta_json
-                .get("dist-tags")
-                .and_then(|t| t.get(version_part))
-                .and_then(Value::as_str)
-                .unwrap_or(version_part);
-            meta_json
-                .get("versions")
-                .and_then(|v| v.get(resolved_ver))
-                .and_then(|v| v.pointer("/dist/tarball"))
-                .and_then(Value::as_str)
-        } else {
-            meta_json.pointer("/dist/tarball").and_then(Value::as_str)
-        };
-        let Some(tarball_url) = tarball_url_opt else {
-            return cleanup(format!("npm package '{spec}' has no dist.tarball URL"));
-        };
-        nola_tools::web::resolve_and_validate_public_url(tarball_url)
-            .map_err(|e| format!("npm tarball URL blocked: {e}"))?;
+        let meta_url = if is_scoped { format!("https://registry.npmjs.org/{}", pkg_name.replace('/', "%2f")) } else { format!("https://registry.npmjs.org/{pkg_name}/{ver}") };
+        nola_tools::web::resolve_and_validate_public_url(&meta_url).map_err(|e| format!("npm registry URL blocked: {e}"))?;
+        let meta_out = hide_console_window(&mut Command::new(&curl_bin)).args(["-fsSL", "--max-time", "30", "--", &meta_url])
+            .output().map_err(|e| format!("failed to query npm registry: {e}"))?;
+        if !meta_out.status.success() { return cleanup(format!("npm registry lookup failed for '{spec}'")); }
+        let meta_json: Value = match serde_json::from_slice(&meta_out.stdout) { Ok(v) => v, Err(e) => return cleanup(format!("invalid npm registry metadata: {e}")) };
+        let tarball_url = if is_scoped {
+            let rv = meta_json.get("dist-tags").and_then(|t| t.get(ver)).and_then(Value::as_str).unwrap_or(ver);
+            meta_json.get("versions").and_then(|v| v.get(rv)).and_then(|v| v.pointer("/dist/tarball")).and_then(Value::as_str)
+        } else { meta_json.pointer("/dist/tarball").and_then(Value::as_str) };
+        let Some(tarball_url) = tarball_url else { return cleanup(format!("npm package '{spec}' has no dist.tarball URL")); };
+        nola_tools::web::resolve_and_validate_public_url(tarball_url).map_err(|e| format!("npm tarball URL blocked: {e}"))?;
         let tgz = pack_dir.join("package.tgz");
-        let dl = hide_console_window(&mut Command::new(&curl_bin))
-            .args(["-fsSL", "--max-time", "60", "-o"])
-            .arg(&tgz)
-            .args(["--", tarball_url])
-            .output()
-            .map_err(|e| format!("failed to download npm tarball: {e}"))?;
-        if !dl.status.success() {
-            return cleanup(format!("failed to download npm tarball for '{spec}'"));
-        }
+        let dl = hide_console_window(&mut Command::new(&curl_bin)).args(["-fsSL", "--max-time", "60", "-o"]).arg(&tgz)
+            .args(["--", tarball_url]).output().map_err(|e| format!("failed to download npm tarball: {e}"))?;
+        if !dl.status.success() { return cleanup(format!("failed to download npm tarball for '{spec}'")); }
         tgz
     } else {
         return cleanup("neither 'npm' nor 'curl' is available on PATH to download npm plugin packages".into());
     };
 
-    let tar_bin = find_binary_on_path("tar")
-        .ok_or_else(|| "tar is not available on PATH to unpack plugin tarball".to_string())?;
-    let unpack = hide_console_window(&mut Command::new(tar_bin))
-        .args(["-xzf"])
-        .arg(&tgz_path)
-        .args(["-C"])
-        .arg(&extract_dir)
-        .output()
-        .map_err(|e| format!("failed to unpack plugin tarball: {e}"))?;
-    if !unpack.status.success() {
-        let stderr = String::from_utf8_lossy(&unpack.stderr).trim().to_string();
-        return cleanup(format!("failed to unpack plugin tarball: {stderr}"));
-    }
+    let tar_bin = find_binary_on_path("tar").ok_or_else(|| "tar is not available on PATH to unpack plugin tarball".to_string())?;
+    let unpack = hide_console_window(&mut Command::new(tar_bin)).args(["-xzf"]).arg(&tgz_path).args(["-C"]).arg(&extract_dir)
+        .output().map_err(|e| format!("failed to unpack plugin tarball: {e}"))?;
+    if !unpack.status.success() { return cleanup(format!("failed to unpack plugin tarball: {}", String::from_utf8_lossy(&unpack.stderr).trim())); }
     let pkg_dir = extract_dir.join("package");
-    let final_dir = if pkg_dir.is_dir() { pkg_dir } else { extract_dir };
-    Ok((final_dir, pkg_hint))
+    Ok((if pkg_dir.is_dir() { pkg_dir } else { extract_dir }, pkg_hint))
 }
 
 fn read_optional_manifest(path: &Path, label: &str) -> Result<Option<Value>, String> {
@@ -3731,32 +2598,13 @@ fn install_staged_plugin_dir(
     if !tools.errors.is_empty() { return Err(tools.errors.join(", ")); }
     let skill_dirs = tools.skill_dirs.clone();
 
-    // Install production npm dependencies for package.json plugins (e.g. dsh-ppt)
-    // using `--ignore-scripts` so skill scripts work out-of-the-box without running postinstall hooks.
-    if let Some(pkg) = pkg_manifest.as_ref() {
-        let has_deps = pkg
-            .get("dependencies")
-            .and_then(Value::as_object)
-            .is_some_and(|m| !m.is_empty());
-        if has_deps && !dest_dir.join("node_modules").exists() {
-            if let Some(npm) = find_binary_on_path("npm") {
-                let mut dirs: Vec<PathBuf> = Vec::new();
-                if let Some(p) = npm.parent() { dirs.push(p.to_path_buf()); }
-                if let Some(node_dir) = find_binary_on_path("node").and_then(|p| p.parent().map(Path::to_path_buf)) {
-                    if !dirs.contains(&node_dir) { dirs.push(node_dir); }
-                }
-                if let Some(existing) = std::env::var_os("PATH") {
-                    dirs.extend(std::env::split_paths(&existing));
-                }
-                let child_path = std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default());
-                let _ = hide_console_window(&mut Command::new(&npm))
-                    .env("PATH", child_path)
-                    .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts"])
-                    .current_dir(&dest_dir)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
+    if pkg_manifest.as_ref().and_then(|p| p.get("dependencies")).and_then(Value::as_object).is_some_and(|m| !m.is_empty())
+        && !dest_dir.join("node_modules").exists()
+    {
+        if let Some(npm) = find_binary_on_path("npm") {
+            let _ = hide_console_window(&mut Command::new(&npm)).env("PATH", augmented_node_path(&npm))
+                .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts"])
+                .current_dir(&dest_dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
     }
 
@@ -3986,53 +2834,27 @@ fn parse_plugin_mcp_server(plugin_id: &str, raw: &Value) -> Result<McpServerConf
 
 fn expand_plugin_root_placeholders(val: &mut Value, plugin_dir: &str) {
     match val {
-        Value::String(s) => {
-            if s.contains("${CLAUDE_PLUGIN_ROOT}") || s.contains("${PLUGIN_ROOT}") {
-                *s = s
-                    .replace("${CLAUDE_PLUGIN_ROOT}", plugin_dir)
-                    .replace("${PLUGIN_ROOT}", plugin_dir);
-            }
+        Value::String(s) if s.contains("${CLAUDE_PLUGIN_ROOT}") || s.contains("${PLUGIN_ROOT}") => {
+            *s = s.replace("${CLAUDE_PLUGIN_ROOT}", plugin_dir).replace("${PLUGIN_ROOT}", plugin_dir);
         }
-        Value::Array(arr) => {
-            for item in arr {
-                expand_plugin_root_placeholders(item, plugin_dir);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values_mut() {
-                expand_plugin_root_placeholders(item, plugin_dir);
-            }
-        }
+        Value::Array(arr) => arr.iter_mut().for_each(|i| expand_plugin_root_placeholders(i, plugin_dir)),
+        Value::Object(map) => map.values_mut().for_each(|i| expand_plugin_root_placeholders(i, plugin_dir)),
         _ => {}
     }
 }
 
 fn resolve_cordis_backend_entry(dir: &Path, manifest: &Value) -> Option<PathBuf> {
-    let raw = manifest
-        .pointer("/exports/./import")
-        .or_else(|| manifest.pointer("/exports/./default"))
-        .or_else(|| manifest.pointer("/exports/."))
-        .or_else(|| manifest.get("main"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let candidate = dir.join(raw);
-    if candidate.is_file() && path_within_workspace(dir, &candidate) {
-        Some(candidate)
-    } else {
-        None
-    }
+    let raw = ["/exports/./import", "/exports/./default", "/exports/."]
+        .iter().find_map(|p| manifest.pointer(p)).or_else(|| manifest.get("main"))
+        .and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+    let cand = dir.join(raw);
+    (cand.is_file() && path_within_workspace(dir, &cand)).then_some(cand)
 }
 
 fn ensure_cordis_bridge_script(dir: &Path) -> Option<PathBuf> {
-    let bridge_path = dir.join(".nola-cordis-bridge.mjs");
-    let up_to_date = fs::read_to_string(&bridge_path)
-        .ok()
-        .is_some_and(|existing| existing == CORDIS_MCP_BRIDGE_JS);
-    if !up_to_date {
-        fs::write(&bridge_path, CORDIS_MCP_BRIDGE_JS).ok()?;
-    }
-    Some(bridge_path)
+    let p = dir.join(".nola-cordis-bridge.mjs");
+    if !fs::read_to_string(&p).ok().is_some_and(|e| e == CORDIS_MCP_BRIDGE_JS) { fs::write(&p, CORDIS_MCP_BRIDGE_JS).ok()?; }
+    Some(p)
 }
 
 fn collect_plugin_tools(manifest: &Value, id: &str, dir: &Path, summary: &mut PluginRuntimeSummary) {
@@ -4041,104 +2863,57 @@ fn collect_plugin_tools(manifest: &Value, id: &str, dir: &Path, summary: &mut Pl
         let mut expanded = entry.clone();
         expand_plugin_root_placeholders(&mut expanded, &dir_str);
         match parse_plugin_mcp_server(id, &expanded) {
-            Ok(cfg) if cfg.enabled => {
-                if !summary.mcp_servers.iter().any(|existing| existing.id == cfg.id) {
-                    summary.mcp_servers.push(cfg);
-                }
-            }
+            Ok(cfg) if cfg.enabled => { if !summary.mcp_servers.iter().any(|e| e.id == cfg.id) { summary.mcp_servers.push(cfg); } }
             Ok(_) => {}
             Err(e) => summary.errors.push(e),
         }
     };
-    let mut ingest_mcp_container = |container: &Value| {
-        if let Some(mcp_val) = container
-            .get("mcp_servers")
-            .or_else(|| container.get("mcpServers"))
-            .or_else(|| container.get("servers"))
-        {
-            match mcp_val {
-                Value::Array(arr) => arr.iter().for_each(&mut push_mcp),
-                Value::Object(map) => {
-                    for (key, val) in map {
-                        let mut merged = val.clone();
-                        if let Some(obj) = merged.as_object_mut() {
-                            obj.entry("name").or_insert_with(|| json!(key));
-                        }
-                        push_mcp(&merged);
-                    }
-                }
-                _ => {}
-            }
+    let mut ingest_mcp = |container: &Value| {
+        let Some(mcp_val) = container.get("mcp_servers").or_else(|| container.get("mcpServers")).or_else(|| container.get("servers")) else { return };
+        match mcp_val {
+            Value::Array(arr) => arr.iter().for_each(&mut push_mcp),
+            Value::Object(map) => for (key, val) in map {
+                let mut merged = val.clone();
+                if let Some(obj) = merged.as_object_mut() { obj.entry("name").or_insert_with(|| json!(key)); }
+                push_mcp(&merged);
+            },
+            _ => {}
         }
     };
-    ingest_mcp_container(manifest);
-    for mcp_file in ["mcp.json", ".mcp.json", "mcp_config.json"] {
-        if let Some(mcp_doc) = read_json_file(&dir.join(mcp_file)) {
-            ingest_mcp_container(&mcp_doc);
-        }
-    }
+    ingest_mcp(manifest);
+    for f in ["mcp.json", ".mcp.json", "mcp_config.json"] { if let Some(doc) = read_json_file(&dir.join(f)) { ingest_mcp(&doc); } }
 
-    // Generic Cordis/DSH backend bridge: expose any Cordis plugin's registered tools
-    // natively as an MCP stdio server without per-plugin adapters.
     if is_dsh_cordis_package(manifest) {
         if let (Some(entry), Some(node_bin), Some(bridge_path)) = (
-            resolve_cordis_backend_entry(dir, manifest),
-            find_binary_on_path("node"),
-            ensure_cordis_bridge_script(dir),
+            resolve_cordis_backend_entry(dir, manifest), find_binary_on_path("node"), ensure_cordis_bridge_script(dir),
         ) {
-            let workspace_root = dir
-                .parent()
-                .and_then(|p| p.parent())
-                .and_then(|p| p.parent())
-                .filter(|root| root.join(".nola/plugins").is_dir())
-                .unwrap_or(dir);
-            let server_id = format!("plugin:{id}:cordis");
+            let ws = dir.parent().and_then(Path::parent).and_then(Path::parent)
+                .filter(|r| r.join(".nola/plugins").is_dir()).unwrap_or(dir);
             push_mcp(&json!({
-                "id": server_id,
-                "name": format!("{id}-cordis"),
-                "transport": "stdio",
+                "id": format!("plugin:{id}:cordis"), "name": format!("{id}-cordis"), "transport": "stdio",
                 "command": node_bin.to_string_lossy().as_ref(),
-                "args": [
-                    bridge_path.to_string_lossy().as_ref(),
-                    entry.to_string_lossy().as_ref(),
-                    workspace_root.to_string_lossy().as_ref(),
-                ],
+                "args": [bridge_path.to_string_lossy().as_ref(), entry.to_string_lossy().as_ref(), ws.to_string_lossy().as_ref()],
                 "enabled": true,
             }));
         }
     }
 
-    let mut declared_skill_paths = if manifest.get("skill_dirs").is_some() {
-        Args(manifest).str_list("skill_dirs")
-    } else {
-        Args(manifest).str_list("skills")
-    };
+    let mut skill_paths = if manifest.get("skill_dirs").is_some() { Args(manifest).str_list("skill_dirs") } else { Args(manifest).str_list("skills") };
     for ptr in ["/pi/skills", "/dsh/skills"] {
         if let Some(arr) = manifest.pointer(ptr).and_then(Value::as_array) {
             for v in arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                if !declared_skill_paths.iter().any(|x| x == v) {
-                    declared_skill_paths.push(v.to_string());
-                }
+                if !skill_paths.iter().any(|x| x == v) { skill_paths.push(v.to_string()); }
             }
         } else if let Some(s) = manifest.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-            if !declared_skill_paths.iter().any(|x| x == s) {
-                declared_skill_paths.push(s.to_string());
-            }
+            if !skill_paths.iter().any(|x| x == s) { skill_paths.push(s.to_string()); }
         }
     }
-    for default_skills in ["skills", "skills-shared"] {
-        if dir.join(default_skills).is_dir() && !declared_skill_paths.iter().any(|x| x == default_skills) {
-            declared_skill_paths.push(default_skills.into());
-        }
+    for def in ["skills", "skills-shared"] {
+        if dir.join(def).is_dir() && !skill_paths.iter().any(|x| x == def) { skill_paths.push(def.into()); }
     }
-    for rel in declared_skill_paths {
-        let candidate = dir.join(&rel);
-        if candidate.is_dir()
-            && path_within_workspace(dir, &candidate)
-            && !summary.skill_dirs.contains(&candidate)
-        {
-            summary.skill_dirs.push(candidate);
-        }
+    for rel in skill_paths {
+        let cand = dir.join(&rel);
+        if cand.is_dir() && path_within_workspace(dir, &cand) && !summary.skill_dirs.contains(&cand) { summary.skill_dirs.push(cand); }
     }
 }
 
@@ -4159,32 +2934,14 @@ fn active_plugin_tools(store: &Store, workspace: &Path) -> Result<Vec<InstalledP
     let current_root = workspace.canonicalize().ok();
     let mut active = Vec::new();
     for record in store.list_module_records::<PluginRecord>(KIND_PLUGIN)? {
-        if !record.enabled {
-            continue;
-        }
-        let Some(mut tools) = store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &record.id)? else {
-            continue;
-        };
-        if !record.capabilities.contains(&tools.bundle) {
-            continue;
-        }
-        let install_root = if let Some(ref cur) = current_root {
-            if tools.workspace == *cur {
-                cur.clone()
-            } else if let Ok(canon) = tools.workspace.canonicalize() {
-                canon
-            } else {
-                continue;
-            }
-        } else if let Ok(canon) = tools.workspace.canonicalize() {
-            canon
-        } else {
-            continue;
-        };
+        if !record.enabled { continue; }
+        let Some(mut tools) = store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &record.id)? else { continue };
+        if !record.capabilities.contains(&tools.bundle) { continue; }
+        let install_root = if current_root.as_ref().is_some_and(|cur| tools.workspace == *cur) {
+            current_root.clone().unwrap()
+        } else if let Ok(canon) = tools.workspace.canonicalize() { canon } else { continue };
         let package = install_root.join(".nola/plugins").join(&record.id);
-        if !package.is_dir() || !path_within_workspace(&install_root, &package) {
-            continue;
-        }
+        if !package.is_dir() || !path_within_workspace(&install_root, &package) { continue; }
         tools.skill_dirs.retain(|dir| dir.is_dir() && path_within_workspace(&package, dir));
         active.push(tools);
     }
@@ -4213,97 +2970,42 @@ pub fn effective_mcp_records(store: &Store, workspace: &Path) -> Result<Vec<nola
 }
 
 pub(crate) fn installed_skill_dirs(store: &Store, workspace: &Path) -> Vec<PathBuf> {
-    active_plugin_tools(store, workspace).unwrap_or_default().into_iter()
-        .flat_map(|plugin| plugin.skill_dirs)
-        .collect()
+    active_plugin_tools(store, workspace).unwrap_or_default().into_iter().flat_map(|p| p.skill_dirs).collect()
 }
 
-/// Read opt-in `(hooks_enabled, plugin_hooks_enabled)` from `agent_settings` or
-/// `product_setting:assistant.hooks.*` (both default `false`).
 pub fn read_hooks_settings(store: &Store) -> (bool, bool) {
-    let settings = store
-        .get_kv("agent_settings")
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
+    let settings = store.get_kv("agent_settings").ok().flatten().unwrap_or(Value::Null);
     let read_kv_bool = |key: &str| {
         store.get_kv(key).ok().flatten().and_then(|raw| {
-            nola_store::db::unwrap_product_setting_value(&raw).and_then(|inner| {
-                inner
-                    .as_bool()
-                    .or_else(|| inner.get("value").and_then(Value::as_bool))
-            })
+            nola_store::db::unwrap_product_setting_value(&raw).and_then(|i| i.as_bool().or_else(|| i.get("value").and_then(Value::as_bool)))
         })
     };
-    let hooks_enabled = settings
-        .get("hooks_enabled")
-        .and_then(Value::as_bool)
-        .or_else(|| read_kv_bool("product_setting:assistant.hooks.enabled"))
-        .or_else(|| read_kv_bool("assistant.hooks.enabled"))
-        .unwrap_or(false);
-    let plugin_hooks_enabled = settings
-        .get("plugin_hooks_enabled")
-        .and_then(Value::as_bool)
-        .or_else(|| read_kv_bool("product_setting:assistant.hooks.plugin_enabled"))
-        .or_else(|| read_kv_bool("assistant.hooks.plugin_enabled"))
-        .unwrap_or(false);
-    (hooks_enabled, plugin_hooks_enabled)
+    let hooks = settings.get("hooks_enabled").and_then(Value::as_bool)
+        .or_else(|| read_kv_bool("product_setting:assistant.hooks.enabled")).or_else(|| read_kv_bool("assistant.hooks.enabled")).unwrap_or(false);
+    let plugin_hooks = settings.get("plugin_hooks_enabled").and_then(Value::as_bool)
+        .or_else(|| read_kv_bool("product_setting:assistant.hooks.plugin_enabled")).or_else(|| read_kv_bool("assistant.hooks.plugin_enabled")).unwrap_or(false);
+    (hooks, plugin_hooks)
 }
 
-/// Load lifecycle hooks respecting the opt-in `hooks_enabled` and `plugin_hooks_enabled`
-/// settings stored in `agent_settings` or `product_setting:assistant.hooks.*` (both default `false`).
-pub fn load_configured_hooks(
-    store: &Store,
-    workspace_root: &Path,
-    user_home: Option<&Path>,
-    workspace_trusted: bool,
-) -> nola_engine::HookRunner {
+pub fn load_configured_hooks(store: &Store, workspace_root: &Path, user_home: Option<&Path>, workspace_trusted: bool) -> nola_engine::HookRunner {
     let (hooks_enabled, plugin_hooks_enabled) = read_hooks_settings(store);
-    if !hooks_enabled {
-        return nola_engine::HookRunner::default();
-    }
-    let extra = if plugin_hooks_enabled {
-        enabled_plugin_hook_files(store, workspace_root)
-    } else {
-        Vec::new()
-    };
-    nola_engine::HookRunner::load_with_options(
-        workspace_root,
-        user_home,
-        workspace_trusted,
-        true,
-        &extra,
-    )
+    if !hooks_enabled { return nola_engine::HookRunner::default(); }
+    let extra = if plugin_hooks_enabled { enabled_plugin_hook_files(store, workspace_root) } else { Vec::new() };
+    nola_engine::HookRunner::load_with_options(workspace_root, user_home, workspace_trusted, true, &extra)
 }
 
-/// Return `hooks.json` paths from enabled installed plugins.
 pub fn enabled_plugin_hook_files(store: &Store, workspace: &Path) -> Vec<PathBuf> {
-    let records = store
-        .list_module_records::<PluginRecord>(KIND_PLUGIN)
-        .unwrap_or_default();
-    let mut out = Vec::new();
     let current_root = workspace.canonicalize().ok();
-    for rec in records {
-        if !rec.enabled {
-            continue;
-        }
-        let mut roots = Vec::new();
-        if let Some(ref cur) = current_root {
-            roots.push(cur.clone());
-        }
+    let mut out = Vec::new();
+    for rec in store.list_module_records::<PluginRecord>(KIND_PLUGIN).unwrap_or_default().into_iter().filter(|r| r.enabled) {
+        let mut roots: Vec<PathBuf> = current_root.iter().cloned().collect();
         if let Ok(Some(tools)) = store.get_module_record::<InstalledPluginTools>(KIND_PLUGIN_TOOLS, &rec.id) {
-            if let Ok(canon) = tools.workspace.canonicalize() {
-                if !roots.contains(&canon) {
-                    roots.push(canon);
-                }
-            }
+            if let Ok(canon) = tools.workspace.canonicalize() { if !roots.contains(&canon) { roots.push(canon); } }
         }
         for root in roots {
-            let candidate = root.join(".nola/plugins").join(&rec.id).join("hooks.json");
-            if candidate.is_file() && path_within_workspace(&root, &candidate) {
-                if !out.contains(&candidate) {
-                    out.push(candidate);
-                }
+            let cand = root.join(".nola/plugins").join(&rec.id).join("hooks.json");
+            if cand.is_file() && path_within_workspace(&root, &cand) {
+                if !out.contains(&cand) { out.push(cand); }
                 break;
             }
         }
@@ -4311,153 +3013,79 @@ pub fn enabled_plugin_hook_files(store: &Store, workspace: &Path) -> Vec<PathBuf
     out
 }
 
-fn plugin_manifest_id(manifest: &Value, folder_name: &str) -> String {
-    Args(manifest)
-        .str_trimmed("id")
-        .unwrap_or(folder_name)
-        .to_string()
-}
+fn plugin_manifest_id(manifest: &Value, folder_name: &str) -> String { Args(manifest).str_trimmed("id").unwrap_or(folder_name).to_string() }
 
 fn plugin_enabled_state(records: &[PluginRecord], id: &str, folder: &str, manifest: &Value) -> bool {
-    records
-        .iter()
-        .find(|r| r.id == id || r.id == folder)
-        .map(|r| r.enabled)
-        .or_else(|| manifest.get("enabled").and_then(Value::as_bool))
-        .unwrap_or(true)
+    records.iter().find(|r| r.id == id || r.id == folder).map(|r| r.enabled)
+        .or_else(|| manifest.get("enabled").and_then(Value::as_bool)).unwrap_or(true)
 }
 
-/// Reconcile enabled plugins from `<workspace>/.nola/plugins/*/nola-plugin.json` and `Store`,
-/// loading their declared MCP server configs, skill directories, and custom page entries.
 pub fn reconcile_enabled_plugins(store: &Store, workspace_root: &Path) -> PluginRuntimeSummary {
     let mut summary = PluginRuntimeSummary::default();
-    let stored: BTreeMap<String, PluginRecord> = store
-        .list_module_records::<PluginRecord>(KIND_PLUGIN)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| (r.id.clone(), r))
-        .collect();
-
-    let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) else {
-        return summary;
-    };
-    let mut dirs: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
+    let stored: BTreeMap<String, PluginRecord> = store.list_module_records::<PluginRecord>(KIND_PLUGIN).unwrap_or_default()
+        .into_iter().map(|r| (r.id.clone(), r)).collect();
+    let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) else { return summary };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
-
     for dir in dirs {
         let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
         let nola_path = dir.join("nola-plugin.json");
-        let pkg_path = dir.join("package.json");
         let manifest: Value = if nola_path.is_file() {
-            match fs::read_to_string(&nola_path).and_then(|raw| {
-                serde_json::from_str(&raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-            }) {
+            match fs::read_to_string(&nola_path).and_then(|raw| serde_json::from_str(&raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))) {
                 Ok(v) => v,
-                Err(e) => {
-                    summary.errors.push(format!("failed to parse {}: {e}", nola_path.display()));
-                    continue;
-                }
+                Err(e) => { summary.errors.push(format!("failed to parse {}: {e}", nola_path.display())); continue; }
             }
-        } else if let Some(pkg) = read_json_file(&pkg_path) {
+        } else if let Some(pkg) = read_json_file(&dir.join("package.json")).or_else(|| discover_ecosystem_manifest(&dir, Some(&folder_name))) {
             pkg
-        } else if let Some(eco) = discover_ecosystem_manifest(&dir, Some(&folder_name)) {
-            eco
-        } else {
-            continue;
-        };
+        } else { continue };
         let id = plugin_manifest_id(&manifest, &folder_name);
         let safe_id = sanitize_plugin_dir_name(&id);
-        let enabled = stored
-            .get(&id)
-            .or_else(|| stored.get(&folder_name))
-            .or_else(|| stored.get(&safe_id))
-            .map(|r| r.enabled)
-            .unwrap_or_else(|| Args(&manifest).bool("enabled", true));
-        if !enabled {
-            continue;
-        }
-
+        let enabled = stored.get(&id).or_else(|| stored.get(&folder_name)).or_else(|| stored.get(&safe_id))
+            .map(|r| r.enabled).unwrap_or_else(|| Args(&manifest).bool("enabled", true));
+        if !enabled { continue; }
         let m = Args(&manifest);
-        summary.enabled_plugins.push(json!({
-            "id": id,
-            "name": m.str_or("name", &id),
-            "version": m.str_or("version", "0.1.0"),
-            "directory": dir.display().to_string()
-        }));
+        summary.enabled_plugins.push(json!({"id": id, "name": m.str_or("name", &id), "version": m.str_or("version", "0.1.0"), "directory": dir.display().to_string()}));
         collect_plugin_tools(&manifest, &id, &dir, &mut summary);
         summary.pages.extend(plugin_page_documents(&dir, &folder_name, &id, &manifest));
         summary.providers.extend(parse_plugin_model_providers(&manifest, &id, &mut summary.errors));
     }
-
     summary
 }
 
 fn read_json_file(path: &Path) -> Option<Value> {
     let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<Value>(&raw).ok()
+    if meta.file_type().is_symlink() || !meta.is_file() { return None; }
+    serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
 }
 
 fn is_dsh_cordis_package(pkg: &Value) -> bool {
-    if pkg
-        .get("exports")
-        .and_then(|e| e.get("./client"))
-        .is_some()
-    {
-        return true;
-    }
-    if pkg
-        .get("dsh")
-        .and_then(|d| d.get("client"))
-        .is_some()
-    {
-        return true;
-    }
-    if pkg.get("cordis").is_some() {
-        return true;
-    }
-    for dep_key in ["dependencies", "peerDependencies", "devDependencies"] {
-        if let Some(deps) = pkg.get(dep_key).and_then(Value::as_object) {
-            if deps
-                .keys()
-                .any(|k| k.starts_with("@deepseek-ai/") || k == "cordis")
-            {
-                return true;
-            }
-        }
-    }
-    false
+    pkg.pointer("/exports/./client").is_some() || pkg.pointer("/dsh/client").is_some() || pkg.get("cordis").is_some()
+        || ["dependencies", "peerDependencies", "devDependencies"].iter().any(|k| {
+            pkg.get(*k).and_then(Value::as_object).is_some_and(|d| d.keys().any(|n| n.starts_with("@deepseek-ai/") || n == "cordis"))
+        })
 }
 
 fn normalize_render_mode(raw: Option<&str>, has_url: bool) -> &'static str {
     match raw.map(str::trim).unwrap_or("") {
-        "html" => "html",
-        "a2ui" => "a2ui",
-        "dsh_cordis" => "dsh_cordis",
-        "local_service" => "local_service",
-        _ if has_url => "local_service",
-        _ => "html",
+        "html" => "html", "a2ui" => "a2ui", "dsh_cordis" => "dsh_cordis", "local_service" => "local_service",
+        _ if has_url => "local_service", _ => "html",
     }
 }
 
 fn make_full_page_id(plugin_id: &str, raw_page_id: &str) -> String {
-    if raw_page_id.contains(':') {
-        raw_page_id.to_string()
-    } else {
-        format!("{plugin_id}:{raw_page_id}")
-    }
+    if raw_page_id.contains(':') { raw_page_id.to_string() } else { format!("{plugin_id}:{raw_page_id}") }
+}
+
+fn discover_dir_skills(dir: &Path) -> Vec<String> {
+    let mut skills: Vec<String> = fs::read_dir(dir.join("skills")).ok().into_iter().flatten().flatten()
+        .map(|e| e.path()).filter(|p| p.is_dir() && p.join("SKILL.md").is_file())
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string)).collect();
+    skills.sort();
+    skills
 }
 
 fn build_page_descriptor(
-    plugin_id: &str, pkg_name: &str, item: &Value, default_order: i64,
-    default_render_mode: Option<&str>, dsh_cli_available: bool,
+    plugin_id: &str, pkg_name: &str, item: &Value, default_order: i64, default_render_mode: Option<&str>, dsh_cli_available: bool,
 ) -> Option<Value> {
     let a = Args(item);
     let raw_page_id = a.str_trimmed("id")?;
@@ -4468,111 +3096,63 @@ fn build_page_descriptor(
     let sidebar = item.get("sidebar");
     let default_pinned = sidebar.and_then(|s| s["default_pinned"].as_bool()).unwrap_or(true);
     let order = sidebar.and_then(|s| s["order"].as_i64()).unwrap_or(default_order);
-    let permissions = item["permissions"].as_array()
-        .map(|vs| vs.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-        .unwrap_or_else(|| vec!["storage.plugin"]);
+    let permissions = item["permissions"].as_array().map(|vs| vs.iter().filter_map(Value::as_str).collect::<Vec<_>>()).unwrap_or_else(|| vec!["storage.plugin"]);
     Some(json!({
-        "id": make_full_page_id(plugin_id, raw_page_id),
-        "page_id": raw_page_id,
-        "plugin_id": plugin_id,
-        "package": a.str_trimmed("package").unwrap_or(pkg_name),
-        "title": a.str_trimmed("title").unwrap_or(raw_page_id),
-        "title_i18n": title_i18n,
-        "icon": a.str_trimmed("icon").unwrap_or("puzzlepiece.extension"),
-        "render_mode": render_mode,
-        "entry": a.str_any(&["entry", "html_path", "file"]).unwrap_or(""),
-        "url": url,
-        "sidebar": { "default_pinned": default_pinned, "pinned": default_pinned, "order": order },
-        "keep_alive": a.bool("keep_alive", true),
-        "permissions": permissions,
-        "dsh_cli_available": dsh_cli_available
+        "id": make_full_page_id(plugin_id, raw_page_id), "page_id": raw_page_id, "plugin_id": plugin_id,
+        "package": a.str_trimmed("package").unwrap_or(pkg_name), "title": a.str_trimmed("title").unwrap_or(raw_page_id),
+        "title_i18n": title_i18n, "icon": a.str_trimmed("icon").unwrap_or("puzzlepiece.extension"),
+        "render_mode": render_mode, "entry": a.str_any(&["entry", "html_path", "file"]).unwrap_or(""), "url": url,
+        "sidebar": {"default_pinned": default_pinned, "pinned": default_pinned, "order": order},
+        "keep_alive": a.bool("keep_alive", true), "permissions": permissions, "dsh_cli_available": dsh_cli_available
     }))
 }
 
 fn has_valid_standalone_ui_page(dir: &Path, desc: &Value) -> bool {
-    let mode = desc["render_mode"].as_str().unwrap_or("html");
-    let entry = desc["entry"].as_str().unwrap_or("").trim();
-    let url = desc["url"].as_str().unwrap_or("").trim();
+    let (mode, entry, url) = (desc["render_mode"].as_str().unwrap_or("html"), desc["entry"].as_str().unwrap_or("").trim(), desc["url"].as_str().unwrap_or("").trim());
     match mode {
         "local_service" => !url.is_empty() && validate_loopback_http_url(url).is_ok(),
         "html" | "a2ui" | "dsh_cordis" => {
-            if mode == "html"
-                && entry.is_empty()
-                && desc["html"]
-                    .as_str()
-                    .map(str::trim)
-                    .is_some_and(|h| !h.is_empty() && h.len() <= MAX_PLUGIN_HTML_BYTES)
-            {
+            if mode == "html" && entry.is_empty() && desc["html"].as_str().map(str::trim).is_some_and(|h| !h.is_empty() && h.len() <= MAX_PLUGIN_HTML_BYTES) {
                 return true;
             }
-            if entry.is_empty() {
-                return false;
-            }
-            validate_plugin_entry_rel(dir, entry)
-                .ok()
-                .map(|rel| dir.join(rel))
-                .and_then(|p| fs::symlink_metadata(&p).ok())
-                .is_some_and(|m| !m.file_type().is_symlink() && m.is_file())
+            !entry.is_empty() && validate_plugin_entry_rel(dir, entry).ok().map(|rel| dir.join(rel))
+                .and_then(|p| fs::symlink_metadata(&p).ok()).is_some_and(|m| !m.file_type().is_symlink() && m.is_file())
         }
         _ => false,
     }
 }
 
 fn discover_plugin_pages_in_dir(
-    dir: &Path, pkg_name: &str, plugin_id: &str, nola_manifest: Option<&Value>,
-    pkg_manifest: Option<&Value>, dsh_cli_available: bool,
+    dir: &Path, pkg_name: &str, plugin_id: &str, nola_manifest: Option<&Value>, pkg_manifest: Option<&Value>, dsh_cli_available: bool,
 ) -> Vec<Value> {
-    // Priority 1: explicit `nola-plugin.json` `pages` OR `package.json` `nola.pages`
-    let p1 = nola_manifest.and_then(|m| m["pages"].as_array())
-        .or_else(|| pkg_manifest.and_then(|p| p.pointer("/nola/pages")).and_then(Value::as_array));
+    let p1 = nola_manifest.and_then(|m| m["pages"].as_array()).or_else(|| pkg_manifest.and_then(|p| p.pointer("/nola/pages")).and_then(Value::as_array));
     if let Some(arr) = p1.filter(|a| !a.is_empty()) {
-        return arr
-            .iter()
-            .filter_map(|it| build_page_descriptor(plugin_id, pkg_name, it, 50, Some("html"), dsh_cli_available))
-            .filter(|desc| has_valid_standalone_ui_page(dir, desc))
-            .collect();
+        return arr.iter().filter_map(|it| build_page_descriptor(plugin_id, pkg_name, it, 50, Some("html"), dsh_cli_available))
+            .filter(|d| has_valid_standalone_ui_page(dir, d)).collect();
     }
-
-    // Priority 2: DeepSeek Harness (`dsh_cordis`) auto-discovery from `package.json`
-    // Only expose a sidebar UI page when the plugin actually ships a standalone client UI bundle.
     if let Some(pkg) = pkg_manifest.filter(|p| is_dsh_cordis_package(p)) {
         let client_entry = pkg.pointer("/dsh/client").and_then(Value::as_str)
-            .or_else(|| {
-                pkg.get("exports")
-                    .and_then(|e| e.get("./client"))
-                    .and_then(|c| c.as_str().or_else(|| c.get("import").or_else(|| c.get("default")).and_then(Value::as_str)))
-            })
-            .unwrap_or("")
-            .trim();
+            .or_else(|| pkg.get("exports").and_then(|e| e.get("./client")).and_then(|c| c.as_str().or_else(|| c.get("import").or_else(|| c.get("default")).and_then(Value::as_str))))
+            .unwrap_or("").trim();
         if !client_entry.is_empty() {
             let synthetic = json!({
-                "id": "main",
-                "package": pkg["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(pkg_name),
+                "id": "main", "package": pkg["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(pkg_name),
                 "title": pkg.pointer("/dsh/displayName").or_else(|| pkg.get("displayName")).or_else(|| pkg.get("name")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(plugin_id),
                 "title_i18n": pkg.pointer("/dsh/title_i18n").or_else(|| pkg.get("title_i18n")).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
                 "icon": pkg.pointer("/dsh/icon").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or("puzzlepiece.extension"),
-                "render_mode": "dsh_cordis",
-                "entry": client_entry,
-                "permissions": ["storage.plugin", "chat.send"]
+                "render_mode": "dsh_cordis", "entry": client_entry, "permissions": ["storage.plugin", "chat.send"]
             });
             return build_page_descriptor(plugin_id, pkg_name, &synthetic, 50, Some("dsh_cordis"), dsh_cli_available)
-                .into_iter()
-                .filter(|desc| has_valid_standalone_ui_page(dir, desc))
-                .collect();
+                .into_iter().filter(|d| has_valid_standalone_ui_page(dir, d)).collect();
         }
     }
-
-    // Priority 3: `web-pages.json` / `pages.json` -> `local_service` (or explicit render_mode)
     for filename in ["web-pages.json", "pages.json"] {
         if let Some(parsed) = read_json_file(&dir.join(filename)) {
             let arr = json_pages_array(parsed);
             if !arr.is_empty() {
                 let default_mode = (filename == "web-pages.json").then_some("local_service");
-                return arr
-                    .iter()
-                    .filter_map(|it| build_page_descriptor(plugin_id, pkg_name, it, 60, default_mode, dsh_cli_available))
-                    .filter(|desc| has_valid_standalone_ui_page(dir, desc))
-                    .collect();
+                return arr.iter().filter_map(|it| build_page_descriptor(plugin_id, pkg_name, it, 60, default_mode, dsh_cli_available))
+                    .filter(|d| has_valid_standalone_ui_page(dir, d)).collect();
             }
         }
     }
@@ -4580,66 +3160,27 @@ fn discover_plugin_pages_in_dir(
 }
 
 fn read_safe_regular_plugin_file(dir: &Path, rel_path: &str) -> Result<String, String> {
-    let rel = validate_plugin_entry_rel(dir, rel_path)?;
-    let candidate = dir.join(&rel);
-    let meta = fs::symlink_metadata(&candidate)
-        .map_err(|e| format!("plugin file '{}' unreadable: {e}", rel_path))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(format!("plugin file '{}' must be a regular file", rel_path));
-    }
-    if meta.len() > MAX_PLUGIN_HTML_BYTES as u64 {
-        return Err(format!(
-            "plugin file '{}' exceeds {} byte limit",
-            rel_path, MAX_PLUGIN_HTML_BYTES
-        ));
-    }
-    fs::read_to_string(&candidate)
-        .map_err(|e| format!("failed reading plugin file '{}': {e}", rel_path))
+    let candidate = dir.join(validate_plugin_entry_rel(dir, rel_path)?);
+    let meta = fs::symlink_metadata(&candidate).map_err(|e| format!("plugin file '{rel_path}' unreadable: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() { return Err(format!("plugin file '{rel_path}' must be a regular file")); }
+    if meta.len() > MAX_PLUGIN_HTML_BYTES as u64 { return Err(format!("plugin file '{rel_path}' exceeds {MAX_PLUGIN_HTML_BYTES} byte limit")); }
+    fs::read_to_string(&candidate).map_err(|e| format!("failed reading plugin file '{rel_path}': {e}"))
 }
 
-fn resolve_plugin_dir_for_id(
-    store: &Store,
-    workspace_root: &Path,
-    plugin_id: &str,
-) -> Option<PathBuf> {
+fn resolve_plugin_dir_for_id(store: &Store, workspace_root: &Path, plugin_id: &str) -> Option<PathBuf> {
     if let Ok(Some(rec)) = store.get_module_record::<PluginRecord>(KIND_PLUGIN, plugin_id) {
         if !rec.entry_path.trim().is_empty() {
             let ep = PathBuf::from(&rec.entry_path);
-            if ep.is_dir() {
-                return Some(ep);
-            }
-            if let Some(parent) = ep.parent() {
-                if parent.is_dir() {
-                    return Some(parent.to_path_buf());
-                }
-            }
+            if ep.is_dir() { return Some(ep); }
+            if let Some(p) = ep.parent().filter(|p| p.is_dir()) { return Some(p.to_path_buf()); }
         }
     }
-    let ws_candidate = workspace_root.join(".nola/plugins").join(plugin_id);
-    if ws_candidate.is_dir() {
-        return Some(ws_candidate);
-    }
-    if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let folder = dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("plugin");
-            let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
-            let id = nola_manifest
-                .as_ref()
-                .map(|m| plugin_manifest_id(m, folder))
-                .unwrap_or_else(|| folder.to_string());
-            if id == plugin_id {
-                return Some(dir);
-            }
-        }
-    }
-    None
+    let ws_cand = workspace_root.join(".nola/plugins").join(plugin_id);
+    if ws_cand.is_dir() { return Some(ws_cand); }
+    fs::read_dir(workspace_root.join(".nola/plugins")).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir()).find(|dir| {
+        let folder = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin");
+        read_json_file(&dir.join("nola-plugin.json")).map_or_else(|| folder.to_string(), |m| plugin_manifest_id(&m, folder)) == plugin_id
+    })
 }
 
 fn read_manifest_pair(dir: &Path) -> (Option<Value>, Option<Value>) {
@@ -5034,72 +3575,37 @@ pub fn read_plugin_page_document(store: &Store, workspace_root: &Path, full_page
     Ok(page)
 }
 
-/// Resolve and read a static asset file inside an installed plugin's root directory,
-/// enforcing strict canonical path containment (rejecting `..`, absolute paths,
-/// symlinks, non-regular files, and oversized payloads).
 pub fn read_plugin_page_asset(
-    store: &Store,
-    workspace_root: &Path,
-    plugin_id: &str,
-    page_slug: &str,
-    asset_rel: &str,
+    store: &Store, workspace_root: &Path, plugin_id: &str, page_slug: &str, asset_rel: &str,
 ) -> Result<(Vec<u8>, &'static str), (u16, String)> {
     const MAX_PLUGIN_ASSET_BYTES: u64 = 8 * 1024 * 1024;
     let (pid, slug, rel_raw) = (plugin_id.trim(), page_slug.trim(), asset_rel.trim());
-    if pid.is_empty() || slug.is_empty() || rel_raw.is_empty() {
-        return Err((400, "plugin_id, page_slug, and asset path are required".into()));
-    }
-    if rel_raw.contains('\0') || rel_raw.contains('\\') {
-        return Err((400, "invalid plugin asset path".into()));
-    }
+    if pid.is_empty() || slug.is_empty() || rel_raw.is_empty() { return Err((400, "plugin_id, page_slug, and asset path are required".into())); }
+    if rel_raw.contains(['\0', '\\']) { return Err((400, "invalid plugin asset path".into())); }
     let full_page_id = format!("{pid}:{slug}");
-    let pages = list_plugin_pages(store, workspace_root);
-    if !pages.iter().any(|p| p["id"].as_str() == Some(full_page_id.as_str())) {
+    if !list_plugin_pages(store, workspace_root).iter().any(|p| p["id"].as_str() == Some(full_page_id.as_str())) {
         return Err((404, format!("plugin_page_not_found: {full_page_id}")));
     }
-    let lower_rel = rel_raw.trim_start_matches("./").to_ascii_lowercase();
-    if matches!(
-        lower_rel.as_str(),
-        "nola-plugin.json" | "package.json" | "hooks.json" | ".env"
-    ) {
+    if matches!(rel_raw.trim_start_matches("./").to_ascii_lowercase().as_str(), "nola-plugin.json" | "package.json" | "hooks.json" | ".env") {
         return Err((403, "plugin manifest/config files cannot be served as page assets".into()));
     }
-    let dir = resolve_plugin_dir_for_id(store, workspace_root, pid)
-        .ok_or_else(|| (404, format!("plugin_not_found: {pid}")))?;
+    let dir = resolve_plugin_dir_for_id(store, workspace_root, pid).ok_or_else(|| (404, format!("plugin_not_found: {pid}")))?;
     let canon_root = fs::canonicalize(&dir).map_err(|e| (404, format!("plugin directory unavailable for '{pid}': {e}")))?;
     let candidate = canon_root.join(validate_plugin_entry_rel(&canon_root, rel_raw).map_err(|e| (400, e))?);
     let meta = fs::symlink_metadata(&candidate).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            (404, format!("plugin asset '{rel_raw}' not found"))
-        } else {
-            (400, format!("plugin asset '{rel_raw}' unreadable: {e}"))
-        }
+        if e.kind() == std::io::ErrorKind::NotFound { (404, format!("plugin asset '{rel_raw}' not found")) }
+        else { (400, format!("plugin asset '{rel_raw}' unreadable: {e}")) }
     })?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err((400, format!("plugin asset '{rel_raw}' must be a regular file")));
-    }
+    if meta.file_type().is_symlink() || !meta.is_file() { return Err((400, format!("plugin asset '{rel_raw}' must be a regular file"))); }
     let canon_file = fs::canonicalize(&candidate).map_err(|e| (400, format!("failed to canonicalize plugin asset: {e}")))?;
-    if !canon_file.starts_with(&canon_root) {
-        return Err((403, format!("plugin asset '{rel_raw}' escapes plugin root directory")));
-    }
-    if meta.len() > MAX_PLUGIN_ASSET_BYTES {
-        return Err((413, format!("plugin asset '{rel_raw}' exceeds {MAX_PLUGIN_ASSET_BYTES} byte limit")));
-    }
+    if !canon_file.starts_with(&canon_root) { return Err((403, format!("plugin asset '{rel_raw}' escapes plugin root directory"))); }
+    if meta.len() > MAX_PLUGIN_ASSET_BYTES { return Err((413, format!("plugin asset '{rel_raw}' exceeds {MAX_PLUGIN_ASSET_BYTES} byte limit"))); }
     let bytes = fs::read(&canon_file).map_err(|e| (500, format!("failed reading plugin asset '{rel_raw}': {e}")))?;
-    let ext = canon_file.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    let content_type = match ext.as_str() {
-        "html" | "htm" => "text/html; charset=utf-8",
-        "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
-        "json" | "map" => "application/json; charset=utf-8",
-        "svg" => "image/svg+xml",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        "woff2" => "font/woff2",
-        "woff" => "font/woff",
+    let content_type = match canon_file.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref().unwrap_or("") {
+        "html" | "htm" => "text/html; charset=utf-8", "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8", "json" | "map" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml", "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif",
+        "webp" => "image/webp", "ico" => "image/x-icon", "woff2" => "font/woff2", "woff" => "font/woff",
         _ => "application/octet-stream",
     };
     Ok((bytes, content_type))
@@ -5177,150 +3683,83 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
         warnings.push("plugin is registered without a local staged directory".into());
     }
 
-    let mut discovered_skills = Vec::new();
-    if let Some(ref plugin_dir) = dir {
-        let skills_root = plugin_dir.join("skills");
-        if let Ok(entries) = fs::read_dir(&skills_root) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() && p.join("SKILL.md").is_file() {
-                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                        discovered_skills.push(name.to_string());
-                    }
-                }
-            }
-        }
-    }
-    discovered_skills.sort();
+    let discovered_skills = dir.as_deref().map(discover_dir_skills).unwrap_or_default();
 
     json!({
-        "ok": errors.is_empty(),
-        "plugin_id": target_id,
-        "runtime": runtime,
-        "native_compat": true,
-        "render_modes": render_modes,
-        "pages": pages,
-        "providers": providers,
-        "skills": discovered_skills,
-        "warnings": warnings,
-        "errors": errors
+        "ok": errors.is_empty(), "plugin_id": target_id, "runtime": runtime, "native_compat": true,
+        "render_modes": render_modes, "pages": pages, "providers": providers,
+        "skills": discovered_skills, "warnings": warnings, "errors": errors
     })
 }
 
-/// Scan `<workspace>/.nola/plugins/*` (`nola-plugin.json` and `package.json`), merge persisted
-/// `PluginRecord`s, probe `pi`/`dsh` CLI availability on `PATH`, and return `{profiles, plugins}`
-/// matching `HarnessPlugins.svelte`.
 pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Value {
     let (pi_available, dsh_available) = (find_binary_on_path("pi").is_some(), find_binary_on_path("dsh").is_some());
     let records = store.and_then(|s| s.list_module_records::<PluginRecord>(KIND_PLUGIN).ok()).unwrap_or_default();
-    let (mut discovered_plugins, mut pi_packages, mut dsh_packages) =
-        (Vec::new(), Vec::new(), Vec::new());
+    let (mut discovered_plugins, mut pi_packages, mut dsh_packages) = (Vec::new(), Vec::new(), Vec::new());
 
     if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
-        for entry in entries.flatten() {
-            let dir = entry.path();
+        for dir in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
             let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
-            if !dir.is_dir() || folder_name.starts_with('.') { continue; }
+            if folder_name.starts_with('.') { continue; }
             let (nola_manifest, pkg_manifest) = read_manifest_pair(&dir);
-            if nola_manifest.is_none() && pkg_manifest.is_none() { continue; }
-            let empty_obj = json!({});
-            let primary = nola_manifest.as_ref().or(pkg_manifest.as_ref()).unwrap_or(&empty_obj);
+            let Some(primary) = nola_manifest.as_ref().or(pkg_manifest.as_ref()) else { continue };
             let id = nola_manifest.as_ref().map(|m| plugin_manifest_id(m, &folder_name)).unwrap_or_else(|| folder_name.clone());
             let m = Args(primary);
-            let name = nola_manifest
-                .as_ref()
-                .and_then(|n| n["name"].as_str())
+            let name = nola_manifest.as_ref().and_then(|n| n["name"].as_str())
                 .or_else(|| pkg_manifest.as_ref().and_then(|p| p.pointer("/dsh/displayName").or_else(|| p.get("name")).and_then(Value::as_str)))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&id)
-                .to_string();
+                .filter(|s| !s.trim().is_empty()).unwrap_or(&id).to_string();
             let version = m.str_or("version", "0.1.0").to_string();
             let stored = records.iter().find(|r| r.id == id);
             let scope = |prefix: &str| stored.and_then(|r| r.capabilities.iter().find_map(|cap| cap.strip_prefix(prefix)));
             let runtime = scope("runtime:").or_else(|| m.str("runtime")).unwrap_or("dsh");
             let source = scope("source:").or_else(|| m.str("source")).map(str::to_string).unwrap_or_else(|| format!("{name}@{version}"));
-
-            let pages: Vec<Value> = discover_plugin_pages_in_dir(
-                &dir, &folder_name, &id, nola_manifest.as_ref(), pkg_manifest.as_ref(), dsh_available,
-            )
-            .into_iter()
-            .map(|p| json!({ "id": p["id"], "title": p["title"], "render_mode": p["render_mode"] }))
-            .collect();
-            let links: Vec<Value> = primary["links"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|l| {
-                            let url = l["url"].as_str()?;
-                            Some(json!({ "title": l["title"].as_str().unwrap_or(url), "url": url }))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
+            let pages: Vec<Value> = discover_plugin_pages_in_dir(&dir, &folder_name, &id, nola_manifest.as_ref(), pkg_manifest.as_ref(), dsh_available)
+                .into_iter().map(|p| json!({"id": p["id"], "title": p["title"], "render_mode": p["render_mode"]})).collect();
+            let links: Vec<Value> = primary["links"].as_array().map(|arr| {
+                arr.iter().filter_map(|l| l["url"].as_str().map(|url| json!({"title": l["title"].as_str().unwrap_or(url), "url": url}))).collect()
+            }).unwrap_or_default();
             let enabled = plugin_enabled_state(&records, &id, &folder_name, primary);
-            let pkg_entry = json!({
-                "id": id, "enabled": enabled, "source": source,
-                "pages": if enabled { pages } else { Vec::new() },
-                "links": if enabled { links } else { Vec::new() }
-            });
-            match runtime {
-                "pi" => pi_packages.push(pkg_entry),
-                _ => dsh_packages.push(pkg_entry),
-            }
-            let manifest_file = if nola_manifest.is_some() { "nola-plugin.json" } else { "package.json" };
+            let pkg_entry = json!({"id": id, "enabled": enabled, "source": source, "pages": if enabled { pages } else { Vec::new() }, "links": if enabled { links } else { Vec::new() }});
+            if runtime == "pi" { pi_packages.push(pkg_entry); } else { dsh_packages.push(pkg_entry); }
             discovered_plugins.push(json!({
                 "id": id, "name": name, "version": version,
                 "entry_path": stored.map(|s| s.entry_path.as_str()).unwrap_or_else(|| m.str_or("entry_path", "")),
-                "manifest_path": dir.join(manifest_file).display().to_string(),
-                "enabled": enabled,
-                "capabilities": stored.map(|s| json!(s.capabilities)).unwrap_or_else(|| primary.get("capabilities").cloned().unwrap_or_else(|| json!([]))),
-                "native_compat": true,
-                "source": "manifest"
+                "manifest_path": dir.join(if nola_manifest.is_some() { "nola-plugin.json" } else { "package.json" }).display().to_string(),
+                "enabled": enabled, "capabilities": stored.map(|s| json!(s.capabilities)).unwrap_or_else(|| primary.get("capabilities").cloned().unwrap_or_else(|| json!([]))),
+                "native_compat": true, "source": "manifest"
             }));
         }
     }
-
     for rec in records {
         if discovered_plugins.iter().any(|p| p["id"] == rec.id) { continue; }
         let src = if rec.id.starts_with("harness:") { rec.name.clone() } else { format!("{}@{}", rec.name, rec.version) };
-        let pkg_entry = json!({ "id": rec.id, "enabled": rec.enabled, "source": src, "pages": [], "links": [] });
-        let has_cap = |needle: &str| rec.capabilities.iter().any(|c| c.trim().eq_ignore_ascii_case(needle));
-        if has_cap("pi") || has_cap("runtime:pi") {
+        let pkg_entry = json!({"id": rec.id, "enabled": rec.enabled, "source": src, "pages": [], "links": []});
+        if rec.capabilities.iter().any(|c| c.trim().eq_ignore_ascii_case("pi") || c.trim().eq_ignore_ascii_case("runtime:pi")) {
             pi_packages.push(pkg_entry);
-        } else {
-            dsh_packages.push(pkg_entry);
-        }
+        } else { dsh_packages.push(pkg_entry); }
         discovered_plugins.push(json!({
             "id": rec.id, "name": rec.name, "version": rec.version, "entry_path": rec.entry_path,
             "enabled": rec.enabled, "capabilities": rec.capabilities, "native_compat": true, "source": "store"
         }));
     }
-
     json!({
         "profiles": [
-            { "runtime": "dsh", "profile": "web", "available": true, "native_compat": true, "cli_available": dsh_available, "packages": dsh_packages },
-            { "runtime": "pi", "profile": "pi", "available": true, "native_compat": true, "cli_available": pi_available, "packages": pi_packages }
+            {"runtime": "dsh", "profile": "web", "available": true, "native_compat": true, "cli_available": dsh_available, "packages": dsh_packages},
+            {"runtime": "pi", "profile": "pi", "available": true, "native_compat": true, "cli_available": pi_available, "packages": pi_packages}
         ],
         "plugins": discovered_plugins
     })
 }
 
-/// Scan `<workspace>/.nola/plugins/*/pages.json` (and `nola-plugin.json` `pages`) to build
-/// the structured desktop plugin page catalog matching `DesktopPlugin.svelte`.
-pub fn list_desktop_plugin_pages(workspace_root: &Path) -> Vec<Value> {
-    active_desktop_plugin_pages(workspace_root, &[])
-}
+pub fn list_desktop_plugin_pages(workspace_root: &Path) -> Vec<Value> { active_desktop_plugin_pages(workspace_root, &[]) }
 
-/// Resolve the owning package's persisted state before reading its page documents.
 pub fn active_desktop_plugin_pages(workspace_root: &Path, records: &[PluginRecord]) -> Vec<Value> {
     let mut pages = Vec::new();
     let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) else { return pages };
     for entry in entries.flatten() {
-        let dir = entry.path();
-        let folder = entry.file_name();
-        let Some(package) = folder.to_str() else { continue };
-        if !dir.is_dir() || package.starts_with('.') { continue; }
+        let (dir, folder) = (entry.path(), entry.file_name());
+        let Some(package) = folder.to_str().filter(|p| !p.starts_with('.')) else { continue };
+        if !dir.is_dir() { continue; }
         let manifest = read_json_file(&dir.join("nola-plugin.json")).unwrap_or(Value::Null);
         let id = plugin_manifest_id(&manifest, package);
         if plugin_enabled_state(records, &id, package, &manifest) {
@@ -5332,37 +3771,21 @@ pub fn active_desktop_plugin_pages(workspace_root: &Path, records: &[PluginRecor
 }
 
 fn plugin_page_documents(dir: &Path, pkg_name: &str, plugin_id: &str, manifest: &Value) -> Vec<Value> {
-    let raw_pages = read_json_file(&dir.join("pages.json"))
-        .map(json_pages_array)
-        .unwrap_or_else(|| manifest["pages"].as_array().cloned().unwrap_or_default());
-    raw_pages
-        .into_iter()
-        .filter_map(|item| {
+    read_json_file(&dir.join("pages.json")).map(json_pages_array)
+        .unwrap_or_else(|| manifest["pages"].as_array().cloned().unwrap_or_default())
+        .into_iter().filter_map(|item| {
             let id = item["id"].as_str().filter(|s| !s.trim().is_empty())?;
             let title = item["title"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(id);
-            let html = if let Some(inline) = item["html"].as_str() {
-                inline.to_string()
-            } else if let Some(rel) = item.get("entry").or_else(|| item.get("html_path")).or_else(|| item.get("file")).and_then(Value::as_str) {
-                read_safe_regular_plugin_file(dir, rel).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            Some(json!({
-                "id": id, "title": title,
-                "package": item["package"].as_str().unwrap_or(pkg_name),
-                "plugin_id": plugin_id, "html": html
-            }))
-        })
-        .collect()
+            let html = item["html"].as_str().map(str::to_string)
+                .or_else(|| Args(&item).str_any(&["entry", "html_path", "file"]).map(|rel| read_safe_regular_plugin_file(dir, rel).unwrap_or_default()))
+                .unwrap_or_default();
+            Some(json!({"id": id, "title": title, "package": item["package"].as_str().unwrap_or(pkg_name), "plugin_id": plugin_id, "html": html}))
+        }).collect()
 }
 
 pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
-    registry.register(Arc::new(LocalModelManageTool {
-        suite: Arc::clone(suite),
-    }));
-    registry.register(Arc::new(PluginManageTool {
-        suite: Arc::clone(suite),
-    }));
+    registry.register(Arc::new(LocalModelManageTool { suite: Arc::clone(suite) }));
+    registry.register(Arc::new(PluginManageTool { suite: Arc::clone(suite) }));
 }
 
 struct LocalModelManageTool {
@@ -5600,38 +4023,16 @@ impl ToolHandler for PluginManageTool {
             }
             "list" => match self.suite.store.list_module_records::<PluginRecord>(KIND_PLUGIN) {
                 Ok(records) => {
-                    let plugins: Vec<Value> = records
-                        .into_iter()
-                        .map(|mut rec| {
-                            rec.capabilities.retain(|c| c != "dsh_cli_available:false");
-                            let mut skills = Vec::new();
-                            if let Some(parent) = Path::new(&rec.entry_path).parent() {
-                                if let Ok(entries) = fs::read_dir(parent.join("skills")) {
-                                    for entry in entries.flatten() {
-                                        let p = entry.path();
-                                        if p.is_dir() && p.join("SKILL.md").is_file() {
-                                            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                                                skills.push(name.to_string());
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            skills.sort();
-                            json!({
-                                "id": rec.id,
-                                "name": rec.name,
-                                "version": rec.version,
-                                "entry_path": rec.entry_path,
-                                "enabled": rec.enabled,
-                                "native_compat": true,
-                                "skills": skills,
-                                "capabilities": rec.capabilities,
-                            })
+                    let plugins: Vec<Value> = records.into_iter().map(|mut rec| {
+                        rec.capabilities.retain(|c| c != "dsh_cli_available:false");
+                        let skills = Path::new(&rec.entry_path).parent().map(discover_dir_skills).unwrap_or_default();
+                        json!({
+                            "id": rec.id, "name": rec.name, "version": rec.version, "entry_path": rec.entry_path,
+                            "enabled": rec.enabled, "native_compat": true, "skills": skills, "capabilities": rec.capabilities,
                         })
-                        .collect();
+                    }).collect();
                     let count = plugins.len();
-                    ok_json(json!({ "count": count, "plugins": plugins }), format!("Listed {count} plugin(s)"))
+                    ok_json(json!({"count": count, "plugins": plugins}), format!("Listed {count} plugin(s)"))
                 }
                 Err(e) => err_tool("plugin_error", e.to_string()),
             },

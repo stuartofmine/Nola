@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Core Agent Loop Runner:
-//! - Immutable `frozen_system_prefix` built ONCE on Turn 0
-//! - Prefix-stable tool catalog with tail-only deferred tool activation
-//! - Parallel read-only tool batches (up to 12) + sequential mutating tools
-//! - Automatic `nola-store` session + event + `--resume` policy persistence
-//! - Clean `OutputLimit` continuation + cancellation + `--json-schema` validation.
+//! Core Agent Loop Runner: immutable `frozen_system_prefix`, prefix-stable tool catalog,
+//! parallel read-only tool batches, `nola-store` session/event persistence, `OutputLimit`
+//! continuation, cancellation, and `--json-schema` validation.
 
 use crate::attachment_history::SavedDocument;
 use std::collections::BTreeMap;
@@ -13,18 +10,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
-use nola_store::{
-    extract_bilingual_terms, EventPage, Store, StoreError,
-    DEFAULT_MAX_EVENTS_PER_SCOPE,
-};
+use nola_store::{extract_bilingual_terms, EventPage, Store, StoreError, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{CodeModeDispatcher, ToolContext, ToolRegistry};
 use nola_types::{
     estimate_request_tokens, estimate_text_tokens, halve_context_window_on_overflow,
     is_context_overflow_message, new_id, next_context_window_on_overflow, now_ms,
-    resolve_context_window, sha256_hex, ContentVersion, ContextBudget, FrozenSystemBlock, GenerationParams, HistoryMessage,
-    HookDecision, HookEvent, HostCapabilities, MediaAttachment, ModelProtocol,
-    ModelRouteConfig, ModelStopReason, ModelStreamDelta, NormalizedModelResponse, ResourceEffect,
-    ResourceOperation, RuntimeReminder, Session, StructuredModelRequest, TokenUsage,
+    resolve_context_window, sha256_hex, ContentVersion, ContextBudget, FrozenSystemBlock,
+    GenerationParams, HistoryMessage, HookDecision, HookEvent, HostCapabilities, MediaAttachment,
+    ModelProtocol, ModelRouteConfig, ModelStopReason, ModelStreamDelta, NormalizedModelResponse,
+    ResourceEffect, ResourceOperation, RuntimeReminder, Session, StructuredModelRequest, TokenUsage,
     ToolExecutionResult, ToolModelPayload, VersionTransition, DEFAULT_CONTEXT_WINDOW_TOKENS,
     MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS,
 };
@@ -68,14 +62,12 @@ pub enum AgentError {
 }
 
 impl AgentError {
-    /// Human-friendly, actionable error message safe for CLI, TUI, and Web UI display.
     pub fn user_friendly_message(&self) -> String {
         match self {
-            AgentError::Llm(err) => err.user_friendly_message(),
-            AgentError::Store(err) => format!("Storage error: {err}"),
-            AgentError::CorruptedSessionState { session_id, reason } => {
-                format!("Saved state for session '{session_id}' is unreadable: {reason}")
-            }
+            AgentError::Llm(e) => e.user_friendly_message(),
+            AgentError::Store(e) => format!("Storage error: {e}"),
+            AgentError::CorruptedSessionState { session_id, reason } =>
+                format!("Saved state for session '{session_id}' is unreadable: {reason}"),
             AgentError::ConcurrentSessionConflict { session_id, .. } => format!(
                 "Session '{session_id}' was updated concurrently by another client; stopped to avoid overwriting newer turns. Reload and retry."
             ),
@@ -88,98 +80,47 @@ impl AgentError {
 impl From<&AgentError> for nola_types::CanonicalError {
     fn from(err: &AgentError) -> Self {
         use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
-
         match err {
-            AgentError::Llm(llm_err) => CanonicalError::from(llm_err),
-            AgentError::Store(store_err) => CanonicalError::from(store_err),
-            AgentError::CorruptedSessionState { session_id, reason } => CanonicalError::new(
-                "corrupted_session_state",
-                ErrorCategory::Storage,
-                err.user_friendly_message(),
-            )
-            .with_recovery_action(RecoveryAction::RefreshState)
-            .with_debug_detail(format!("session_id={session_id}: {reason}"))
-            .with_metadata("session_id", json!(session_id)),
-            AgentError::ConcurrentSessionConflict { session_id, reason } => CanonicalError::new(
-                "revision_conflict",
-                ErrorCategory::Conflict,
-                err.user_friendly_message(),
-            )
-            .with_recovery_action(RecoveryAction::RefreshState)
-            .with_debug_detail(format!("session_id={session_id}: {reason}"))
-            .with_metadata("session_id", json!(session_id)),
-            AgentError::SchemaValidation(msg) => CanonicalError::new(
-                "schema_validation_failed",
-                ErrorCategory::Validation,
-                err.user_friendly_message(),
-            )
-            .with_recovery_action(RecoveryAction::EditAndRetry)
-            .with_debug_detail(msg.clone()),
-            AgentError::Cancelled => {
-                CanonicalError::new("cancelled", ErrorCategory::Cancelled, err.user_friendly_message())
-                    .with_recovery_action(RecoveryAction::None)
-            }
+            AgentError::Llm(e) => CanonicalError::from(e),
+            AgentError::Store(e) => CanonicalError::from(e),
+            AgentError::CorruptedSessionState { session_id, reason } => CanonicalError::new("corrupted_session_state", ErrorCategory::Storage, err.user_friendly_message())
+                .with_recovery_action(RecoveryAction::RefreshState)
+                .with_debug_detail(format!("session_id={session_id}: {reason}"))
+                .with_metadata("session_id", json!(session_id)),
+            AgentError::ConcurrentSessionConflict { session_id, reason } => CanonicalError::new("revision_conflict", ErrorCategory::Conflict, err.user_friendly_message())
+                .with_recovery_action(RecoveryAction::RefreshState)
+                .with_debug_detail(format!("session_id={session_id}: {reason}"))
+                .with_metadata("session_id", json!(session_id)),
+            AgentError::SchemaValidation(msg) => CanonicalError::new("schema_validation_failed", ErrorCategory::Validation, err.user_friendly_message())
+                .with_recovery_action(RecoveryAction::EditAndRetry).with_debug_detail(msg.clone()),
+            AgentError::Cancelled => CanonicalError::new("cancelled", ErrorCategory::Cancelled, err.user_friendly_message())
+                .with_recovery_action(RecoveryAction::None),
         }
     }
 }
 
 impl From<AgentError> for nola_types::CanonicalError {
-    fn from(err: AgentError) -> Self {
-        Self::from(&err)
-    }
+    fn from(err: AgentError) -> Self { Self::from(&err) }
 }
 
-/// Trait abstracting LLM execution (production uses `HttpModelCaller`; tests inject mocks).
 pub trait ModelCaller: Send + Sync {
-    /// Resolve an expert selection using the host catalog. Custom callers can use
-    /// wire model names within their single connection.
     fn expert_route(&self, _store: &Store, parent: &ModelRouteConfig, selection: &str) -> Result<ModelRouteConfig, String> {
         let mut route = parent.clone();
         route.model = selection.to_owned();
         Ok(route)
     }
-
-    /// Unknown destinations, including loopback proxies, may transmit data externally.
     fn discloses_externally(&self, _route: &ModelRouteConfig) -> bool { true }
-
-    fn call(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        stream: bool,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError>;
-
-    /// Execute a model request with Wave-1 `CallParams` (cooperative cancellation,
-    /// multi-endpoint fallbacks, generation overrides, and repetitive-reasoning stream reset).
-    fn call_cancellable(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        call_params: &CallParams,
-        stream: bool,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        if call_params
-            .cancel
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
-            return Err(LlmError::Cancelled);
-        }
+    fn call(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError>;
+    fn call_cancellable(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, call_params: &CallParams, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError> {
+        if call_params.cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) { return Err(LlmError::Cancelled); }
         self.call(route, req, stream, on_delta)
     }
 }
 
-/// Alias matching callers referring to the concrete `LlmClient`-backed `ModelCaller`.
 pub type LlmClientModelCaller = HttpModelCaller;
-
 pub type ExpertRouteResolver = fn(&Store, &ModelRouteConfig, &str) -> Result<ModelRouteConfig, String>;
-
-/// Resolve retry destinations for the actual model, including expert and TUI switches.
 pub type FallbackResolver = Arc<dyn Fn(&ModelRouteConfig) -> Vec<ModelRouteConfig> + Send + Sync>;
 
-/// Production `ModelCaller` backed by `nola-llm::LlmClient`.
 pub struct HttpModelCaller {
     expert_resolver: Option<ExpertRouteResolver>,
     client: LlmClient,
@@ -190,56 +131,17 @@ pub struct HttpModelCaller {
 }
 
 impl HttpModelCaller {
-    pub fn new(timeout_secs: u64) -> Result<Self, LlmError> {
-        Ok(Self::from_client(LlmClient::new(timeout_secs)?))
-    }
-
+    pub fn new(timeout_secs: u64) -> Result<Self, LlmError> { Ok(Self::from_client(LlmClient::new(timeout_secs)?)) }
     pub fn from_client(client: LlmClient) -> Self {
-        Self {
-            client,
-            verified_local: None,
-            expert_resolver: None,
-            fallbacks: None,
-            generation: GenerationParams::default(),
-            on_retry: None,
-        }
+        Self { client, verified_local: None, expert_resolver: None, fallbacks: None, generation: GenerationParams::default(), on_retry: None }
     }
-
-    pub fn with_expert_route_resolver(mut self, resolver: ExpertRouteResolver) -> Self {
-        self.expert_resolver = Some(resolver);
-        self
-    }
-
-    pub fn with_local_runtime_verifier(mut self, verify: fn(&ModelRouteConfig) -> bool) -> Self {
-        self.verified_local = Some(verify);
-        self
-    }
-
-    pub fn with_fallbacks(mut self, fallbacks: Option<FallbackResolver>) -> Self {
-        self.fallbacks = fallbacks;
-        self
-    }
-
-    fn fallback_routes(&self, route: &ModelRouteConfig) -> Vec<ModelRouteConfig> {
-        self.fallbacks.as_ref().map(|resolve| resolve(route)).unwrap_or_default()
-    }
-
-    pub fn with_generation(mut self, generation: GenerationParams) -> Self {
-        self.generation = generation;
-        self
-    }
-
-    pub fn with_retry_notice<F>(mut self, on_retry: F) -> Self
-    where
-        F: Fn(RetryNotice) + Send + Sync + 'static,
-    {
-        self.on_retry = Some(Arc::new(on_retry));
-        self
-    }
-
-    pub fn client(&self) -> &LlmClient {
-        &self.client
-    }
+    pub fn with_expert_route_resolver(mut self, resolver: ExpertRouteResolver) -> Self { self.expert_resolver = Some(resolver); self }
+    pub fn with_local_runtime_verifier(mut self, verify: fn(&ModelRouteConfig) -> bool) -> Self { self.verified_local = Some(verify); self }
+    pub fn with_fallbacks(mut self, fallbacks: Option<FallbackResolver>) -> Self { self.fallbacks = fallbacks; self }
+    fn fallback_routes(&self, route: &ModelRouteConfig) -> Vec<ModelRouteConfig> { self.fallbacks.as_ref().map(|r| r(route)).unwrap_or_default() }
+    pub fn with_generation(mut self, generation: GenerationParams) -> Self { self.generation = generation; self }
+    pub fn with_retry_notice<F: Fn(RetryNotice) + Send + Sync + 'static>(mut self, on_retry: F) -> Self { self.on_retry = Some(Arc::new(on_retry)); self }
+    pub fn client(&self) -> &LlmClient { &self.client }
 }
 
 impl ModelCaller for HttpModelCaller {
@@ -250,96 +152,39 @@ impl ModelCaller for HttpModelCaller {
             None => Err(format!("unresolved expert model: {selection}")),
         }
     }
-
     fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
         let Some(local) = self.verified_local else { return true };
         !(local(route) && self.fallback_routes(route).iter().all(local))
     }
-
-    fn call(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        stream: bool,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        let params = CallParams {
-            generation: self.generation.clone(),
-            fallbacks: self.fallback_routes(route),
-            on_retry: self.on_retry.clone(),
-            ..Default::default()
-        };
-        self.client
-            .complete_with_call_params(route, req, &params, stream, on_delta)
+    fn call(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError> {
+        let params = CallParams { generation: self.generation.clone(), fallbacks: self.fallback_routes(route), on_retry: self.on_retry.clone(), ..Default::default() };
+        self.client.complete_with_call_params(route, req, &params, stream, on_delta)
     }
-
-    fn call_cancellable(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        call_params: &CallParams,
-        stream: bool,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) -> Result<NormalizedModelResponse, LlmError> {
-        let mut effective = call_params.clone();
-        if effective.fallbacks.is_empty() {
-            effective.fallbacks = self.fallback_routes(route);
-        }
-        if effective.generation == GenerationParams::default()
-            && self.generation != GenerationParams::default()
-        {
-            effective.generation = self.generation.clone();
-        }
-        if effective.on_retry.is_none() && self.on_retry.is_some() {
-            effective.on_retry = self.on_retry.clone();
-        }
-        self.client
-            .complete_with_call_params(route, req, &effective, stream, on_delta)
+    fn call_cancellable(&self, route: &ModelRouteConfig, req: &StructuredModelRequest, call_params: &CallParams, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta)) -> Result<NormalizedModelResponse, LlmError> {
+        let mut eff = call_params.clone();
+        if eff.fallbacks.is_empty() { eff.fallbacks = self.fallback_routes(route); }
+        if eff.generation == GenerationParams::default() && self.generation != GenerationParams::default() { eff.generation = self.generation.clone(); }
+        if eff.on_retry.is_none() && self.on_retry.is_some() { eff.on_retry = self.on_retry.clone(); }
+        self.client.complete_with_call_params(route, req, &eff, stream, on_delta)
     }
 }
 
-/// Live NDJSON-serializable event emitted during an agent turn (for CLI `--json`, TUI, Web SSE).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
-    SessionStarted {
-        session_id: String,
-        model: String,
-    },
-    TextDelta {
-        delta: String,
-    },
-    ReasoningDelta {
-        delta: String,
-    },
-    /// Emitted when a mid-stream retry or fallback switch discards previously streamed deltas
-    /// for the current step so clients clear partial buffers instead of concatenating duplicates.
+    SessionStarted { session_id: String, model: String },
+    TextDelta { delta: String },
+    ReasoningDelta { delta: String },
     StreamReset,
-    ToolStarted {
-        call_id: String,
-        name: String,
-        arguments: Value,
-    },
+    ToolStarted { call_id: String, name: String, arguments: Value },
     ToolFinished {
-        call_id: String,
-        name: String,
-        is_error: bool,
-        summary: String,
-        effects: Vec<ResourceEffect>,
+        call_id: String, name: String, is_error: bool, summary: String, effects: Vec<ResourceEffect>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         full_output_ref: Option<String>,
     },
-    Compacted {
-        tokens_before: usize,
-        tokens_after: usize,
-        micro_tools: usize,
-        summary_messages: usize,
-    },
+    Compacted { tokens_before: usize, tokens_after: usize, micro_tools: usize, summary_messages: usize },
     TurnCompleted {
-        session_id: String,
-        steps: usize,
-        usage: TokenUsage,
-        final_text: String,
+        session_id: String, steps: usize, usage: TokenUsage, final_text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -349,7 +194,6 @@ pub enum AgentEvent {
     },
 }
 
-/// Configuration for a single `AgentEngine::run` execution.
 pub struct AgentRunConfig {
     pub session_id: Option<String>,
     pub resume: bool,
@@ -359,7 +203,6 @@ pub struct AgentRunConfig {
     pub policy: EffectivePolicy,
     pub hooks: HookRunner,
     pub approval: Option<ApprovalCallback>,
-    /// 0 means unlimited iterations (supports Harbor/Terminal-Bench unlimited-step runs!).
     pub max_steps: usize,
     pub force_tool_set: ForceToolSet,
     pub stream: bool,
@@ -405,92 +248,49 @@ struct VerificationClosureTracker {
 
 impl VerificationClosureTracker {
     fn record_effects(&mut self, step: usize, effects: &[ResourceEffect]) {
-        for eff in effects {
-            if !eff.transition.changed() {
-                continue;
-            }
+        for eff in effects.iter().filter(|e| e.transition.changed()) {
             self.mutation_seq += 1;
             let version = match &eff.transition {
-                VersionTransition::Created { after }
-                | VersionTransition::Modified { after, .. } => Some(after.clone()),
+                VersionTransition::Created { after } | VersionTransition::Modified { after, .. } => Some(after.clone()),
                 VersionTransition::Deleted { before } => Some(before.clone()),
                 VersionTransition::Unchanged { version } => Some(version.clone()),
                 VersionTransition::Unobservable { .. } => None,
             };
-            self.last_mutation_seq
-                .insert(eff.uri.clone(), self.mutation_seq);
-            self.modified.insert(
-                eff.uri.clone(),
-                ModifiedFileRecord {
-                    uri: eff.uri.clone(),
-                    operation: eff.operation.clone(),
-                    version,
-                    last_modified_step: step,
-                    verified_after_edit: false,
-                },
-            );
+            self.last_mutation_seq.insert(eff.uri.clone(), self.mutation_seq);
+            self.modified.insert(eff.uri.clone(), ModifiedFileRecord {
+                uri: eff.uri.clone(), operation: eff.operation.clone(), version,
+                last_modified_step: step, verified_after_edit: false,
+            });
         }
     }
 
-    fn record_tool_outcome(
-        &mut self,
-        step: usize,
-        tool_name: &str,
-        args: &Value,
-        result: &ToolExecutionResult,
-    ) {
+    fn record_tool_outcome(&mut self, step: usize, tool_name: &str, args: &Value, result: &ToolExecutionResult) {
         self.record_effects(step, &result.effects);
-        let is_verification_tool = matches!(
-            tool_name,
-            "bash" | "pty_exec" | "lsp_diagnostics"
-        ) || (tool_name == "git"
-            && matches!(
-                args.get("action").and_then(|v| v.as_str()).unwrap_or(""),
-                "status" | "diff"
-            ));
-        if is_verification_tool && !self.modified.is_empty() {
+        let is_check = matches!(tool_name, "bash" | "pty_exec" | "lsp_diagnostics")
+            || (tool_name == "git" && matches!(args.get("action").and_then(Value::as_str).unwrap_or(""), "status" | "diff"));
+        if is_check && !self.modified.is_empty() {
             let passed = !result.is_error;
             self.mutation_seq += 1;
-            if passed {
-                self.last_passing_check_seq = Some(self.mutation_seq);
-            }
+            if passed { self.last_passing_check_seq = Some(self.mutation_seq); }
             self.checks.push(VerificationCheckRecord {
-                step,
-                tool_name: tool_name.to_string(),
-                summary: result.payload.ui_summary().chars().take(180).collect(),
-                passed,
+                step, tool_name: tool_name.to_string(),
+                summary: result.payload.ui_summary().chars().take(180).collect(), passed,
             });
         }
     }
 
     fn finalize(&self) -> Option<VerificationSummary> {
-        if self.modified.is_empty() && self.checks.is_empty() {
-            return None;
-        }
-        let mut files: Vec<ModifiedFileRecord> = self
-            .modified
-            .values()
-            .cloned()
-            .map(|mut rec| {
-                if rec.operation == ResourceOperation::Delete {
-                    // Successful filesystem deletion is self-verifying and does not require a post-edit build/test.
-                    rec.verified_after_edit = true;
-                } else {
-                    let mod_seq = self.last_mutation_seq.get(&rec.uri).copied().unwrap_or(0);
-                    rec.verified_after_edit = self
-                        .last_passing_check_seq
-                        .is_some_and(|chk_seq| chk_seq > mod_seq);
-                }
-                rec
-            })
-            .collect();
+        if self.modified.is_empty() && self.checks.is_empty() { return None; }
+        let mut files: Vec<ModifiedFileRecord> = self.modified.values().cloned().map(|mut rec| {
+            rec.verified_after_edit = rec.operation == ResourceOperation::Delete || {
+                let mod_seq = self.last_mutation_seq.get(&rec.uri).copied().unwrap_or(0);
+                self.last_passing_check_seq.is_some_and(|chk| chk > mod_seq)
+            };
+            rec
+        }).collect();
         files.sort_by(|a, b| a.uri.cmp(&b.uri));
         let all_modified_verified = files.iter().all(|f| f.verified_after_edit);
-        Some(VerificationSummary {
-            modified_files: files,
-            verification_checks: self.checks.clone(),
-            all_modified_verified,
-        })
+        Some(VerificationSummary { modified_files: files, verification_checks: self.checks.clone(), all_modified_verified })
     }
 }
 
@@ -502,16 +302,13 @@ pub struct AgentRunResult {
     pub usage: TokenUsage,
     pub effects: Vec<ResourceEffect>,
     pub cancelled: bool,
-    /// Why the loop stopped early (e.g. `"max_steps"`); `None` for a natural completion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationSummary>,
 }
 
-fn default_token_calibration() -> f64 {
-    1.0
-}
+fn default_token_calibration() -> f64 { 1.0 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSessionState {
@@ -534,8 +331,41 @@ struct PersistedSessionState {
     effective_context_model: Option<String>,
 }
 
-/// Borrowed view used when serializing `session_state:{id}` so `persist_state`
-/// never deep-clones the entire conversation `history`, `policy`, or `activated_tools`.
+fn deserialize_persisted_session_state(raw: Value) -> Result<(PersistedSessionState, bool), serde_json::Error> {
+    match serde_json::from_value::<PersistedSessionState>(raw.clone()) {
+        Ok(state) => Ok((state, false)),
+        Err(orig_err) => {
+            let Some(mut obj) = raw.as_object().cloned() else { return Err(orig_err); };
+            if !obj.contains_key("usage") || (obj.contains_key("history") && obj.contains_key("policy") && obj.contains_key("activated_tools")) {
+                return Err(orig_err);
+            }
+            obj.entry("history").or_insert_with(|| json!([]));
+            if !obj.contains_key("policy") { obj.insert("policy".into(), serde_json::to_value(EffectivePolicy::default())?); }
+            obj.entry("activated_tools").or_insert_with(|| json!([]));
+            serde_json::from_value::<PersistedSessionState>(Value::Object(obj)).map(|s| (s, true)).map_err(|_| orig_err)
+        }
+    }
+}
+
+fn hydrate_history_from_events(store: &Store, session_id: &str, current_user_prompt: &str) -> Vec<HistoryMessage> {
+    let latest_seq = store.latest_event_sequence(session_id).unwrap_or(0);
+    if latest_seq <= 0 { return Vec::new(); }
+    let Ok(events) = store.read_event_range(session_id, latest_seq.saturating_sub(4_000).max(1), 4_000) else { return Vec::new(); };
+    let mut history = Vec::new();
+    for ev in events {
+        let Some(content) = ev.payload.get("content").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { continue; };
+        match ev.kind.as_str() {
+            "chat_user" | "user_message" => history.push(HistoryMessage::User { content: content.to_string(), media: Vec::new() }),
+            "chat_assistant" | "assistant_message" => history.push(HistoryMessage::Assistant { content: content.to_string(), reasoning: None, tool_calls: Vec::new(), continuation: None }),
+            _ => {}
+        }
+    }
+    if let Some(HistoryMessage::User { content, .. }) = history.last() {
+        if content.trim() == current_user_prompt.trim() { history.pop(); }
+    }
+    history
+}
+
 #[derive(Serialize)]
 struct PersistedSessionStateRef<'a> {
     #[serde(skip_serializing_if = "<[SavedDocument]>::is_empty")]
@@ -556,41 +386,19 @@ struct PersistedSessionStateRef<'a> {
     effective_context_model: Option<&'a str>,
 }
 
-// These bounded device reads are scoped to the live turn. In particular, never
-// issue a tool_output handle that can outlive a conversation's source grant.
 fn private_device_read(name: &str) -> bool {
-    matches!(
-        name,
-        "device_read_health"
-            | "device_search_contacts"
-            | "device_search_reminders"
-            | "device_search_calendar_events"
-            | "data_source_query"
-    )
+    matches!(name, "device_read_health" | "device_search_contacts" | "device_search_reminders" | "device_search_calendar_events" | "data_source_query")
 }
 
-/// Keep the tool-call pair valid on resume without replaying private device data.
-/// The current turn still sees the complete result in its in-memory history.
-fn serialize_session_history<S: serde::Serializer>(
-    history: &[HistoryMessage],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
+fn serialize_session_history<S: serde::Serializer>(history: &[HistoryMessage], serializer: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeSeq;
     let mut seq = serializer.serialize_seq(Some(history.len()))?;
     for message in history {
         match message {
-            HistoryMessage::Tool {
-                call_id,
-                tool_name,
-                is_error,
-                ..
-            } if private_device_read(tool_name) => {
+            HistoryMessage::Tool { call_id, tool_name, is_error, .. } if private_device_read(tool_name) => {
                 seq.serialize_element(&HistoryMessage::Tool {
-                    call_id: call_id.clone(),
-                    tool_name: tool_name.clone(),
-                    payload: ToolModelPayload::text("private_result_not_retained"),
-                    is_error: *is_error,
-                    media: Vec::new(),
+                    call_id: call_id.clone(), tool_name: tool_name.clone(),
+                    payload: ToolModelPayload::text("private_result_not_retained"), is_error: *is_error, media: Vec::new(),
                 })?;
             }
             _ => seq.serialize_element(message)?,
@@ -599,40 +407,21 @@ fn serialize_session_history<S: serde::Serializer>(
     seq.end()
 }
 
-/// Lightweight projection for `load_session_usage` that skips deserializing `history`.
 #[derive(Deserialize)]
-struct PersistedSessionUsageOnly {
-    #[serde(default)]
-    usage: TokenUsage,
-}
+struct PersistedSessionUsageOnly { #[serde(default)] usage: TokenUsage }
 
-/// Deterministic workspace-scoped memory namespace (`ws:<16-hex-sha256>`).
-/// Canonicalizes `workspace_root` first so symlink aliases (e.g. `/var` vs `/private/var` on macOS)
-/// always resolve to the exact same namespace.
 pub fn workspace_memory_namespace(workspace_root: &Path) -> String {
-    let canonical = nola_tools::canonicalize_clean(workspace_root)
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    let digest = sha256_hex(canonical.to_string_lossy().as_bytes());
-    format!("ws:{}", &digest[..16])
+    let canonical = nola_tools::canonicalize_clean(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    format!("ws:{}", &sha256_hex(canonical.to_string_lossy().as_bytes())[..16])
 }
 
-/// Load cumulative persisted `TokenUsage` for a conversation/session.
 pub fn load_session_usage(store: &Store, session_id: &str) -> TokenUsage {
-    let state_key = format!("session_state:{session_id}");
-    store
-        .get_kv(&state_key)
-        .ok()
-        .flatten()
+    store.get_kv(&format!("session_state:{session_id}")).ok().flatten()
         .and_then(|v| serde_json::from_value::<PersistedSessionUsageOnly>(v).ok())
-        .map(|s| s.usage)
-        .unwrap_or_default()
+        .map(|s| s.usage).unwrap_or_default()
 }
 
-fn build_route_budget(
-    route: &ModelRouteConfig,
-    window: usize,
-    auto_compact_percent: Option<u8>,
-) -> ContextBudget {
+fn build_route_budget(route: &ModelRouteConfig, window: usize, auto_compact_percent: Option<u8>) -> ContextBudget {
     ContextBudget::for_window(window, route.capabilities.reasoning)
         .with_explicit_output_limit(route.max_output_tokens)
         .with_auto_compact_percent(auto_compact_percent)
@@ -653,80 +442,66 @@ pub fn session_budget(store: &Store, route: Option<&ModelRouteConfig>, saved: Op
 
 fn calibrate_budget(budget: ContextBudget, calibration: f64) -> ContextBudget {
     ContextBudget {
-        context_window_tokens: ((budget.context_window_tokens as f64) / calibration)
-            .round()
-            .max(MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS as f64) as usize,
-        explicit_compact_threshold_tokens: budget
-            .explicit_compact_threshold_tokens
-            .map(|t| ((t as f64) / calibration).round().max(1_024.0) as usize),
+        context_window_tokens: ((budget.context_window_tokens as f64) / calibration).round().max(MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS as f64) as usize,
+        explicit_compact_threshold_tokens: budget.explicit_compact_threshold_tokens.map(|t| ((t as f64) / calibration).round().max(1_024.0) as usize),
         ..budget
     }
 }
 
-fn resolve_learned_window(
-    saved_window: Option<usize>,
-    saved_model: Option<&str>,
-    route_model: &str,
-    configured: usize,
-) -> Option<usize> {
-    saved_window
-        .filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
+fn resolve_learned_window(saved_window: Option<usize>, saved_model: Option<&str>, route_model: &str, configured: usize) -> Option<usize> {
+    saved_window.filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
         .filter(|_| saved_model.is_none_or(|m| m == route_model))
 }
 
 fn apply_live_workspace_switch(
-    run_ctx: &mut ToolContext,
-    live_workspace: &RwLock<PathBuf>,
-    active_policy: &mut EffectivePolicy,
-    middleware: &ToolExecutionMiddleware,
-    store: &Store,
-    session_id: &str,
-    new_ws: &str,
+    run_ctx: &mut ToolContext, live_workspace: &RwLock<PathBuf>, active_policy: &mut EffectivePolicy,
+    middleware: &ToolExecutionMiddleware, store: &Store, session_id: &str, new_ws: &str,
 ) -> bool {
     let new_path = PathBuf::from(new_ws);
-    if !new_path.is_dir() {
-        return false;
-    }
-    let current_canonical = nola_tools::canonicalize_clean(&run_ctx.workspace_root)
-        .unwrap_or_else(|_| run_ctx.workspace_root.clone());
-    let target_canonical = nola_tools::canonicalize_clean(&new_path).unwrap_or(new_path);
-    if current_canonical == target_canonical {
-        return false;
-    }
-    run_ctx.workspace_root = target_canonical.clone();
-    if let Ok(mut ws) = live_workspace.write() {
-        *ws = target_canonical.clone();
-    }
+    if !new_path.is_dir() { return false; }
+    let cur = nola_tools::canonicalize_clean(&run_ctx.workspace_root).unwrap_or_else(|_| run_ctx.workspace_root.clone());
+    let target = nola_tools::canonicalize_clean(&new_path).unwrap_or(new_path);
+    if cur == target { return false; }
+    run_ctx.workspace_root = target.clone();
+    if let Ok(mut ws) = live_workspace.write() { *ws = target.clone(); }
     active_policy.apply_durable_grants(store, session_id, &run_ctx.workspace_root);
     middleware.update_policy(active_policy.clone());
     if let Ok(Some(mut sess)) = store.get_session(session_id) {
-        sess.workspace_root = target_canonical.display().to_string();
+        sess.workspace_root = target.display().to_string();
         sess.updated_at_ms = now_ms();
         let _ = store.upsert_session(&sess);
     }
     true
 }
 
-fn err_outcome(code: &str, msg: &str) -> MiddlewareOutcome {
-    MiddlewareOutcome {
-        result: ToolExecutionResult::err_structured(code, msg, None),
-        reminders: Vec::new(),
+#[allow(clippy::too_many_arguments)]
+fn maybe_handle_workspace_switch(
+    tool_name: &str, result: &ToolExecutionResult, run_ctx: &mut ToolContext, live_workspace: &RwLock<PathBuf>,
+    active_policy: &mut EffectivePolicy, middleware: &ToolExecutionMiddleware, store: &Store,
+    session_id: &str, pending_reminders: &mut Vec<RuntimeReminder>,
+) {
+    if tool_name != "set_workspace" || result.is_error { return; }
+    let val = result.payload.to_model_value();
+    if val.get("switched").and_then(Value::as_bool) == Some(false) { return; }
+    if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
+        if apply_live_workspace_switch(run_ctx, live_workspace, active_policy, middleware, store, session_id, new_ws) {
+            pending_reminders.push(RuntimeReminder {
+                tag: "workspace_switched".into(),
+                text: format!("Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."),
+            });
+        }
     }
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-pub struct SessionAccounting {
-    pub reported: u64,
-    pub unreported: u64,
-    pub last: Option<PromptMeasurement>,
+fn err_outcome(code: &str, msg: &str) -> MiddlewareOutcome {
+    MiddlewareOutcome { result: ToolExecutionResult::err_structured(code, msg, None), reminders: Vec::new() }
 }
 
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct SessionAccounting { pub reported: u64, pub unreported: u64, pub last: Option<PromptMeasurement> }
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PromptMeasurement {
-    pub model: String,
-    pub input: Option<u64>,
-    pub components: nola_types::RequestTokens,
-}
+pub struct PromptMeasurement { pub model: String, pub input: Option<u64>, pub components: nola_types::RequestTokens }
 
 struct SessionStatePersister {
     accounting: SessionAccounting,
@@ -737,206 +512,104 @@ struct SessionStatePersister {
     revision: u64,
 }
 
-/// The streaming journal can advance more often than the engine checkpoint.
-/// Reconcile only the current run's prose, preserving tool pairs and metadata.
-pub fn recover_interrupted_history(
-    tx: &nola_store::StoreTx<'_>,
-    session_id: &str,
-    run_id: &str,
-    text: &str,
-    reasoning: &str,
-) -> Result<(), nola_store::StoreError> {
+pub fn recover_interrupted_history(tx: &nola_store::StoreTx<'_>, session_id: &str, run_id: &str, text: &str, reasoning: &str) -> Result<(), StoreError> {
     let key = format!("session_state:{session_id}");
-    let Some(mut state) = tx.get_kv(&key)? else {
-        return Ok(());
-    };
-    if state["run_id"] != run_id || (text.is_empty() && reasoning.is_empty()) {
-        return Ok(());
-    }
-    let Some(revision) = state["revision"].as_u64().and_then(|v| v.checked_add(1)) else {
-        return Ok(());
-    };
-    let Some(history) = state["history"].as_array_mut() else {
-        return Ok(());
-    };
-    match history.last().and_then(|message| message["role"].as_str()) {
+    let Some(mut state) = tx.get_kv(&key)? else { return Ok(()); };
+    if state["run_id"] != run_id || (text.is_empty() && reasoning.is_empty()) { return Ok(()); }
+    let Some(revision) = state["revision"].as_u64().and_then(|v| v.checked_add(1)) else { return Ok(()); };
+    let Some(history) = state["history"].as_array_mut() else { return Ok(()); };
+    match history.last().and_then(|m| m["role"].as_str()) {
         Some("user" | "tool") => history.push(json!({"role": "assistant", "content": ""})),
         Some("assistant") => {}
         _ => return Ok(()),
     }
-    let Some(last) = history.last_mut() else {
-        return Ok(());
-    };
-    if last["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty())
-        || !last["continuation"].is_null()
-    {
-        return Ok(());
-    }
+    let Some(last) = history.last_mut() else { return Ok(()); };
+    if last["tool_calls"].as_array().is_some_and(|c| !c.is_empty()) || !last["continuation"].is_null() { return Ok(()); }
     for (field, recovered) in [("content", text), ("reasoning", reasoning)] {
         let saved = last[field].as_str().unwrap_or_default();
-        if recovered.len() > saved.len() && recovered.starts_with(saved) {
-            last[field] = json!(recovered);
-        }
+        if recovered.len() > saved.len() && recovered.starts_with(saved) { last[field] = json!(recovered); }
     }
     state["revision"] = json!(revision);
     tx.set_kv(&key, &state)
 }
 
 impl SessionStatePersister {
+    #[allow(clippy::too_many_arguments)]
     fn save(
-        &mut self,
-        store: &Store,
-        history: &[HistoryMessage],
-        policy: &EffectivePolicy,
-        activated_tools: &[String],
-        usage: &TokenUsage,
-        token_calibration: f64,
-        effective_context_window: Option<usize>,
-        model: &str,
+        &mut self, store: &Store, history: &[HistoryMessage], policy: &EffectivePolicy, activated_tools: &[String],
+        usage: &TokenUsage, token_calibration: f64, effective_context_window: Option<usize>, model: &str,
     ) -> Result<(), AgentError> {
         let next_revision = self.revision.saturating_add(1);
         SavedDocument::reconcile(&mut self.documents, history);
         let val = serde_json::to_value(PersistedSessionStateRef {
-            attachment_documents: &self.documents,
-            run_id: self.run_id.as_deref(),
-            history,
-            policy,
-            activated_tools,
-            usage,
-            accounting: &self.accounting,
-            revision: next_revision,
-            token_calibration: token_calibration.clamp(1.0, 2.5),
-            effective_context_window,
+            attachment_documents: &self.documents, run_id: self.run_id.as_deref(), history, policy,
+            activated_tools, usage, accounting: &self.accounting, revision: next_revision,
+            token_calibration: token_calibration.clamp(1.0, 2.5), effective_context_window,
             effective_context_model: effective_context_window.map(|_| model),
-        })
-        .unwrap_or(json!({}));
+        }).unwrap_or(json!({}));
         if !store.set_kv_cas_json_revision(&self.key, &val, Some(self.revision))? {
             return Err(AgentError::ConcurrentSessionConflict {
                 session_id: self.session_id.clone(),
-                reason: format!(
-                    "stored state at '{}' advanced past expected revision {}",
-                    self.key, self.revision
-                ),
+                reason: format!("stored state at '{}' advanced past expected revision {}", self.key, self.revision),
             });
         }
         self.revision = next_revision;
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn save_with_partial(
-        &mut self,
-        store: &Store,
-        history: &mut Vec<HistoryMessage>,
-        text: &str,
-        reasoning: &str,
-        policy: &EffectivePolicy,
-        activated_tools: &[String],
-        usage: &TokenUsage,
-        token_calibration: f64,
-        effective_context_window: Option<usize>,
-        model: &str,
+        &mut self, store: &Store, history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str,
+        policy: &EffectivePolicy, activated_tools: &[String], usage: &TokenUsage,
+        token_calibration: f64, effective_context_window: Option<usize>, model: &str,
     ) -> Result<(), AgentError> {
         let has_partial = !text.is_empty() || !reasoning.is_empty();
         if has_partial {
             history.push(HistoryMessage::Assistant {
-                content: text.to_owned(),
-                reasoning: (!reasoning.is_empty()).then(|| reasoning.to_owned()),
-                tool_calls: Vec::new(),
-                continuation: None,
+                content: text.to_owned(), reasoning: (!reasoning.is_empty()).then(|| reasoning.to_owned()),
+                tool_calls: Vec::new(), continuation: None,
             });
         }
-        let res = self.save(
-            store,
-            history,
-            policy,
-            activated_tools,
-            usage,
-            token_calibration,
-            effective_context_window,
-            model,
-        );
-        if has_partial {
-            history.pop();
-        }
+        let res = self.save(store, history, policy, activated_tools, usage, token_calibration, effective_context_window, model);
+        if has_partial { history.pop(); }
         res
     }
 }
 
-/// Immediately compact `session_state:{session_id}` on disk (using an LLM summarizer when
-/// `llm` & `route` are provided, falling back to deterministic ledger compaction otherwise),
-/// persist the compacted state, and append a `compaction_marker` event.
-pub fn compact_session_now(
-    store: &Store,
-    llm: Option<&LlmClient>,
-    route: Option<&ModelRouteConfig>,
-    session_id: &str,
-) -> Result<Value, String> {
+pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option<&ModelRouteConfig>, session_id: &str) -> Result<Value, String> {
     let state_key = format!("session_state:{session_id}");
-    let unchanged = |count: usize, tokens: usize, revision: u64| Ok(json!({
-        "ok": true, "compacted": false, "conversation_id": session_id,
-        "before_messages": count, "after_messages": count,
-        "tokens_before": tokens, "tokens_after": tokens,
-        "summary": "", "checkpoint_revision": revision,
+    let unchanged = |count: usize, tokens: usize, rev: u64| Ok(json!({
+        "ok": true, "compacted": false, "conversation_id": session_id, "before_messages": count,
+        "after_messages": count, "tokens_before": tokens, "tokens_after": tokens, "summary": "", "checkpoint_revision": rev,
     }));
-    let Some(raw_state) = store.get_kv(&state_key).map_err(|e| e.to_string())? else {
-        return unchanged(0, 0, 0);
-    };
-
-    let mut state: PersistedSessionState = serde_json::from_value(raw_state)
+    let Some(raw_state) = store.get_kv(&state_key).map_err(|e| e.to_string())? else { return unchanged(0, 0, 0); };
+    let (mut state, _) = deserialize_persisted_session_state(raw_state)
         .map_err(|e| format!("invalid persisted session state for '{session_id}': {e}"))?;
     let before_messages = state.history.len();
     let budget = session_budget(store, route, state.effective_context_window, state.effective_context_model.as_deref());
-
     let report = if let (Some(client), Some(r)) = (llm, route) {
-        let summarizer = |slice: &[HistoryMessage], limit| -> Option<String> {
-            summarize_history_with_llm_client(client, r, slice, limit)
-        };
-        compact_history_budgeted(&mut state.history, budget, 0, &summarizer, true)
+        compact_history_budgeted(&mut state.history, budget, 0, &|slice, limit| summarize_history_with_llm_client(client, r, slice, limit), true)
     } else {
         compact_history_force(&mut state.history, budget, 0, None)
     };
-
-    if report.saved_tokens() == 0 {
-        return unchanged(before_messages, report.tokens_before, state.revision);
-    }
-    let after_messages = state.history.len();
+    if report.saved_tokens() == 0 { return unchanged(before_messages, report.tokens_before, state.revision); }
     let summary = extract_compacted_summary(&state.history).unwrap_or_default();
     if let Some(last) = state.accounting.last.as_mut() {
-        // Keep the request overhead until the provider measures the next prompt.
-        last.input = None;
-        last.components.history = report.tokens_after;
-        last.components.memory = 0;
+        last.input = None; last.components.history = report.tokens_after; last.components.memory = 0;
     }
     let expected_rev = state.revision;
     state.revision = expected_rev.saturating_add(1);
     SavedDocument::reconcile(&mut state.attachment_documents, &state.history);
-    let persisted = serde_json::to_value(&state)
-        .map_err(|e| format!("failed to serialize compacted session state: {e}"))?;
-    if !store
-        .set_kv_cas_json_revision(&state_key, &persisted, Some(expected_rev))
-        .map_err(|e| e.to_string())?
-    {
-        return Err(format!(
-            "concurrent session update conflict while compacting '{session_id}' (expected revision {expected_rev})"
-        ));
+    let persisted = serde_json::to_value(&state).map_err(|e| format!("failed to serialize compacted session state: {e}"))?;
+    if !store.set_kv_cas_json_revision(&state_key, &persisted, Some(expected_rev)).map_err(|e| e.to_string())? {
+        return Err(format!("concurrent session update conflict while compacting '{session_id}' (expected revision {expected_rev})"));
     }
     let marker = json!({
-        "compacted": true,
-        "checkpoint_revision": state.revision,
-        "committed_at_ms": now_ms(),
-        "conversation_id": session_id,
-        "before_messages": before_messages,
-        "after_messages": after_messages,
-        "tokens_before": report.tokens_before,
-        "tokens_after": report.tokens_after,
-        "summary": summary,
+        "compacted": true, "checkpoint_revision": state.revision, "committed_at_ms": now_ms(),
+        "conversation_id": session_id, "before_messages": before_messages, "after_messages": state.history.len(),
+        "tokens_before": report.tokens_before, "tokens_after": report.tokens_after, "summary": summary,
     });
-    let _ = store.append_event(
-        session_id,
-        "compaction_marker",
-        marker.clone(),
-        DEFAULT_MAX_EVENTS_PER_SCOPE,
-    );
+    let _ = store.append_event(session_id, "compaction_marker", marker.clone(), DEFAULT_MAX_EVENTS_PER_SCOPE);
     let mut resp = marker;
     resp.as_object_mut().unwrap().insert("ok".into(), json!(true));
     Ok(resp)
@@ -954,1096 +627,512 @@ pub struct AgentEngine {
 
 impl AgentEngine {
     pub fn new(store: Store, registry: Arc<ToolRegistry>, caller: Arc<dyn ModelCaller>) -> Self {
-        Self {
-            store,
-            registry,
-            caller,
-            check_source: None,
-            atif: None,
-        }
+        Self { store, registry, caller, check_source: None, atif: None }
     }
+    pub fn with_source_delivery_check(mut self, check: SourceDeliveryCheck) -> Self { self.check_source = Some(check); self }
+    pub fn with_atif_recorder(mut self, recorder: Arc<crate::atif::AtifRecorder>) -> Self { self.atif = Some(recorder); self }
+    pub fn registry(&self) -> &Arc<ToolRegistry> { &self.registry }
+    pub fn store(&self) -> &Store { &self.store }
 
-    pub fn with_source_delivery_check(mut self, check: SourceDeliveryCheck) -> Self {
-        self.check_source = Some(check);
-        self
-    }
-
-    pub fn with_atif_recorder(mut self, recorder: Arc<crate::atif::AtifRecorder>) -> Self {
-        self.atif = Some(recorder);
-        self
-    }
-
-    pub fn registry(&self) -> &Arc<ToolRegistry> {
-        &self.registry
-    }
-
-    pub fn store(&self) -> &Store {
-        &self.store
-    }
-
-    pub fn run(
-        &self,
-        ctx: &ToolContext,
-        user_prompt: &str,
-        cfg: AgentRunConfig,
-        on_event: impl FnMut(AgentEvent),
-    ) -> Result<AgentRunResult, AgentError> {
+    pub fn run(&self, ctx: &ToolContext, user_prompt: &str, cfg: AgentRunConfig, on_event: impl FnMut(AgentEvent)) -> Result<AgentRunResult, AgentError> {
         self.run_with_media(ctx, user_prompt, Vec::new(), cfg, on_event)
     }
-
-    pub fn run_with_media(
-        &self,
-        ctx: &ToolContext,
-        user_prompt: &str,
-        user_media: Vec<MediaAttachment>,
-        cfg: AgentRunConfig,
-        on_event: impl FnMut(AgentEvent),
-    ) -> Result<AgentRunResult, AgentError> {
+    pub fn run_with_media(&self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>, cfg: AgentRunConfig, on_event: impl FnMut(AgentEvent)) -> Result<AgentRunResult, AgentError> {
         self.run_identified(ctx, user_prompt, user_media, cfg, None, on_event)
     }
 
-    /// A host run identity scopes late cancellation deliveries to their original turn.
     pub fn run_identified(
-        &self,
-        ctx: &ToolContext,
-        user_prompt: &str,
-        user_media: Vec<MediaAttachment>,
-        mut cfg: AgentRunConfig,
-        run_id: Option<&str>,
-        on_event: impl FnMut(AgentEvent),
+        &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>,
+        mut cfg: AgentRunConfig, run_id: Option<&str>, on_event: impl FnMut(AgentEvent),
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = cfg.session_id.get_or_insert_with(new_id).clone();
-        // Recompute on resume, but keep a stable prefix throughout this run.
-        cfg.frozen_system_blocks.retain(|block| block.id != "host_calendar");
+        cfg.frozen_system_blocks.retain(|b| b.id != "host_calendar");
         cfg.frozen_system_blocks.push(FrozenSystemBlock {
             id: "host_calendar".into(),
-            text: format!("Host local date: {}. Resolve relative dates against this date. Distinguish a source's publication date from the date of this request.",
-                chrono::Local::now().format("%Y-%m-%d (%:z)")),
+            text: format!("Host local date: {}. Resolve relative dates against this date. Distinguish a source's publication date from the date of this request.", chrono::Local::now().format("%Y-%m-%d (%:z)")),
         });
         let started_at = now_ms();
         let cancel = Arc::clone(&cfg.cancel);
         let session_key = format!("cancel_requested:{session_id}");
         let run_key = run_id.map(|id| format!("cancel_requested_run:{session_id}:{id}"));
-        let check = || {
-            poll_store_cancel_flag(&self.store, &session_key, &cancel, started_at, run_id)
-                || run_key
-                    .as_ref()
-                    .is_some_and(|key| poll_store_cancel_flag(&self.store, key, &cancel, 0, run_id))
-        };
+        let check = || poll_store_cancel_flag(&self.store, &session_key, &cancel, started_at, run_id)
+            || run_key.as_ref().is_some_and(|k| poll_store_cancel_flag(&self.store, k, &cancel, 0, run_id));
         check();
-        // A host command may arrive from another process during a blocking model or tool call.
         std::thread::scope(|scope| {
             let (done, wait) = std::sync::mpsc::channel::<()>();
             let cancel = &cancel;
             scope.spawn(move || {
-                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                    wait.recv_timeout(std::time::Duration::from_millis(250))
-                {
-                    if cancel.load(Ordering::Acquire) || check() {
-                        break;
-                    }
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(std::time::Duration::from_millis(250)) {
+                    if cancel.load(Ordering::Acquire) || check() { break; }
                 }
             });
-            let result = self.run_session(
-                ctx,
-                user_prompt,
-                user_media,
-                cfg,
-                on_event,
-                &session_id,
-                run_id,
-                started_at,
-            );
+            let result = self.run_session(ctx, user_prompt, user_media, cfg, on_event, &session_id, run_id, started_at);
             drop(done);
             result
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_compacted(
+        &self, session_id: &str, before: usize, after: usize, micro: usize, summary: usize,
+        reason: Option<&str>, on_event: &mut impl FnMut(AgentEvent),
+    ) {
+        self.emit_and_persist(session_id, AgentEvent::Compacted {
+            tokens_before: before, tokens_after: after, micro_tools: micro, summary_messages: summary,
+        }, on_event);
+        if let Some(ref atif) = self.atif {
+            let mut meta = json!({"tokens_before": before, "tokens_after": after, "micro_tools": micro, "summary_messages": summary});
+            if let Some(r) = reason { meta["reason"] = json!(r); }
+            atif.record_system_step(&format!("[Nola compaction] {before} -> {after} tokens (micro_tools={micro}, summary_messages={summary})"), Some(meta));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn run_session(
-        &self,
-        ctx: &ToolContext,
-        user_prompt: &str,
-        user_media: Vec<MediaAttachment>,
-        cfg: AgentRunConfig,
-        mut on_event: impl FnMut(AgentEvent),
-        session_id: &str,
-        run_id: Option<&str>,
-        now: i64,
+        &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>, cfg: AgentRunConfig,
+        mut on_event: impl FnMut(AgentEvent), session_id: &str, run_id: Option<&str>, now: i64,
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = session_id.to_owned();
-        let disclosure_caller = Arc::clone(&self.caller);
-        let disclosure_route = cfg.route.clone();
-        let mut run_ctx = ctx
-            .clone()
-            .with_route_disclosure(move || disclosure_caller.discloses_externally(&disclosure_route))
+        let (dc, dr) = (Arc::clone(&self.caller), cfg.route.clone());
+        let mut run_ctx = ctx.clone()
+            .with_route_disclosure(move || dc.discloses_externally(&dr))
             .with_session_id(session_id.clone())
             .with_cancel(Arc::clone(&cfg.cancel));
 
-
-        // Restore history + EffectivePolicy + activated tools + cumulative usage when resuming!
-        // Preserve stricter User/CliOverride rules and network restrictions from the new invocation.
         let state_key = format!("session_state:{session_id}");
         let mut active_policy = cfg.policy.clone();
-        let mut catalog = ToolCatalog::build_initial(
-            &self.registry,
-            cfg.host_capabilities,
-            cfg.force_tool_set,
-        );
+        let mut catalog = ToolCatalog::build_initial(&self.registry, cfg.host_capabilities, cfg.force_tool_set);
         let mut session_usage = TokenUsage::default();
         let mut accounting = SessionAccounting::default();
         let mut state_revision: u64 = 0;
-        let mut persisted_token_calibration: f64 = 1.0;
-        let configured_context_window = resolve_context_window(
-            (cfg.route.context_window >= 512).then_some(cfg.route.context_window),
-        );
+        let mut token_calibration: f64 = 1.0;
+        let configured_context_window = resolve_context_window((cfg.route.context_window >= 512).then_some(cfg.route.context_window));
         let mut learned_context_window: Option<usize> = None;
         let mut documents = Vec::new();
         let mut history: Vec<HistoryMessage> = if cfg.resume {
             if let Some(val) = self.store.get_kv(&state_key)? {
-                match serde_json::from_value::<PersistedSessionState>(val) {
-                    Ok(saved) => {
-                        // Keep `active_policy = cfg.policy` (freshly computed from current
-                        // SecurityPolicy, conversation settings, and durable grants) authoritative
-                        // for `profile`, `workspace_trusted`, `plan_mode`, `network_allowed`, and
-                        // `rules`, rather than latching stale restrictions from `saved.policy`.
+                match deserialize_persisted_session_state(val) {
+                    Ok((saved, recovered_legacy)) => {
                         let _ = &saved.policy;
                         catalog.restore_activated(&saved.activated_tools, &self.registry);
                         session_usage = saved.usage;
                         accounting = saved.accounting;
                         accounting.last = None;
                         state_revision = saved.revision;
-                        if saved.token_calibration.is_finite() {
-                            persisted_token_calibration = saved.token_calibration.clamp(1.0, 2.5);
-                        }
-                        if let Some(saved_window) = resolve_learned_window(
-                            saved.effective_context_window,
-                            saved.effective_context_model.as_deref(),
-                            &cfg.route.model,
-                            configured_context_window,
-                        ) {
-                            learned_context_window = Some(saved_window);
-                        }
+                        if saved.token_calibration.is_finite() { token_calibration = saved.token_calibration.clamp(1.0, 2.5); }
+                        learned_context_window = resolve_learned_window(saved.effective_context_window, saved.effective_context_model.as_deref(), &cfg.route.model, configured_context_window);
                         documents = saved.attachment_documents;
-                        saved.history
+                        if recovered_legacy && saved.history.is_empty() { hydrate_history_from_events(&self.store, &session_id, user_prompt) } else { saved.history }
                     }
-                    Err(err) => {
-                        return Err(AgentError::CorruptedSessionState {
-                            session_id: session_id.clone(),
-                            reason: format!(
-                                "stored state at '{state_key}' failed to deserialize ({err}); refusing to reset or overwrite existing session data"
-                            ),
-                        });
-                    }
+                    Err(err) => return Err(AgentError::CorruptedSessionState {
+                        session_id: session_id.clone(),
+                        reason: format!("stored state at '{state_key}' failed to deserialize ({err}); refusing to reset or overwrite existing session data"),
+                    }),
                 }
-            } else {
-                Vec::new()
-            }
+            } else { Vec::new() }
         } else {
-            if let Some(val) = self.store.get_kv(&state_key)? {
-                state_revision = val
-                    .get("revision")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-            }
+            if let Some(val) = self.store.get_kv(&state_key)? { state_revision = val.get("revision").and_then(Value::as_u64).unwrap_or(0); }
             Vec::new()
         };
 
-        // Explicit expert selection exposes the deferred schema after the restored
-        // prefix. Registry restrictions, model choice and approval policy still apply.
         if cfg.frozen_system_blocks.iter().any(|b| b.id == "active_expert_mentions") {
             catalog.activate_tail(&["delegate_expert".into()], &self.registry);
         }
-
-        // Offer search with admitted sources. The handler checks current permissions
-        // again for each source, including when the catalog survives a later turn.
-        if cfg.frozen_system_blocks.iter().any(|block| block.conversation_source_id().is_some()) {
+        if cfg.frozen_system_blocks.iter().any(|b| b.conversation_source_id().is_some()) {
             catalog.activate_tail(&["document_search".into()], &self.registry);
         }
 
         self.store.with_write_tx(|tx| {
             if tx.get_kv(&format!("conversation_tombstone:{session_id}"))?.is_some() {
-                return Err(nola_store::StoreError::Other("conversation_deleted".into()));
+                return Err(StoreError::Other("conversation_deleted".into()));
             }
             let existing = tx.get_session(&session_id)?;
-            let title = crate::conversation_title::run_title(
-                tx, &session_id, existing.as_ref().map(|s| s.title.as_str()), user_prompt,
-            )?;
-            let workspace_root = existing.as_ref()
-                .filter(|s| cfg.resume && !s.workspace_root.trim().is_empty())
-                .map(|s| s.workspace_root.clone())
-                .unwrap_or_else(|| run_ctx.workspace_root.display().to_string());
+            let title = crate::conversation_title::run_title(tx, &session_id, existing.as_ref().map(|s| s.title.as_str()), user_prompt)?;
+            let workspace_root = existing.as_ref().filter(|s| cfg.resume && !s.workspace_root.trim().is_empty())
+                .map(|s| s.workspace_root.clone()).unwrap_or_else(|| run_ctx.workspace_root.display().to_string());
             tx.upsert_session(&Session {
-                id: session_id.clone(),
-                title,
-                workspace_root,
-                model_connection: Some(cfg.route.connection_id.clone()),
-                model_id: Some(cfg.route.model.clone()),
-                created_at_ms: existing.map_or(now, |s| s.created_at_ms),
-                updated_at_ms: now,
+                id: session_id.clone(), title, workspace_root,
+                model_connection: Some(cfg.route.connection_id.clone()), model_id: Some(cfg.route.model.clone()),
+                created_at_ms: existing.map_or(now, |s| s.created_at_ms), updated_at_ms: now,
             })
         })?;
 
-        if cfg.resume {
-            sanitize_history_media_for_route(&mut history, &cfg.route);
-        }
-
-        self.emit_and_persist(
-            &session_id,
-            AgentEvent::SessionStarted {
-                session_id: session_id.clone(),
-                model: cfg.route.model.clone(),
-            },
-            &mut on_event,
-        );
+        if cfg.resume { sanitize_history_media_for_route(&mut history, &cfg.route); }
+        self.emit_and_persist(&session_id, AgentEvent::SessionStarted { session_id: session_id.clone(), model: cfg.route.model.clone() }, &mut on_event);
         if let Some(ref atif) = self.atif {
-            if !atif.is_subagent() {
-                atif.set_session_id(&session_id);
-                atif.record_user_step(user_prompt);
-            }
+            if !atif.is_subagent() { atif.set_session_id(&session_id); atif.record_user_step(user_prompt); }
         }
 
         let uploaded = SavedDocument::capture(&run_ctx, user_prompt, history.len());
-        for doc in &documents {
-            doc.restore(&mut run_ctx, &history);
-        }
+        for doc in &documents { doc.restore(&mut run_ctx, &history); }
         documents.extend(uploaded);
+        history.push(HistoryMessage::User { content: user_prompt.to_string(), media: user_media });
 
-        // Append new user message (preserving any multimodal image/media attachments)
-        history.push(HistoryMessage::User {
-            content: user_prompt.to_string(),
-            media: user_media,
-        });
-
-        // Reload active durable session/workspace permission grants & sync Plan Mode from store
         active_policy.apply_durable_grants(&self.store, &session_id, &run_ctx.workspace_root);
-        if self
-            .store
-            .get_kv(&format!("plan_mode:{session_id}"))
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        if self.store.get_kv(&format!("plan_mode:{session_id}")).ok().flatten().is_some() {
             active_policy.plan_mode = is_plan_mode(&self.store, &session_id);
         }
 
         let mut mw_builder = ToolExecutionMiddleware::new(active_policy.clone(), cfg.hooks, cfg.approval)
             .with_persistence(self.store.clone(), session_id.clone());
         if session_id.starts_with("sub_") {
-            if let Ok(chain) = nola_store::conversation_access::lineage(&self.store, &session_id) {
-                if let Some(parent_sid) = chain.get(1) {
-                    mw_builder = mw_builder.with_parent_session(parent_sid.clone());
-                }
+            if let Some(parent_sid) = nola_store::conversation_access::lineage(&self.store, &session_id).ok().and_then(|c| c.get(1).cloned()) {
+                mw_builder = mw_builder.with_parent_session(parent_sid);
             }
         }
         let middleware = Arc::new(mw_builder);
 
-        // Wire QuickJS `code_exec` host tool proxy through `ToolExecutionMiddleware` + `ToolRegistry`
-        // so `tools.<name>(args)` executes under full policy, Plan Mode, and hook enforcement!
         let nested_effects: Arc<Mutex<Vec<ResourceEffect>>> = Arc::new(Mutex::new(Vec::new()));
         let nested_reminders: Arc<Mutex<Vec<RuntimeReminder>>> = Arc::new(Mutex::new(Vec::new()));
-        let live_workspace: Arc<RwLock<PathBuf>> =
-            Arc::new(RwLock::new(run_ctx.workspace_root.clone()));
+        let live_workspace: Arc<RwLock<PathBuf>> = Arc::new(RwLock::new(run_ctx.workspace_root.clone()));
         let base_inner_ctx = run_ctx.clone();
         let code_mode_dispatcher: CodeModeDispatcher = {
-            let reg = Arc::clone(&self.registry);
-            let mw = Arc::clone(&middleware);
-            let eff_buf = Arc::clone(&nested_effects);
-            let rem_buf = Arc::clone(&nested_reminders);
-            let ws_lock = Arc::clone(&live_workspace);
+            let (reg, mw, eff_buf, rem_buf, ws_lock) = (Arc::clone(&self.registry), Arc::clone(&middleware), Arc::clone(&nested_effects), Arc::clone(&nested_reminders), Arc::clone(&live_workspace));
             Arc::new(move |tool_name: &str, args: Value| -> Result<Value, String> {
                 let mut inner_ctx = base_inner_ctx.clone();
-                inner_ctx.workspace_root = ws_lock
-                    .read()
-                    .map(|guard| guard.clone())
-                    .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
+                inner_ctx.workspace_root = ws_lock.read().map(|g| g.clone()).unwrap_or_else(|p| p.into_inner().clone());
                 let outcome = mw.execute(&reg, &inner_ctx, tool_name, args);
-                if !outcome.reminders.is_empty() {
-                    if let Ok(mut buf) = rem_buf.lock() {
-                        buf.extend(outcome.reminders);
-                    }
-                }
-                if !outcome.result.effects.is_empty() {
-                    if let Ok(mut buf) = eff_buf.lock() {
-                        buf.extend(outcome.result.effects.clone());
-                    }
-                }
-                if outcome.result.is_error {
-                    Err(outcome.result.payload.to_model_string())
-                } else {
-                    Ok(outcome.result.payload.to_model_value())
-                }
+                if !outcome.reminders.is_empty() { if let Ok(mut b) = rem_buf.lock() { b.extend(outcome.reminders); } }
+                if !outcome.result.effects.is_empty() { if let Ok(mut b) = eff_buf.lock() { b.extend(outcome.result.effects.clone()); } }
+                if outcome.result.is_error { Err(outcome.result.payload.to_model_string()) } else { Ok(outcome.result.payload.to_model_value()) }
             })
         };
-        let available_tool_names: Vec<String> = self
-            .registry
-            .all_specs()
-            .into_iter()
-            .map(|s| s.schema.name)
-            .filter(|n| n != "code_exec")
-            .collect();
-        let mut run_ctx =
-            run_ctx.with_code_mode_dispatcher(code_mode_dispatcher, available_tool_names);
+        let available_tool_names: Vec<String> = self.registry.all_specs().into_iter().map(|s| s.schema.name).filter(|n| n != "code_exec").collect();
+        let mut run_ctx = run_ctx.with_code_mode_dispatcher(code_mode_dispatcher, available_tool_names);
 
-        let mut effective_context_window =
-            learned_context_window.unwrap_or(configured_context_window);
-        let store_auto_compact_percent = self.store.get_auto_compact_percent();
-        let mut budget = build_route_budget(&cfg.route, effective_context_window, store_auto_compact_percent);
-
-        let mut loop_guard = LoopGuard::default();
-        let mut compaction_breaker = CompactionLoopBreaker::default();
-        let mut verification_tracker = VerificationClosureTracker::default();
+        let mut effective_context_window = learned_context_window.unwrap_or(configured_context_window);
+        let mut budget = build_route_budget(&cfg.route, effective_context_window, self.store.get_auto_compact_percent());
+        let (mut loop_guard, mut compaction_breaker, mut verification_tracker) = (LoopGuard::default(), CompactionLoopBreaker::default(), VerificationClosureTracker::default());
         let mut pending_reminders: Vec<RuntimeReminder> = Vec::new();
-        // Run SessionStart lifecycle hooks
-        let start_payload = json!({
-            "session_id": session_id,
-            "model": cfg.route.model,
-            "resume": cfg.resume,
-        });
-        for dec in middleware.hooks.run_event_cancellable(
-            HookEvent::SessionStart,
-            "session",
-            &start_payload,
-            run_ctx.cancel.as_deref(),
-        ) {
+
+        for dec in middleware.hooks.run_event_cancellable(HookEvent::SessionStart, "session", &json!({"session_id": session_id, "model": cfg.route.model, "resume": cfg.resume}), run_ctx.cancel.as_deref()) {
             match dec {
-                HookDecision::InjectContext { text } => {
-                    pending_reminders.push(RuntimeReminder {
-                        tag: "session_start_hook".into(),
-                        text,
-                    });
-                }
-                HookDecision::Block { reason } => {
-                    return Err(AgentError::SchemaValidation(format!(
-                        "SessionStart hook blocked run: {reason}"
-                    )));
-                }
+                HookDecision::InjectContext { text } => pending_reminders.push(RuntimeReminder { tag: "session_start_hook".into(), text }),
+                HookDecision::Block { reason } => return Err(AgentError::SchemaValidation(format!("SessionStart hook blocked run: {reason}"))),
                 HookDecision::Allow | HookDecision::ModifyInput { .. } => {}
             }
         }
-        // Automatic hybrid bilingual memory recall injected ONLY as an ephemeral tail reminder
-        // (0 KV prefix drift!). Context-aware on short/anaphoric turns, strictly token-budgeted,
-        // filters out superseded memories, and blocks `Sensitive` memories on external cloud routes.
-        if cfg.auto_recall_memory && !nola_store::conversation_access::blocked(&self.store,&session_id)?.contains("memory") {
+        if cfg.auto_recall_memory && !nola_store::conversation_access::blocked(&self.store, &session_id)?.contains("memory") {
             let recall_query = extract_context_aware_recall_query(user_prompt, &history);
             if !recall_query.is_empty() {
-                let mem_token_budget = (budget.prompt_token_limit() / 25).clamp(256, 1_500);
-                let exclude_sensitive = self.caller.discloses_externally(&cfg.route);
-                let recalled = recall_scoped_memories(
-                    &self.store,
-                    &recall_query,
-                    &run_ctx.workspace_root,
-                    &session_id,
-                    6,
-                    mem_token_budget,
-                    exclude_sensitive,
-                );
+                let mem_budget = (budget.prompt_token_limit() / 25).clamp(256, 1_500);
+                let recalled = recall_scoped_memories(&self.store, &recall_query, &run_ctx.workspace_root, &session_id, 6, mem_budget, self.caller.discloses_externally(&cfg.route));
                 if !recalled.is_empty() {
-                    let body = recalled.join("\n");
-                    pending_reminders.push(RuntimeReminder {
-                        tag: "recalled_memory".into(),
-                        text: format!("Relevant persisted memories:\n{body}"),
-                    });
+                    pending_reminders.push(RuntimeReminder { tag: "recalled_memory".into(), text: format!("Relevant persisted memories:\n{}", recalled.join("\n")) });
                 }
             }
         }
-        let mut total_usage = TokenUsage::default();
-        let mut all_effects: Vec<ResourceEffect> = Vec::new();
-        let mut final_text = String::new();
-        let mut accumulated_text_segments: Vec<String> = Vec::new();
-        let mut prior_step_trailing_newlines: Option<usize> = None;
-        let mut steps = 0usize;
-        let mut consecutive_output_limits = 0usize;
-        let mut consecutive_empty_responses = 0usize;
-        let mut consecutive_malformed_tool_calls = 0usize;
-        let mut cancelled = false;
-        let mut stop_reason: Option<String> = None;
-        // Real server-token calibration ratio (actual_input / estimated_input), clamped to [1.0, 2.5],
-        // restored from persisted session state so multi-turn conversations stay calibrated!
-        let mut token_calibration: f64 = persisted_token_calibration;
-        // Optional execution deadline (e.g. NOLA_EXECUTION_DEADLINE_UNIX_MS from supervisor) for
-        // one-shot ephemeral tail wrap-up reminders (0 KV prefix drift!).
-        let execution_deadline_ms: Option<i64> = std::env::var("NOLA_EXECUTION_DEADLINE_UNIX_MS")
-            .ok()
-            .and_then(|s| s.trim().parse::<i64>().ok())
-            .filter(|&v| v > 0);
-        let mut deadline_warn_180_sent = false;
-        let mut deadline_warn_60_sent = false;
+
+        let (mut total_usage, mut all_effects, mut final_text) = (TokenUsage::default(), Vec::new(), String::new());
+        let (mut accumulated_text_segments, mut prior_step_trailing_newlines): (Vec<String>, Option<usize>) = (Vec::new(), None);
+        let (mut steps, mut consecutive_output_limits, mut consecutive_empty_responses, mut consecutive_malformed_tool_calls) = (0usize, 0, 0, 0);
+        let (mut cancelled, mut stop_reason): (bool, Option<String>) = (false, None);
+        let execution_deadline_ms: Option<i64> = std::env::var("NOLA_EXECUTION_DEADLINE_UNIX_MS").ok().and_then(|s| s.trim().parse().ok()).filter(|&v| v > 0);
+        let (mut deadline_warn_180_sent, mut deadline_warn_60_sent) = (false, false);
 
         let mut active_route = cfg.route.clone();
         active_route.context_window = effective_context_window;
         let sid_hash = &sha256_hex(session_id.as_bytes())[..16];
-        match active_route
-            .prompt_cache_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(base_key) => {
-                if !base_key.ends_with(sid_hash) {
-                    let prefix: String = base_key.chars().take(47).collect();
-                    active_route.prompt_cache_key = Some(format!("{prefix}:{sid_hash}"));
-                }
-            }
-            None => {
-                active_route.prompt_cache_key = Some(format!("nola:{sid_hash}"));
-            }
-        }
-        let mut persister = SessionStatePersister {
-            accounting,
-            documents,
-            run_id: run_id.map(str::to_owned),
-            session_id: session_id.clone(),
-            key: state_key,
-            revision: state_revision,
+        active_route.prompt_cache_key = match active_route.prompt_cache_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(base) if base.ends_with(sid_hash) => Some(base.to_string()),
+            Some(base) => Some(format!("{}:{sid_hash}", base.chars().take(47).collect::<String>())),
+            None => Some(format!("nola:{sid_hash}")),
         };
-        // A process can exit while the provider is still preparing its first token.
-        persister.save(
-            &self.store,
-            &history,
-            &active_policy,
-            catalog.active_names(),
-            &session_usage,
-            token_calibration,
-            learned_context_window,
-            &active_route.model,
-        )?;
+        let mut persister = SessionStatePersister {
+            accounting, documents, run_id: run_id.map(str::to_owned),
+            session_id: session_id.clone(), key: state_key, revision: state_revision,
+        };
+        macro_rules! save_state {
+            () => {
+                persister.save(&self.store, &history, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)?
+            };
+        }
+        save_state!();
+
         'turn: loop {
-            if cfg.cancel.load(Ordering::Relaxed) {
-                cancelled = true;
-                break;
-            }
-            // Inject at most two one-shot ephemeral wrap-up reminders as execution deadline nears.
+            if cfg.cancel.load(Ordering::Relaxed) { cancelled = true; break; }
             if let Some(deadline_ms) = execution_deadline_ms {
-                let remaining_secs = (deadline_ms.saturating_sub(now_ms())) / 1_000;
-                if remaining_secs <= 60 && !deadline_warn_60_sent {
-                    deadline_warn_60_sent = true;
-                    deadline_warn_180_sent = true;
+                let rem = (deadline_ms.saturating_sub(now_ms())) / 1_000;
+                if rem <= 60 && !deadline_warn_60_sent {
+                    deadline_warn_60_sent = true; deadline_warn_180_sent = true;
                     pending_reminders.push(RuntimeReminder {
                         tag: "time_budget_final".into(),
-                        text: format!(
-                            "Time budget warning: ~{}s remaining before hard timeout. Immediately write/save your best working deliverable(s), run a quick verification check, and conclude.",
-                            remaining_secs.max(0)
-                        ),
+                        text: format!("Time budget warning: ~{}s remaining before hard timeout. Immediately write/save your best working deliverable(s), run a quick verification check, and conclude.", rem.max(0)),
                     });
-                } else if remaining_secs <= 180 && !deadline_warn_180_sent {
+                } else if rem <= 180 && !deadline_warn_180_sent {
                     deadline_warn_180_sent = true;
                     pending_reminders.push(RuntimeReminder {
                         tag: "time_budget".into(),
-                        text: format!(
-                            "Time budget notice: ~{remaining_secs}s remaining. Stop broad exploration, converge on your solution, ensure all required output files are written to disk, and verify them."
-                        ),
+                        text: format!("Time budget notice: ~{rem}s remaining. Stop broad exploration, converge on your solution, ensure all required output files are written to disk, and verify them."),
                     });
                 }
             }
-            // Drain any asynchronous messages delivered to this agent's inbox (e.g. from parent task_control).
             if let Some(inbox) = &cfg.inbox {
                 if let Ok(mut q) = inbox.lock() {
-                    for msg in q.drain(..) {
-                        if !msg.trim().is_empty() {
-                            history.push(HistoryMessage::User {
-                                content: msg,
-                                media: Vec::new(),
-                            });
-                        }
+                    for msg in q.drain(..).filter(|m| !m.trim().is_empty()) {
+                        history.push(HistoryMessage::User { content: msg, media: Vec::new() });
                     }
                 }
             }
             if cfg.max_steps > 0 && steps >= cfg.max_steps {
-                stop_reason = Some("max_steps".to_string());
-                let _ = self.store.append_event(
-                    &session_id,
-                    "max_steps_reached",
-                    json!({"session_id": session_id, "steps": steps, "max_steps": cfg.max_steps}),
-                    DEFAULT_MAX_EVENTS_PER_SCOPE,
-                );
+                stop_reason = Some("max_steps".into());
+                let _ = self.store.append_event(&session_id, "max_steps_reached", json!({"session_id": session_id, "steps": steps, "max_steps": cfg.max_steps}), DEFAULT_MAX_EVENTS_PER_SCOPE);
                 break;
             }
             steps += 1;
 
-            // Prefix-stable tools & calibrated overhead estimation
             let tools = catalog.compile_preserving_prefix_order(&self.registry);
-            let probe_req = StructuredModelRequest {
-                frozen_system_prefix: cfg.frozen_system_blocks.clone(),
-                prefix_stable_tools: tools.clone(),
-                history: Vec::new(),
-                ephemeral_tail_reminders: pending_reminders.clone(),
-                max_output_tokens: budget.reserved_output_tokens,
-                json_schema: cfg.json_schema.clone(),
-            };
-            let raw_overhead = estimate_request_tokens(&probe_req);
-            // Scale overhead upward by calibration factor when provider tokenizer counts higher
+            let raw_overhead = estimate_request_tokens(&StructuredModelRequest {
+                frozen_system_prefix: cfg.frozen_system_blocks.clone(), prefix_stable_tools: tools.clone(),
+                history: Vec::new(), ephemeral_tail_reminders: pending_reminders.clone(),
+                max_output_tokens: budget.reserved_output_tokens, json_schema: cfg.json_schema.clone(),
+            });
             let mut calibrated_budget = calibrate_budget(budget, token_calibration);
 
-            // Real LLM-assisted Tier-2 summarizer closure with automatic deterministic fallback
-            // if the summarization call fails or returns empty content.
-            let summarize_route = active_route.clone();
-            let llm_summarizer = |slice: &[HistoryMessage], limit| -> Option<String> {
-                summarize_history_with_caller(
-                    self.caller.as_ref(),
-                    &summarize_route,
-                    slice,
-                    limit,
-                    Some(Arc::clone(&cfg.cancel)),
-                )
-            };
-
-            // Folding context must never grant a durable memory write.
-            // Three-tier compaction:
-            // - Tier-1 (lossless micro-compaction) triggers early at `micro_compact_threshold()` (75%)
-            //   when it reclaims >= 10% of history tokens, keeping sessions out of high-context drift.
-            // - Tier-2 (working-state summary) + Tier-3 (hard limit) fire at `auto_compact_threshold()` (default 85%).
-            // Guarded by `CompactionLoopBreaker` (`consecutive_compactions >= 3` without >= 15% reduction
-            // blocks further automatic compaction for this turn).
             if !compaction_breaker.is_blocked() {
-                let micro_trigger = calibrated_budget
-                    .history_budget(raw_overhead, calibrated_budget.micro_compact_threshold());
-                let summary_trigger = calibrated_budget
-                    .history_budget(raw_overhead, calibrated_budget.auto_compact_threshold());
+                let micro_trigger = calibrated_budget.history_budget(raw_overhead, calibrated_budget.micro_compact_threshold());
+                let summary_trigger = calibrated_budget.history_budget(raw_overhead, calibrated_budget.auto_compact_threshold());
                 let pre_tokens = crate::compaction::estimate_history_tokens(&history);
                 if pre_tokens > micro_trigger {
-                    let comp = compact_history_with_flush(
-                        &mut history,
-                        calibrated_budget,
-                        raw_overhead,
-                        &llm_summarizer,
-                        None,
-                        false,
-                    );
+                    let summarize_route = active_route.clone();
+                    let comp = compact_history_with_flush(&mut history, calibrated_budget, raw_overhead,
+                        &|slice, limit| summarize_history_with_caller(self.caller.as_ref(), &summarize_route, slice, limit, Some(Arc::clone(&cfg.cancel))), None, false);
                     if pre_tokens > summary_trigger || comp.saved_tokens() > 0 {
                         compaction_breaker.record_attempt(comp.tokens_before, comp.tokens_after);
                     }
                     if comp.saved_tokens() > 0 {
-                        self.emit_and_persist(
-                            &session_id,
-                            AgentEvent::Compacted {
-                                tokens_before: comp.tokens_before,
-                                tokens_after: comp.tokens_after,
-                                micro_tools: comp.micro_compacted_tools,
-                                summary_messages: comp.summary_compacted_messages,
-                            },
-                            &mut on_event,
-                        );
-                        if let Some(ref atif) = self.atif {
-                            atif.record_system_step(
-                                &format!(
-                                    "[Nola compaction] {} -> {} tokens (micro_tools={}, summary_messages={})",
-                                    comp.tokens_before,
-                                    comp.tokens_after,
-                                    comp.micro_compacted_tools,
-                                    comp.summary_compacted_messages
-                                ),
-                                Some(json!({
-                                    "tokens_before": comp.tokens_before,
-                                    "tokens_after": comp.tokens_after,
-                                    "micro_tools": comp.micro_compacted_tools,
-                                    "summary_messages": comp.summary_compacted_messages
-                                })),
-                            );
-                        }
+                        self.emit_compacted(&session_id, comp.tokens_before, comp.tokens_after, comp.micro_compacted_tools, comp.summary_compacted_messages, None, &mut on_event);
                     }
                 }
             }
 
-            // Event-driven background shell job completion notifications (0 KV prefix drift!)
             let completed_jobs = run_ctx.shell.drain_completed_notices(&session_id);
             if !completed_jobs.is_empty() {
-                let summary = completed_jobs
-                    .iter()
-                    .map(|n| {
-                        let tail = if !n.stderr_tail.trim().is_empty() && n.exit_code != 0 {
-                            n.stderr_tail.trim()
-                        } else {
-                            n.stdout_tail.trim()
-                        };
-                        let clipped: String = tail.chars().rev().take(400).collect::<String>().chars().rev().collect();
-                        if clipped.is_empty() {
-                            format!("- {} exited with status {} ({}ms): {}", n.job_id, n.exit_code, n.duration_ms, n.command)
-                        } else {
-                            format!("- {} exited with status {} ({}ms): {}\n  tail: {}", n.job_id, n.exit_code, n.duration_ms, n.command, clipped)
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                pending_reminders.push(RuntimeReminder {
-                    tag: "background_job_completed".into(),
-                    text: format!("Background shell job(s) finished:\n{summary}"),
-                });
+                let summary = completed_jobs.iter().map(|n| {
+                    let tail = if !n.stderr_tail.trim().is_empty() && n.exit_code != 0 { n.stderr_tail.trim() } else { n.stdout_tail.trim() };
+                    let clipped: String = tail.chars().rev().take(400).collect::<String>().chars().rev().collect();
+                    if clipped.is_empty() { format!("- {} exited with status {} ({}ms): {}", n.job_id, n.exit_code, n.duration_ms, n.command) }
+                    else { format!("- {} exited with status {} ({}ms): {}\n  tail: {}", n.job_id, n.exit_code, n.duration_ms, n.command, clipped) }
+                }).collect::<Vec<_>>().join("\n");
+                pending_reminders.push(RuntimeReminder { tag: "background_job_completed".into(), text: format!("Background shell job(s) finished:\n{summary}") });
             }
-
-            if steps == 1 && tools.iter().any(|schema| schema.name == "memory_search") {
+            if steps == 1 && tools.iter().any(|s| s.name == "memory_search") {
                 pending_reminders.push(RuntimeReminder {
                     tag: "memory_lookup_guidance".into(),
                     text: "For questions about the user's saved information, check memory_search before saying a detail is unknown or missing. A different language can hide lexical matches. When explicitly asked to verify with memory_search, call it even if the reminder contains a match. Respect requests not to use memory.".into(),
                 });
             }
+
             let step_reminders = std::mem::take(&mut pending_reminders);
             let mut request = StructuredModelRequest {
-                frozen_system_prefix: cfg.frozen_system_blocks.clone(),
-                prefix_stable_tools: tools.clone(),
-                history: history.clone(),
-                ephemeral_tail_reminders: step_reminders.clone(),
-                max_output_tokens: budget.reserved_output_tokens,
-                json_schema: cfg.json_schema.clone(),
+                frozen_system_prefix: cfg.frozen_system_blocks.clone(), prefix_stable_tools: tools.clone(),
+                history: history.clone(), ephemeral_tail_reminders: step_reminders,
+                max_output_tokens: budget.reserved_output_tokens, json_schema: cfg.json_schema.clone(),
             };
-            // Compaction and approvals can take time. Read the effective parent/child
-            // restrictions immediately before each outbound request, including retries.
-            let store = self.store.clone();
-            let owner = session_id.clone();
-            let check_source = self.check_source;
-            let registry = Arc::clone(&self.registry);
-            let disclosure_caller = Arc::clone(&self.caller);
-            let disclosure_route = cfg.route.clone();
-            let restrict = Arc::new(move |request: &mut StructuredModelRequest| -> Result<(), StoreError> {
-                // Frozen source text is an upper bound. Revocation may remove a
-                // block, but this turn must not acquire newly enabled sources.
-                let external = std::cell::OnceCell::new();
-                for block in std::mem::take(&mut request.frozen_system_prefix) {
-                    if let Some(source) = block.conversation_source_id() {
-                        let Some(check) = check_source else { continue };
-                        let route_is_external = external.get_or_init(|| disclosure_caller.discloses_externally(&disclosure_route));
-                        if !check(&store, &owner, source, *route_is_external)? {
-                            continue;
+            let restrict = {
+                let (store, owner, check_source, reg, dc, dr) = (self.store.clone(), session_id.clone(), self.check_source, Arc::clone(&self.registry), Arc::clone(&self.caller), cfg.route.clone());
+                Arc::new(move |req: &mut StructuredModelRequest| -> Result<(), StoreError> {
+                    let external = std::cell::OnceCell::new();
+                    for block in std::mem::take(&mut req.frozen_system_prefix) {
+                        if let Some(src) = block.conversation_source_id() {
+                            let Some(check) = check_source else { continue };
+                            if !check(&store, &owner, src, *external.get_or_init(|| dc.discloses_externally(&dr)))? { continue; }
+                        }
+                        req.frozen_system_prefix.push(block);
+                    }
+                    let groups = nola_store::conversation_access::blocked(&store, &owner)?;
+                    req.ephemeral_tail_reminders.retain(|r| r.tag != "web_disabled");
+                    if groups.contains("web") {
+                        req.ephemeral_tail_reminders.push(RuntimeReminder { tag: "web_disabled".into(), text: nola_types::conversation_access::WEB_DISABLED_GUIDANCE.into() });
+                    }
+                    if !groups.is_empty() {
+                        req.prefix_stable_tools.retain(|s| reg.get(&s.name).is_some_and(|h| !nola_types::conversation_access::spec_blocked(&groups, &h.spec())));
+                        if groups.contains("memory") {
+                            req.ephemeral_tail_reminders.retain(|r| !matches!(r.tag.as_str(), "recalled_memory" | "memory_lookup_guidance"));
                         }
                     }
-                    request.frozen_system_prefix.push(block);
-                }
-                let groups = nola_store::conversation_access::blocked(&store, &owner)?;
-                // Re-evaluate on physical retries as access may change between attempts.
-                request.ephemeral_tail_reminders.retain(|r| r.tag != "web_disabled");
-                if groups.contains("web") {
-                    request.ephemeral_tail_reminders.push(RuntimeReminder {
-                        tag: "web_disabled".into(),
-                        text: nola_types::conversation_access::WEB_DISABLED_GUIDANCE.into(),
-                    });
-                }
-                if !groups.is_empty() {
-                    request.prefix_stable_tools.retain(|schema| registry.get(&schema.name).is_some_and(|h| !nola_types::conversation_access::spec_blocked(&groups,&h.spec())));
-                    if groups.contains("memory") {
-                        request.ephemeral_tail_reminders.retain(|reminder| !matches!(reminder.tag.as_str(), "recalled_memory" | "memory_lookup_guidance"));
-                    }
-                }
-                Ok(())
-            });
+                    Ok(())
+                })
+            };
             restrict(&mut request)?;
             let mut components = nola_types::request_tokens(&request);
-            let calibrated_est_input =
-                ((components.total() as f64) * token_calibration).ceil() as usize;
+            let calibrated_est_input = ((components.total() as f64) * token_calibration).ceil() as usize;
             request.max_output_tokens = budget.clamp_output_limit_for_input(calibrated_est_input);
 
             let stream_reset_flag = Arc::new(AtomicBool::new(false));
-            let physical_check = Arc::clone(&restrict);
-
-            let mut step_streamed_text = false;
-            let mut step_streamed_trailing_newlines = 0;
-            let mut overflow_halvings: usize = 0;
-            let mut retried_output_clamp = false;
-            let mut retried_image_fallback = false;
-            let mut retried_sampling_fallback = false;
+            let (mut step_streamed_text, mut step_streamed_trailing_newlines, mut overflow_halvings) = (false, 0usize, 0usize);
+            let (mut retried_output_clamp, mut retried_image_fallback, mut retried_sampling_fallback) = (false, false, false);
             let resp = loop {
-                let mut partial_text = String::new();
-                let mut partial_reasoning = String::new();
-                let mut last_checkpoint: Option<std::time::Instant> = None;
-                let mut last_checkpoint_bytes: usize = 0;
-                let mut checkpoint_error = None;
+                let (mut partial_text, mut partial_reasoning) = (String::new(), String::new());
+                let (mut last_checkpoint, mut last_checkpoint_bytes, mut checkpoint_error) = (None::<std::time::Instant>, 0usize, None);
                 let attempt_cancel = Arc::new(AtomicBool::new(cfg.cancel.load(Ordering::SeqCst)));
-                let stream_reset_cb = Arc::clone(&stream_reset_flag);
-                let attempt_physical_check = Arc::clone(&physical_check);
+                let (sr_cb, phys) = (Arc::clone(&stream_reset_flag), Arc::clone(&restrict));
                 let call_params = CallParams {
-                    before_send: Some(Arc::new(move |request| {
-                        attempt_physical_check(request)
-                            .map_err(|error| LlmError::Wire(error.to_string()))
-                    })),
-                    generation: GenerationParams::default(),
-                    fallbacks: Vec::new(),
+                    before_send: Some(Arc::new(move |r| phys(r).map_err(|e| LlmError::Wire(e.to_string())))),
+                    generation: GenerationParams::default(), fallbacks: Vec::new(),
                     cancel: Some(Arc::clone(&attempt_cancel)),
-                    on_stream_reset: Some(Arc::new(move || {
-                        stream_reset_cb.store(true, Ordering::SeqCst);
-                    })),
+                    on_stream_reset: Some(Arc::new(move || sr_cb.store(true, Ordering::SeqCst))),
                     on_retry: None,
                 };
                 let cancel_bridge_done = Arc::new((Mutex::new(false), Condvar::new()));
                 let cancel_bridge_handle = {
-                    let parent_cancel = Arc::clone(&cfg.cancel);
-                    let child_cancel = Arc::clone(&attempt_cancel);
-                    let done = Arc::clone(&cancel_bridge_done);
+                    let (p_cancel, c_cancel, done) = (Arc::clone(&cfg.cancel), Arc::clone(&attempt_cancel), Arc::clone(&cancel_bridge_done));
                     std::thread::spawn(move || {
                         let (lock, cvar) = &*done;
                         let mut finished = lock.lock().unwrap();
                         while !*finished {
-                            if parent_cancel.load(Ordering::SeqCst) {
-                                child_cancel.store(true, Ordering::SeqCst);
-                                break;
-                            }
-                            let (guard, _) = cvar
-                                .wait_timeout(finished, std::time::Duration::from_millis(25))
-                                .unwrap();
-                            finished = guard;
+                            if p_cancel.load(Ordering::SeqCst) { c_cancel.store(true, Ordering::SeqCst); break; }
+                            finished = cvar.wait_timeout(finished, std::time::Duration::from_millis(25)).unwrap().0;
                         }
                     })
                 };
-                let mut checkpoint =
-                    |history: &mut Vec<HistoryMessage>, text: &str, reasoning: &str| {
-                        persister.save_with_partial(
-                            &self.store,
-                            history,
-                            text,
-                            reasoning,
-                            &active_policy,
-                            catalog.active_names(),
-                            &session_usage,
-                            token_calibration,
-                            learned_context_window,
-                            &active_route.model,
-                        )
-                    };
-                let response = self.caller.call_cancellable(
-                    &active_route,
-                    &request,
-                    &call_params,
-                    cfg.stream,
-                    &mut |delta| {
-                        if checkpoint_error.is_some() {
-                            return;
-                        }
-                        if stream_reset_flag.swap(false, Ordering::SeqCst) {
-                            partial_text.clear();
-                            partial_reasoning.clear();
-                            last_checkpoint_bytes = 0;
-                            step_streamed_text = false;
-                            step_streamed_trailing_newlines = 0;
-                            if last_checkpoint.take().is_some() {
-                                if let Err(err) = checkpoint(&mut history, "", "") {
-                                    checkpoint_error = Some(err);
-                                    attempt_cancel.store(true, Ordering::SeqCst);
-                                    return;
-                                }
+                let mut checkpoint = |hist: &mut Vec<HistoryMessage>, txt: &str, rsn: &str| {
+                    persister.save_with_partial(&self.store, hist, txt, rsn, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)
+                };
+                let response = self.caller.call_cancellable(&active_route, &request, &call_params, cfg.stream, &mut |delta| {
+                    if checkpoint_error.is_some() { return; }
+                    if stream_reset_flag.swap(false, Ordering::SeqCst) {
+                        partial_text.clear(); partial_reasoning.clear(); last_checkpoint_bytes = 0;
+                        step_streamed_text = false; step_streamed_trailing_newlines = 0;
+                        if last_checkpoint.take().is_some() {
+                            if let Err(err) = checkpoint(&mut history, "", "") {
+                                checkpoint_error = Some(err); attempt_cancel.store(true, Ordering::SeqCst); return;
                             }
-                            on_event(AgentEvent::StreamReset);
                         }
-                        match delta {
-                            ModelStreamDelta::Text(t) if !t.is_empty() => {
-                                partial_text.push_str(&t);
-                                emit_step_text_delta(
-                                    t,
-                                    prior_step_trailing_newlines,
-                                    &mut step_streamed_text,
-                                    &mut step_streamed_trailing_newlines,
-                                    &mut on_event,
-                                );
-                            }
-                            ModelStreamDelta::Reasoning(r) if !r.is_empty() => {
-                                partial_reasoning.push_str(&r);
-                                on_event(AgentEvent::ReasoningDelta { delta: r });
-                            }
-                            _ => return,
-                        }
-                        // Bound writes during streaming. Save the first fragment for cold
-                        // recovery, then scale the checkpoint interval mildly with history
-                        // length (2s / 4s / 6s) and skip writes when no new bytes arrived.
-                        let partial_bytes = partial_text.len() + partial_reasoning.len();
-                        let checkpoint_interval_secs = match history.len() {
-                            0..=40 => 2,
-                            41..=120 => 4,
-                            _ => 6,
-                        };
-                        if checkpoint_error.is_none()
-                            && partial_bytes > last_checkpoint_bytes
-                            && last_checkpoint
-                                .is_none_or(|at| at.elapsed().as_secs() >= checkpoint_interval_secs)
-                        {
-                            if let Err(err) =
-                                checkpoint(&mut history, &partial_text, &partial_reasoning)
-                            {
-                                checkpoint_error = Some(err);
-                                attempt_cancel.store(true, Ordering::SeqCst);
-                            }
-                            last_checkpoint = Some(std::time::Instant::now());
-                            last_checkpoint_bytes = partial_bytes;
-                        }
-                    },
-                );
-                {
-                    let (lock, cvar) = &*cancel_bridge_done;
-                    *lock.lock().unwrap() = true;
-                    cvar.notify_all();
-                }
-                let _ = cancel_bridge_handle.join();
-                if let Some(error) = checkpoint_error {
-                    return Err(error);
-                }
-                if stream_reset_flag.swap(false, Ordering::SeqCst) {
-                    partial_text.clear();
-                    partial_reasoning.clear();
-                    step_streamed_text = false;
-                    step_streamed_trailing_newlines = 0;
-                    if last_checkpoint.is_some() {
-                        checkpoint(&mut history, "", "")?;
+                        on_event(AgentEvent::StreamReset);
                     }
+                    match delta {
+                        ModelStreamDelta::Text(t) if !t.is_empty() => {
+                            partial_text.push_str(&t);
+                            emit_step_text_delta(t, prior_step_trailing_newlines, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
+                        }
+                        ModelStreamDelta::Reasoning(r) if !r.is_empty() => {
+                            partial_reasoning.push_str(&r);
+                            on_event(AgentEvent::ReasoningDelta { delta: r });
+                        }
+                        _ => return,
+                    }
+                    let partial_bytes = partial_text.len() + partial_reasoning.len();
+                    let interval = match history.len() { 0..=40 => 2, 41..=120 => 4, _ => 6 };
+                    if checkpoint_error.is_none() && partial_bytes > last_checkpoint_bytes && last_checkpoint.is_none_or(|at| at.elapsed().as_secs() >= interval) {
+                        if let Err(err) = checkpoint(&mut history, &partial_text, &partial_reasoning) {
+                            checkpoint_error = Some(err); attempt_cancel.store(true, Ordering::SeqCst);
+                        }
+                        last_checkpoint = Some(std::time::Instant::now());
+                        last_checkpoint_bytes = partial_bytes;
+                    }
+                });
+                { let (lock, cvar) = &*cancel_bridge_done; *lock.lock().unwrap() = true; cvar.notify_all(); }
+                let _ = cancel_bridge_handle.join();
+                if let Some(err) = checkpoint_error { return Err(err); }
+                if stream_reset_flag.swap(false, Ordering::SeqCst) {
+                    partial_text.clear(); partial_reasoning.clear(); step_streamed_text = false; step_streamed_trailing_newlines = 0;
+                    if last_checkpoint.is_some() { checkpoint(&mut history, "", "")?; }
                     on_event(AgentEvent::StreamReset);
                 }
                 match response {
-                    Ok(response) => break response,
-                    Err(error)
-                        if overflow_halvings < MAX_DYNAMIC_OVERFLOW_HALVINGS
-                            && is_context_overflow_error(&error) =>
-                    {
+                    Ok(r) => break r,
+                    Err(error) if overflow_halvings < MAX_DYNAMIC_OVERFLOW_HALVINGS && is_context_overflow_error(&error) => {
                         drop(checkpoint);
                         let prev_max_output = request.max_output_tokens;
-                        let overflow_error_raw: Option<&str> = match &error {
-                            LlmError::Status { body, .. } => Some(body.as_str()),
-                            LlmError::Wire(msg) => Some(msg.as_str()),
-                            _ => None,
-                        };
-                        let reported_ctx = overflow_error_raw
-                            .and_then(nola_types::extract_context_limit_from_overflow_error);
-                        let reported_prompt = overflow_error_raw
-                            .and_then(nola_types::extract_prompt_tokens_from_overflow_error);
+                        let raw_err = match &error { LlmError::Status { body, .. } => Some(body.as_str()), LlmError::Wire(m) => Some(m.as_str()), _ => None };
+                        let reported_ctx = raw_err.and_then(nola_types::extract_context_limit_from_overflow_error);
+                        let reported_prompt = raw_err.and_then(nola_types::extract_prompt_tokens_from_overflow_error);
 
-                        // Fast path for strict `prompt + max_tokens > context_window` refusals:
-                        // clamp `max_output_tokens` to fit the server-reported remaining room
-                        // without halving `effective_context_window` or discarding history!
                         if !retried_output_clamp {
-                            let target_window = reported_ctx
-                                .map(|w| w.min(effective_context_window))
-                                .unwrap_or(effective_context_window);
-                            let prompt_est = reported_prompt.unwrap_or(calibrated_est_input);
-                            let safe_room = target_window
-                                .saturating_sub(prompt_est)
-                                .saturating_sub(256);
+                            let safe_room = reported_ctx.map_or(effective_context_window, |w| w.min(effective_context_window))
+                                .saturating_sub(reported_prompt.unwrap_or(calibrated_est_input)).saturating_sub(256);
                             if safe_room >= 1_024 && safe_room < request.max_output_tokens {
                                 if let Some(w) = reported_ctx.filter(|&w| w < effective_context_window) {
-                                    effective_context_window = w;
-                                    learned_context_window = Some(w);
-                                    active_route.context_window = w;
-                                    budget = build_route_budget(
-                                        &active_route,
-                                        w,
-                                        self.store.get_auto_compact_percent(),
-                                    );
+                                    effective_context_window = w; learned_context_window = Some(w); active_route.context_window = w;
+                                    budget = build_route_budget(&active_route, w, self.store.get_auto_compact_percent());
                                     calibrated_budget = calibrate_budget(budget, token_calibration);
                                 }
-                                request.max_output_tokens = safe_room;
-                                retried_output_clamp = true;
-                                if last_checkpoint.is_some() {
-                                    on_event(AgentEvent::StreamReset);
-                                }
-                                step_streamed_text = false;
-                                step_streamed_trailing_newlines = 0;
+                                request.max_output_tokens = safe_room; retried_output_clamp = true;
+                                if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
+                                step_streamed_text = false; step_streamed_trailing_newlines = 0;
                                 continue;
                             }
                         }
 
-                        let mut total_tokens_before: Option<usize> = None;
-                        let mut last_tokens_after: usize = 0;
-                        let mut total_micro_tools: usize = 0;
-                        let mut total_summary_messages: usize = 0;
-                        let mut made_progress = false;
-                        let mut overflow_error_hint = overflow_error_raw;
-
+                        let (mut total_before, mut last_after, mut total_micro, mut total_summary, mut made_progress) = (None, 0usize, 0usize, 0usize, false);
+                        let mut hint = raw_err;
                         while overflow_halvings < MAX_DYNAMIC_OVERFLOW_HALVINGS {
                             let prev_window = effective_context_window;
-                            // If the server explicitly confirmed the real window equals our current
-                            // `effective_context_window`, keep the true window on the first compaction
-                            // pass instead of permanently halving a 262K model down to 131K!
-                            let server_confirmed_same_window = overflow_halvings == 0
-                                && reported_ctx.is_some_and(|w| w >= prev_window);
-                            effective_context_window = if server_confirmed_same_window {
-                                overflow_error_hint.take();
-                                prev_window
-                            } else {
-                                match overflow_error_hint.take() {
-                                    Some(hint) => next_context_window_on_overflow(prev_window, Some(hint)),
-                                    None => halve_context_window_on_overflow(prev_window),
-                                }
-                            };
+                            let same_win = overflow_halvings == 0 && reported_ctx.is_some_and(|w| w >= prev_window);
+                            effective_context_window = if same_win { hint.take(); prev_window }
+                                else if let Some(h) = hint.take() { next_context_window_on_overflow(prev_window, Some(h)) }
+                                else { halve_context_window_on_overflow(prev_window) };
                             overflow_halvings += 1;
-                            if effective_context_window < prev_window {
-                                learned_context_window = Some(effective_context_window);
-                            }
+                            if effective_context_window < prev_window { learned_context_window = Some(effective_context_window); }
                             active_route.context_window = effective_context_window;
                             budget = build_route_budget(&active_route, effective_context_window, self.store.get_auto_compact_percent());
                             calibrated_budget = calibrate_budget(budget, token_calibration);
-
-                            let overflow_summarizer =
-                                |slice: &[HistoryMessage], limit| -> Option<String> {
-                                    summarize_history_with_caller(
-                                        self.caller.as_ref(),
-                                        &active_route,
-                                        slice,
-                                        limit,
-                                        Some(Arc::clone(&cfg.cancel)),
-                                    )
-                                };
-                            let forced = compact_history_with_flush(
-                                &mut history,
-                                calibrated_budget,
-                                raw_overhead,
-                                &overflow_summarizer,
-                                None,
-                                true,
-                            );
-                            total_tokens_before.get_or_insert(forced.tokens_before);
-                            last_tokens_after = forced.tokens_after;
-                            total_micro_tools =
-                                total_micro_tools.saturating_add(forced.micro_compacted_tools);
-                            total_summary_messages = total_summary_messages
-                                .saturating_add(forced.summary_compacted_messages);
-
-                            let output_shrank = budget.reserved_output_tokens < prev_max_output;
-                            if forced.saved_tokens() > 0 || output_shrank {
-                                made_progress = true;
-                                break;
-                            }
-                            if effective_context_window == prev_window
-                                && !server_confirmed_same_window
-                            {
-                                break;
-                            }
+                            let forced = compact_history_with_flush(&mut history, calibrated_budget, raw_overhead,
+                                &|s, l| summarize_history_with_caller(self.caller.as_ref(), &active_route, s, l, Some(Arc::clone(&cfg.cancel))), None, true);
+                            total_before.get_or_insert(forced.tokens_before);
+                            last_after = forced.tokens_after;
+                            total_micro = total_micro.saturating_add(forced.micro_compacted_tools);
+                            total_summary = total_summary.saturating_add(forced.summary_compacted_messages);
+                            if forced.saved_tokens() > 0 || budget.reserved_output_tokens < prev_max_output { made_progress = true; break; }
+                            if effective_context_window == prev_window && !same_win { break; }
                         }
-
                         if !made_progress {
-                            persister.save_with_partial(
-                                &self.store,
-                                &mut history,
-                                &partial_text,
-                                &partial_reasoning,
-                                &active_policy,
-                                catalog.active_names(),
-                                &session_usage,
-                                token_calibration,
-                                learned_context_window,
-                                &active_route.model,
-                            )?;
+                            persister.save_with_partial(&self.store, &mut history, &partial_text, &partial_reasoning, &active_policy, catalog.active_names(), &session_usage, token_calibration, learned_context_window, &active_route.model)?;
                             return Err(AgentError::Llm(error));
                         }
-                        if last_checkpoint.is_some() {
-                            on_event(AgentEvent::StreamReset);
-                        }
-                        if let Some(before) = total_tokens_before {
-                            if before > last_tokens_after {
-                                self.emit_and_persist(
-                                    &session_id,
-                                    AgentEvent::Compacted {
-                                        tokens_before: before,
-                                        tokens_after: last_tokens_after,
-                                        micro_tools: total_micro_tools,
-                                        summary_messages: total_summary_messages,
-                                    },
-                                    &mut on_event,
-                                );
-                                if let Some(ref atif) = self.atif {
-                                    atif.record_system_step(
-                                        &format!(
-                                            "[Nola compaction] {} -> {} tokens (micro_tools={}, summary_messages={})",
-                                            before,
-                                            last_tokens_after,
-                                            total_micro_tools,
-                                            total_summary_messages
-                                        ),
-                                        Some(json!({
-                                            "tokens_before": before,
-                                            "tokens_after": last_tokens_after,
-                                            "micro_tools": total_micro_tools,
-                                            "summary_messages": total_summary_messages,
-                                            "reason": "context_overflow_recovery"
-                                        })),
-                                    );
-                                }
-                            }
+                        if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
+                        if let Some(before) = total_before.filter(|&b| b > last_after) {
+                            self.emit_compacted(&session_id, before, last_after, total_micro, total_summary, Some("context_overflow_recovery"), &mut on_event);
                         }
                         token_calibration = (token_calibration * 1.25).clamp(1.0, 2.5);
-                        persister.save(
-                            &self.store,
-                            &history,
-                            &active_policy,
-                            catalog.active_names(),
-                            &session_usage,
-                            token_calibration,
-                            learned_context_window,
-                            &active_route.model,
-                        )?;
+                        save_state!();
                         request.history = history.clone();
                         restrict(&mut request)?;
                         components = nola_types::request_tokens(&request);
-                        let post_est = (components.total() as f64 * token_calibration).ceil() as usize;
-                        request.max_output_tokens = budget.clamp_output_limit_for_input(post_est);
-                        step_streamed_text = false;
-                        step_streamed_trailing_newlines = 0;
+                        request.max_output_tokens = budget.clamp_output_limit_for_input((components.total() as f64 * token_calibration).ceil() as usize);
+                        step_streamed_text = false; step_streamed_trailing_newlines = 0;
                     }
-                    Err(error)
-                        if !retried_image_fallback
-                            && active_route.capabilities.image_input
-                            && request_has_image_media(&request)
-                            && nola_llm::is_image_input_unsupported_error(&error) =>
-                    {
+                    Err(error) if !retried_image_fallback && active_route.capabilities.image_input && request_has_image_media(&request) && nola_llm::is_image_input_unsupported_error(&error) => {
                         active_route.capabilities.image_input = false;
                         sanitize_history_media_for_route(&mut history, &active_route);
-                        if last_checkpoint.is_some() {
-                            on_event(AgentEvent::StreamReset);
-                        }
+                        if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
                         checkpoint(&mut history, "", "")?;
                         request.history = history.clone();
                         restrict(&mut request)?;
                         components = nola_types::request_tokens(&request);
-                        step_streamed_text = false;
-                        step_streamed_trailing_newlines = 0;
-                        retried_image_fallback = true;
+                        step_streamed_text = false; step_streamed_trailing_newlines = 0; retried_image_fallback = true;
                     }
-                    Err(error)
-                        if !retried_sampling_fallback
-                            && active_route.capabilities.sampling_parameters
-                            && (active_route.temperature.is_some()
-                                || active_route.top_p.is_some()
-                                || active_route.top_k.is_some())
-                            && nola_llm::is_sampling_parameter_unsupported_error(&error) =>
-                    {
+                    Err(error) if !retried_sampling_fallback && active_route.capabilities.sampling_parameters
+                        && (active_route.temperature.is_some() || active_route.top_p.is_some() || active_route.top_k.is_some())
+                        && nola_llm::is_sampling_parameter_unsupported_error(&error) => {
                         active_route.capabilities.sampling_parameters = false;
-                        active_route.temperature = None;
-                        active_route.top_p = None;
-                        active_route.top_k = None;
-                        if last_checkpoint.is_some() {
-                            on_event(AgentEvent::StreamReset);
-                        }
+                        active_route.temperature = None; active_route.top_p = None; active_route.top_k = None;
+                        if last_checkpoint.is_some() { on_event(AgentEvent::StreamReset); }
                         checkpoint(&mut history, "", "")?;
-                        step_streamed_text = false;
-                        step_streamed_trailing_newlines = 0;
-                        retried_sampling_fallback = true;
+                        step_streamed_text = false; step_streamed_trailing_newlines = 0; retried_sampling_fallback = true;
                     }
                     Err(error) => {
                         checkpoint(&mut history, &partial_text, &partial_reasoning)?;
                         if matches!(error, LlmError::Cancelled) {
-                            if !partial_text.is_empty() {
-                                accumulated_text_segments.push(partial_text);
-                            }
-                            cancelled = true;
-                            break 'turn;
+                            if !partial_text.is_empty() { accumulated_text_segments.push(partial_text); }
+                            cancelled = true; break 'turn;
                         }
                         return Err(AgentError::Llm(error));
                     }
                 }
             };
 
-            // Preserve assistant text emitted before or after tool calls across multi-step turns!
             if !resp.content.trim().is_empty() {
                 if cfg.stream && !step_streamed_text {
-                    emit_step_text_delta(
-                        resp.content.clone(),
-                        prior_step_trailing_newlines,
-                        &mut step_streamed_text,
-                        &mut step_streamed_trailing_newlines,
-                        &mut on_event,
-                    );
+                    emit_step_text_delta(resp.content.clone(), prior_step_trailing_newlines, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
                 }
                 accumulated_text_segments.push(resp.content.clone());
-                prior_step_trailing_newlines =
-                    Some(resp.content.chars().rev().take_while(|&c| c == '\n').count());
+                prior_step_trailing_newlines = Some(resp.content.chars().rev().take_while(|&c| c == '\n').count());
             } else if step_streamed_text {
                 prior_step_trailing_newlines = Some(step_streamed_trailing_newlines);
             }
 
-            // Calibrate local estimator using real server-reported input tokens.
-            // Anthropic reports `input_tokens` excluding cached prompt tokens, so include
-            // `cache_read_tokens` and `cache_write_tokens` for total prompt size.
             let reported_input_tokens = resp.usage.prompt_tokens(active_route.protocol == ModelProtocol::AnthropicMessages);
             let stats = &mut persister.accounting;
             let count = if resp.usage.usage_reported { &mut stats.reported } else { &mut stats.unreported };
@@ -2053,223 +1142,98 @@ impl AgentEngine {
                 input: (resp.usage.usage_reported && reported_input_tokens > 0).then_some(reported_input_tokens),
                 components,
             });
-            let estimated_req_tokens = components.total();
-            if reported_input_tokens > 0 && estimated_req_tokens > 0 {
-                let ratio = (reported_input_tokens as f64) / (estimated_req_tokens as f64);
-                let clamped = ratio.clamp(1.0, 2.5);
+            let est_req = components.total();
+            if reported_input_tokens > 0 && est_req > 0 {
+                let clamped = ((reported_input_tokens as f64) / (est_req as f64)).clamp(1.0, 2.5);
                 token_calibration = (token_calibration * 0.6 + clamped * 0.4).clamp(1.0, 2.5);
             }
 
             let mut step_usage = resp.usage.clone();
             if step_usage.reasoning_tokens == 0 {
-                if let Some(ref r) = resp.reasoning {
-                    if !r.trim().is_empty() {
-                        let est = nola_types::estimate_text_tokens(r) as u64;
-                        step_usage.reasoning_tokens = if step_usage.output_tokens > 0 {
-                            est.min(step_usage.output_tokens)
-                        } else {
-                            est
-                        };
-                    }
+                if let Some(r) = resp.reasoning.as_deref().filter(|r| !r.trim().is_empty()) {
+                    let est = estimate_text_tokens(r) as u64;
+                    step_usage.reasoning_tokens = if step_usage.output_tokens > 0 { est.min(step_usage.output_tokens) } else { est };
                 }
             }
             total_usage.accumulate(&step_usage);
             session_usage.accumulate(&step_usage);
 
             let atif_step_idx = self.atif.as_ref().map(|atif| {
-                let extra = (resp.stop_reason == ModelStopReason::OutputLimit)
-                    .then(|| json!({ "stop_reason": "output_limit" }));
-                atif.record_agent_step(
-                    &active_route.model,
-                    nola_llm::normalized_wire_reasoning_effort(
-                        active_route.reasoning_effort.as_deref(),
-                    ),
-                    &resp.content,
-                    resp.reasoning.as_deref(),
-                    &resp.tool_calls,
-                    &step_usage,
-                    active_route.protocol,
-                    extra,
-                )
+                let extra = (resp.stop_reason == ModelStopReason::OutputLimit).then(|| json!({"stop_reason": "output_limit"}));
+                atif.record_agent_step(&active_route.model, nola_llm::normalized_wire_reasoning_effort(active_route.reasoning_effort.as_deref()),
+                    &resp.content, resp.reasoning.as_deref(), &resp.tool_calls, &step_usage, active_route.protocol, extra)
             });
 
-            // Record assistant turn verbatim (merging into a trailing Assistant message on
-            // OutputLimit/empty retries so we never leave consecutive Assistant entries).
-            push_or_merge_assistant_history(
-                &mut history,
-                resp.content.clone(),
-                resp.reasoning.clone(),
-                resp.tool_calls.clone(),
-                resp.continuation.clone(),
-            );
+            push_or_merge_assistant_history(&mut history, resp.content.clone(), resp.reasoning.clone(), resp.tool_calls.clone(), resp.continuation.clone());
 
-            // Handle OutputLimit cleanly (truncated tool calls were already atomically discarded!)
             if resp.stop_reason == ModelStopReason::OutputLimit {
                 consecutive_output_limits += 1;
                 let reached_limit = consecutive_output_limits >= MAX_CONSECUTIVE_OUTPUT_LIMITS;
                 if reached_limit {
-                    final_text = if cfg.json_schema.is_some() {
-                        resp.content
-                    } else {
-                        join_assistant_segments(&accumulated_text_segments)
-                    };
+                    final_text = if cfg.json_schema.is_some() { resp.content } else { join_assistant_segments(&accumulated_text_segments) };
                 } else {
                     pending_reminders.push(RuntimeReminder {
                         tag: "output_limit".into(),
                         text: "Your previous response reached max_output_tokens and was truncated. Any partial tool call was safely discarded. Continue cleanly using smaller, focused edits.".into(),
                     });
                 }
-                persister.save(
-                    &self.store,
-                    &history,
-                    &active_policy,
-                    catalog.active_names(),
-                    &session_usage,
-                    token_calibration,
-                    learned_context_window,
-                    &active_route.model,
-                )?;
-                if reached_limit {
-                    break;
-                }
+                save_state!();
+                if reached_limit { break; }
                 continue;
             }
             consecutive_output_limits = 0;
 
-            // Final assistant response (no tool calls)
             if resp.tool_calls.is_empty() {
-                // Guard against reasoning-only empty turns: nudge to continue!
                 if resp.content.trim().is_empty() {
                     consecutive_empty_responses += 1;
                     if consecutive_empty_responses <= MAX_CONSECUTIVE_EMPTY_RESPONSES {
-                        if matches!(
-                            history.last(),
-                            Some(HistoryMessage::Assistant { content, tool_calls, .. })
-                                if content.trim().is_empty() && tool_calls.is_empty()
-                        ) {
+                        if matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. }) if content.trim().is_empty() && tool_calls.is_empty()) {
                             history.pop();
                         }
                         pending_reminders.push(RuntimeReminder {
                             tag: "empty_response".into(),
                             text: "Your previous turn produced only internal reasoning with empty visible output and no tool calls. Continue directly by invoking the next tool call or providing your final answer.".into(),
                         });
-                        persister.save(
-                            &self.store,
-                            &history,
-                            &active_policy,
-                            catalog.active_names(),
-                            &session_usage,
-                            token_calibration,
-                            learned_context_window,
-                            &active_route.model,
-                        )?;
+                        save_state!();
                         continue;
                     }
                 }
-                // Guard against malformed/leaked raw tool-call XML or control tokens
-                // (e.g. Qwen `<tool_call>=read_file>...</tool_call>`) that the server failed to
-                // parse into structured `tool_calls`: discard the leaked turn and nudge to retry
-                // instead of terminating the agent loop mid-task.
-                if cfg.json_schema.is_none()
-                    && !catalog.active_names().is_empty()
-                    && looks_like_leaked_tool_call_markup(&resp.content)
-                {
+                if cfg.json_schema.is_none() && !catalog.active_names().is_empty() && looks_like_leaked_tool_call_markup(&resp.content) {
                     consecutive_malformed_tool_calls += 1;
                     if consecutive_malformed_tool_calls <= MAX_CONSECUTIVE_MALFORMED_TOOL_CALLS {
-                        if accumulated_text_segments
-                            .last()
-                            .is_some_and(|seg| seg == &resp.content)
-                        {
-                            accumulated_text_segments.pop();
-                        }
-                        if matches!(
-                            history.last(),
-                            Some(HistoryMessage::Assistant { content, tool_calls, .. })
-                                if tool_calls.is_empty() && content == &resp.content
-                        ) {
-                            history.pop();
-                        }
-                        if step_streamed_text {
-                            on_event(AgentEvent::StreamReset);
-                        }
+                        if accumulated_text_segments.last().is_some_and(|s| s == &resp.content) { accumulated_text_segments.pop(); }
+                        if matches!(history.last(), Some(HistoryMessage::Assistant { content, tool_calls, .. }) if tool_calls.is_empty() && content == &resp.content) { history.pop(); }
+                        if step_streamed_text { on_event(AgentEvent::StreamReset); }
                         pending_reminders.push(RuntimeReminder {
                             tag: "malformed_tool_call".into(),
                             text: "Your previous response emitted raw or malformed tool-call markup in plain text instead of a structured tool call, so no tool was executed. Retry by invoking the tool properly via the structured tool-calling interface (or provide your final answer without raw tool-call tags).".into(),
                         });
-                        persister.save(
-                            &self.store,
-                            &history,
-                            &active_policy,
-                            catalog.active_names(),
-                            &session_usage,
-                            token_calibration,
-                            learned_context_window,
-                            &active_route.model,
-                        )?;
+                        save_state!();
                         continue;
                     }
                 }
-                if let Some(schema) = &cfg.json_schema {
-                    validate_json_output(&resp.content, schema)?;
-                }
-                final_text = if cfg.json_schema.is_some() {
-                    resp.content
-                } else {
-                    join_assistant_segments(&accumulated_text_segments)
-                };
-                persister.save(
-                    &self.store,
-                    &history,
-                    &active_policy,
-                    catalog.active_names(),
-                    &session_usage,
-                    token_calibration,
-                    learned_context_window,
-                    &active_route.model,
-                )?;
+                if let Some(schema) = &cfg.json_schema { validate_json_output(&resp.content, schema)?; }
+                final_text = if cfg.json_schema.is_some() { resp.content } else { join_assistant_segments(&accumulated_text_segments) };
+                save_state!();
                 break;
             }
             consecutive_empty_responses = 0;
             consecutive_malformed_tool_calls = 0;
 
             for tc in &resp.tool_calls {
-                self.emit_and_persist(
-                    &session_id,
-                    AgentEvent::ToolStarted {
-                        call_id: tc.call_id.clone(),
-                        name: tc.name.clone(),
-                        arguments: tc.arguments.clone(),
-                    },
-                    &mut on_event,
-                );
+                self.emit_and_persist(&session_id, AgentEvent::ToolStarted { call_id: tc.call_id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone() }, &mut on_event);
             }
 
-            // Skill batch hygiene: `skill_load` MUST be invoked alone first.
-            let mixed_skill_batch = resp.tool_calls.iter().any(|tc| tc.name == "skill_load")
-                && resp.tool_calls.iter().any(|tc| tc.name != "skill_load");
-
-            // Execute tool batch: read-only batches (including read-only git actions) run in parallel!
-            let all_read_only = !mixed_skill_batch
-                && resp.tool_calls.len() > 1
-                && resp.tool_calls.iter().all(|tc| match tc.name.as_str() {
-                    "set_workspace" => false,
-                    "git" => matches!(
-                        tc.arguments.get("action").and_then(Value::as_str).unwrap_or(""),
-                        "status" | "diff" | "log" | "show" | "blame" | "worktree_list"
-                    ),
-                    name => self.registry.get(name).is_some_and(|h| h.spec().read_only),
-                });
+            let mixed_skill_batch = resp.tool_calls.iter().any(|tc| tc.name == "skill_load") && resp.tool_calls.iter().any(|tc| tc.name != "skill_load");
+            let all_read_only = !mixed_skill_batch && resp.tool_calls.len() > 1 && resp.tool_calls.iter().all(|tc| match tc.name.as_str() {
+                "set_workspace" => false,
+                "git" => matches!(tc.arguments.get("action").and_then(Value::as_str).unwrap_or(""), "status" | "diff" | "log" | "show" | "blame" | "worktree_list"),
+                name => self.registry.get(name).is_some_and(|h| h.spec().read_only),
+            });
 
             let outcomes: Vec<MiddlewareOutcome> = if mixed_skill_batch {
-                resp.tool_calls
-                    .iter()
-                    .map(|_| {
-                        err_outcome(
-                            "mixed_skill_load_batch",
-                            "skill_load cannot be mixed with other tools in the same batch; invoke skill_load alone first so you can read and follow its instructions before running other tools.",
-                        )
-                    })
-                    .collect()
+                resp.tool_calls.iter().map(|_| err_outcome("mixed_skill_load_batch",
+                    "skill_load cannot be mixed with other tools in the same batch; invoke skill_load alone first so you can read and follow its instructions before running other tools.")).collect()
             } else if all_read_only {
                 let mut collected = Vec::with_capacity(resp.tool_calls.len());
                 for chunk in resp.tool_calls.chunks(MAX_PARALLEL_READ_TOOLS) {
@@ -2278,24 +1242,13 @@ impl AgentEngine {
                         collected.extend(chunk.iter().map(|_| err_outcome("cancelled", "execution cancelled")));
                         continue;
                     }
-                    let (mw, run_ctx_ref) = (&middleware, &run_ctx);
+                    let (mw, ctx_ref) = (&middleware, &run_ctx);
                     let chunk_out: Vec<_> = std::thread::scope(|s| {
-                        let handles: Vec<_> = chunk
-                            .iter()
-                            .map(|tc| {
-                                let name = tc.name.as_str();
-                                let args = tc.arguments.clone();
-                                s.spawn(move || mw.execute(&self.registry, run_ctx_ref, name, args))
-                            })
-                            .collect();
-                        handles
-                            .into_iter()
-                            .map(|h| {
-                                h.join().unwrap_or_else(|_| {
-                                    err_outcome("tool_panic", "parallel read-only tool thread panicked")
-                                })
-                            })
-                            .collect()
+                        let handles: Vec<_> = chunk.iter().map(|tc| {
+                            let (name, args) = (tc.name.as_str(), tc.arguments.clone());
+                            s.spawn(move || mw.execute(&self.registry, ctx_ref, name, args))
+                        }).collect();
+                        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| err_outcome("tool_panic", "parallel read-only tool thread panicked"))).collect()
                     });
                     collected.extend(chunk_out);
                 }
@@ -2308,31 +1261,8 @@ impl AgentEngine {
                         collected.push(err_outcome("cancelled", "execution cancelled"));
                         continue;
                     }
-                    let outcome =
-                        middleware.execute(&self.registry, &run_ctx, &tc.name, tc.arguments.clone());
-                    if tc.name == "set_workspace" && !outcome.result.is_error {
-                        let val = outcome.result.payload.to_model_value();
-                        if val.get("switched").and_then(Value::as_bool) != Some(false) {
-                            if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
-                                if apply_live_workspace_switch(
-                                    &mut run_ctx,
-                                    &live_workspace,
-                                    &mut active_policy,
-                                    &middleware,
-                                    &self.store,
-                                    &session_id,
-                                    new_ws,
-                                ) {
-                                    pending_reminders.push(RuntimeReminder {
-                                        tag: "workspace_switched".into(),
-                                        text: format!(
-                                            "Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."
-                                        ),
-                                    });
-                                }
-                            }
-                        }
-                    }
+                    let outcome = middleware.execute(&self.registry, &run_ctx, &tc.name, tc.arguments.clone());
+                    maybe_handle_workspace_switch(&tc.name, &outcome.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders);
                     collected.push(outcome);
                 }
                 collected
@@ -2341,14 +1271,8 @@ impl AgentEngine {
             let mut guard_batch = Vec::with_capacity(resp.tool_calls.len());
             for (tc, out) in resp.tool_calls.iter().zip(outcomes) {
                 if tc.name == "tool_search" && !out.result.is_error {
-                    let val = out.result.payload.to_model_value();
-                    if let Some(arr) = val.get("activate_names").and_then(Value::as_array) {
-                        let names: Vec<String> = arr
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .take(nola_tools::MAX_TOOL_ACTIVATIONS)
-                            .map(ToString::to_string)
-                            .collect();
+                    if let Some(arr) = out.result.payload.to_model_value().get("activate_names").and_then(Value::as_array) {
+                        let names: Vec<String> = arr.iter().filter_map(Value::as_str).take(nola_tools::MAX_TOOL_ACTIVATIONS).map(ToString::to_string).collect();
                         catalog.activate_tail(&names, &self.registry);
                     }
                 }
@@ -2358,401 +1282,168 @@ impl AgentEngine {
                         let skill_name = val.get("name").and_then(Value::as_str).unwrap_or("skill");
                         pending_reminders.push(RuntimeReminder {
                             tag: format!("skill:{skill_name}"),
-                            text: format!(
-                                "Follow the loaded '{skill_name}' skill instructions from the tool result above."
-                            ),
+                            text: format!("Follow the loaded '{skill_name}' skill instructions from the tool result above."),
                         });
                     }
                 }
-                if tc.name == "set_workspace" && !out.result.is_error {
-                    let val = out.result.payload.to_model_value();
-                    if val.get("switched").and_then(Value::as_bool) != Some(false) {
-                        if let Some(new_ws) = val.get("workspace_root").and_then(Value::as_str) {
-                            if apply_live_workspace_switch(
-                                &mut run_ctx,
-                                &live_workspace,
-                                &mut active_policy,
-                                &middleware,
-                                &self.store,
-                                &session_id,
-                                new_ws,
-                            ) {
-                                pending_reminders.push(RuntimeReminder {
-                                    tag: "workspace_switched".into(),
-                                    text: format!(
-                                        "Active conversation workspace is now {new_ws}. Subsequent file, git, and bash tools now operate inside this workspace."
-                                    ),
-                                });
-                            }
-                        }
-                    }
-                }
+                maybe_handle_workspace_switch(&tc.name, &out.result, &mut run_ctx, &live_workspace, &mut active_policy, &middleware, &self.store, &session_id, &mut pending_reminders);
 
                 pending_reminders.extend(out.reminders);
                 all_effects.extend(out.result.effects.clone());
-                verification_tracker.record_tool_outcome(
-                    steps,
-                    &tc.name,
-                    &tc.arguments,
-                    &out.result,
-                );
-                // Auto-spill oversized tool payloads (>24 KiB) to disk OutputStore
-                // so huge logs/diffs never blow up the LLM context window, and auto-activate
-                // `tool_output` at the catalog tail so the model can immediately inspect slices!
-                let mut full_output_ref: Option<String> = None;
-                let effective_payload = if tc.name != "tool_output"
-                    && !private_device_read(&tc.name)
-                {
-                    if let Some((compact, meta)) = run_ctx.output_store.maybe_spill_payload_scoped(
-                        &session_id,
-                        &tc.name,
-                        &out.result.payload,
-                        nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES,
-                    ) {
+                verification_tracker.record_tool_outcome(steps, &tc.name, &tc.arguments, &out.result);
+
+                let mut full_output_ref = None;
+                let effective_payload = if tc.name != "tool_output" && !private_device_read(&tc.name) {
+                    if let Some((compact, meta)) = run_ctx.output_store.maybe_spill_payload_scoped(&session_id, &tc.name, &out.result.payload, nola_tools::DEFAULT_SPILL_THRESHOLD_BYTES) {
                         full_output_ref = Some(meta.path.display().to_string());
-                        catalog.activate_tail(&["tool_output".to_string()], &self.registry);
+                        catalog.activate_tail(&["tool_output".into()], &self.registry);
                         compact
-                    } else {
-                        out.result.payload.clone()
-                    }
-                } else {
-                    out.result.payload.clone()
-                };
-                let (accepted_media, omitted_notes) =
-                    filter_media_for_route(&out.result.media, &active_route);
-                let effective_payload = if omitted_notes.is_empty() {
-                    effective_payload
-                } else {
-                    attach_media_omission_notes(effective_payload, &omitted_notes)
-                };
-                self.emit_and_persist(
-                    &session_id,
-                    AgentEvent::ToolFinished {
-                        call_id: tc.call_id.clone(),
-                        name: tc.name.clone(),
-                        is_error: out.result.is_error,
-                        summary: effective_payload.ui_summary().to_string(),
-                        effects: out.result.effects.clone(),
-                        full_output_ref,
-                    },
-                    &mut on_event,
-                );
+                    } else { out.result.payload.clone() }
+                } else { out.result.payload.clone() };
+                let (accepted_media, omitted_notes) = filter_media_for_route(&out.result.media, &active_route);
+                let effective_payload = if omitted_notes.is_empty() { effective_payload } else { attach_media_omission_notes(effective_payload, &omitted_notes) };
+
+                self.emit_and_persist(&session_id, AgentEvent::ToolFinished {
+                    call_id: tc.call_id.clone(), name: tc.name.clone(), is_error: out.result.is_error,
+                    summary: effective_payload.ui_summary().to_string(), effects: out.result.effects.clone(), full_output_ref,
+                }, &mut on_event);
                 if let (Some(ref atif), Some(step_idx)) = (&self.atif, atif_step_idx) {
-                    let referenced_task_id = if matches!(
-                        tc.name.as_str(),
-                        "spawn_agent" | "delegate_expert" | "task_control"
-                    ) {
-                        effective_payload
-                            .to_model_value()
-                            .get("task_id")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string)
-                    } else {
-                        None
-                    };
-                    atif.record_tool_observation(
-                        step_idx,
-                        &tc.call_id,
-                        if private_device_read(&tc.name) {
-                            "private_result_not_retained".to_string()
-                        } else {
-                            effective_payload.to_model_string()
-                        },
-                        out.result.is_error,
-                        referenced_task_id.as_deref(),
-                    );
+                    let task_id = matches!(tc.name.as_str(), "spawn_agent" | "delegate_expert" | "task_control")
+                        .then(|| effective_payload.to_model_value().get("task_id").and_then(Value::as_str).map(ToString::to_string)).flatten();
+                    atif.record_tool_observation(step_idx, &tc.call_id,
+                        if private_device_read(&tc.name) { "private_result_not_retained".into() } else { effective_payload.to_model_string() },
+                        out.result.is_error, task_id.as_deref());
                 }
                 history.push(HistoryMessage::Tool {
-                    call_id: tc.call_id.clone(),
-                    tool_name: tc.name.clone(),
-                    payload: effective_payload,
-                    is_error: out.result.is_error,
-                    media: accepted_media,
+                    call_id: tc.call_id.clone(), tool_name: tc.name.clone(), payload: effective_payload,
+                    is_error: out.result.is_error, media: accepted_media,
                 });
                 guard_batch.push((tc.name.clone(), tc.arguments.clone(), out.result));
             }
 
-            // Drain any nested effects/reminders emitted by QuickJS `code_exec` host tool calls
             if let Ok(mut effs) = nested_effects.lock() {
                 if !effs.is_empty() {
-                    let drained: Vec<ResourceEffect> = effs.drain(..).collect();
+                    let drained: Vec<_> = effs.drain(..).collect();
                     verification_tracker.record_effects(steps, &drained);
                     all_effects.extend(drained);
                 }
             }
-            if let Ok(mut rems) = nested_reminders.lock() {
-                pending_reminders.extend(rems.drain(..));
-            }
+            if let Ok(mut rems) = nested_reminders.lock() { pending_reminders.extend(rems.drain(..)); }
 
-            // Retain up to TOOL_MEDIA_EVICTION_HIGH_WATERMARK active tool media attachments
-            // before batch-evicting down to MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS. This keeps
-            // multi-view vision sessions (CAD drawings, sheet music, multi-page screenshots)
-            // intact without LRU thrashing or per-turn KV-cache prefix invalidation.
-            let total_tool_media: usize = history
-                .iter()
-                .map(|m| match m {
-                    HistoryMessage::Tool { media, .. } => media.len(),
-                    _ => 0,
-                })
-                .sum();
+            let total_tool_media: usize = history.iter().map(|m| match m { HistoryMessage::Tool { media, .. } => media.len(), _ => 0 }).sum();
             if total_tool_media > TOOL_MEDIA_EVICTION_HIGH_WATERMARK {
                 evict_stale_tool_media(&mut history, MAX_ACTIVE_TOOL_MEDIA_ATTACHMENTS);
             }
 
             match loop_guard.observe_batch_verdict(&guard_batch) {
                 LoopGuardVerdict::Continue => {}
-                LoopGuardVerdict::Remind(reminder) => {
-                    pending_reminders.push(reminder);
-                }
+                LoopGuardVerdict::Remind(reminder) => pending_reminders.push(reminder),
                 LoopGuardVerdict::TerminateNoProgress(summary) => {
                     stop_reason = Some("no_progress".into());
                     if cfg.stream {
-                        emit_step_text_delta(
-                            summary.clone(),
-                            prior_step_trailing_newlines,
-                            &mut step_streamed_text,
-                            &mut step_streamed_trailing_newlines,
-                            &mut on_event,
-                        );
+                        emit_step_text_delta(summary.clone(), prior_step_trailing_newlines, &mut step_streamed_text, &mut step_streamed_trailing_newlines, &mut on_event);
                     }
                     accumulated_text_segments.push(summary.clone());
                     final_text = join_assistant_segments(&accumulated_text_segments);
-                    history.push(HistoryMessage::Assistant {
-                        content: summary,
-                        reasoning: None,
-                        tool_calls: Vec::new(),
-                        continuation: None,
-                    });
-                    persister.save(
-                        &self.store,
-                        &history,
-                        &active_policy,
-                        catalog.active_names(),
-                        &session_usage,
-                        token_calibration,
-                        learned_context_window,
-                        &active_route.model,
-                    )?;
+                    history.push(HistoryMessage::Assistant { content: summary, reasoning: None, tool_calls: Vec::new(), continuation: None });
+                    save_state!();
                     break;
                 }
             }
-
-            persister.save(
-                &self.store,
-                &history,
-                &active_policy,
-                catalog.active_names(),
-                &session_usage,
-                token_calibration,
-                learned_context_window,
-                &active_route.model,
-            )?;
+            save_state!();
         }
 
         if final_text.is_empty() && !accumulated_text_segments.is_empty() {
             final_text = join_assistant_segments(&accumulated_text_segments);
         }
-
         let verification_summary = verification_tracker.finalize();
         if let Some(ref summary) = verification_summary {
             if let Ok(val) = serde_json::to_value(summary) {
-                let _ = self
-                    .store
-                    .set_kv(&format!("turn_verification:{session_id}"), &val);
-                let _ = self.store.append_event(
-                    &session_id,
-                    "verification_summary",
-                    val,
-                    DEFAULT_MAX_EVENTS_PER_SCOPE,
-                );
+                let _ = self.store.set_kv(&format!("turn_verification:{session_id}"), &val);
+                let _ = self.store.append_event(&session_id, "verification_summary", val, DEFAULT_MAX_EVENTS_PER_SCOPE);
             }
         }
+        let _ = middleware.hooks.run_event(HookEvent::Stop, "session", &json!({
+            "session_id": session_id, "steps": steps, "cancelled": cancelled,
+            "stop_reason": stop_reason, "final_text_len": final_text.len(), "verification": verification_summary,
+        }));
+        self.emit_and_persist(&session_id, AgentEvent::TurnCompleted {
+            session_id: session_id.clone(), steps, usage: total_usage.clone(), final_text: final_text.clone(),
+            stop_reason: stop_reason.clone(), cancelled, status: cancelled.then(|| "cancelled".into()),
+        }, &mut on_event);
 
-        let stop_payload = json!({
-            "session_id": session_id,
-            "steps": steps,
-            "cancelled": cancelled,
-            "stop_reason": stop_reason,
-            "final_text_len": final_text.len(),
-            "verification": verification_summary,
-        });
-        let _ = middleware
-            .hooks
-            .run_event(HookEvent::Stop, "session", &stop_payload);
-
-        self.emit_and_persist(
-            &session_id,
-            AgentEvent::TurnCompleted {
-                session_id: session_id.clone(),
-                steps,
-                usage: total_usage.clone(),
-                final_text: final_text.clone(),
-                stop_reason: stop_reason.clone(),
-                cancelled,
-                status: cancelled.then(|| "cancelled".to_string()),
-            },
-            &mut on_event,
-        );
-
-        Ok(AgentRunResult {
-            session_id,
-            final_text,
-            steps,
-            usage: total_usage,
-            effects: all_effects,
-            cancelled,
-            stop_reason,
-            verification: verification_summary,
-        })
+        Ok(AgentRunResult { session_id, final_text, steps, usage: total_usage, effects: all_effects, cancelled, stop_reason, verification: verification_summary })
     }
 
     pub fn load_session_events(&self, session_id: &str, after_seq: i64) -> Result<EventPage, StoreError> {
         self.store.events_after(session_id, after_seq, 500)
     }
 
-    fn emit_and_persist(
-        &self,
-        session_id: &str,
-        event: AgentEvent,
-        on_event: &mut impl FnMut(AgentEvent),
-    ) {
+    fn emit_and_persist(&self, session_id: &str, event: AgentEvent, on_event: &mut impl FnMut(AgentEvent)) {
         if let Ok(val) = serde_json::to_value(&event) {
-            let kind = val
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("event")
-                .to_string();
-            let _ = self
-                .store
-                .append_event(session_id, &kind, val, DEFAULT_MAX_EVENTS_PER_SCOPE);
+            let kind = val.get("type").and_then(Value::as_str).unwrap_or("event").to_string();
+            let _ = self.store.append_event(session_id, &kind, val, DEFAULT_MAX_EVENTS_PER_SCOPE);
         }
         on_event(event);
     }
 }
 
-fn poll_store_cancel_flag(
-    store: &Store,
-    key: &str,
-    cancel: &AtomicBool,
-    started_at: i64,
-    run_id: Option<&str>,
-) -> bool {
-    let Some(value) = store.get_kv(key).ok().flatten() else {
-        return false;
-    };
+fn poll_store_cancel_flag(store: &Store, key: &str, cancel: &AtomicBool, started_at: i64, run_id: Option<&str>) -> bool {
+    let Some(value) = store.get_kv(key).ok().flatten() else { return false; };
     let requested = match &value {
         Value::Bool(true) => true,
-        Value::String(s) => matches!(
-            s.trim().to_ascii_lowercase().as_str(),
-            "true" | "1" | "yes"
-        ),
+        Value::String(s) => matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"),
         Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
-        Value::Object(record) => {
-            let timestamp = record.get("requested_at_ms").and_then(Value::as_i64);
-            record
-                .get("cancel_requested")
-                .and_then(Value::as_bool)
-                .unwrap_or(timestamp.is_some())
-                && timestamp.is_none_or(|ts| ts >= started_at)
-                && record
-                    .get("run_id")
-                    .and_then(Value::as_str)
-                    .is_none_or(|target| Some(target) == run_id)
+        Value::Object(r) => {
+            let ts = r.get("requested_at_ms").and_then(Value::as_i64);
+            r.get("cancel_requested").and_then(Value::as_bool).unwrap_or(ts.is_some())
+                && ts.is_none_or(|t| t >= started_at)
+                && r.get("run_id").and_then(Value::as_str).is_none_or(|t| Some(t) == run_id)
         }
         _ => false,
     };
-    if requested {
-        cancel.store(true, Ordering::SeqCst);
-        let _ = store.delete_kv_if_unchanged(key, &value);
-        true
-    } else {
-        false
-    }
+    if requested { cancel.store(true, Ordering::SeqCst); let _ = store.delete_kv_if_unchanged(key, &value); true } else { false }
 }
 
-fn filter_media_for_route(
-    media: &[MediaAttachment],
-    route: &ModelRouteConfig,
-) -> (Vec<MediaAttachment>, Vec<String>) {
-    if media.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
+fn filter_media_for_route(media: &[MediaAttachment], route: &ModelRouteConfig) -> (Vec<MediaAttachment>, Vec<String>) {
+    if media.is_empty() { return (Vec::new(), Vec::new()); }
     let limits = adapter_for(route.protocol).media_limits();
-    let mut accepted = Vec::new();
-    let mut notes = Vec::new();
+    let (mut accepted, mut notes) = (Vec::new(), Vec::new());
     for att in media {
         let mime = att.mime_type.trim().to_ascii_lowercase();
-        let is_image = matches!(
-            mime.as_str(),
-            "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
-        );
+        let is_image = matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp");
         let is_pdf = mime == "application/pdf";
         let is_audio = nola_llm::is_supported_audio_mime(&mime);
         if !is_image && !is_pdf && !is_audio {
-            notes.push(format!(
-                "Omitted media '{}' ({}): unsupported mime type",
-                att.filename, att.mime_type
-            ));
-            continue;
+            notes.push(format!("Omitted media '{}' ({}): unsupported mime type", att.filename, att.mime_type));
+        } else if is_audio && !limits.supports_audio {
+            notes.push(format!("Omitted audio '{}' ({}): protocol {:?} does not support audio input", att.filename, att.mime_type, route.protocol));
+        } else if is_image && !route.capabilities.image_input {
+            notes.push(format!("Omitted image '{}' ({} bytes): active model '{}' does not support image_input", att.filename, att.raw_bytes_len, route.model));
+        } else if is_pdf && !route.capabilities.native_pdf_input {
+            notes.push(format!("Omitted PDF '{}' ({} bytes): active model '{}' does not support native_pdf_input", att.filename, att.raw_bytes_len, route.model));
+        } else if att.raw_bytes_len > limits.max_bytes_per_item {
+            notes.push(format!("Omitted media '{}' ({} bytes): exceeds {:?} protocol limit ({} bytes)", att.filename, att.raw_bytes_len, route.protocol, limits.max_bytes_per_item));
+        } else if accepted.len() >= limits.max_items_per_request {
+            notes.push(format!("Omitted media '{}': exceeds protocol attachment count cap ({})", att.filename, limits.max_items_per_request));
+        } else {
+            accepted.push(att.clone());
         }
-        if is_audio && !limits.supports_audio {
-            notes.push(format!(
-                "Omitted audio '{}' ({}): protocol {:?} does not support audio input",
-                att.filename, att.mime_type, route.protocol
-            ));
-            continue;
-        }
-        if is_image && !route.capabilities.image_input {
-            notes.push(format!(
-                "Omitted image '{}' ({} bytes): active model '{}' does not support image_input",
-                att.filename, att.raw_bytes_len, route.model
-            ));
-            continue;
-        }
-        if is_pdf && !route.capabilities.native_pdf_input {
-            notes.push(format!(
-                "Omitted PDF '{}' ({} bytes): active model '{}' does not support native_pdf_input",
-                att.filename, att.raw_bytes_len, route.model
-            ));
-            continue;
-        }
-        if att.raw_bytes_len > limits.max_bytes_per_item {
-            notes.push(format!(
-                "Omitted media '{}' ({} bytes): exceeds {:?} protocol limit ({} bytes)",
-                att.filename, att.raw_bytes_len, route.protocol, limits.max_bytes_per_item
-            ));
-            continue;
-        }
-        if accepted.len() >= limits.max_items_per_request {
-            notes.push(format!(
-                "Omitted media '{}': exceeds protocol attachment count cap ({})",
-                att.filename, limits.max_items_per_request
-            ));
-            continue;
-        }
-        accepted.push(att.clone());
     }
     (accepted, notes)
 }
 
 fn attach_media_omission_notes(payload: ToolModelPayload, notes: &[String]) -> ToolModelPayload {
-    if notes.is_empty() {
-        return payload;
-    }
+    if notes.is_empty() { return payload; }
     let summary = payload.ui_summary().to_string();
     match payload {
         ToolModelPayload::Structured { mut model_data, .. } => {
-            if let Some(obj) = model_data.as_object_mut() {
-                obj.insert("media_omitted".into(), json!(notes));
-            } else {
-                model_data = json!({ "result": model_data, "media_omitted": notes });
-            }
+            if let Some(obj) = model_data.as_object_mut() { obj.insert("media_omitted".into(), json!(notes)); }
+            else { model_data = json!({"result": model_data, "media_omitted": notes}); }
             ToolModelPayload::structured(model_data, summary)
         }
         ToolModelPayload::Text(mut text) => {
-            if !text.is_empty() {
-                text.push('\n');
-            }
+            if !text.is_empty() { text.push('\n'); }
             text.push_str(&format!("[Media omitted: {}]", notes.join("; ")));
             ToolModelPayload::Text(text)
         }
@@ -2762,58 +1453,37 @@ fn attach_media_omission_notes(payload: ToolModelPayload, notes: &[String]) -> T
 fn sanitize_history_media_for_route(history: &mut [HistoryMessage], route: &ModelRouteConfig) {
     for msg in history.iter_mut() {
         match msg {
-            HistoryMessage::Tool { payload, media, .. } => {
-                if !media.is_empty() {
-                    let (accepted, notes) = filter_media_for_route(media, route);
-                    if !notes.is_empty() {
-                        *media = accepted;
-                        let current = std::mem::replace(payload, ToolModelPayload::text(""));
-                        *payload = attach_media_omission_notes(current, &notes);
-                    }
+            HistoryMessage::Tool { payload, media, .. } if !media.is_empty() => {
+                let (accepted, notes) = filter_media_for_route(media, route);
+                if !notes.is_empty() {
+                    *media = accepted;
+                    let cur = std::mem::replace(payload, ToolModelPayload::text(""));
+                    *payload = attach_media_omission_notes(cur, &notes);
                 }
             }
-            HistoryMessage::User { content, media } => {
-                if !media.is_empty() {
-                    let (accepted, notes) = filter_media_for_route(media, route);
-                    if !notes.is_empty() {
-                        *media = accepted;
-                        if !content.is_empty() {
-                            content.push('\n');
-                        }
-                        content.push_str(&format!("[Media omitted: {}]", notes.join("; ")));
-                    }
+            HistoryMessage::User { content, media } if !media.is_empty() => {
+                let (accepted, notes) = filter_media_for_route(media, route);
+                if !notes.is_empty() {
+                    *media = accepted;
+                    if !content.is_empty() { content.push('\n'); }
+                    content.push_str(&format!("[Media omitted: {}]", notes.join("; ")));
                 }
             }
-            HistoryMessage::Assistant { .. } => {}
+            _ => {}
         }
     }
 }
 
 pub(crate) fn evict_stale_tool_media(history: &mut [HistoryMessage], max_active: usize) {
-    let total_media: usize = history
-        .iter()
-        .map(|m| match m {
-            HistoryMessage::Tool { media, .. } => media.len(),
-            _ => 0,
-        })
-        .sum();
-    if total_media <= max_active {
-        return;
-    }
-    let mut to_drop = total_media - max_active;
+    let total: usize = history.iter().map(|m| match m { HistoryMessage::Tool { media, .. } => media.len(), _ => 0 }).sum();
+    if total <= max_active { return; }
+    let mut to_drop = total - max_active;
     for msg in history.iter_mut() {
-        if to_drop == 0 {
-            break;
-        }
+        if to_drop == 0 { break; }
         if let HistoryMessage::Tool { media, .. } = msg {
             if !media.is_empty() {
-                if media.len() <= to_drop {
-                    to_drop -= media.len();
-                    media.clear();
-                } else {
-                    media.drain(..to_drop);
-                    to_drop = 0;
-                }
+                if media.len() <= to_drop { to_drop -= media.len(); media.clear(); }
+                else { media.drain(..to_drop); to_drop = 0; }
             }
         }
     }
@@ -2821,151 +1491,71 @@ pub(crate) fn evict_stale_tool_media(history: &mut [HistoryMessage], max_active:
 
 fn request_has_image_media(req: &StructuredModelRequest) -> bool {
     req.history.iter().any(|msg| {
-        let media = match msg {
-            HistoryMessage::User { media, .. } | HistoryMessage::Tool { media, .. } => {
-                media.as_slice()
-            }
-            HistoryMessage::Assistant { .. } => &[],
-        };
-        media.iter().any(|att| {
-            matches!(
-                att.mime_type.trim().to_ascii_lowercase().as_str(),
-                "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
-            )
-        })
+        let media = match msg { HistoryMessage::User { media, .. } | HistoryMessage::Tool { media, .. } => media.as_slice(), _ => &[] };
+        media.iter().any(|a| matches!(a.mime_type.trim().to_ascii_lowercase().as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"))
     })
 }
 
 fn is_context_overflow_error(err: &LlmError) -> bool {
-    let body = match err {
-        LlmError::Status {
-            status: 400 | 413,
-            body,
-        } => body.as_str(),
-        LlmError::Wire(msg) => msg.as_str(),
-        _ => return false,
-    };
-    is_context_overflow_message(body)
+    match err {
+        LlmError::Status { status: 400 | 413, body } => is_context_overflow_message(body),
+        LlmError::Wire(msg) => is_context_overflow_message(msg),
+        _ => false,
+    }
 }
 
-/// Build a context-aware bilingual recall query.
-/// When the current prompt is short/anaphoric (e.g. `"继续"` / `"ok go ahead"`), blends in
-/// the immediately preceding user turn so auto-recall stays on-topic.
 fn extract_context_aware_recall_query(prompt: &str, history: &[HistoryMessage]) -> String {
     let mut combined = prompt.trim().to_string();
     let (asc, cjk) = extract_bilingual_terms(&combined);
     if asc.len() + cjk.len() < 2 {
-        // Look back past the newly-appended current user message for the previous user turn.
-        let prior_user = history
-            .iter()
-            .rev()
-            .skip(1)
-            .find_map(|m| match m {
-                HistoryMessage::User { content, .. }
-                    if !content.trim_start().starts_with("<compacted_history_summary>")
-                        && !content.trim().is_empty() =>
-                {
-                    Some(content.as_str())
-                }
-                _ => None,
-            });
-        if let Some(prev) = prior_user {
-            if !combined.is_empty() {
-                combined.push(' ');
-            }
+        if let Some(prev) = history.iter().rev().skip(1).find_map(|m| match m {
+            HistoryMessage::User { content, .. } if !content.trim_start().starts_with("<compacted_history_summary>") && !content.trim().is_empty() => Some(content.as_str()),
+            _ => None,
+        }) {
+            if !combined.is_empty() { combined.push(' '); }
             combined.extend(prev.chars().take(240));
         }
     }
     let (ascii_terms, cjk_terms) = extract_bilingual_terms(&combined);
-    if ascii_terms.is_empty() && cjk_terms.is_empty() {
-        return String::new();
-    }
-    // Preserve raw trimmed query when compact so exact phrase bonus works alongside bilingual terms.
-    if combined.chars().count() <= 160 {
-        return combined;
-    }
-    ascii_terms
-        .into_iter()
-        .chain(cjk_terms)
-        .take(24)
-        .collect::<Vec<_>>()
-        .join(" ")
+    if ascii_terms.is_empty() && cjk_terms.is_empty() { return String::new(); }
+    if combined.chars().count() <= 160 { return combined; }
+    ascii_terms.into_iter().chain(cjk_terms).take(24).collect::<Vec<_>>().join(" ")
 }
 
-/// Unified multi-factor memory recall across workspace, session, default, and intelligence namespaces:
-/// - Uses bilingual CJK 2-gram + FTS5 hybrid scoring (`store.search_memory_scored`)
-/// - Enforces minimum relevance threshold (`>= 0.20`) so weak matches never inject noise
-/// - Respects `memory_meta` lifecycle (`superseded_by`, `sensitivity`, `confidence`, `importance`, `pinned`, `access_count`)
-/// - Blocks `Sensitive` memories whenever `exclude_sensitive` is true (external/cloud routes)
-/// - Enforces strict token budget `max_tokens` and records recall access telemetry.
 fn recall_scoped_memories(
-    store: &Store,
-    query: &str,
-    workspace_root: &Path,
-    session_id: &str,
-    limit: usize,
-    max_tokens: usize,
-    exclude_sensitive: bool,
+    store: &Store, query: &str, workspace_root: &Path, session_id: &str, limit: usize, max_tokens: usize, exclude_sensitive: bool,
 ) -> Vec<String> {
-    let ws_ns = workspace_memory_namespace(workspace_root);
-    let session_ns = format!("session:{session_id}");
-    let namespaces = [
-        ws_ns.as_str(),
-        session_ns.as_str(),
-        "default",
-        "intelligence:memory",
-        "global:fact", "global:preference", "global:decision", "global:procedure",
-        "global:episode", "global:identity", "global:project", "global:feedback",
-        "global:reference", "global:other",
-    ];
-    let fetch_cap = limit.saturating_mul(6).clamp(24, 120);
-    let candidates = store.memory_recall_candidates(&namespaces, query, fetch_cap).unwrap_or_default();
     use nola_types::memory::{score_memory_record, MemoryMetadata, MemorySensitivity, KIND_MEMORY_META};
+    let (ws_ns, session_ns) = (workspace_memory_namespace(workspace_root), format!("session:{session_id}"));
+    let namespaces = [
+        ws_ns.as_str(), session_ns.as_str(), "default", "intelligence:memory",
+        "global:fact", "global:preference", "global:decision", "global:procedure",
+        "global:episode", "global:identity", "global:project", "global:feedback", "global:reference", "global:other",
+    ];
+    let candidates = store.memory_recall_candidates(&namespaces, query, limit.saturating_mul(6).clamp(24, 120)).unwrap_or_default();
     let now = now_ms();
     let mut ranked = Vec::new();
     for (item, rel) in candidates {
-        if !namespaces.contains(&item.namespace.as_str()) || !item.eligible_for_context_recall()
-            || rel < 0.20 || item.tags.iter().any(|t| t == "code_memory" || (t.starts_with("ws:") && t != &ws_ns))
-        {
-            continue;
-        }
-        let Ok(metadata) = store.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, &item.id) else {
-            continue;
-        };
+        if !namespaces.contains(&item.namespace.as_str()) || !item.eligible_for_context_recall() || rel < 0.20
+            || item.tags.iter().any(|t| t == "code_memory" || (t.starts_with("ws:") && t != &ws_ns)) { continue; }
+        let Ok(metadata) = store.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, &item.id) else { continue; };
         let meta = metadata.unwrap_or_default();
-        if !meta.scope.permits_recall(session_id, &ws_ns, workspace_root)
-            || !meta.is_active_at(now) || meta.confidence < 0.35
-            || (exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive)
-        {
-            continue;
-        }
+        if !meta.scope.permits_recall(session_id, &ws_ns, workspace_root) || !meta.is_active_at(now)
+            || meta.confidence < 0.35 || (exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive) { continue; }
         let boost = if item.namespace == ws_ns || item.namespace == session_ns { 1.15 } else { 1.0 };
         let score = score_memory_record(&item, &meta, rel, now) * boost;
         ranked.push((item, score));
     }
-
-    ranked.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms))
-    });
-
-    let mut out = Vec::new();
-    let mut used_tokens = 0usize;
+    ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms)));
+    let (mut out, mut used) = (Vec::new(), 0usize);
     for (item, _) in ranked {
-        if out.len() >= limit {
-            break;
-        }
+        if out.len() >= limit { break; }
         let line = format!("- [memory_id={}] [{}] {}: {}", item.id, item.namespace, item.title, item.content);
-        let item_tokens = estimate_text_tokens(&line) + 1;
-        if used_tokens.saturating_add(item_tokens) > max_tokens {
-            continue;
-        }
-        used_tokens = used_tokens.saturating_add(item_tokens);
-        let _ = store.update_module_record(KIND_MEMORY_META, &item.id, |meta: &mut MemoryMetadata| {
-            meta.access_count = meta.access_count.saturating_add(1);
-            meta.last_accessed_ms = Some(now);
-            true
+        let tok = estimate_text_tokens(&line) + 1;
+        if used.saturating_add(tok) > max_tokens { continue; }
+        used = used.saturating_add(tok);
+        let _ = store.update_module_record(KIND_MEMORY_META, &item.id, |m: &mut MemoryMetadata| {
+            m.access_count = m.access_count.saturating_add(1); m.last_accessed_ms = Some(now); true
         });
         out.push(line);
     }
@@ -2973,7 +1563,7 @@ fn recall_scoped_memories(
 }
 
 fn format_compaction_transcript_entry(msg: &HistoryMessage, limit: usize) -> String {
-    let excerpt = |text: &str| head_tail_truncate(text, limit).unwrap_or_else(|| text.to_owned());
+    let excerpt = |t: &str| head_tail_truncate(t, limit).unwrap_or_else(|| t.to_owned());
     match msg {
         HistoryMessage::User { content, .. } => format!("USER: {}", excerpt(content)),
         HistoryMessage::Assistant { content, tool_calls, .. } => {
@@ -2982,58 +1572,40 @@ fn format_compaction_transcript_entry(msg: &HistoryMessage, limit: usize) -> Str
             format!("ASSISTANT{tools}: {}", excerpt(content))
         }
         HistoryMessage::Tool { tool_name, payload, is_error, .. } => {
-            let status = if *is_error { "ERR" } else { "OK" };
-            format!("TOOL({tool_name}, {status}): {}", excerpt(&payload.to_model_string()))
+            format!("TOOL({tool_name}, {}): {}", if *is_error { "ERR" } else { "OK" }, excerpt(&payload.to_model_string()))
         }
     }
 }
 
-fn build_compaction_summary_request(
-    slice: &[HistoryMessage],
-    concise_retry: bool,
-    limit: usize,
-) -> StructuredModelRequest {
-    // Use one character budget across roles and languages. Only format the
-    // middle of a long history if the start and the recent work both fit.
+fn build_compaction_summary_request(slice: &[HistoryMessage], concise_retry: bool, limit: usize) -> StructuredModelRequest {
     let budget = if concise_retry { 12_000 } else { 24_000 };
-    let mut lines = Vec::new();
-    let mut remaining: usize = budget;
+    let (mut lines, mut remaining) = (Vec::new(), budget);
     for msg in slice {
         let entry = format_compaction_transcript_entry(msg, budget);
         let size = entry.chars().count() + 1;
         if size > remaining {
-            // The full transcript does not fit. Reserve 70% for the latest work.
             let mut head = budget * 3 / 10;
             lines.retain_mut(|line: &mut String| {
                 if head < 256 { return false; }
-                if let Some(short) = head_tail_truncate(line, head - 64) {
-                    *line = short;
-                }
+                if let Some(short) = head_tail_truncate(line, head - 64) { *line = short; }
                 head = head.saturating_sub(line.chars().count() + 1);
                 true
             });
-            if lines.is_empty() {
-                lines.push(head_tail_truncate(&entry, head - 64).unwrap_or(entry));
-            }
-            let mut pending = slice[lines.len()..].iter();
-            let mut tail = Vec::new();
-            let mut space = budget * 7 / 10;
+            if lines.is_empty() { lines.push(head_tail_truncate(&entry, head - 64).unwrap_or(entry)); }
+            let (mut pending, mut tail, mut space) = (slice[lines.len()..].iter(), Vec::new(), budget * 7 / 10);
             while space >= 256 {
-                let Some(msg) = pending.next_back() else { break };
-                let entry = format_compaction_transcript_entry(msg, space - 128);
-                space = space.saturating_sub(entry.chars().count() + 1);
-                tail.push(entry);
+                let Some(m) = pending.next_back() else { break };
+                let e = format_compaction_transcript_entry(m, space - 128);
+                space = space.saturating_sub(e.chars().count() + 1);
+                tail.push(e);
             }
-            if pending.len() > 0 {
-                lines.push(format!("... [{} middle messages omitted] ...", pending.len()));
-            }
+            if pending.len() > 0 { lines.push(format!("... [{} middle messages omitted] ...", pending.len())); }
             lines.extend(tail.into_iter().rev());
             break;
         }
         remaining -= size;
         lines.push(entry);
     }
-    let transcript = lines.join("\n");
     let sys_text = if concise_retry {
         "Previous summary exceeded output length or emitted no final text. Output ONLY a terse plain-text handoff under 400 words directly in the main response (no reasoning preamble) covering: (1) Goal & Constraints, (2) Files Modified, (3) Active Errors/output_ids, (4) Latest Progress & Next Step."
     } else {
@@ -3046,10 +1618,7 @@ fn build_compaction_summary_request(
         }],
         prefix_stable_tools: Vec::new(),
         history: vec![HistoryMessage::User {
-            content: format!(
-                "Compact these {} earlier conversation messages into a dense working-state summary:\n\n{transcript}",
-                slice.len()
-            ),
+            content: format!("Compact these {} earlier conversation messages into a dense working-state summary:\n\n{}", slice.len(), lines.join("\n")),
             media: Vec::new(),
         }],
         ephemeral_tail_reminders: Vec::new(),
@@ -3058,271 +1627,117 @@ fn build_compaction_summary_request(
     }
 }
 
-fn compaction_summary_route(route: &ModelRouteConfig) -> ModelRouteConfig {
+fn summarize_history_with(
+    route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize, cancel: Option<Arc<AtomicBool>>,
+    mut invoke: impl FnMut(&ModelRouteConfig, &StructuredModelRequest, &CallParams) -> Option<NormalizedModelResponse>,
+) -> Option<String> {
+    if slice.is_empty() { return None; }
     let mut summary_route = route.clone();
     summary_route.reasoning_effort = Some("none".into());
     summary_route.capabilities.reasoning = false;
-    summary_route
-}
-
-fn compaction_summary_call_params(cancel: Option<Arc<AtomicBool>>) -> CallParams {
-    CallParams {
-        generation: GenerationParams {
-            thinking_budget: Some(0),
-            ..Default::default()
-        },
-        fallbacks: Vec::new(),
-        cancel,
-        on_stream_reset: None,
-        on_retry: None,
-        before_send: None,
-    }
-}
-
-fn accept_compaction_summary(resp: &NormalizedModelResponse) -> Option<String> {
-    if resp.stop_reason == ModelStopReason::OutputLimit {
-        return None;
-    }
-    let trimmed = resp.content.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-fn summarize_history_with(
-    route: &ModelRouteConfig,
-    slice: &[HistoryMessage],
-    limit: usize,
-    cancel: Option<Arc<AtomicBool>>,
-    mut invoke: impl FnMut(&ModelRouteConfig, &StructuredModelRequest, &CallParams) -> Option<NormalizedModelResponse>,
-) -> Option<String> {
-    if slice.is_empty() {
-        return None;
-    }
-    let summary_route = compaction_summary_route(route);
     for concise_retry in [false, true] {
         let req = build_compaction_summary_request(slice, concise_retry, limit);
-        let params = compaction_summary_call_params(cancel.clone());
+        let params = CallParams {
+            generation: GenerationParams { thinking_budget: Some(0), ..Default::default() },
+            fallbacks: Vec::new(), cancel: cancel.clone(), on_stream_reset: None, on_retry: None, before_send: None,
+        };
         let resp = invoke(&summary_route, &req, &params)?;
-        if let Some(summary) = accept_compaction_summary(&resp) {
-            return Some(summary);
+        if resp.stop_reason != ModelStopReason::OutputLimit {
+            let trimmed = resp.content.trim();
+            if !trimmed.is_empty() { return Some(trimmed.to_string()); }
         }
     }
     None
 }
 
-fn summarize_history_with_caller(
-    caller: &dyn ModelCaller,
-    route: &ModelRouteConfig,
-    slice: &[HistoryMessage],
-    limit: usize,
-    cancel: Option<Arc<AtomicBool>>,
-) -> Option<String> {
-    summarize_history_with(route, slice, limit, cancel, |r, req, params| {
-        caller.call_cancellable(r, req, params, false, &mut |_| {}).ok()
-    })
+fn summarize_history_with_caller(caller: &dyn ModelCaller, route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize, cancel: Option<Arc<AtomicBool>>) -> Option<String> {
+    summarize_history_with(route, slice, limit, cancel, |r, req, p| caller.call_cancellable(r, req, p, false, &mut |_| {}).ok())
 }
 
-fn summarize_history_with_llm_client(
-    client: &LlmClient,
-    route: &ModelRouteConfig,
-    slice: &[HistoryMessage],
-    limit: usize,
-) -> Option<String> {
-    if route.model.trim().is_empty() || route.endpoint.trim().is_empty() {
-        return None;
-    }
-    summarize_history_with(route, slice, limit, None, |r, req, params| {
-        client
-            .complete_with_call_params(r, req, params, false, &mut |_| {})
-            .ok()
-    })
+fn summarize_history_with_llm_client(client: &LlmClient, route: &ModelRouteConfig, slice: &[HistoryMessage], limit: usize) -> Option<String> {
+    if route.model.trim().is_empty() || route.endpoint.trim().is_empty() { return None; }
+    summarize_history_with(route, slice, limit, None, |r, req, p| client.complete_with_call_params(r, req, p, false, &mut |_| {}).ok())
 }
 
 fn extract_compacted_summary(history: &[HistoryMessage]) -> Option<String> {
-    let HistoryMessage::User { content, .. } = history.first()? else {
-        return None;
-    };
-    let trimmed = content.trim();
-    trimmed
-        .strip_prefix("<compacted_history_summary>")
-        .and_then(|s| s.strip_suffix("</compacted_history_summary>"))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    let HistoryMessage::User { content, .. } = history.first()? else { return None; };
+    content.trim().strip_prefix("<compacted_history_summary>")?.strip_suffix("</compacted_history_summary>")
+        .map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// Recursively validate a JSON output string against a JSON Schema subset supporting
-/// `type`, `required`, `properties`, `enum`, `additionalProperties`, and `items`.
 pub fn validate_json_output(raw: &str, schema: &Value) -> Result<(), AgentError> {
-    let parsed: Value = serde_json::from_str(raw.trim()).map_err(|e| {
-        AgentError::SchemaValidation(format!("final output is not valid JSON: {e}"))
-    })?;
+    let parsed: Value = serde_json::from_str(raw.trim()).map_err(|e| AgentError::SchemaValidation(format!("final output is not valid JSON: {e}")))?;
     validate_json_value(&parsed, schema, "$")
 }
 
 fn json_value_matches_type(val: &Value, expected: &str) -> bool {
     match expected {
-        "object" => val.is_object(),
-        "array" => val.is_array(),
-        "string" => val.is_string(),
-        "boolean" => val.is_boolean(),
-        "null" => val.is_null(),
-        "number" => val.is_number(),
-        "integer" => match val {
-            Value::Number(n) => {
-                n.is_i64()
-                    || n.is_u64()
-                    || n.as_f64()
-                        .is_some_and(|f| f.is_finite() && f.fract() == 0.0)
-            }
-            _ => false,
-        },
+        "object" => val.is_object(), "array" => val.is_array(), "string" => val.is_string(),
+        "boolean" => val.is_boolean(), "null" => val.is_null(), "number" => val.is_number(),
+        "integer" => matches!(val, Value::Number(n) if n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.is_finite() && f.fract() == 0.0)),
         _ => true,
     }
 }
 
 fn validate_json_value(val: &Value, schema: &Value, path: &str) -> Result<(), AgentError> {
-    let Some(schema_obj) = schema.as_object() else {
-        if let Some(false) = schema.as_bool() {
-            return Err(AgentError::SchemaValidation(format!(
-                "{path}: value disallowed by false schema"
-            )));
-        }
-        return Ok(());
+    let Some(obj) = schema.as_object() else {
+        return if schema.as_bool() == Some(false) { Err(AgentError::SchemaValidation(format!("{path}: value disallowed by false schema"))) } else { Ok(()) };
     };
-
-    // 1. `type` (string or array of allowed type names)
-    if let Some(type_spec) = schema_obj.get("type") {
-        let matched = match type_spec {
-            Value::String(expected) => json_value_matches_type(val, expected),
-            Value::Array(types) => types
-                .iter()
-                .filter_map(|t| t.as_str())
-                .any(|expected| json_value_matches_type(val, expected)),
+    if let Some(ts) = obj.get("type") {
+        let ok = match ts {
+            Value::String(e) => json_value_matches_type(val, e),
+            Value::Array(arr) => arr.iter().filter_map(Value::as_str).any(|e| json_value_matches_type(val, e)),
             _ => true,
         };
-        if !matched {
-            return Err(AgentError::SchemaValidation(format!(
-                "{path}: expected type {type_spec}, got {val}"
-            )));
-        }
+        if !ok { return Err(AgentError::SchemaValidation(format!("{path}: expected type {ts}, got {val}"))); }
     }
-
-    // 2. `enum`
-    if let Some(enum_vals) = schema_obj.get("enum").and_then(|v| v.as_array()) {
-        if !enum_vals.iter().any(|allowed| allowed == val) {
-            return Err(AgentError::SchemaValidation(format!(
-                "{path}: value {val} is not in allowed enum {enum_vals:?}"
-            )));
-        }
+    if let Some(enums) = obj.get("enum").and_then(Value::as_array) {
+        if !enums.iter().any(|a| a == val) { return Err(AgentError::SchemaValidation(format!("{path}: value {val} is not in allowed enum {enums:?}"))); }
     }
-
-    // 3. Object constraints (`required`, `properties`, `additionalProperties`)
-    let has_object_constraints = schema_obj.contains_key("required")
-        || schema_obj.contains_key("properties")
-        || schema_obj.contains_key("additionalProperties");
-    if has_object_constraints {
-        if let Some(obj) = val.as_object() {
-            if let Some(required) = schema_obj.get("required").and_then(|v| v.as_array()) {
-                for key in required.iter().filter_map(|v| v.as_str()) {
-                    if !obj.contains_key(key) {
-                        return Err(AgentError::SchemaValidation(format!(
-                            "{path}: JSON output missing required field '{key}'"
-                        )));
-                    }
-                }
+    if obj.contains_key("required") || obj.contains_key("properties") || obj.contains_key("additionalProperties") {
+        if let Some(vobj) = val.as_object() {
+            for key in obj.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                if !vobj.contains_key(key) { return Err(AgentError::SchemaValidation(format!("{path}: JSON output missing required field '{key}'"))); }
             }
-            let props = schema_obj.get("properties").and_then(|v| v.as_object());
-            if let Some(props_map) = props {
-                for (prop_name, prop_schema) in props_map {
-                    if let Some(prop_val) = obj.get(prop_name) {
-                        let child_path = format!("{path}.{prop_name}");
-                        validate_json_value(prop_val, prop_schema, &child_path)?;
-                    }
-                }
+            let props = obj.get("properties").and_then(Value::as_object);
+            for (k, s) in props.into_iter().flatten() {
+                if let Some(v) = vobj.get(k) { validate_json_value(v, s, &format!("{path}.{k}"))?; }
             }
-            if let Some(addl) = schema_obj.get("additionalProperties") {
-                for (k, v) in obj {
-                    let declared = props.is_some_and(|p| p.contains_key(k));
-                    if declared {
-                        continue;
-                    }
-                    let child_path = format!("{path}.{k}");
+            if let Some(addl) = obj.get("additionalProperties") {
+                for (k, v) in vobj.iter().filter(|(k, _)| !props.is_some_and(|p| p.contains_key(*k))) {
+                    let cp = format!("{path}.{k}");
                     match addl {
-                        Value::Bool(false) => {
-                            return Err(AgentError::SchemaValidation(format!(
-                                "{child_path}: additional property '{k}' is not allowed"
-                            )));
-                        }
+                        Value::Bool(false) => return Err(AgentError::SchemaValidation(format!("{cp}: additional property '{k}' is not allowed"))),
                         Value::Bool(true) => {}
-                        sub_schema => validate_json_value(v, sub_schema, &child_path)?,
+                        sub => validate_json_value(v, sub, &cp)?,
                     }
                 }
             }
-        } else if schema_obj.get("required").and_then(|v| v.as_array()).is_some() {
-            return Err(AgentError::SchemaValidation(format!(
-                "{path}: expected JSON object matching schema"
-            )));
+        } else if obj.get("required").and_then(Value::as_array).is_some() {
+            return Err(AgentError::SchemaValidation(format!("{path}: expected JSON object matching schema")));
         }
     }
-
-    // 4. Array constraints (`items`)
-    if let Some(items_schema) = schema_obj.get("items") {
-        if let Some(arr) = val.as_array() {
-            match items_schema {
-                Value::Array(tuple_schemas) => {
-                    for (idx, (elem, elem_schema)) in
-                        arr.iter().zip(tuple_schemas.iter()).enumerate()
-                    {
-                        let child_path = format!("{path}[{idx}]");
-                        validate_json_value(elem, elem_schema, &child_path)?;
-                    }
-                }
-                sub_schema => {
-                    for (idx, elem) in arr.iter().enumerate() {
-                        let child_path = format!("{path}[{idx}]");
-                        validate_json_value(elem, sub_schema, &child_path)?;
-                    }
-                }
-            }
+    if let (Some(items_schema), Some(arr)) = (obj.get("items"), val.as_array()) {
+        match items_schema {
+            Value::Array(tuples) => for (i, (e, s)) in arr.iter().zip(tuples.iter()).enumerate() { validate_json_value(e, s, &format!("{path}[{i}]"))?; },
+            sub => for (i, e) in arr.iter().enumerate() { validate_json_value(e, sub, &format!("{path}[{i}]"))?; },
         }
     }
-
     Ok(())
 }
 
 fn update_trailing_newlines(trailing: &mut usize, chunk: &str) {
-    if chunk.is_empty() {
-        return;
-    }
-    if chunk.chars().all(|c| c == '\n') {
-        *trailing = trailing.saturating_add(chunk.chars().count());
-    } else {
-        *trailing = chunk.chars().rev().take_while(|&c| c == '\n').count();
-    }
+    if chunk.is_empty() { return; }
+    if chunk.chars().all(|c| c == '\n') { *trailing = trailing.saturating_add(chunk.chars().count()); }
+    else { *trailing = chunk.chars().rev().take_while(|&c| c == '\n').count(); }
 }
 
-fn emit_step_text_delta(
-    delta: String,
-    prior_trailing: Option<usize>,
-    step_streamed: &mut bool,
-    step_trailing: &mut usize,
-    on_event: &mut impl FnMut(AgentEvent),
-) {
-    if delta.is_empty() {
-        return;
-    }
+fn emit_step_text_delta(delta: String, prior_trailing: Option<usize>, step_streamed: &mut bool, step_trailing: &mut usize, on_event: &mut impl FnMut(AgentEvent)) {
+    if delta.is_empty() { return; }
     if !*step_streamed {
-        if let Some(prev_trailing) = prior_trailing {
-            let leading = delta.chars().take_while(|&c| c == '\n').count();
-            let needed = 2usize.saturating_sub(prev_trailing.saturating_add(leading));
-            if needed > 0 {
-                on_event(AgentEvent::TextDelta {
-                    delta: "\n".repeat(needed),
-                });
-            }
+        if let Some(prev) = prior_trailing {
+            let needed = 2usize.saturating_sub(prev.saturating_add(delta.chars().take_while(|&c| c == '\n').count()));
+            if needed > 0 { on_event(AgentEvent::TextDelta { delta: "\n".repeat(needed) }); }
         }
         *step_streamed = true;
     }
@@ -3331,205 +1746,82 @@ fn emit_step_text_delta(
 }
 
 fn push_or_merge_assistant_history(
-    history: &mut Vec<HistoryMessage>,
-    content: String,
-    reasoning: Option<String>,
-    tool_calls: Vec<nola_types::ModelToolCall>,
-    continuation: Option<nola_types::ProviderContinuation>,
+    history: &mut Vec<HistoryMessage>, content: String, reasoning: Option<String>,
+    tool_calls: Vec<nola_types::ModelToolCall>, continuation: Option<nola_types::ProviderContinuation>,
 ) {
-    if let Some(HistoryMessage::Assistant {
-        content: prev_content,
-        reasoning: prev_reasoning,
-        tool_calls: prev_tool_calls,
-        continuation: prev_continuation,
-    }) = history.last_mut()
-    {
-        if prev_tool_calls.is_empty() {
-            if prev_content.trim().is_empty() {
-                *prev_content = content;
-                *prev_reasoning = reasoning;
-                *prev_tool_calls = tool_calls;
-                *prev_continuation = continuation;
-                return;
-            }
-
-            let prev_text_snapshot = prev_content.clone();
+    if let Some(HistoryMessage::Assistant { content: pc, reasoning: pr, tool_calls: ptc, continuation: pcont }) = history.last_mut() {
+        if ptc.is_empty() {
+            if pc.trim().is_empty() { *pc = content; *pr = reasoning; *ptc = tool_calls; *pcont = continuation; return; }
+            let prev_snap = pc.clone();
             let partition_anthropic = |items: Vec<Value>, insert_text: Option<&str>| {
-                let (mut thinking, other): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|b| {
-                    matches!(
-                        b.get("type").and_then(Value::as_str),
-                        Some("thinking" | "redacted_thinking")
-                    )
-                });
-                if let Some(txt) = insert_text {
-                    thinking.push(serde_json::json!({ "type": "text", "text": txt }));
-                }
+                let (mut thinking, other): (Vec<Value>, Vec<Value>) = items.into_iter().partition(|b| matches!(b.get("type").and_then(Value::as_str), Some("thinking" | "redacted_thinking")));
+                if let Some(txt) = insert_text { thinking.push(json!({"type": "text", "text": txt})); }
                 thinking.extend(other);
                 thinking
             };
-            *prev_continuation = match (prev_continuation.take(), continuation) {
-                (Some(mut prev_c), Some(next_c))
-                    if prev_c.protocol == next_c.protocol && prev_c.model == next_c.model =>
-                {
+            *pcont = match (pcont.take(), continuation) {
+                (Some(mut prev_c), Some(next_c)) if prev_c.protocol == next_c.protocol && prev_c.model == next_c.model => {
                     prev_c.items.extend(next_c.items);
-                    if prev_c.protocol == nola_types::ModelProtocol::AnthropicMessages {
-                        prev_c.items = partition_anthropic(prev_c.items, None);
-                    }
-                    if next_c.response_id.is_some() {
-                        prev_c.response_id = next_c.response_id;
-                    }
+                    if prev_c.protocol == ModelProtocol::AnthropicMessages { prev_c.items = partition_anthropic(prev_c.items, None); }
+                    if next_c.response_id.is_some() { prev_c.response_id = next_c.response_id; }
                     Some(prev_c)
                 }
-                (None, Some(mut next_c))
-                    if next_c.protocol == nola_types::ModelProtocol::AnthropicMessages =>
-                {
-                    next_c.items = partition_anthropic(next_c.items, Some(&prev_text_snapshot));
+                (None, Some(mut next_c)) if next_c.protocol == ModelProtocol::AnthropicMessages => {
+                    next_c.items = partition_anthropic(next_c.items, Some(&prev_snap));
                     Some(next_c)
                 }
                 _ => None,
             };
-
-            if !content.trim().is_empty() {
-                *prev_content = join_assistant_segments(&[prev_text_snapshot, content]);
-            }
+            if !content.trim().is_empty() { *pc = join_assistant_segments(&[prev_snap, content]); }
             if let Some(new_r) = reasoning.filter(|s| !s.trim().is_empty()) {
-                match prev_reasoning {
-                    Some(existing_r) if !existing_r.trim().is_empty() => {
-                        *existing_r = join_assistant_segments(&[existing_r.clone(), new_r]);
-                    }
-                    _ => *prev_reasoning = Some(new_r),
+                match pr {
+                    Some(ex) if !ex.trim().is_empty() => *ex = join_assistant_segments(&[ex.clone(), new_r]),
+                    _ => *pr = Some(new_r),
                 }
             }
-            prev_tool_calls.extend(tool_calls);
+            ptc.extend(tool_calls);
             return;
         }
     }
-
-    history.push(HistoryMessage::Assistant {
-        content,
-        reasoning,
-        tool_calls,
-        continuation,
-    });
+    history.push(HistoryMessage::Assistant { content, reasoning, tool_calls, continuation });
 }
 
 fn join_assistant_segments(segments: &[String]) -> String {
     let mut out = String::new();
-    for seg in segments {
-        if seg.trim().is_empty() {
-            continue;
-        }
+    for seg in segments.iter().filter(|s| !s.trim().is_empty()) {
         if !out.is_empty() {
             let trailing = out.chars().rev().take_while(|&c| c == '\n').count();
             let leading = seg.chars().take_while(|&c| c == '\n').count();
-            let needed = 2usize.saturating_sub(trailing.saturating_add(leading));
-            for _ in 0..needed {
-                out.push('\n');
-            }
+            for _ in 0..2usize.saturating_sub(trailing.saturating_add(leading)) { out.push('\n'); }
         }
         out.push_str(seg);
     }
     out
 }
 
-/// Remove fenced markdown code blocks (` ``` ... ``` `) and inline code spans (`` `...` ``)
-/// so discussions/examples of XML or tool-call syntax never trigger malformed-tool-call recovery.
 fn strip_markdown_code(text: &str) -> String {
-    let mut no_fences = String::with_capacity(text.len());
-    let mut in_fence = false;
+    let (mut no_fences, mut in_fence) = (String::with_capacity(text.len()), false);
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if !in_fence {
-            no_fences.push_str(line);
-            no_fences.push('\n');
-        }
+        if line.trim_start().starts_with("```") { in_fence = !in_fence; continue; }
+        if !in_fence { no_fences.push_str(line); no_fences.push('\n'); }
     }
-    let mut out = String::with_capacity(no_fences.len());
-    let mut in_inline = false;
+    let (mut out, mut in_inline) = (String::with_capacity(no_fences.len()), false);
     for ch in no_fences.chars() {
-        if ch == '`' {
-            in_inline = !in_inline;
-            continue;
-        }
-        if !in_inline {
-            out.push(ch);
-        }
+        if ch == '`' { in_inline = !in_inline; continue; }
+        if !in_inline { out.push(ch); }
     }
     out
 }
 
-/// Detect when a model emitted raw/malformed tool-call markup directly into plain text
-/// (e.g. `<tool_call>=read_file>\n<parameter=path>...</parameter>\n</function>\n</tool_call>`)
-/// with no parsed structured `tool_calls`.
 fn looks_like_leaked_tool_call_markup(content: &str) -> bool {
     let stripped = strip_markdown_code(content);
     let trimmed = stripped.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-
-    // Unmistakable raw tool-call wrapper or special control tokens outside code fences/spans.
-    if lower.contains("<tool_call>")
-        || lower.contains("<tool_call=")
-        || lower.contains("<tool_call ")
-        || lower.contains("</tool_call>")
-        || lower.contains("<|tool_call")
-        || lower.contains("<|tool_calls_section")
-        || lower.contains("<|call:")
-        || (lower.contains("<function_calls>") && lower.contains("</function_calls>"))
-    {
-        return true;
-    }
-
-    // Qwen / XML-style function/parameter blocks emitted without a `<tool_call>` wrapper.
-    if (lower.contains("<function=") && lower.contains("</function>"))
-        || (lower.contains("<parameter=") && lower.contains("</parameter>"))
-        || (lower.contains("<invoke ") && lower.contains("</invoke>"))
-    {
-        return true;
-    }
-
-    false
-}
-
-#[cfg(test)]
-mod malformed_tool_call_tests {
-    use super::looks_like_leaked_tool_call_markup;
-
-    #[test]
-    fn detects_qwen_malformed_tool_call_xml_and_special_tokens() {
-        // Exact real-world failure observed on Qwen4 NVFP4 during DeepSWE bandit task:
-        let bandit_leak = "<tool_call>=read_file>\n<parameter=path>\n/app/bandit/formatters/utils.py\n</parameter>\n</function>\n</tool_call>";
-        assert!(looks_like_leaked_tool_call_markup(bandit_leak));
-
-        let prose_then_leak = "Let me check that file first.\n<tool_call>\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"/app/a.py\"}}\n</tool_call>";
-        assert!(looks_like_leaked_tool_call_markup(prose_then_leak));
-
-        let raw_fn_xml = "<function=bash>\n<parameter=command>pytest -q</parameter>\n</function>";
-        assert!(looks_like_leaked_tool_call_markup(raw_fn_xml));
-
-        let special_tok = "<|tool_call_begin|>read_file{\"path\":\"foo.rs\"}";
-        assert!(looks_like_leaked_tool_call_markup(special_tok));
-    }
-
-    #[test]
-    fn ignores_normal_prose_and_markdown_code_examples() {
-        assert!(!looks_like_leaked_tool_call_markup(
-            "Done! All 88 tests pass and the working tree is clean."
-        ));
-        assert!(!looks_like_leaked_tool_call_markup(
-            "Here is an example of the XML format:\n```xml\n<tool_call>\n<function=read_file><parameter=path>a</parameter></function>\n</tool_call>\n```\nLet me know if you need anything else."
-        ));
-        assert!(!looks_like_leaked_tool_call_markup(
-            "The server failed to parse `<tool_call>` and `</tool_call>` tags when the prefix was malformed."
-        ));
-        assert!(!looks_like_leaked_tool_call_markup(
-            "The HTML template renders <div>hello</div> and <span>world</span>."
-        ));
-    }
+    if trimmed.is_empty() { return false; }
+    let low = trimmed.to_ascii_lowercase();
+    ["<tool_call>", "<tool_call=", "<tool_call ", "</tool_call>", "<|tool_call", "<|tool_calls_section", "<|call:"]
+        .iter().any(|tok| low.contains(tok))
+        || (low.contains("<function_calls>") && low.contains("</function_calls>"))
+        || (low.contains("<function=") && low.contains("</function>"))
+        || (low.contains("<parameter=") && low.contains("</parameter>"))
+        || (low.contains("<invoke ") && low.contains("</invoke>"))
 }

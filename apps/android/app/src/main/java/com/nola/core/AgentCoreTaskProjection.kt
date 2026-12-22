@@ -129,7 +129,7 @@ data class AgentCoreTaskHandle(
             val runResult = durability.runResult
             if (runResult != null && !runResult.hasValidRunResultStructure()) return false
             val digest = durability.resultDigest
-            if (digest != null && !digest.matches(Regex("[0-9a-f]{64}"))) return false
+            if (digest != null && !digest.matches(SHA256_HEX_REGEX)) return false
             return true
         }
         val result = durability.runResult ?: return false
@@ -138,20 +138,24 @@ data class AgentCoreTaskHandle(
             result.stringValue("conversation_id") == child &&
             !result.stringValue("run_id").isNullOrBlank() &&
             result.hasValidRunResultStructure() &&
-            durability.resultDigest?.matches(Regex("[0-9a-f]{64}")) == true &&
+            durability.resultDigest?.matches(SHA256_HEX_REGEX) == true &&
             !durability.terminalReceiptId.isNullOrBlank()
     }
 }
+
+private val SHA256_HEX_REGEX = Regex("[0-9a-f]{64}")
+private val NON_NEGATIVE_INT_REGEX = Regex("0|[1-9][0-9]*")
+private val REASON_CODE_REGEX = Regex("[a-z0-9_.]+")
 
 internal fun JsonObject.hasValidRunResultStructure(): Boolean {
     fun identity(value: String?) = value != null && value.isNotEmpty() && value.trim() == value && value.none { it.isISOControl() }
     if (listOf("result_id", "originating_submission_id", "conversation_id", "run_id").any { !identity(stringValue(it)) }) return false
     val input = objectValue("input") ?: return false
-    if (input.stringValue("applications_digest")?.matches(Regex("[0-9a-f]{64}")) != true) return false
+    if (input.stringValue("applications_digest")?.matches(SHA256_HEX_REGEX) != true) return false
     if ((input.stringValue("watermark") == "0") != (input.stringValue("applications_digest") ==
             "e0aeaeba0c6a61c02edcc186902f9b41dd82835d01b780eb0e479cc513ea66dd")) return false
     val numbers = listOf(input.stringValue("watermark")) + listOf("decided_at_revision", "decision_event_cursor", "requirement_revision", "evidence_frontier").map { stringValue(it) }
-    if (numbers.any { it == null || !it.matches(Regex("0|[1-9][0-9]*")) || it.toLongOrNull() == null }) return false
+    if (numbers.any { it == null || !it.matches(NON_NEGATIVE_INT_REGEX) || it.toLongOrNull() == null }) return false
     val value = objectValue("value") ?: return false
     fun text(key: String) = identity(value.stringValue(key))
     fun refs(key: String, nonempty: Boolean = false): Boolean {
@@ -161,7 +165,7 @@ internal fun JsonObject.hasValidRunResultStructure(): Boolean {
     }
     fun reason(): Boolean {
         val reason = value.objectValue("reason") ?: return false
-        return reason.stringValue("code")?.matches(Regex("[a-z0-9_.]+")) == true && (reason["detail"] == kotlinx.serialization.json.JsonNull ||
+        return reason.stringValue("code")?.matches(REASON_CODE_REGEX) == true && (reason["detail"] == kotlinx.serialization.json.JsonNull ||
             (reason["detail"] as? JsonPrimitive)?.isString == true)
     }
     fun effects(): Boolean {

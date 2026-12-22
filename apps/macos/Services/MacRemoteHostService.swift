@@ -19,28 +19,28 @@ extension AppleRemoteHostToolPlan {
 nonisolated enum MacRemoteContextPayload {
     static func encode(_ components: [MacCoreContextComponent]) throws -> [[String: Any]] {
         try components.filter { $0.kind != "main_expert_selection" }.map { component in
-            guard let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(component)) as? [String: Any] else { throw MacRemoteHostError.invalidResponse }
+            guard let object = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(component)) as? [String: Any] else { throw MacRemoteHostError.invalidResponse }
             return object
         }
     }
     static func selectionEpoch(_ components: [MacCoreContextComponent]) throws -> String? {
         guard let component = components.first(where: { $0.kind == "main_expert_selection" }) else { return nil }
-        let value = try JSONDecoder().decode(AppleMainExpertSelectionContext.self, from: JSONEncoder().encode(component.content))
+        let value = try AppleJSONCodec.decoder.decode(AppleMainExpertSelectionContext.self, from: AppleJSONCodec.encoder.encode(component.content))
         try value.validate(); return value.expectedSourceStoreEpoch
     }
     static func mentions(_ components: [MacCoreContextComponent]) throws -> [String: Any]? {
         guard let component = components.first(where: { $0.kind == "main_expert_selection" }) else { return nil }
-        let selection = try JSONDecoder().decode(AppleMainExpertSelectionContext.self, from: JSONEncoder().encode(component.content))
+        let selection = try AppleJSONCodec.decoder.decode(AppleMainExpertSelectionContext.self, from: AppleJSONCodec.encoder.encode(component.content))
         guard let mentions = selection.expertMentions else { return nil }
-        return try JSONSerialization.jsonObject(with: JSONEncoder().encode(mentions)) as? [String: Any]
+        return try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(mentions)) as? [String: Any]
     }
     static func selectedExperts(_ components: [MacCoreContextComponent]) throws -> [[String: Any]]? {
         let selections = components.filter { $0.kind == "main_expert_selection" }
         guard selections.count <= 1 else { throw MacRemoteHostError.invalidResponse }
         guard let component = selections.first else { return nil }
         guard component.id == "nola.main-expert-selection", component.source == nil else { throw MacRemoteHostError.invalidResponse }
-        let data = try JSONEncoder().encode(component.content)
-        try JSONDecoder().decode(AppleMainExpertSelectionContext.self, from: data).validate()
+        let data = try AppleJSONCodec.encoder.encode(component.content)
+        try AppleJSONCodec.decoder.decode(AppleMainExpertSelectionContext.self, from: data).validate()
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = object["selected_experts"] as? [[String: Any]] else { throw MacRemoteHostError.invalidResponse }
         return entries
@@ -64,7 +64,7 @@ nonisolated enum MacRemoteModelCatalog {
         let profiles = try decode(settings: settings, expectedHostID: expectedHostID)
         guard let hostID = (settings["host_identity"] as? [String: Any])?["id"] as? String,
               let resolution = settings["default_chat_model_resolution"] as? [String: Any] else { throw MacRemoteHostError.invalidResponse }
-        let decoded = try JSONDecoder().decode(MacChatModelResolution.self, from: JSONSerialization.data(withJSONObject: resolution))
+        let decoded = try AppleJSONCodec.decoder.decode(MacChatModelResolution.self, from: JSONSerialization.data(withJSONObject: resolution))
         if case let .resolved(profileID, origin) = decoded {
             guard origin != .conversation, profiles.contains(where: { $0.profileID == profileID }) else { throw MacRemoteHostError.invalidResponse }
         }
@@ -139,7 +139,7 @@ nonisolated struct MacRemoteModelIntent: Sendable {
     }
 
     func payload() throws -> [String: Any] {
-        ["profile_id": profileID, "expected_revision": expectedRevision, "tier": tier, "overrides": try JSONSerialization.jsonObject(with: JSONEncoder().encode(overrides))]
+        ["profile_id": profileID, "expected_revision": expectedRevision, "tier": tier, "overrides": try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(overrides))]
     }
 }
 
@@ -316,7 +316,7 @@ nonisolated struct MacPermissionInstruction: Codable, Hashable, Sendable {
         guard let records = value as? [[String: Any]],
               records.allSatisfy({ Set($0.keys) == ["permission_request_id", "instruction"] }),
               let data = try? JSONSerialization.data(withJSONObject: records),
-              let decoded = try? JSONDecoder().decode([Self].self, from: data),
+              let decoded = try? AppleJSONCodec.decoder.decode([Self].self, from: data),
               decoded.allSatisfy({ !$0.permissionRequestID.isEmpty && !$0.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return nil }
         return decoded
     }
@@ -333,11 +333,11 @@ nonisolated struct MacRemotePermissionToolEvidence: Hashable, Sendable {
         typealias Wire = MacRemoteHostToolPlan.PermissionEvidence
         guard let value, JSONSerialization.isValidJSONObject(value),
               let data = try? JSONSerialization.data(withJSONObject: value),
-              let wire = try? JSONDecoder().decode(Wire.self, from: data),
+              let wire = try? AppleJSONCodec.decoder.decode(Wire.self, from: data),
               wire.tool.tool_id == toolName, !toolName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               toolName.utf8.count <= 512,
               !toolName.unicodeScalars.contains(where: { $0.value <= 0x1f || (0x7f...0x9f).contains($0.value) }),
-              wire.tool.route == "agent_host", let schema = try? JSONEncoder().encode(wire.tool.schema),
+              wire.tool.route == "agent_host", let schema = try? AppleJSONCodec.encoder.encode(wire.tool.schema),
               let object = try? JSONSerialization.jsonObject(with: schema) as? [String: Any],
               object["type"] as? String == "function", let function = object["function"] as? [String: Any],
               function["name"] as? String == toolName, function["parameters"] is [String: Any],
@@ -444,12 +444,12 @@ nonisolated struct MacRemoteTaskProjectionEvent: Sendable {
         guard let owner = object["conversationId"] as? String ?? object["conversation_id"] as? String,
               owner == expectedConversationID, object["conversation_id"].map({ $0 as? String == owner }) != false,
               let rawCursor = object["cursor"] else { throw MacRemoteHostError.invalidResponse }
-        let cursor = try JSONDecoder().decode(Int64.self, from: JSONSerialization.data(withJSONObject: rawCursor, options: .fragmentsAllowed))
+        let cursor = try AppleJSONCodec.decoder.decode(Int64.self, from: JSONSerialization.data(withJSONObject: rawCursor, options: .fragmentsAllowed))
         guard cursor >= 0 else { throw MacRemoteHostError.invalidResponse }
         if type == "conversation_removed" { throw MacRemoteHostError.http(404, "") }
         guard let payload = object["taskProjection"] as? [String: Any] else { return Self(conversationID: owner, cursor: cursor, projection: nil) }
         if let items = try AppleHostTaskListItem.decode(payload, conversationID: owner) { return Self(conversationID: owner, cursor: cursor, projection: nil, items: items) }
-        let projection = try JSONDecoder().decode(AgentCoreTaskProjection.self, from: JSONSerialization.data(withJSONObject: payload))
+        let projection = try AppleJSONCodec.decoder.decode(AgentCoreTaskProjection.self, from: JSONSerialization.data(withJSONObject: payload))
         let owners = Set(projection.tasks.values.map(\.ownerSessionId))
         guard owners.count <= 1, Set(projection.order) == Set(projection.tasks.keys),
               projection.order.count == projection.tasks.count, projection.tasks.allSatisfy({ $0.key == $0.value.id }),
@@ -526,7 +526,7 @@ enum MacRemoteHostError: LocalizedError {
     }
 }
 
-nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, Decodable {
+nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, Codable {
     typealias Capabilities = AppleExecutionBackendCapabilities
     typealias Model = AppleExecutionBackendModel
     typealias UsageQuota = AppleExecutionBackendUsageQuota
@@ -572,6 +572,22 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         )
     }
 
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encode(availability, forKey: .availability)
+        try c.encodeIfPresent(available, forKey: .available)
+        try c.encodeIfPresent(version, forKey: .version)
+        try c.encodeIfPresent(diagnostic, forKey: .diagnostic)
+        try c.encode(installCommands, forKey: .installCommands)
+        try c.encode(models, forKey: .models)
+        try c.encodeIfPresent(defaultModelID, forKey: .defaultModelID)
+        try c.encodeIfPresent(defaultReasoningEffort, forKey: .defaultReasoningEffort)
+        try c.encodeIfPresent(capabilities, forKey: .capabilities)
+        try c.encodeIfPresent(usageQuota, forKey: .usageQuota)
+    }
+
     init(
         id: String, displayName: String, availability: String, available: Bool? = nil,
         version: String?, diagnostic: String?, installCommands: [String] = [], models: [Model] = [],
@@ -582,6 +598,84 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         self.version = version; self.diagnostic = diagnostic; self.installCommands = installCommands; self.models = models
         self.defaultModelID = defaultModelID; self.defaultReasoningEffort = defaultReasoningEffort
         self.capabilities = capabilities; self.usageQuota = usageQuota
+    }
+
+    func withUsageQuota(_ usageQuota: UsageQuota?) -> MacRemoteExecutionBackend {
+        MacRemoteExecutionBackend(
+            id: id,
+            displayName: displayName,
+            availability: availability,
+            available: available,
+            version: version,
+            diagnostic: diagnostic,
+            installCommands: installCommands,
+            models: models,
+            defaultModelID: defaultModelID,
+            defaultReasoningEffort: defaultReasoningEffort,
+            capabilities: capabilities,
+            usageQuota: usageQuota
+        )
+    }
+}
+
+extension AppleExecutionBackendUsageQuota: Encodable {
+    private enum EncodingKeys: String, CodingKey {
+        case available, source, allowed, unlimited, summary, error
+        case planType = "plan_type", limitReached = "limit_reached", usedPercent = "used_percent"
+        case remainingPercent = "remaining_percent", windowSeconds = "window_seconds"
+        case resetAfterSeconds = "reset_after_seconds", hasCredits = "has_credits", creditsBalance = "credits_balance"
+    }
+
+    public nonisolated func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: EncodingKeys.self)
+        try c.encode(available, forKey: .available)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encodeIfPresent(planType, forKey: .planType)
+        try c.encodeIfPresent(allowed, forKey: .allowed)
+        try c.encodeIfPresent(limitReached, forKey: .limitReached)
+        try c.encodeIfPresent(usedPercent, forKey: .usedPercent)
+        try c.encodeIfPresent(remainingPercent, forKey: .remainingPercent)
+        try c.encodeIfPresent(windowSeconds, forKey: .windowSeconds)
+        try c.encodeIfPresent(resetAfterSeconds, forKey: .resetAfterSeconds)
+        try c.encodeIfPresent(hasCredits, forKey: .hasCredits)
+        try c.encodeIfPresent(unlimited, forKey: .unlimited)
+        try c.encodeIfPresent(creditsBalance, forKey: .creditsBalance)
+        try c.encodeIfPresent(summary, forKey: .summary)
+        try c.encodeIfPresent(error, forKey: .error)
+    }
+}
+
+extension AppleExecutionBackendCapabilities: Encodable {
+    private enum EncodingKeys: String, CodingKey {
+        case streamsText = "streams_text", streamsReasoning = "streams_reasoning", streamsTools = "streams_tools"
+        case supportsResume = "supports_resume", supportsCancel = "supports_cancel", supportsPermissionBridge = "supports_permission_bridge"
+    }
+
+    public nonisolated func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: EncodingKeys.self)
+        try c.encode(streamsText, forKey: .streamsText)
+        try c.encode(streamsReasoning, forKey: .streamsReasoning)
+        try c.encode(streamsTools, forKey: .streamsTools)
+        try c.encode(supportsResume, forKey: .supportsResume)
+        try c.encode(supportsCancel, forKey: .supportsCancel)
+        try c.encode(supportsPermissionBridge, forKey: .supportsPermissionBridge)
+    }
+}
+
+extension AppleExecutionBackendModel: Encodable {
+    private enum EncodingKeys: String, CodingKey {
+        case id, displayName = "display_name", providerID = "provider_id"
+        case reasoningEfforts = "reasoning_efforts", defaultReasoningEffort = "default_reasoning_effort", contextWindow = "context_window"
+    }
+
+    public nonisolated func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: EncodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encodeIfPresent(providerID, forKey: .providerID)
+        try c.encode(reasoningEfforts, forKey: .reasoningEfforts)
+        try c.encodeIfPresent(defaultReasoningEffort, forKey: .defaultReasoningEffort)
+        try c.encodeIfPresent(contextWindow, forKey: .contextWindow)
     }
 }
 
@@ -862,9 +956,9 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
 
     private func tokenKey(for id: String) -> String { "access-token-\(id)" }
     private func decodeSavedHostsLocked() -> [MacSavedRemoteHost] {
-        userDefaults.data(forKey: savedHostsKey).flatMap { try? JSONDecoder().decode([MacSavedRemoteHost].self, from: $0) } ?? []
+        userDefaults.data(forKey: savedHostsKey).flatMap { try? AppleJSONCodec.decoder.decode([MacSavedRemoteHost].self, from: $0) } ?? []
     }
-    private func encodeSavedHostsLocked(_ hosts: [MacSavedRemoteHost]) throws { userDefaults.set(try JSONEncoder().encode(hosts), forKey: savedHostsKey) }
+    private func encodeSavedHostsLocked(_ hosts: [MacSavedRemoteHost]) throws { userDefaults.set(try AppleJSONCodec.encoder.encode(hosts), forKey: savedHostsKey) }
     private func activeSavedHostLocked() -> MacSavedRemoteHost? {
         userDefaults.string(forKey: activeHostIDKey).flatMap { id in decodeSavedHostsLocked().first(where: { $0.id == id }) }
     }
@@ -885,11 +979,11 @@ nonisolated final class MacRemoteHostConfigurationStore: @unchecked Sendable {
     private func storedConfiguration() -> Configuration? {
         guard let setting = try? applicationPort.productSetting(key: MacProductSettingKeys.connectedHostConfiguration),
               let data = setting.valueJSON.data(using: .utf8),
-              let value = try? JSONDecoder().decode(Configuration.self, from: data), value.schemaVersion == 1 else { return nil }
+              let value = try? AppleJSONCodec.decoder.decode(Configuration.self, from: data), value.schemaVersion == 1 else { return nil }
         return value
     }
     private func put(_ configuration: Configuration, in store: MacApplicationPort) throws {
-        guard let valueJSON = String(data: try JSONEncoder().encode(configuration), encoding: .utf8) else { throw ConfigurationError.invalidEncodedState }
+        guard let valueJSON = String(data: try AppleJSONCodec.encoder.encode(configuration), encoding: .utf8) else { throw ConfigurationError.invalidEncodedState }
         _ = try store.putProductSetting(key: MacProductSettingKeys.connectedHostConfiguration, valueJSON: valueJSON, updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
     }
 
@@ -1015,83 +1109,34 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
                     target: MacRemoteSubmissionTarget) async throws -> MacRemoteRunObservationBatch
     func resume(conversationID: String, expectedRunID: String) async -> AsyncThrowingStream<MacLocalAgentEvent, Error>
     func run(
-        conversationID: String,
-        submissionID: String,
-        userMessageID: String,
-        assistantMessageID: String,
-        prompt: String,
-        contextComponents: [MacCoreContextComponent],
-        modelID: String,
-        modelProviderID: String?,
-        modelIntent: MacRemoteModelIntent?,
-        memoryEnabled: Bool,
-        executionBackend: String,
-        externalSessionID: String?,
-        submission: MacRemoteSubmissionControl
+        conversationID: String, submissionID: String, userMessageID: String, assistantMessageID: String,
+        prompt: String, contextComponents: [MacCoreContextComponent], modelID: String, modelProviderID: String?,
+        modelIntent: MacRemoteModelIntent?, memoryEnabled: Bool, executionBackend: String,
+        externalSessionID: String?, submission: MacRemoteSubmissionControl
     ) async -> AsyncThrowingStream<MacLocalAgentEvent, Error>
-    func resolvePermission(
-        request: MacRemotePermissionRequest,
-        allow: Bool,
-        scope: MacPermissionGrantScope
-    ) async throws
+    func resolvePermission(request: MacRemotePermissionRequest, allow: Bool, scope: MacPermissionGrantScope) async throws
     func providePermissionInstruction(request: MacRemotePermissionRequest, instruction: String) async throws
     func v2RespondUserInput(conversationID: String, requestID: String, answer: String?) async throws
     func v2SubmitUiInteraction(conversationId: String, interactionData: Data) async throws -> Data
     func v2ListUiSurfaces(conversationId: String) async throws -> [String]
-    func sendTaskGuidance(
-        conversationID: String,
-        parentRunID: String,
-        taskID: String,
-        message: String,
-        target: MacRemoteSubmissionTarget
-    ) async throws -> AppleTaskGuidanceReceipt
-    func requestTaskCancellation(
-        conversationID: String,
-        parentRunID: String,
-        taskID: String,
-        target: MacRemoteSubmissionTarget
-    ) async throws -> AppleTaskCancellationReceipt
+    func sendTaskGuidance(conversationID: String, parentRunID: String, taskID: String, message: String, target: MacRemoteSubmissionTarget) async throws -> AppleTaskGuidanceReceipt
+    func requestTaskCancellation(conversationID: String, parentRunID: String, taskID: String, target: MacRemoteSubmissionTarget) async throws -> AppleTaskCancellationReceipt
     func cancelRun(identity: MacRemoteSubmissionIdentity) async throws
-    func taskEvents(
-        conversationID: String,
-        afterCursor: Int64
-    ) async -> AsyncThrowingStream<MacRemoteTaskProjectionEvent, Error>
+    func taskEvents(conversationID: String, afterCursor: Int64) async -> AsyncThrowingStream<MacRemoteTaskProjectionEvent, Error>
     func fetchConversationRuntimeSnapshot(conversationID: String) async throws -> AppleConversationRuntimeSnapshot
-    func patchConversationControlState(
-        conversationID: String,
-        patch: AppleConversationControlPatch
-    ) async throws -> AppleConversationRuntimeSnapshot
-    func fetchExecutionBackendsUsage(
-        backendID: String?,
-        refresh: Bool
-    ) async throws -> [MacRemoteExecutionBackend]
+    func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) async throws -> AppleConversationRuntimeSnapshot
+    func fetchExecutionBackendsUsage(backendID: String?, refresh: Bool) async throws -> [MacRemoteExecutionBackend]
 }
 
 extension MacRemoteAgentRunning {
-    func fetchConversationRuntimeSnapshot(conversationID: String) async throws -> AppleConversationRuntimeSnapshot {
-        throw MacRemoteHostError.invalidResponse
-    }
-    func patchConversationControlState(
-        conversationID: String,
-        patch: AppleConversationControlPatch
-    ) async throws -> AppleConversationRuntimeSnapshot {
-        throw MacRemoteHostError.invalidResponse
-    }
-    func fetchExecutionBackendsUsage(
-        backendID: String? = nil,
-        refresh: Bool = false
-    ) async throws -> [MacRemoteExecutionBackend] {
-        throw MacRemoteHostError.invalidResponse
-    }
+    func fetchConversationRuntimeSnapshot(conversationID: String) async throws -> AppleConversationRuntimeSnapshot { throw MacRemoteHostError.invalidResponse }
+    func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) async throws -> AppleConversationRuntimeSnapshot { throw MacRemoteHostError.invalidResponse }
+    func fetchExecutionBackendsUsage(backendID: String? = nil, refresh: Bool = false) async throws -> [MacRemoteExecutionBackend] { throw MacRemoteHostError.invalidResponse }
     func expertJournalMarkdown(at cursor: MacAssistantJournalCursor, target: MacRemoteSubmissionTarget) async throws -> String? { throw MacRemoteHostError.invalidResponse }
     func expertRooms(command: MacCanonicalJSONValue, target: MacRemoteSubmissionTarget) async throws -> AppleExpertRoomHostResponse<MacCanonicalJSONValue> { throw MacRemoteHostError.invalidResponse }
-
-    func saveConversationSelection(conversationID: String, title: String, profile: MacRemoteModelProfile?,
-        allowCreate: Bool, target: MacRemoteSubmissionTarget) async throws { throw MacRemoteHostError.invalidResponse }
-
+    func saveConversationSelection(conversationID: String, title: String, profile: MacRemoteModelProfile?, allowCreate: Bool, target: MacRemoteSubmissionTarget) async throws { throw MacRemoteHostError.invalidResponse }
     func conversationProgress(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> MacRemoteConversationProgress { throw MacRemoteHostError.invalidResponse }
     func goalControl(_ intent: AppleGoalControlIntent, target: MacRemoteSubmissionTarget) async throws -> AppleGoalControlResponse { throw MacRemoteHostError.invalidResponse }
-
     func previewUISurface(_ input: AppleUIPreviewInput<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async throws -> AppleUIPreviewResult<MacCanonicalJSONValue> { throw MacRemoteHostError.invalidResponse }
     func readUISurfaceChanges(identity: AppleUISurfaceIdentity, baseRevision: UInt64?, target: MacRemoteSubmissionTarget) async throws -> AppleUISurfaceUpdate<MacCanonicalJSONValue> { throw MacRemoteHostError.invalidResponse }
     func queuedUIInput(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> MacUIQueueState { throw MacRemoteHostError.invalidResponse }
@@ -1099,15 +1144,15 @@ extension MacRemoteAgentRunning {
     func listUISurfaces(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> [AppleUISnapshot<MacCanonicalJSONValue>] { throw MacRemoteHostError.invalidResponse }
     func readUISurfaceRevision(_ reference: AppleUISurfaceReference, target: MacRemoteSubmissionTarget) async throws -> AppleUISnapshot<MacCanonicalJSONValue>? { throw MacRemoteHostError.invalidResponse }
     func submitUIInteraction(_ input: AppleUISubmission<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue> { .rejected(String(localized: "This Host does not support form interactions.")) }
-
-    func prepareRoomRequest(snapshot: MacRoomRemoteRequestPreparation, modelIntent: MacRemoteModelIntent,
-        modelID: String, modelProviderID: String?, memoryEnabled: Bool) async throws -> MacRemoteSubmissionIntent {
-        throw MacRemoteHostError.invalidResponse
-    }
-    func runBoundRoomRequest(identity: MacRemoteSubmissionIdentity, digest: String,
-        target: MacRemoteSubmissionTarget) async -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
-        AsyncThrowingStream { $0.finish(throwing: MacRemoteHostError.invalidResponse) }
-    }
+    func prepareRoomRequest(snapshot: MacRoomRemoteRequestPreparation, modelIntent: MacRemoteModelIntent, modelID: String, modelProviderID: String?, memoryEnabled: Bool) async throws -> MacRemoteSubmissionIntent { throw MacRemoteHostError.invalidResponse }
+    func runBoundRoomRequest(identity: MacRemoteSubmissionIdentity, digest: String, target: MacRemoteSubmissionTarget) async -> AsyncThrowingStream<MacLocalAgentEvent, Error> { AsyncThrowingStream { $0.finish(throwing: MacRemoteHostError.invalidResponse) } }
+    func refreshSubmission(conversationID: String, target: MacRemoteSubmissionTarget, cancel: Bool, expectedIdentity: MacRemoteSubmissionIdentity?) async throws -> MacRemoteSubmissionIntent? { throw MacRemoteHostError.invalidResponse }
+    func observeRun(conversationID: String, expectedRunID: String?, assistantMessageID: String?, target: MacRemoteSubmissionTarget) async throws -> MacRemoteRunObservationBatch { throw MacRemoteHostError.invalidResponse }
+    func resume(conversationID: String, expectedRunID: String) async -> AsyncThrowingStream<MacLocalAgentEvent, Error> { AsyncThrowingStream { $0.finish(throwing: MacRemoteHostError.invalidResponse) } }
+    func providePermissionInstruction(request: MacRemotePermissionRequest, instruction: String) async throws { throw MacPermissionInstructionError.unsupported }
+    func v2RespondUserInput(conversationID: String, requestID: String, answer: String?) async throws { throw MacRemoteHostError.invalidResponse }
+    func v2SubmitUiInteraction(conversationId: String, interactionData: Data) async throws -> Data { throw MacRemoteHostError.invalidResponse }
+    func v2ListUiSurfaces(conversationId: String) async throws -> [String] { [] }
 }
 
 actor MacRemoteHostService: MacRemoteAgentRunning {
@@ -1159,25 +1204,50 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return MacRemoteSubmissionTarget(configuration: configuration, clientID: try configurationStore.clientID())
     }
 
-    func isConfigured() async -> Bool {
-        configurationStore.isConfigured
+    private func requireConfiguration(_ override: MacRemoteHostConfiguration? = nil) throws -> MacRemoteHostConfiguration {
+        guard let config = override ?? configurationStore.load() else { throw MacRemoteHostError.notConfigured }
+        return config
     }
 
-    func testSavedConnection() async throws -> MacRemoteHostConnectionReport {
-        guard let configuration = configurationStore.load() else {
-            throw MacRemoteHostError.notConfigured
+    private func requireConversationConfiguration(_ conversationID: String) throws -> MacRemoteHostConfiguration {
+        guard let config = configuration(for: conversationID) ?? configurationStore.load() else { throw MacRemoteHostError.notConfigured }
+        return config
+    }
+
+    private func requireHostID(_ target: MacRemoteSubmissionTarget) throws -> String {
+        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
+        return host
+    }
+
+    private func requireHostAndEpoch(_ target: MacRemoteSubmissionTarget) throws -> (host: String, epoch: String) {
+        guard let host = target.configuration.expectedHostID, let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else {
+            throw MacRemoteHostError.invalidResponse
         }
-        return try await testConnection(configuration: configuration)
+        return (host, epoch)
+    }
+
+    private func openSSEBytes(for request: URLRequest) async throws -> URLSession.AsyncBytes {
+        let (bytes, response) = try await NolaTailcatTransport.session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw MacRemoteHostError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else {
+            var errorBody = ""
+            for try await line in bytes.lines { errorBody += line; if errorBody.count >= 1_000 { break } }
+            throw MacRemoteHostError.http(http.statusCode, errorBody)
+        }
+        return bytes
+    }
+
+    func isConfigured() async -> Bool { configurationStore.isConfigured }
+
+    func testSavedConnection() async throws -> MacRemoteHostConnectionReport {
+        try await testConnection(configuration: try requireConfiguration())
     }
 
     func requestWebManagementURL(target: String = "/settings#channels") async throws -> URL {
-        guard let configuration = configurationStore.load() else {
-            throw MacRemoteHostError.notConfigured
-        }
-        if target == "/capabilities?tab=plugins" {
-            return try await requestVerifiedManagementURL(target: target, configuration: configuration)
-        }
-        return try await requestWebManagementURL(target: target, configuration: configuration)
+        let configuration = try requireConfiguration()
+        return target == "/capabilities?tab=plugins"
+            ? try await requestVerifiedManagementURL(target: target, configuration: configuration)
+            : try await requestWebManagementURL(target: target, configuration: configuration)
     }
 
     /// Model management is a separate Host owner, never the native Mac account store.
@@ -1327,93 +1397,43 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func fetchExecutionBackends() async throws -> [MacRemoteExecutionBackend] {
-        guard let configuration = configurationStore.load() else {
-            throw MacRemoteHostError.notConfigured
-        }
-        let object = try await fetchSettingsObject(configuration: configuration)
-        guard let values = object["execution_backends"] as? [[String: Any]] else {
-            throw MacRemoteHostError.invalidResponse
-        }
-        return try JSONDecoder().decode([MacRemoteExecutionBackend].self,
-            from: JSONSerialization.data(withJSONObject: values))
+        let object = try await fetchSettingsObject(configuration: try requireConfiguration())
+        guard let values = object["execution_backends"] as? [[String: Any]] else { throw MacRemoteHostError.invalidResponse }
+        return try AppleJSONCodec.decoder.decode([MacRemoteExecutionBackend].self, from: JSONSerialization.data(withJSONObject: values))
     }
 
-    func fetchExecutionBackendsUsage(
-        backendID: String? = nil,
-        refresh: Bool = false
-    ) async throws -> [MacRemoteExecutionBackend] {
+    func fetchExecutionBackendsUsage(backendID: String? = nil, refresh: Bool = false) async throws -> [MacRemoteExecutionBackend] {
         try await fetchExecutionBackendsUsage(backendID: backendID, refresh: refresh, configuration: nil)
     }
 
-    func fetchExecutionBackendsUsage(
-        backendID: String? = nil,
-        refresh: Bool = false,
-        configuration: MacRemoteHostConfiguration?
-    ) async throws -> [MacRemoteExecutionBackend] {
-        guard let activeConfiguration = configuration ?? configurationStore.load() else {
-            throw MacRemoteHostError.notConfigured
-        }
-        return try await mapClientError {
-            try await AppleRemoteHostAPI.fetchExecutionBackendsUsage(
-                endpoint: endpoint(for: activeConfiguration),
-                backendID: backendID,
-                refresh: refresh,
-                timeout: 25
-            )
-        }
+    func fetchExecutionBackendsUsage(backendID: String? = nil, refresh: Bool = false, configuration: MacRemoteHostConfiguration?) async throws -> [MacRemoteExecutionBackend] {
+        let ep = endpoint(for: try requireConfiguration(configuration))
+        return try await mapClientError { try await AppleRemoteHostAPI.fetchExecutionBackendsUsage(endpoint: ep, backendID: backendID, refresh: refresh, timeout: 25) }
     }
 
     func fetchRemoteModelCatalog() async throws -> MacRemoteModelCatalogSnapshot {
-        guard let configuration = configurationStore.load() else { throw MacRemoteHostError.notConfigured }
-        return try await fetchRemoteModelCatalog(configuration: configuration)
+        try await fetchRemoteModelCatalog(configuration: try requireConfiguration())
     }
 
     func fetchRemoteModelCatalog(configuration: MacRemoteHostConfiguration) async throws -> MacRemoteModelCatalogSnapshot {
-        try MacRemoteModelCatalog.decodeSnapshot(
-            settings: await fetchSettingsObject(configuration: configuration),
-            expectedHostID: configuration.expectedHostID
-        )
+        try MacRemoteModelCatalog.decodeSnapshot(settings: await fetchSettingsObject(configuration: configuration), expectedHostID: configuration.expectedHostID)
     }
 
     func fetchRemoteWorkspaceDirectories(path: String? = nil) async throws -> MacRemoteWorkspaceDirectoryListing {
-        guard let configuration = configurationStore.load() else { throw MacRemoteHostError.notConfigured }
-        return try await fetchRemoteWorkspaceDirectories(path: path, configuration: configuration)
+        try await fetchRemoteWorkspaceDirectories(path: path, configuration: try requireConfiguration())
     }
 
-    func fetchRemoteWorkspaceDirectories(
-        path: String? = nil,
-        configuration: MacRemoteHostConfiguration
-    ) async throws -> MacRemoteWorkspaceDirectoryListing {
+    func fetchRemoteWorkspaceDirectories(path: String? = nil, configuration: MacRemoteHostConfiguration) async throws -> MacRemoteWorkspaceDirectoryListing {
+        try await mapClientError { try await AppleRemoteHostAPI.fetchWorkspaceDirectories(endpoint: endpoint(for: configuration), path: path, timeout: 30) }
+    }
+
+    func updateRemoteConversationWorkspace(conversationId: String, workspaceRoot: String) async throws -> (workspaceRoot: String, isScratch: Bool) {
+        try await updateRemoteConversationWorkspace(conversationId: conversationId, workspaceRoot: workspaceRoot, configuration: try requireConfiguration())
+    }
+
+    func updateRemoteConversationWorkspace(conversationId: String, workspaceRoot: String, configuration: MacRemoteHostConfiguration) async throws -> (workspaceRoot: String, isScratch: Bool) {
         try await mapClientError {
-            try await AppleRemoteHostAPI.fetchWorkspaceDirectories(
-                endpoint: endpoint(for: configuration),
-                path: path,
-                timeout: 30
-            )
-        }
-    }
-
-    func updateRemoteConversationWorkspace(
-        conversationId: String,
-        workspaceRoot: String
-    ) async throws -> (workspaceRoot: String, isScratch: Bool) {
-        guard let configuration = configurationStore.load() else { throw MacRemoteHostError.notConfigured }
-        return try await updateRemoteConversationWorkspace(conversationId: conversationId, workspaceRoot: workspaceRoot, configuration: configuration)
-    }
-
-    func updateRemoteConversationWorkspace(
-        conversationId: String,
-        workspaceRoot: String,
-        configuration: MacRemoteHostConfiguration
-    ) async throws -> (workspaceRoot: String, isScratch: Bool) {
-        try await mapClientError {
-            try await AppleRemoteHostAPI.updateConversationWorkspace(
-                endpoint: endpoint(for: configuration),
-                conversationID: conversationId,
-                workspaceRoot: workspaceRoot,
-                requireResolvedNonEmpty: true,
-                timeout: 30
-            )
+            try await AppleRemoteHostAPI.updateConversationWorkspace(endpoint: endpoint(for: configuration), conversationID: conversationId, workspaceRoot: workspaceRoot, requireResolvedNonEmpty: true, timeout: 30)
         }
     }
 
@@ -1421,56 +1441,23 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         try await fetchConversationRuntimeSnapshot(conversationID: conversationID, configuration: nil)
     }
 
-    func fetchConversationRuntimeSnapshot(
-        conversationID: String,
-        configuration: MacRemoteHostConfiguration?
-    ) async throws -> AppleConversationRuntimeSnapshot {
-        guard let activeConfiguration = configuration ?? configurationStore.load() else {
-            throw MacRemoteHostError.notConfigured
-        }
-        return try await mapClientError {
-            try await AppleRemoteHostAPI.fetchConversationRuntimeSnapshot(
-                endpoint: endpoint(for: activeConfiguration),
-                conversationID: conversationID,
-                timeout: 20
-            )
-        }
+    func fetchConversationRuntimeSnapshot(conversationID: String, configuration: MacRemoteHostConfiguration?) async throws -> AppleConversationRuntimeSnapshot {
+        let ep = endpoint(for: try requireConfiguration(configuration))
+        return try await mapClientError { try await AppleRemoteHostAPI.fetchConversationRuntimeSnapshot(endpoint: ep, conversationID: conversationID, timeout: 20) }
     }
 
-    func patchConversationControlState(
-        conversationID: String,
-        patch: AppleConversationControlPatch
-    ) async throws -> AppleConversationRuntimeSnapshot {
+    func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) async throws -> AppleConversationRuntimeSnapshot {
         try await patchConversationControlState(conversationID: conversationID, patch: patch, configuration: nil)
     }
 
-    func patchConversationControlState(
-        conversationID: String,
-        patch: AppleConversationControlPatch,
-        configuration: MacRemoteHostConfiguration?
-    ) async throws -> AppleConversationRuntimeSnapshot {
-        guard let activeConfiguration = configuration ?? configurationStore.load() else {
-            throw MacRemoteHostError.notConfigured
-        }
-        return try await mapClientError {
-            try await AppleRemoteHostAPI.patchConversationControlState(
-                endpoint: endpoint(for: activeConfiguration),
-                conversationID: conversationID,
-                patch: patch,
-                timeout: 20
-            )
-        }
+    func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch, configuration: MacRemoteHostConfiguration?) async throws -> AppleConversationRuntimeSnapshot {
+        let ep = endpoint(for: try requireConfiguration(configuration))
+        return try await mapClientError { try await AppleRemoteHostAPI.patchConversationControlState(endpoint: ep, conversationID: conversationID, patch: patch, timeout: 20) }
     }
 
-    func updateRemoteConversationModelOverride(
-        conversationId: String,
-        modelOverride: String?,
-        configuration: MacRemoteHostConfiguration? = nil
-    ) async throws {
-        let trimmedModel = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let patch = (trimmedModel?.isEmpty == false)
-            ? AppleConversationControlPatch(modelOverride: trimmedModel)
-            : AppleConversationControlPatch(clearModelOverride: true)
+    func updateRemoteConversationModelOverride(conversationId: String, modelOverride: String?, configuration: MacRemoteHostConfiguration? = nil) async throws {
+        let trimmed = modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let patch = (trimmed?.isEmpty == false) ? AppleConversationControlPatch(modelOverride: trimmed) : AppleConversationControlPatch(clearModelOverride: true)
         _ = try await patchConversationControlState(conversationID: conversationId, patch: patch, configuration: configuration)
     }
 
@@ -1595,7 +1582,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         _ input: Input, path: String, configuration: MacRemoteHostConfiguration,
         responseByteLimit: Int = 512 * 1024, requestByteLimit: Int = 64 * 1024, expertRoomEnvelope: Bool = false
     ) async throws -> Result {
-        let inputData = try JSONEncoder().encode(input)
+        let inputData = try AppleJSONCodec.encoder.encode(input)
         guard inputData.count <= requestByteLimit,
               let payload = try JSONSerialization.jsonObject(with: inputData) as? [String: Any] else {
             throw MacRemoteHostError.invalidResponse
@@ -1672,7 +1659,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func expertRooms(command: MacCanonicalJSONValue, target: MacRemoteSubmissionTarget) async throws -> AppleExpertRoomHostResponse<MacCanonicalJSONValue> {
-        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
+        let host = try requireHostID(target)
         let value: AppleExpertRoomHostResponse<MacCanonicalJSONValue> = try await authenticatedReadEncodable(
             ApplePairedUIRequests.ExpertRooms(expected_host_id: host, expected_source_store_epoch: target.expectedSourceStoreEpoch, command: command),
             path: "agent-rooms", configuration: target.configuration, expertRoomEnvelope: true)
@@ -1681,7 +1668,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func queuedUIInput(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> MacUIQueueState {
-        guard let host = target.configuration.expectedHostID, let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
+        let (host, epoch) = try requireHostAndEpoch(target)
         let state: MacUIQueueState = try await authenticatedReadEncodable(
             ApplePairedUIRequests.QueueHead(expected_host_id: host, expected_source_store_epoch: epoch, conversation_id: conversationID, client_id: target.clientID),
             path: "chat/conversations/\(conversationID)/events", configuration: target.configuration)
@@ -1690,7 +1677,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func cancelQueuedUIInput(conversationID: String, commandID: String, requestDigest: String, target: MacRemoteSubmissionTarget) async throws {
-        guard let host = target.configuration.expectedHostID, let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
+        let (host, epoch) = try requireHostAndEpoch(target)
         let result: AppleCancelQueuedUIResult = try await authenticatedReadEncodable(
             ApplePairedUIRequests.CancelQueue(expected_host_id: host, expected_source_store_epoch: epoch, conversation_id: conversationID, client_id: target.clientID, command_id: commandID, request_digest: requestDigest),
             path: "chat/conversations/\(conversationID)/cancel", configuration: target.configuration)
@@ -1698,7 +1685,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func listUISurfaces(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> [AppleUISnapshot<MacCanonicalJSONValue>] {
-        guard let host = target.configuration.expectedHostID, let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
+        let (host, epoch) = try requireHostAndEpoch(target)
         let snapshots: [AppleUISnapshot<MacCanonicalJSONValue>] = try await authenticatedReadEncodable(
             ApplePairedUIRequests.ListSurfaces(expected_host_id: host, expected_source_store_epoch: epoch, conversation_id: conversationID),
             path: "chat/conversations/\(conversationID)/ui-surfaces", configuration: target.configuration, responseByteLimit: 16 * 1024 * 1024)
@@ -1707,21 +1694,21 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     func previewUISurface(_ input: AppleUIPreviewInput<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async throws -> AppleUIPreviewResult<MacCanonicalJSONValue> {
-        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
+        let host = try requireHostID(target)
         return try await authenticatedReadEncodable(
             ApplePairedUIRequests.PreviewSurface(expected_host_id: host, identity: input.identity, expected_surface_revision: input.expected_surface_revision, edits: input.edits, draft_generation: input.draft_generation),
             path: "chat/conversations/\(input.identity.owner.conversation_id)/ui-surface-preview", configuration: target.configuration, responseByteLimit: 2 * 1024 * 1024)
     }
 
     func readUISurfaceChanges(identity: AppleUISurfaceIdentity, baseRevision: UInt64?, target: MacRemoteSubmissionTarget) async throws -> AppleUISurfaceUpdate<MacCanonicalJSONValue> {
-        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
+        let host = try requireHostID(target)
         return try await authenticatedReadEncodable(
             ApplePairedUIRequests.SurfaceChanges(expected_host_id: host, identity: identity, base_revision: baseRevision),
             path: "chat/conversations/\(identity.owner.conversation_id)/ui-surface-changes", configuration: target.configuration, responseByteLimit: 2 * 1024 * 1024)
     }
 
     func readUISurfaceRevision(_ reference: AppleUISurfaceReference, target: MacRemoteSubmissionTarget) async throws -> AppleUISnapshot<MacCanonicalJSONValue>? {
-        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
+        let host = try requireHostID(target)
         let snapshot: AppleUISnapshot<MacCanonicalJSONValue>? = try await authenticatedReadEncodable(
             ApplePairedUIRequests.SurfaceRevision(expected_host_id: host, identity: reference.identity, revision: reference.revision),
             path: "chat/conversations/\(reference.identity.owner.conversation_id)/ui-surface-revision", configuration: target.configuration, responseByteLimit: 2 * 1024 * 1024)
@@ -1842,7 +1829,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 detail: "context_usage_committed", isError: false).bindingCanonicalRun(observation.run_id))
         }
         for permission in observation.permissions {
-            let encoded = try JSONEncoder().encode(permission)
+            let encoded = try AppleJSONCodec.encoder.encode(permission)
             guard let object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any],
                   object["type"] as? String == "permission_request",
                   object["host_id"] as? String == hostID,
@@ -1888,7 +1875,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         guard let digest = intent.request_digest else {
             return cancel ? try application.abandonPreparedRemoteSubmission(intent.identity) : intent
         }
-        let identity = try JSONSerialization.jsonObject(with: JSONEncoder().encode(intent.identity))
+        let identity = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(intent.identity))
         let receipt: MacSourceSubmissionReceipt? = try await authenticatedRead(
             ["operation":cancel ? "cancel" : "observe", "identity":identity, "request_digest":digest],
             path: "chat/conversations/\(conversationID)", configuration: target.configuration)
@@ -2170,47 +2157,58 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         return frontier
     }
 
+    private func prepareAgentPayload(
+        conversationID: String, submissionID: String, userMessageID: String, assistantMessageID: String,
+        prompt: String, contextComponents: [MacCoreContextComponent], memoryEnabled: Bool,
+        executionBackend: String, modelID: String, modelProviderID: String?, modelIntent: MacRemoteModelIntent?,
+        target: MacRemoteSubmissionTarget, checkPreparation: (() throws -> Void)? = nil
+    ) async throws -> (payload: [String: Any], toolPlan: MacRemoteHostToolPlan) {
+        let configuration = target.configuration
+        let frontier = try await submissionFrontier(conversationID: conversationID, target: target)
+        let settings = try await fetchSettingsObject(configuration: configuration)
+        try checkPreparation?()
+        let plan: MacRemoteHostToolPlan = try await authenticatedRead(
+            ["expected_host_id": configuration.expectedHostID ?? "", "client_id": target.clientID, "session_id": conversationID],
+            path: "agent/tool-plan/prepare", configuration: configuration)
+        try plan.validate(hostID: configuration.expectedHostID ?? "", clientID: target.clientID, sessionID: conversationID)
+        try checkPreparation?()
+        var payload: [String: Any] = [
+            "messages": [["role": "user", "content": prompt]],
+            "context_components": try MacRemoteContextPayload.encode(contextComponents),
+            "memory_enabled": memoryEnabled, "execution_backend": executionBackend,
+            "conversationId": conversationID, "submission_id": submissionID,
+            "user_message_id": userMessageID, "assistant_message_id": assistantMessageID,
+            "stream": true, "client_id": target.clientID, "tool_plan_ref": plan.referenceObject,
+            "expected_configuration_revision": frontier.configuration_revision as Any? ?? NSNull(),
+            "expected_parent_message_id": frontier.parent_message_id as Any? ?? NSNull(),
+        ]
+        if let expectedHostID = configuration.expectedHostID { payload["expected_host_id"] = expectedHostID }
+        payload["expert_mentions"] = try MacRemoteContextPayload.mentions(contextComponents)
+        payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(contextComponents)
+        if let epoch = try MacRemoteContextPayload.selectionEpoch(contextComponents) { payload["expected_source_store_epoch"] = epoch }
+        try MacRemoteModelPayload.apply(to: &payload, intent: modelIntent, settings: settings,
+            expectedHostID: configuration.expectedHostID, executionBackend: executionBackend, modelID: modelID, modelProviderID: modelProviderID)
+        return (payload, plan)
+    }
+
     func prepareRoomRequest(snapshot: MacRoomRemoteRequestPreparation, modelIntent: MacRemoteModelIntent,
         modelID: String, modelProviderID: String?, memoryEnabled: Bool) async throws -> MacRemoteSubmissionIntent {
         let target = snapshot.target
-        let configuration = target.configuration
         let application = configurationStore.applicationPort
         guard let intent = try application.remoteSubmissionIntent(conversationID: snapshot.conversationID),
               intent.identity.submission_id == snapshot.submissionID,
-              intent.identity.source_host_id == configuration.expectedHostID,
+              intent.identity.source_host_id == target.configuration.expectedHostID,
               intent.identity.client_id == target.clientID else { throw MacRemoteHostError.invalidResponse }
         if intent.request_digest != nil { return intent }
         do {
-            let frontier = try await submissionFrontier(conversationID: snapshot.conversationID, target: target)
-            let settings = try await fetchSettingsObject(configuration: configuration)
-            let plan: MacRemoteHostToolPlan = try await authenticatedRead(
-                ["expected_host_id": configuration.expectedHostID ?? "", "client_id": target.clientID,
-                 "session_id": snapshot.conversationID], path: "agent/tool-plan/prepare", configuration: configuration)
-            try plan.validate(hostID: configuration.expectedHostID ?? "", clientID: target.clientID,
-                sessionID: snapshot.conversationID)
-            var payload: [String: Any] = [
-                "messages": [["role": "user", "content": snapshot.prompt]],
-                "context_components": try MacRemoteContextPayload.encode(snapshot.contextComponents),
-                "memory_enabled": memoryEnabled, "execution_backend": "nola",
-                "conversationId": intent.identity.conversation_id, "submission_id": intent.identity.submission_id,
-                "user_message_id": intent.identity.user_message_id, "assistant_message_id": intent.identity.assistant_message_id,
-                "stream": true, "client_id": target.clientID, "expected_host_id": intent.identity.source_host_id,
-                "tool_plan_ref": plan.referenceObject,
-                "expected_configuration_revision": frontier.configuration_revision as Any? ?? NSNull(),
-                "expected_parent_message_id": frontier.parent_message_id as Any? ?? NSNull(),
-            ]
-            payload["expert_mentions"] = try MacRemoteContextPayload.mentions(snapshot.contextComponents)
-            payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(snapshot.contextComponents)
-            if let epoch = try MacRemoteContextPayload.selectionEpoch(snapshot.contextComponents) { payload["expected_source_store_epoch"] = epoch }
-            try MacRemoteModelPayload.apply(to: &payload, intent: modelIntent, settings: settings,
-                expectedHostID: configuration.expectedHostID, executionBackend: "nola", modelID: modelID,
-                modelProviderID: modelProviderID)
-            let request = try JSONDecoder().decode(MacCanonicalJSONValue.self,
-                from: JSONSerialization.data(withJSONObject: payload))
+            let (payload, _) = try await prepareAgentPayload(
+                conversationID: intent.identity.conversation_id, submissionID: intent.identity.submission_id,
+                userMessageID: intent.identity.user_message_id, assistantMessageID: intent.identity.assistant_message_id,
+                prompt: snapshot.prompt, contextComponents: snapshot.contextComponents, memoryEnabled: memoryEnabled,
+                executionBackend: "nola", modelID: modelID, modelProviderID: modelProviderID, modelIntent: modelIntent, target: target)
+            let request = try AppleJSONCodec.decoder.decode(MacCanonicalJSONValue.self, from: JSONSerialization.data(withJSONObject: payload))
             return try application.bindRemoteSubmissionRequest(identity: intent.identity, request: request)
         } catch {
-            // Nothing was dispatched to the Host yet; abandon the local prepared intent
-            // so pre-flight failures never trap the conversation in pending confirmation.
             _ = try? application.abandonPreparedRemoteSubmission(intent.identity)
             throw error
         }
@@ -2224,7 +2222,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                     guard identity.source_host_id == target.configuration.expectedHostID,
                           identity.client_id == target.clientID else { throw MacRemoteHostError.invalidResponse }
                     let original = try configurationStore.applicationPort.remoteSubmissionRequest(identity: identity, digest: digest)
-                    guard var payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any] else {
+                    guard var payload = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(original)) as? [String: Any] else {
                         throw MacRemoteHostError.invalidResponse
                     }
                     payload["request_digest"] = digest
@@ -2233,9 +2231,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                     try await streamAgentPayload(payload, path: "chat/conversations/\(identity.conversation_id)/messages",
                         conversationID: identity.conversation_id, configuration: target.configuration, continuation: continuation)
                 } catch {
-                    // Cold Room replay has no new submission ticket. Observe
-                    // the captured owner after transport failure, rather than
-                    // relying on the ordinary submission-only recovery hook.
                     if !Task.isCancelled,
                        let receipt = try? await refreshSubmission(conversationID: identity.conversation_id,
                            target: target, cancel: false, expectedIdentity: identity),
@@ -2252,57 +2247,23 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 
     private func start(
-        conversationID: String,
-        submissionID: String,
-        userMessageID: String,
-        assistantMessageID: String,
-        prompt: String,
-        contextComponents: [MacCoreContextComponent],
-        modelID: String,
-        modelProviderID: String?,
-        modelIntent: MacRemoteModelIntent?,
-        memoryEnabled: Bool,
-        executionBackend: String,
-        externalSessionID: String?,
-        submission: MacRemoteSubmissionControl,
-        continuation: AsyncThrowingStream<MacLocalAgentEvent, Error>.Continuation
+        conversationID: String, submissionID: String, userMessageID: String, assistantMessageID: String,
+        prompt: String, contextComponents: [MacCoreContextComponent], modelID: String, modelProviderID: String?,
+        modelIntent: MacRemoteModelIntent?, memoryEnabled: Bool, executionBackend: String, externalSessionID: String?,
+        submission: MacRemoteSubmissionControl, continuation: AsyncThrowingStream<MacLocalAgentEvent, Error>.Continuation
     ) async throws {
         guard submission.ticket.identity.conversationID == conversationID,
               submission.ticket.identity.submissionID == submissionID else {
             throw MacRunSubmissionTicket.SubmissionError.identityMismatch
         }
         try submission.ticket.checkPreparation()
-        let configuration = submission.target.configuration
-        let clientID = submission.target.clientID
-        let frontier = try await submissionFrontier(conversationID: conversationID, target: submission.target)
-        let settings = try await fetchSettingsObject(configuration: configuration)
-        try submission.ticket.checkPreparation()
-        let toolPlan: MacRemoteHostToolPlan = try await authenticatedRead(
-            ["expected_host_id": configuration.expectedHostID ?? "", "client_id": clientID, "session_id": conversationID],
-            path: "agent/tool-plan/prepare", configuration: configuration)
-        try toolPlan.validate(hostID: configuration.expectedHostID ?? "", clientID: clientID,
-                              sessionID: conversationID)
-        try submission.ticket.checkPreparation()
-        let contextPayload = try MacRemoteContextPayload.encode(contextComponents)
-        var payload: [String: Any] = [
-            "messages": [["role": "user", "content": prompt]],
-            "context_components": contextPayload,
-            "memory_enabled": memoryEnabled,
-            "execution_backend": executionBackend,
-            "conversationId": conversationID,
-            "submission_id": submissionID,
-            "user_message_id": userMessageID,
-            "assistant_message_id": assistantMessageID,
-            "stream": true,
-            "client_id": clientID,
-            "tool_plan_ref": toolPlan.referenceObject,
-            "expected_configuration_revision": frontier.configuration_revision as Any? ?? NSNull(),
-            "expected_parent_message_id": frontier.parent_message_id as Any? ?? NSNull(),
-        ]
+        var (payload, toolPlan) = try await prepareAgentPayload(
+            conversationID: conversationID, submissionID: submissionID, userMessageID: userMessageID,
+            assistantMessageID: assistantMessageID, prompt: prompt, contextComponents: contextComponents,
+            memoryEnabled: memoryEnabled, executionBackend: executionBackend, modelID: modelID,
+            modelProviderID: modelProviderID, modelIntent: modelIntent, target: submission.target,
+            checkPreparation: { try submission.ticket.checkPreparation() })
         payload["expert_dispatch"] = "main_agent"
-        payload["expert_mentions"] = try MacRemoteContextPayload.mentions(contextComponents)
-        payload["selected_experts"] = try MacRemoteContextPayload.selectedExperts(contextComponents)
-        if let epoch = try MacRemoteContextPayload.selectionEpoch(contextComponents) { payload["expected_source_store_epoch"] = epoch }
         if let command = submission.queuedUserCommandID {
             guard !command.isEmpty, command.utf8.count <= 128,
                   command == command.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -2313,20 +2274,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             }
             payload["queued_user_command_id"] = command
         }
-        if let expectedHostID = configuration.expectedHostID {
-            payload["expected_host_id"] = expectedHostID
-        }
-        try MacRemoteModelPayload.apply(
-            to: &payload, intent: modelIntent, settings: settings,
-            expectedHostID: configuration.expectedHostID, executionBackend: executionBackend,
-            modelID: modelID, modelProviderID: modelProviderID
-        )
-        if let externalSessionID,
-           !externalSessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let externalSessionID, !externalSessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             payload["external_session_id"] = externalSessionID
         }
         try await streamAgentPayload(payload, path: "chat/conversations/\(conversationID)/messages", conversationID: conversationID,
-                                     configuration: configuration, continuation: continuation,
+                                     configuration: submission.target.configuration, continuation: continuation,
                                      submission: submission, preparedToolPlan: toolPlan)
     }
 
@@ -2403,7 +2355,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                       intent.identity.submission_id == submission.ticket.identity.submissionID,
                       intent.identity.source_host_id == configuration.expectedHostID,
                       intent.identity.client_id == submission.target.clientID else { throw MacRemoteHostError.invalidResponse }
-                let semanticRequest = try JSONDecoder().decode(MacCanonicalJSONValue.self,
+                let semanticRequest = try AppleJSONCodec.decoder.decode(MacCanonicalJSONValue.self,
                     from: JSONSerialization.data(withJSONObject: payload))
                 let bound = try configurationStore.applicationPort.bindRemoteSubmissionRequest(
                     identity: intent.identity, request: semanticRequest)
@@ -2431,12 +2383,24 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             url: url, method: "POST", token: configuration.token, clientName: "nola-macos",
             timeout: 300, accept: "text/event-stream", jsonBody: wirePayload, encryptBody: true
         )
-        let (bytes, response) = try await NolaTailcatTransport.session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw MacRemoteHostError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else {
-            var errorBody = ""
-            for try await line in bytes.lines { errorBody += line; if errorBody.count >= 1_000 { break } }
-            throw MacRemoteHostError.http(http.statusCode, errorBody)
+        let bytes = try await openSSEBytes(for: request)
+
+        func tryRecoverStreamEnd() async -> Bool {
+            guard !Task.isCancelled else { return false }
+            if let submission,
+               let refreshed = try? await refreshSubmission(conversationID: conversationID, target: submission.target,
+                    cancel: false, expectedIdentity: submissionIdentity) {
+                continuation.yield(submissionEvent(refreshed))
+                if refreshed.phase == .admitted { submission.ticket.markAccepted() }
+                if refreshed.phase == .rejected || refreshed.phase == .cancelled { return true }
+            }
+            if let owner = planOwner,
+               let event = try? await recoverTerminalEvent(conversationID: conversationID, runID: owner.runID, configuration: configuration),
+               terminalRetiresToolPlan(event, conversationID: conversationID, owner: owner, hostID: configuration.expectedHostID) {
+                continuation.yield(event)
+                return true
+            }
+            return false
         }
 
         var receivedTerminalEvent = false
@@ -2445,21 +2409,17 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 guard let event = try await parseFrame(
                     frame, configuration: configuration, expectedConversationID: conversationID, expectedRunID: planOwner?.runID
                 ) else { return false }
-                if event.canonicalRunID == submission?.ticket.identity.submissionID {
-                    submission?.ticket.markAccepted()
-                }
+                if event.canonicalRunID == submission?.ticket.identity.submissionID { submission?.ticket.markAccepted() }
                 if case .turnCompleted = event.v2Event {
                     activeToolPlans.removeValue(forKey: conversationID)
                     activeToolPlanOwners.removeValue(forKey: conversationID)
                     receivedTerminalEvent = true
-                    continuation.yield(event)
-                    continuation.finish()
+                    continuation.yield(event); continuation.finish()
                     return true
                 }
                 if terminalRetiresToolPlan(event, conversationID: conversationID, owner: planOwner, hostID: configuration.expectedHostID) {
                     receivedTerminalEvent = true
-                    continuation.yield(event)
-                    continuation.finish()
+                    continuation.yield(event); continuation.finish()
                     return true
                 }
                 continuation.yield(event)
@@ -2467,49 +2427,11 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             }
             if receivedTerminalEvent { return }
         } catch {
-            // A lost final notification must not strand a completed Run. This
-            // is read/replica recovery, never a repeat of the model submission.
-            if !Task.isCancelled, let submission,
-               let refreshed = try? await refreshSubmission(conversationID: conversationID, target: submission.target,
-                    cancel: false, expectedIdentity: submissionIdentity) {
-                continuation.yield(submissionEvent(refreshed))
-                if refreshed.phase == .admitted { submission.ticket.markAccepted() }
-                if refreshed.phase == .rejected || refreshed.phase == .cancelled {
-                    continuation.finish(); return
-                }
-            }
-            if !Task.isCancelled, let owner = planOwner,
-               let event = try? await recoverTerminalEvent(conversationID: conversationID,
-                    runID: owner.runID, configuration: configuration),
-               terminalRetiresToolPlan(event, conversationID: conversationID,
-                    owner: owner, hostID: configuration.expectedHostID) {
-                continuation.yield(event)
-                continuation.finish()
-                return
-            }
+            if await tryRecoverStreamEnd() { continuation.finish(); return }
             throw error
         }
-        if !receivedTerminalEvent, let submission,
-           let refreshed = try? await refreshSubmission(conversationID: conversationID, target: submission.target,
-                cancel: false, expectedIdentity: submissionIdentity) {
-            continuation.yield(submissionEvent(refreshed))
-            if refreshed.phase == .admitted { submission.ticket.markAccepted() }
-            if refreshed.phase == .rejected || refreshed.phase == .cancelled {
-                continuation.finish(); return
-            }
-        }
-        if !receivedTerminalEvent, let owner = planOwner,
-           let event = try await recoverTerminalEvent(conversationID: conversationID,
-                runID: owner.runID, configuration: configuration),
-           terminalRetiresToolPlan(event, conversationID: conversationID,
-                owner: owner, hostID: configuration.expectedHostID) {
-            continuation.yield(event)
-            receivedTerminalEvent = true
-        }
-        guard receivedTerminalEvent else {
-            throw MacRemoteHostError.transportInterrupted
-        }
-        continuation.finish()
+        if await tryRecoverStreamEnd() { continuation.finish(); return }
+        throw MacRemoteHostError.transportInterrupted
     }
 
     func resolvePermission(
@@ -2714,13 +2636,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             url: components?.url ?? baseEventsURL, method: "GET", token: configuration.token,
             clientName: "nola-macos", timeout: 35, accept: "text/event-stream"
         )
-        let (bytes, response) = try await NolaTailcatTransport.session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw MacRemoteHostError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else {
-            var errorBody = ""
-            for try await line in bytes.lines { errorBody += line; if errorBody.count >= 1_000 { break } }
-            throw MacRemoteHostError.http(http.statusCode, errorBody)
-        }
+        let bytes = try await openSSEBytes(for: request)
         try await mapClientError {
             try await AppleSSEFrameParser.consumeFrames(bytes: bytes) { frame in
                 if let object = try AppleSSEFrameParser.decodeJSONFrame(frame, token: configuration.token),
@@ -2782,7 +2698,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
                 URLQueryItem(name: "conversation_id", value: conversationID),
             ]
         )
-        let value = try JSONDecoder().decode(MacRemoteConversationProgress.self, from: data)
+        let value = try AppleJSONCodec.decoder.decode(MacRemoteConversationProgress.self, from: data)
         guard value.source_host_id == host, value.conversation_id == conversationID,
               value.plan.map({ $0.conversationID == conversationID }) ?? true else {
             throw MacRemoteHostError.invalidResponse
@@ -2793,16 +2709,18 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     func goalControl(_ intent: AppleGoalControlIntent, target: MacRemoteSubmissionTarget) async throws -> AppleGoalControlResponse {
         guard target.configuration.expectedHostID == intent.expected_host_id else { throw MacRemoteHostError.invalidResponse }
         let data = try await postTaskPayload(configuration: target.configuration,
-            path: "chat/conversations/\(intent.conversation_id)/goal", data: JSONEncoder().encode(intent), acceptedStatuses: [200, 202, 409])
-        let response = try JSONDecoder().decode(AppleGoalControlResponse.self, from: data)
+            path: "chat/conversations/\(intent.conversation_id)/goal", data: AppleJSONCodec.encoder.encode(intent), acceptedStatuses: [200, 202, 409])
+        let response = try AppleJSONCodec.decoder.decode(AppleGoalControlResponse.self, from: data)
         guard response.source_host_id == intent.expected_host_id else { throw MacRemoteHostError.invalidResponse }
         return response
     }
 
-    private func getTaskPayload(
+    private func sendMobileTaskPayload(
+        method: String,
         configuration: MacRemoteHostConfiguration,
         path: String,
-        queryItems: [URLQueryItem],
+        queryItems: [URLQueryItem] = [],
+        jsonBody: [String: Any]? = nil,
         acceptedStatuses: Set<Int>? = nil
     ) async throws -> Data {
         try await mapClientError {
@@ -2810,7 +2728,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
             if !queryItems.isEmpty { components?.queryItems = queryItems }
             let request = try AppleRemoteHostHTTP.makeRequest(
-                url: components?.url ?? baseURL, method: "GET", token: configuration.token, clientName: "nola-macos"
+                url: components?.url ?? baseURL, method: method, token: configuration.token,
+                clientName: "nola-macos", jsonBody: jsonBody, encryptBody: jsonBody != nil
             )
             let (data, _) = try await AppleRemoteHostHTTP.send(request, session: NolaTailcatTransport.session, acceptedStatusCodes: acceptedStatuses)
             let decoded = try AppleRemoteHostHTTP.decodeMobileResponseObject(data, token: configuration.token)
@@ -2818,19 +2737,15 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         }
     }
 
+    private func getTaskPayload(
+        configuration: MacRemoteHostConfiguration, path: String, queryItems: [URLQueryItem], acceptedStatuses: Set<Int>? = nil
+    ) async throws -> Data {
+        try await sendMobileTaskPayload(method: "GET", configuration: configuration, path: path, queryItems: queryItems, acceptedStatuses: acceptedStatuses)
+    }
+
     private func postTaskPayload(configuration: MacRemoteHostConfiguration, path: String, data: Data, acceptedStatuses: Set<Int>? = nil) async throws -> Data {
-        guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MacRemoteHostError.invalidResponse
-        }
-        return try await mapClientError {
-            let request = try AppleRemoteHostHTTP.makeRequest(
-                url: mobileURL(baseURL: configuration.baseURL, path: path), method: "POST",
-                token: configuration.token, clientName: "nola-macos", jsonBody: payload, encryptBody: true
-            )
-            let (data, _) = try await AppleRemoteHostHTTP.send(request, session: NolaTailcatTransport.session, acceptedStatusCodes: acceptedStatuses)
-            let decoded = try AppleRemoteHostHTTP.decodeMobileResponseObject(data, token: configuration.token)
-            return try JSONSerialization.data(withJSONObject: decoded)
-        }
+        guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw MacRemoteHostError.invalidResponse }
+        return try await sendMobileTaskPayload(method: "POST", configuration: configuration, path: path, jsonBody: payload, acceptedStatuses: acceptedStatuses)
     }
 
     func parseFrame(
@@ -2850,7 +2765,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             guard let rawReceipt = object["receipt"], JSONSerialization.isValidJSONObject(rawReceipt) else {
                 throw MacRemoteHostError.invalidResponse
             }
-            let receipt = try JSONDecoder().decode(MacSourceSubmissionReceipt.self,
+            let receipt = try AppleJSONCodec.decoder.decode(MacSourceSubmissionReceipt.self,
                 from: JSONSerialization.data(withJSONObject: rawReceipt))
             guard receipt.identity.source_host_id == sourceHostID,
                   receipt.identity.conversation_id == expectedConversationID,
@@ -2900,7 +2815,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
             return event
         }
         if object["type"] as? String == "assistant_journal_committed_v1" {
-            let notification = try JSONDecoder().decode(MacAssistantJournalNotification.self,
+            let notification = try AppleJSONCodec.decoder.decode(MacAssistantJournalNotification.self,
                 from: JSONSerialization.data(withJSONObject: object))
             guard notification.source_host_id == sourceHostID,
                   notification.session_id == expectedConversationID,
@@ -3038,62 +2953,40 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         )?.bindingCanonicalRun(expectedRunID)
     }
 
-    func v2RespondPermission(
-        conversationID: String, requestID: String, allow: Bool, scope: String = "once",
-        configuration: MacRemoteHostConfiguration
-    ) async throws {
+    func v2RespondPermission(conversationID: String, requestID: String, allow: Bool, scope: String = "once", configuration: MacRemoteHostConfiguration) async throws {
         try await mapClientError {
-            try await AppleRemoteHostAPI.v2RespondPermission(
-                endpoint: endpoint(for: configuration), conversationID: conversationID,
-                requestID: requestID, allow: allow, scope: scope
-            )
+            try await AppleRemoteHostAPI.v2RespondPermission(endpoint: endpoint(for: configuration), conversationID: conversationID, requestID: requestID, allow: allow, scope: scope)
         }
     }
 
     func v2RespondUserInput(conversationID: String, requestID: String, answer: String?) async throws {
-        guard let configuration = configuration(for: conversationID) ?? (try? configurationStore.load()) else {
-            throw MacRemoteHostError.notConfigured
-        }
-        try await v2RespondUserInput(conversationID: conversationID, requestID: requestID, answer: answer, configuration: configuration)
+        try await v2RespondUserInput(conversationID: conversationID, requestID: requestID, answer: answer, configuration: try requireConversationConfiguration(conversationID))
     }
 
     func v2RespondUserInput(conversationID: String, requestID: String, answer: String?, configuration: MacRemoteHostConfiguration) async throws {
         try await mapClientError {
-            try await AppleRemoteHostAPI.v2RespondUserInput(
-                endpoint: endpoint(for: configuration), conversationID: conversationID,
-                requestID: requestID, answer: answer
-            )
+            try await AppleRemoteHostAPI.v2RespondUserInput(endpoint: endpoint(for: configuration), conversationID: conversationID, requestID: requestID, answer: answer)
         }
     }
 
     @discardableResult
     func v2SubmitUiInteraction(conversationId: String, interactionData: Data) async throws -> Data {
-        guard let configuration = configuration(for: conversationId) ?? (try? configurationStore.load()) else {
-            throw MacRemoteHostError.notConfigured
-        }
-        return try await v2SubmitUiInteraction(conversationId: conversationId, interactionData: interactionData, configuration: configuration)
+        try await v2SubmitUiInteraction(conversationId: conversationId, interactionData: interactionData, configuration: try requireConversationConfiguration(conversationId))
     }
 
     @discardableResult
     func v2SubmitUiInteraction(conversationId: String, interactionData: Data, configuration: MacRemoteHostConfiguration) async throws -> Data {
         try await mapClientError {
-            try await AppleRemoteHostAPI.v2SubmitUiInteractionData(
-                endpoint: endpoint(for: configuration), conversationID: conversationId, interactionData: interactionData
-            )
+            try await AppleRemoteHostAPI.v2SubmitUiInteractionData(endpoint: endpoint(for: configuration), conversationID: conversationId, interactionData: interactionData)
         }
     }
 
     func v2ListUiSurfaces(conversationId: String) async throws -> [String] {
-        guard let configuration = configuration(for: conversationId) ?? (try? configurationStore.load()) else {
-            throw MacRemoteHostError.notConfigured
-        }
-        return try await v2ListUiSurfaces(conversationId: conversationId, configuration: configuration)
+        try await v2ListUiSurfaces(conversationId: conversationId, configuration: try requireConversationConfiguration(conversationId))
     }
 
     func v2ListUiSurfaces(conversationId: String, configuration: MacRemoteHostConfiguration) async throws -> [String] {
-        let dicts = try await mapClientError {
-            try await AppleRemoteHostAPI.v2ListUiSurfacesRaw(endpoint: endpoint(for: configuration), conversationID: conversationId)
-        }
+        let dicts = try await mapClientError { try await AppleRemoteHostAPI.v2ListUiSurfacesRaw(endpoint: endpoint(for: configuration), conversationID: conversationId) }
         return dicts.compactMap { dict in
             guard JSONSerialization.isValidJSONObject(dict),
                   let encoded = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]) else { return nil }
@@ -3102,93 +2995,97 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     }
 }
 
-
-extension MacRemoteAgentRunning {
-    func refreshSubmission(conversationID: String, target: MacRemoteSubmissionTarget, cancel: Bool, expectedIdentity: MacRemoteSubmissionIdentity?) async throws -> MacRemoteSubmissionIntent? {
-        throw MacRemoteHostError.invalidResponse
-    }
-    func observeRun(conversationID: String, expectedRunID: String?, assistantMessageID: String?,
-                    target: MacRemoteSubmissionTarget) async throws -> MacRemoteRunObservationBatch {
-        throw MacRemoteHostError.invalidResponse
-    }
-    func resume(conversationID: String, expectedRunID: String) async -> AsyncThrowingStream<MacLocalAgentEvent, Error> {
-        AsyncThrowingStream { $0.finish(throwing: MacRemoteHostError.invalidResponse) }
-    }
-    func providePermissionInstruction(request: MacRemotePermissionRequest, instruction: String) async throws {
-        throw MacPermissionInstructionError.unsupported
-    }
-    func v2RespondUserInput(conversationID: String, requestID: String, answer: String?) async throws {
-        throw MacRemoteHostError.invalidResponse
-    }
-    func v2SubmitUiInteraction(conversationId: String, interactionData: Data) async throws -> Data {
-        throw MacRemoteHostError.invalidResponse
-    }
-    func v2ListUiSurfaces(conversationId: String) async throws -> [String] {
-        []
-    }
-}
-
 struct MacMessagingChannelItem: Identifiable, Sendable {
-    let id: String
-    let kind: String
-    let displayName: String
-    let enabled: Bool
-    let state: String
-    let hasSecret: Bool
+    let id, kind, displayName, state: String
+    let enabled, hasSecret: Bool
 }
 
 struct MacMessagingPairingCode: Identifiable, Sendable {
     var id: String { code }
-    let code: String
-    let senderId: String
+    let code, senderId: String
 }
 
 struct MacMessagingChannelAccess: Sendable {
     let openDm: Bool
     let allowedUsers: [String]
-    let feishuAppId: String?
-    let feishuDomain: String?
-    let weixinBaseUrl: String?
+    let feishuAppId, feishuDomain, weixinBaseUrl: String?
     let pendingPairings: [MacMessagingPairingCode]
 }
 
-struct MacWeixinQrStart: Sendable {
-    let qrcode: String
-    let qrcodeImgContent: String
-    let baseUrl: String
+struct MacWeixinQrStart: Sendable { let qrcode, qrcodeImgContent, baseUrl: String }
+struct MacWeixinQrStatus: Sendable { let status: String; let confirmed: Bool; let redirectHost: String? }
+
+struct MacMessagingChannelConversation: Codable, Identifiable, Sendable {
+    var id: String { session_id }
+    let session_id, title, chat_id, sender, workspace_root, last_message_preview: String
+    let message_count: Int
+    let created_at_ms, updated_at_ms: Int64
+
+    enum CodingKeys: String, CodingKey { case session_id, title, chat_id, sender, workspace_root, message_count, last_message_preview, created_at_ms, updated_at_ms }
+
+    init(session_id: String, title: String, chat_id: String, sender: String, workspace_root: String, message_count: Int, last_message_preview: String, created_at_ms: Int64, updated_at_ms: Int64) {
+        self.session_id = session_id; self.title = title; self.chat_id = chat_id; self.sender = sender
+        self.workspace_root = workspace_root; self.message_count = message_count; self.last_message_preview = last_message_preview
+        self.created_at_ms = created_at_ms; self.updated_at_ms = updated_at_ms
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        session_id = try c.decode(String.self, forKey: .session_id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        chat_id = try c.decodeIfPresent(String.self, forKey: .chat_id) ?? ""
+        sender = try c.decodeIfPresent(String.self, forKey: .sender) ?? ""
+        workspace_root = try c.decodeIfPresent(String.self, forKey: .workspace_root) ?? ""
+        message_count = try c.decodeIfPresent(Int.self, forKey: .message_count) ?? 0
+        last_message_preview = try c.decodeIfPresent(String.self, forKey: .last_message_preview) ?? ""
+        created_at_ms = try c.decodeIfPresent(Int64.self, forKey: .created_at_ms) ?? 0
+        updated_at_ms = try c.decodeIfPresent(Int64.self, forKey: .updated_at_ms) ?? 0
+    }
 }
 
-struct MacWeixinQrStatus: Sendable {
-    let status: String
-    let confirmed: Bool
-    let redirectHost: String?
+struct MacMessagingChannelMessage: Codable, Identifiable, Sendable {
+    var id: Int64 { seq }
+    let seq, created_at_ms: Int64
+    let direction, sender, chat_id, text: String
+
+    enum CodingKeys: String, CodingKey { case seq, direction, sender, chat_id, text, created_at_ms }
+
+    init(seq: Int64, direction: String, sender: String, chat_id: String, text: String, created_at_ms: Int64) {
+        self.seq = seq; self.direction = direction; self.sender = sender; self.chat_id = chat_id; self.text = text; self.created_at_ms = created_at_ms
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try c.decodeIfPresent(Int64.self, forKey: .seq) ?? 0
+        direction = try c.decodeIfPresent(String.self, forKey: .direction) ?? "inbound"
+        sender = try c.decodeIfPresent(String.self, forKey: .sender) ?? ""
+        chat_id = try c.decodeIfPresent(String.self, forKey: .chat_id) ?? ""
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        created_at_ms = try c.decodeIfPresent(Int64.self, forKey: .created_at_ms) ?? 0
+    }
 }
 
 extension MacRemoteHostService {
-    private static let messagingChannelPathAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
+    private nonisolated static let messagingChannelPathAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
 
     private func encodedMessagingChannelID(_ id: String) -> String {
         id.addingPercentEncoding(withAllowedCharacters: Self.messagingChannelPathAllowed) ?? id
     }
 
+    private func messagingPath(_ id: String, _ suffix: String = "") -> String {
+        "/api/messaging-channels/\(encodedMessagingChannelID(id))\(suffix)"
+    }
+
     private func performMessagingJSONRequest(
-        method: String,
-        path: String,
-        queryItems: [URLQueryItem] = [],
-        body: [String: Any]? = nil,
-        timeoutInterval: TimeInterval = 20
+        method: String, path: String, queryItems: [URLQueryItem] = [], body: [String: Any]? = nil, timeoutInterval: TimeInterval = 20
     ) async throws -> [String: Any] {
         let targetBaseURL: URL
         let targetToken: String
         if let configuration = configurationStore.load() {
-            targetBaseURL = configuration.baseURL
-            targetToken = configuration.token
+            targetBaseURL = configuration.baseURL; targetToken = configuration.token
         } else if case .ready(let info) = await MainActor.run(body: { MacManagedNolaServer.shared.state }) {
-            if var loopback = URLComponents(url: info.origin, resolvingAgainstBaseURL: false),
-               loopback.scheme == "http",
-               let port = loopback.port {
-                loopback.host = "127.0.0.1"
-                loopback.port = port
+            if var loopback = URLComponents(url: info.origin, resolvingAgainstBaseURL: false), loopback.scheme == "http", let port = loopback.port {
+                loopback.host = "127.0.0.1"; loopback.port = port
                 targetBaseURL = loopback.url ?? info.origin
             } else {
                 targetBaseURL = info.origin
@@ -3201,175 +3098,105 @@ extension MacRemoteHostService {
         let basePath = components?.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
         let relPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         components?.percentEncodedPath = basePath.isEmpty ? "/\(relPath)" : "/\(basePath)/\(relPath)"
-        if !queryItems.isEmpty {
-            components?.queryItems = queryItems
-        }
-        guard let url = components?.url else {
-            throw MacRemoteHostError.invalidResponse
-        }
+        if !queryItems.isEmpty { components?.queryItems = queryItems }
+        guard let url = components?.url else { throw MacRemoteHostError.invalidResponse }
         let (data, http) = try await mapClientError {
             let request = try AppleRemoteHostHTTP.makeRequest(
-                url: url,
-                method: method,
-                token: targetToken,
-                clientName: "nola-macos",
-                timeout: timeoutInterval,
-                jsonBody: body,
-                encryptBody: false,
-                mobileCryptoHeader: false
+                url: url, method: method, token: targetToken, clientName: "nola-macos",
+                timeout: timeoutInterval, jsonBody: body, encryptBody: false, mobileCryptoHeader: false
             )
             return try await AppleRemoteHostHTTP.send(request, session: NolaTailcatTransport.session)
         }
-        if http.statusCode == 204 && data.isEmpty {
-            return [:]
-        }
-        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw MacRemoteHostError.invalidResponse
-        }
+        if http.statusCode == 204 && data.isEmpty { return [:] }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw MacRemoteHostError.invalidResponse }
         return object
     }
 
     func fetchMessagingChannels() async throws -> [MacMessagingChannelItem] {
-        let obj = try await performMessagingJSONRequest(method: "GET", path: "/api/messaging-channels")
-        let rows = obj["channels"] as? [[String: Any]] ?? []
+        let rows = (try await performMessagingJSONRequest(method: "GET", path: "/api/messaging-channels"))["channels"] as? [[String: Any]] ?? []
         return rows.compactMap { row in
             guard let id = (row["connection_id"] as? String) ?? (row["id"] as? String), !id.isEmpty else { return nil }
-            let kind = (row["kind"] as? String) ?? "telegram"
-            let name = (row["display_name"] as? String) ?? (row["name"] as? String) ?? id
             let enabled = (row["enabled"] as? Bool) ?? false
-            let state = (row["state"] as? String) ?? (enabled ? "ready" : "disabled")
-            let hasSecret = (row["has_webhook_secret"] as? Bool) ?? false
-            return MacMessagingChannelItem(id: id, kind: kind, displayName: name, enabled: enabled, state: state, hasSecret: hasSecret)
+            return MacMessagingChannelItem(
+                id: id, kind: (row["kind"] as? String) ?? "telegram",
+                displayName: (row["display_name"] as? String) ?? (row["name"] as? String) ?? id,
+                state: (row["state"] as? String) ?? (enabled ? "ready" : "disabled"),
+                enabled: enabled, hasSecret: (row["has_webhook_secret"] as? Bool) ?? false
+            )
         }
     }
 
     func saveMessagingChannel(
-        id: String,
-        kind: String,
-        displayName: String,
-        secret: String?,
-        feishuAppId: String?,
-        feishuDomain: String?,
-        weixinBaseUrl: String?,
-        openDm: Bool,
-        allowedUsers: [String],
-        enabled: Bool
+        id: String, kind: String, displayName: String, secret: String?, feishuAppId: String?, feishuDomain: String?,
+        weixinBaseUrl: String?, openDm: Bool, allowedUsers: [String], enabled: Bool, updateAccess: Bool = true
     ) async throws {
         var providerConfig: [String: Any] = [:]
-        if let aid = feishuAppId?.trimmingCharacters(in: .whitespacesAndNewlines), !aid.isEmpty {
-            providerConfig["app_id"] = aid
-        }
-        if let dom = feishuDomain?.trimmingCharacters(in: .whitespacesAndNewlines), !dom.isEmpty {
-            providerConfig["domain"] = dom
-        }
-        if let wx = weixinBaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !wx.isEmpty {
-            providerConfig["base_url"] = wx
+        var accessBody: [String: Any] = ["open_dm": openDm, "allowed_users": allowedUsers]
+        for (raw, cfgKey, accKey) in [(feishuAppId, "app_id", "feishu_app_id"), (feishuDomain, "domain", "feishu_domain"), (weixinBaseUrl, "base_url", "weixin_base_url")] {
+            if let v = raw?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                providerConfig[cfgKey] = v; accessBody[accKey] = v
+            }
         }
         var payload: [String: Any] = [
-            "connection_id": id,
-            "kind": kind,
-            "display_name": displayName.isEmpty ? id : displayName,
-            "account_id": "",
-            "credential_ref": "",
-            "webhook_secret_ref": "",
-            "verify_token_ref": "",
-            "provider_config": providerConfig,
-            "enabled": enabled,
+            "connection_id": id, "kind": kind, "display_name": displayName.isEmpty ? id : displayName,
+            "account_id": "", "credential_ref": "", "webhook_secret_ref": "", "verify_token_ref": "",
+            "provider_config": providerConfig, "enabled": enabled,
         ]
-        if let sec = secret?.trimmingCharacters(in: .whitespacesAndNewlines), !sec.isEmpty {
-            payload["webhook_secret"] = sec
-        }
+        if let sec = secret?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty { payload["webhook_secret"] = sec }
         _ = try await performMessagingJSONRequest(method: "PUT", path: "/api/messaging-channels", body: payload)
+        guard updateAccess else { return }
+        _ = try await performMessagingJSONRequest(method: "PUT", path: messagingPath(id, "/access"), body: accessBody)
+    }
 
-        var accessBody: [String: Any] = [
-            "open_dm": openDm,
-            "allowed_users": allowedUsers,
-        ]
-        if let aid = feishuAppId?.trimmingCharacters(in: .whitespacesAndNewlines), !aid.isEmpty {
-            accessBody["feishu_app_id"] = aid
-        }
-        if let dom = feishuDomain?.trimmingCharacters(in: .whitespacesAndNewlines), !dom.isEmpty {
-            accessBody["feishu_domain"] = dom
-        }
-        if let wx = weixinBaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !wx.isEmpty {
-            accessBody["weixin_base_url"] = wx
-        }
-        let encodedId = encodedMessagingChannelID(id)
-        _ = try await performMessagingJSONRequest(method: "PUT", path: "/api/messaging-channels/\(encodedId)/access", body: accessBody)
+    func updateMessagingChannelOpenDm(id: String, openDm: Bool) async throws {
+        _ = try await performMessagingJSONRequest(method: "PUT", path: messagingPath(id, "/access"), body: ["open_dm": openDm])
     }
 
     func deleteMessagingChannel(id: String) async throws {
-        let encodedId = encodedMessagingChannelID(id)
-        _ = try await performMessagingJSONRequest(method: "DELETE", path: "/api/messaging-channels/\(encodedId)")
+        _ = try await performMessagingJSONRequest(method: "DELETE", path: messagingPath(id))
     }
 
     func fetchMessagingChannelAccess(id: String) async throws -> MacMessagingChannelAccess {
-        let encodedId = encodedMessagingChannelID(id)
-        let obj = try await performMessagingJSONRequest(method: "GET", path: "/api/messaging-channels/\(encodedId)/access")
+        let obj = try await performMessagingJSONRequest(method: "GET", path: messagingPath(id, "/access"))
         let cfg = obj["config"] as? [String: Any] ?? [:]
-        let pendingRaw = obj["pending_pairings"] as? [[String: Any]] ?? []
-        let pending = pendingRaw.compactMap { row -> MacMessagingPairingCode? in
+        let pending = (obj["pending_pairings"] as? [[String: Any]] ?? []).compactMap { row -> MacMessagingPairingCode? in
             guard let code = row["code"] as? String, let sender = row["sender_id"] as? String else { return nil }
             return MacMessagingPairingCode(code: code, senderId: sender)
         }
         return MacMessagingChannelAccess(
-            openDm: (cfg["open_dm"] as? Bool) ?? false,
-            allowedUsers: cfg["allowed_users"] as? [String] ?? [],
-            feishuAppId: cfg["feishu_app_id"] as? String,
-            feishuDomain: cfg["feishu_domain"] as? String,
-            weixinBaseUrl: cfg["weixin_base_url"] as? String,
-            pendingPairings: pending
+            openDm: (cfg["open_dm"] as? Bool) ?? false, allowedUsers: cfg["allowed_users"] as? [String] ?? [],
+            feishuAppId: cfg["feishu_app_id"] as? String, feishuDomain: cfg["feishu_domain"] as? String,
+            weixinBaseUrl: cfg["weixin_base_url"] as? String, pendingPairings: pending
         )
     }
 
     func approveMessagingPairing(channelId: String, codeOrSender: String) async throws {
-        let encodedId = encodedMessagingChannelID(channelId)
-        _ = try await performMessagingJSONRequest(
-            method: "POST",
-            path: "/api/messaging-channels/\(encodedId)/pairing/approve",
-            body: ["code": codeOrSender]
-        )
+        _ = try await performMessagingJSONRequest(method: "POST", path: messagingPath(channelId, "/pairing/approve"), body: ["code": codeOrSender])
     }
 
     func startWeixinQrLogin(channelId: String, baseUrl: String?) async throws -> MacWeixinQrStart {
-        let encodedId = encodedMessagingChannelID(channelId)
         var body: [String: Any] = [:]
-        if let b = baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
-            body["base_url"] = b
-        }
-        let obj = try await performMessagingJSONRequest(
-            method: "POST",
-            path: "/api/messaging-channels/\(encodedId)/weixin/qr",
-            body: body
-        )
-        let qr = obj["qr"] as? [String: Any] ?? [:]
-        guard let code = qr["qrcode"] as? String, !code.isEmpty else {
-            throw MacRemoteHostError.invalidResponse
-        }
-        return MacWeixinQrStart(
-            qrcode: code,
-            qrcodeImgContent: (qr["qrcode_img_content"] as? String) ?? "",
-            baseUrl: (qr["base_url"] as? String) ?? ""
-        )
+        if let b = baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty { body["base_url"] = b }
+        let qr = (try await performMessagingJSONRequest(method: "POST", path: messagingPath(channelId, "/weixin/qr"), body: body))["qr"] as? [String: Any] ?? [:]
+        guard let code = qr["qrcode"] as? String, !code.isEmpty else { throw MacRemoteHostError.invalidResponse }
+        return MacWeixinQrStart(qrcode: code, qrcodeImgContent: (qr["qrcode_img_content"] as? String) ?? "", baseUrl: (qr["base_url"] as? String) ?? "")
     }
 
     func pollWeixinQrStatus(channelId: String, qrcode: String, baseUrl: String?) async throws -> MacWeixinQrStatus {
-        let encodedId = encodedMessagingChannelID(channelId)
         var q = [URLQueryItem(name: "qrcode", value: qrcode)]
-        if let b = baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !b.isEmpty {
-            q.append(URLQueryItem(name: "base_url", value: b))
-        }
-        let obj = try await performMessagingJSONRequest(
-            method: "GET",
-            path: "/api/messaging-channels/\(encodedId)/weixin/qr/status",
-            queryItems: q,
-            timeoutInterval: 45
-        )
-        let st = obj["status"] as? [String: Any] ?? [:]
-        return MacWeixinQrStatus(
-            status: (st["status"] as? String) ?? "wait",
-            confirmed: (st["confirmed"] as? Bool) ?? false,
-            redirectHost: st["redirect_host"] as? String
-        )
+        if let b = baseUrl?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty { q.append(URLQueryItem(name: "base_url", value: b)) }
+        let st = (try await performMessagingJSONRequest(method: "GET", path: messagingPath(channelId, "/weixin/qr/status"), queryItems: q, timeoutInterval: 45))["status"] as? [String: Any] ?? [:]
+        return MacWeixinQrStatus(status: (st["status"] as? String) ?? "wait", confirmed: (st["confirmed"] as? Bool) ?? false, redirectHost: st["redirect_host"] as? String)
+    }
+
+    func fetchMessagingChannelConversations(id: String) async throws -> [MacMessagingChannelConversation] {
+        let rows = (try await performMessagingJSONRequest(method: "GET", path: messagingPath(id, "/conversations")))["conversations"] as? [Any] ?? []
+        return try AppleJSONCodec.decoder.decode([MacMessagingChannelConversation].self, from: JSONSerialization.data(withJSONObject: rows))
+    }
+
+    func fetchMessagingChannelMessages(channelID: String, sessionID: String) async throws -> [MacMessagingChannelMessage] {
+        let path = messagingPath(channelID, "/conversations/\(encodedMessagingChannelID(sessionID))/messages")
+        let rows = (try await performMessagingJSONRequest(method: "GET", path: path))["messages"] as? [Any] ?? []
+        return try AppleJSONCodec.decoder.decode([MacMessagingChannelMessage].self, from: JSONSerialization.data(withJSONObject: rows))
     }
 }

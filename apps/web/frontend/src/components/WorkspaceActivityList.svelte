@@ -1,19 +1,13 @@
 <script module lang="ts">
     import type { ActivityCursor, ActivityEntry } from '../lib/activity';
 
-    interface ActivityCacheEntry {
-        entries: ActivityEntry[];
-        cursor: ActivityCursor | null;
-        attentionCount?: number;
-    }
+    interface ActivityCacheEntry { entries: ActivityEntry[]; cursor: ActivityCursor | null; attentionCount?: number; }
 
     const activityCache = new Map<string, ActivityCacheEntry>();
-    const MAX_ACTIVITY_CACHE = 5;
-
     function setActivityCache(key: string, value: ActivityCacheEntry) {
         activityCache.delete(key);
         activityCache.set(key, value);
-        if (activityCache.size > MAX_ACTIVITY_CACHE) {
+        if (activityCache.size > 5) {
             const oldest = activityCache.keys().next().value;
             if (oldest !== undefined) activityCache.delete(oldest);
         }
@@ -29,19 +23,17 @@
     import { activityQueryKey, sameActivityOwner } from '../lib/activityRequest';
     import { activityErrorKey } from '../lib/activityErrors';
     import {
-        activityExecutionTarget,
-        activityPath,
-        activitySourcePath,
-        activitySummaryText,
-        type ActivityPage,
-        type ActivityDetail,
-        type ActivityOwner
+        activityExecutionTarget, activityPath, activitySourcePath, activitySummaryText,
+        type ActivityPage, type ActivityDetail, type ActivityOwner,
     } from '../lib/activity';
     import { workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import Markdown from './Markdown.svelte';
+
     const ownDialog = workspaceDialog();
-    let {onopen, full = false, requestedOwner}: {onopen: (path: string) => void; full?: boolean; requestedOwner?: ActivityOwner} = $props();
+    const TABS = [['all', 'activity.all'], ['attention', 'activity.tab.attention'], ['background', 'activity.tab.background']] as const;
+
+    let { onopen, full = false, requestedOwner }: { onopen: (path: string) => void; full?: boolean; requestedOwner?: ActivityOwner } = $props();
     let error = $state(''), loading = $state(false), visibleRefresh = $state(false), query = $state('');
     let activeTab = $state<'all' | 'attention' | 'background'>('all');
     const source = $derived(activeTab === 'background' ? 'background' : '');
@@ -50,86 +42,70 @@
     const initialKey = untrack(() => queryKey());
     const initialCached = activityCache.get(initialKey);
     let entries = $state<ActivityEntry[]>(initialCached?.entries ?? []), cursor = $state<ActivityCursor | null>(initialCached?.cursor ?? null);
-    let hasCached = $state(Boolean(initialCached));
-    let detail = $state<ActivityDetail | null>(null), detailError = $state(''), detailLoading = $state(false);
-    let retryMore = $state(false);
+    let hasCached = $state(Boolean(initialCached)), attentionCount = $state(initialCached?.attentionCount ?? 0);
+    let detail = $state<ActivityDetail | null>(null), detailError = $state(''), detailLoading = $state(false), retryMore = $state(false);
     let searchInput: HTMLInputElement;
+    let selected = $state<ActivityOwner | null>(null), dialog = $state<HTMLDialogElement>();
     const filtered = $derived(Boolean(activeTab !== 'all' || query.trim()));
     const attentionEntries = $derived(entries.filter(e => e.section === 'attention'));
     const runningEntries = $derived(entries.filter(e => e.section === 'running'));
     const outcomeEntries = $derived(entries.filter(e => e.section === 'outcome'));
-    let attentionCount = $state(initialCached?.attentionCount ?? 0);
-    function clearFilters() {
-        activeTab = 'all'; query = '';
-        searchInput?.focus();
-    }
-    let selected = $state<ActivityOwner | null>(null);
-    let dialog = $state<HTMLDialogElement>();
     let controller: AbortController | undefined, detailController: AbortController | undefined;
-    let disposed = false;
+    let disposed = false, prevQuery = '', effectInitialized = false;
     let pendingRefresh: ReturnType<typeof setTimeout> | undefined;
     let snapshotQuery: string | undefined = initialCached ? initialKey : undefined;
-    let requestedQuery: string | undefined;
-    let prevQuery = '';
-    let effectInitialized = false;
+    let requestedQuery: string | undefined, lastRequestedOwner: ActivityOwner | undefined;
     const time = (ms: number) => new Date(ms).toLocaleString($locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const clearFilters = () => { activeTab = 'all'; query = ''; searchInput?.focus(); };
+
     async function load(more = false, explicit = false) {
         const key = queryKey();
         if (more && (snapshotQuery !== key || loading)) return;
         clearTimeout(pendingRefresh);
         requestedQuery = key;
         controller?.abort(); const request = new AbortController(); controller = request;
-        loading = true;
-        visibleRefresh = explicit || !hasCached;
-        error = '';
-        if (snapshotQuery !== key) { cursor = null; }
+        loading = true; visibleRefresh = explicit || !hasCached; error = '';
+        if (snapshotQuery !== key) cursor = null;
         try {
-            const response = await api<ActivityPage>('/api/activity', {method: 'POST', signal: request.signal,
-                body: JSON.stringify({locale: $locale, source: source || null, needs_response: needsResponse, query: query.trim(), cursor: more ? cursor : null, limit: 40})});
+            const response = await api<ActivityPage>('/api/activity', {
+                method: 'POST', signal: request.signal,
+                body: JSON.stringify({ locale: $locale, source: source || null, needs_response: needsResponse, query: query.trim(), cursor: more ? cursor : null, limit: 40 }),
+            });
             if (!disposed && !request.signal.aborted && queryKey() === key) {
-                const nextEntries = more ? Array.from(new Map([...entries, ...response.entries].map(entry => [entry.run_id, entry])).values()) : response.entries;
+                const nextEntries = more ? Array.from(new Map([...entries, ...response.entries].map(e => [e.run_id, e])).values()) : response.entries;
                 entries = nextEntries;
                 const nextAttentionCount = (activeTab === 'all' || activeTab === 'attention') && !query.trim()
-                    ? nextEntries.filter(e => e.section === 'attention').length
-                    : undefined;
-                if (nextAttentionCount !== undefined) {
-                    attentionCount = nextAttentionCount;
-                }
+                    ? nextEntries.filter(e => e.section === 'attention').length : undefined;
+                if (nextAttentionCount !== undefined) attentionCount = nextAttentionCount;
                 cursor = response.next_cursor; snapshotQuery = key; hasCached = true;
                 setActivityCache(key, { entries: nextEntries, cursor: response.next_cursor, attentionCount: nextAttentionCount });
             }
         } catch (cause) { if (!disposed && !request.signal.aborted && queryKey() === key) { error = activityErrorKey(cause); retryMore = more; if (snapshotQuery !== key) entries = []; } }
         finally { if (!disposed && !request.signal.aborted && requestedQuery === key) { loading = false; visibleRefresh = false; } }
     }
+
     $effect(() => {
         const key = queryKey();
         const currentQuery = query;
         const shouldDebounce = untrack(() => currentQuery !== prevQuery);
         let isFilterChange = false;
         untrack(() => {
-            isFilterChange = effectInitialized;
-            effectInitialized = true;
-            prevQuery = currentQuery;
+            isFilterChange = effectInitialized; effectInitialized = true; prevQuery = currentQuery;
             const cached = activityCache.get(key);
             if (cached) {
-                entries = cached.entries;
-                cursor = cached.cursor;
+                entries = cached.entries; cursor = cached.cursor;
                 if (cached.attentionCount !== undefined) attentionCount = cached.attentionCount;
-                snapshotQuery = key;
-                hasCached = true;
+                snapshotQuery = key; hasCached = true;
             } else {
-                hasCached = false;
-                if (snapshotQuery !== key) { cursor = null; }
+                hasCached = false; if (snapshotQuery !== key) cursor = null;
             }
             error = ''; loading = true; visibleRefresh = isFilterChange || !hasCached;
         });
-        if (shouldDebounce) {
-            pendingRefresh = setTimeout(() => { void untrack(() => load(false, isFilterChange)); }, 200);
-        } else {
-            void untrack(() => load(false, isFilterChange));
-        }
+        if (shouldDebounce) pendingRefresh = setTimeout(() => { void untrack(() => load(false, isFilterChange)); }, 200);
+        else void untrack(() => load(false, isFilterChange));
         return () => { clearTimeout(pendingRefresh); controller?.abort(); };
     });
+
     async function showDetail(owner: ActivityOwner) {
         if (!full) { onopen(activityPath(owner)); return; }
         detailController?.abort(); const request = new AbortController(); detailController = request;
@@ -138,7 +114,7 @@
         if (disposed || request.signal.aborted) return;
         if (dialog && !dialog.open) dialog.showModal();
         try {
-            const value = await api<ActivityDetail | null>('/api/activity/detail', {method: 'POST', signal: request.signal, body: JSON.stringify({...owner, locale: $locale})});
+            const value = await api<ActivityDetail | null>('/api/activity/detail', { method: 'POST', signal: request.signal, body: JSON.stringify({ ...owner, locale: $locale }) });
             if (!disposed && !request.signal.aborted) {
                 if (value && !sameActivityOwner(owner, value.entry)) throw new Error('Activity owner mismatch');
                 detail = value; if (!value) detailError = 'activity.runUnavailable';
@@ -146,45 +122,37 @@
         } catch (cause) { if (!disposed && !request.signal.aborted) detailError = activityErrorKey(cause); }
         finally { if (!disposed && !request.signal.aborted) detailLoading = false; }
     }
-    function close() { detailController?.abort(); dialog?.close(); detail = null; selected = null; detailLoading = false; }
+
+    const close = () => { detailController?.abort(); dialog?.close(); detail = null; selected = null; detailLoading = false; };
     function openSource() {
-        if (!detail?.source_conversation_id) return;
-        const target = activitySourcePath(detail);
+        const target = detail?.source_conversation_id ? activitySourcePath(detail) : null;
         if (!target) return;
         close(); onopen(target);
     }
     function quickOpen(entry: ActivityEntry, event: MouseEvent) {
         event.stopPropagation();
-        if (entry.conversation_id) {
-            onopen(`/chat?${new URLSearchParams({ conversation: entry.conversation_id })}`);
-        } else {
-            void showDetail(entry);
-        }
+        if (entry.conversation_id) onopen(`/chat?${new URLSearchParams({ conversation: entry.conversation_id })}`);
+        else void showDetail(entry);
     }
-    let lastRequestedOwner: ActivityOwner | undefined;
+
     $effect(() => {
         const owner = requestedOwner;
-        if (!owner) {
-            lastRequestedOwner = undefined;
-            return;
-        }
+        if (!owner) { lastRequestedOwner = undefined; return; }
         if (lastRequestedOwner && sameActivityOwner(lastRequestedOwner, owner)) return;
         lastRequestedOwner = owner;
         untrack(() => { void showDetail(owner); });
     });
-    onMount(() => {
-        return () => { disposed = true; clearTimeout(pendingRefresh); controller?.abort(); detailController?.abort(); };
-    });
+    onMount(() => () => { disposed = true; clearTimeout(pendingRefresh); controller?.abort(); detailController?.abort(); });
 </script>
+
 <div class="activity-list" class:full class:is-refreshing={visibleRefresh && loading && entries.length > 0} aria-busy={loading}>
     <div class="act-toolbar">
         <div class="act-tabs" role="tablist" aria-label={t($locale, 'activity.source')}>
-            <button type="button" role="tab" aria-selected={activeTab === 'all'} class:selected={activeTab === 'all'} onclick={() => { activeTab = 'all'; }}>{t($locale, 'activity.all')}</button>
-            <button type="button" role="tab" aria-selected={activeTab === 'attention'} class:selected={activeTab === 'attention'} onclick={() => { activeTab = 'attention'; }}>
-                {t($locale, 'activity.tab.attention')}
-                {#if attentionCount > 0}<span class="act-badge">{attentionCount}</span>{/if}
-            </button>
-            <button type="button" role="tab" aria-selected={activeTab === 'background'} class:selected={activeTab === 'background'} onclick={() => { activeTab = 'background'; }}>{t($locale, 'activity.tab.background')}</button>
+            {#each TABS as [tabId, labelKey] (tabId)}
+                <button type="button" role="tab" aria-selected={activeTab === tabId} class:selected={activeTab === tabId} onclick={() => { activeTab = tabId; }}>
+                    {t($locale, labelKey)}{#if tabId === 'attention' && attentionCount > 0}<span class="act-badge">{attentionCount}</span>{/if}
+                </button>
+            {/each}
         </div>
         <div class="act-search-wrap">
             <input type="search" class="act-search" bind:this={searchInput} bind:value={query} maxlength="512" aria-label={t($locale, 'activity.search')} placeholder={t($locale, 'activity.canonicalSearch')} />
@@ -209,32 +177,15 @@
                                 <div class="act-card-top">
                                     <span class="act-dot {isFailed ? 'is-danger' : dotClass}"></span>
                                     <strong class="act-card-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
-                                    {#if targetBadge}
-                                        <span class="act-target-badge" title={targetBadge}>{targetBadge}</span>
-                                    {/if}
+                                    {#if targetBadge}<span class="act-target-badge" title={targetBadge}>{targetBadge}</span>{/if}
                                     <span class="act-card-time">{time(entry.created_at_ms)}</span>
                                 </div>
-                                {#if summary}
-                                    <p class="act-card-summary">{summary}</p>
-                                {/if}
-                                {#if sec === 'running'}
-                                    <div class="act-progress"><div class="act-progress-bar"></div></div>
-                                {/if}
+                                {#if summary}<p class="act-card-summary">{summary}</p>{/if}
+                                {#if sec === 'running'}<div class="act-progress"><div class="act-progress-bar"></div></div>{/if}
                             </button>
                             <div class="act-card-actions">
-                                <button
-                                    type="button"
-                                    class="act-pill-btn"
-                                    class:is-primary={sec === 'attention'}
-                                    onclick={(e) => quickOpen(entry, e)}
-                                >
-                                    {#if sec === 'attention' && entry.conversation_id}
-                                        {t($locale, 'activity.openSource')}
-                                    {:else if sec === 'running'}
-                                        {t($locale, 'activity.action.viewProgress')}
-                                    {:else}
-                                        {t($locale, 'activity.action.open')}
-                                    {/if}
+                                <button type="button" class="act-pill-btn" class:is-primary={sec === 'attention'} onclick={e => quickOpen(entry, e)}>
+                                    {t($locale, sec === 'attention' && entry.conversation_id ? 'activity.openSource' : sec === 'running' ? 'activity.action.viewProgress' : 'activity.action.open')}
                                 </button>
                             </div>
                         </article>
@@ -257,11 +208,11 @@
     {#if cursor && !error}<button type="button" class="act-pill-btn" disabled={loading} onclick={() => load(true)}>{t($locale, 'activity.loadMore')}</button>{/if}
     {#if !full}<button type="button" class="act-pill-btn" onclick={() => onopen('/activity')}>{t($locale, 'chatInspector.list.activity')}</button>{/if}
 </div>
-{#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={() => close()} oncancel={event => {event.preventDefault(); close();}} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
+{#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={close} oncancel={e => { e.preventDefault(); close(); }} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
     <div class="detail">
-        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail?.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" onclick={close}>{t($locale, 'activity.close')}</button></div>
+        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" onclick={close}>{t($locale, 'activity.close')}</button></div>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}
-        {#if detailError}<p role="alert" class="error">{t($locale, detailError)}</p>{#if selected}<button type="button" onclick={() => {if (selected) void showDetail(selected);}}>{t($locale, 'activity.retry')}</button>{/if}{/if}
+        {#if detailError}<p role="alert" class="error">{t($locale, detailError)}</p>{#if selected}<button type="button" onclick={() => { if (selected) void showDetail(selected); }}>{t($locale, 'activity.retry')}</button>{/if}{/if}
         {#if detail}
             {@const detailTargetBadge = activityExecutionTarget(detail.entry)}
             <div class="detail-meta">
@@ -287,6 +238,7 @@
         {/if}
     </div>
 </dialog>{/if}
+
 <style>
     .activity-list { display: grid; gap: 18px; min-width: 0; }
     .activity-list.is-refreshing .act-glass-card { opacity: 0.65; transition: opacity var(--motion-fast) ease; }
@@ -298,8 +250,9 @@
     .act-tabs button.selected { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .act-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--warning); background: color-mix(in srgb, var(--warning) 18%, transparent); }
     .act-search-wrap { display: flex; align-items: center; gap: 8px; flex: 1; min-width: min(240px, 100%); justify-content: flex-end; }
-    .act-search { min-width: 0; flex: 1; max-width: 280px; min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); color: var(--content); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); }
-    .act-refresh { min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); white-space: nowrap; }
+    .act-search, .act-refresh { min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--glass-bg); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); }
+    .act-search { min-width: 0; flex: 1; max-width: 280px; color: var(--content); }
+    .act-refresh { white-space: nowrap; }
     .act-section { display: grid; gap: 10px; }
     .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
     .act-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
@@ -313,17 +266,11 @@
     .act-glass-card.is-attention { border-color: color-mix(in srgb, var(--warning) 40%, var(--glass-rim)); }
     .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
     .act-card-main { flex: 1; min-width: 0; display: grid; gap: 6px; text-align: start; border: 0; border-radius: 12px; background: transparent; padding: 0; box-shadow: none; }
-    .act-card-main:hover:not(:disabled),
-    .act-card-main:active:not(:disabled) { background: transparent; border-color: transparent; }
+    .act-card-main:hover:not(:disabled), .act-card-main:active:not(:disabled) { background: transparent; border-color: transparent; }
     .act-card-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
     .act-card-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .act-card-time { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .act-target-badge {
-        display: inline-flex; align-items: center; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-        padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500;
-        font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        background: var(--surface-subtle); color: var(--muted); border: 1px solid var(--border);
-    }
+    .act-target-badge { display: inline-flex; align-items: center; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); background: var(--surface-subtle); color: var(--muted); border: 1px solid var(--border); }
     .act-card-summary { margin: 0; padding-inline-start: 16px; font-size: 13.5px; line-height: 1.55; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .act-progress { margin-inline-start: 16px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
     .act-progress-bar { width: 45%; height: 100%; border-radius: 999px; background: var(--info, var(--accent)); animation: act-indeterminate 1.4s ease-in-out infinite; }
@@ -333,7 +280,7 @@
     .act-pill-btn.is-primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary-btn, var(--on-primary)); }
     .act-pill-btn.is-primary:hover:not(:disabled), .act-pill-btn.is-primary:active:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary-btn, var(--on-primary)); }
     .act-empty { background: transparent; border-color: transparent; box-shadow: none; flex-direction: column; align-items: center; justify-content: center; padding: 32px 20px; text-align: center; }
-    .execution-facts { display: grid; gap: 16px; }
+    .execution-facts, .detail { display: grid; gap: 16px; }
     .execution-facts dt { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
     .execution-facts dd { margin: 0; overflow-wrap: anywhere; }
     .detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -344,16 +291,12 @@
     .attention-pill { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); font-weight: 600; }
     .execution-details { display: grid; gap: 12px; padding-top: 10px; }
     .scope { color: var(--muted); font-size: 13px; margin: 0; }
-    .detail { display: grid; gap: 16px; }
     .detail-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
     .detail-heading h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
     .detail-heading > button { flex: none; white-space: nowrap; }
     .explanation { white-space: pre-wrap; overflow-wrap: anywhere; }
     dialog { width: min(760px, calc(100vw - 24px)); }
-    @media (pointer: coarse), (max-width: 760px) {
-        .act-pill-btn,
-        .act-refresh { min-height: 44px; }
-    }
+    @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-refresh { min-height: 44px; } }
     @media (max-width: 760px) {
         .act-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; }
         .act-tabs::-webkit-scrollbar { display: none; }
@@ -363,8 +306,7 @@
         .act-glass-card { flex-direction: column; align-items: stretch; }
         .act-card-actions { justify-content: flex-end; flex-wrap: wrap; }
         .act-card-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
-        .act-target-badge,
-        .act-card-time { grid-column: 2; justify-self: start; }
+        .act-target-badge, .act-card-time { grid-column: 2; justify-self: start; }
         .act-card-title { font-size: 14px; }
         .act-card-summary { font-size: 13px; }
         .act-search { max-width: none; }

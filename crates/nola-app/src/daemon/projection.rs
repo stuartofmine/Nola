@@ -57,7 +57,7 @@ fn wait_for_projection_change(observed_epoch: u64, deadline: std::time::Instant)
     }
 }
 
-pub(super) fn append_projection_event(store: &Store, conv_id: &str, mutation: Value) {
+pub(crate) fn append_projection_event(store: &Store, conv_id: &str, mutation: Value) {
     let scope_key = Store::conversation_projection_scope(conv_id);
     let payload = json!({
         "event_id": new_id(),
@@ -174,8 +174,10 @@ pub(super) fn dispatch_projection_snapshot(
                     "id": s.id,
                     "title": s.title,
                     "preview": preview,
+                    "workspace_root": s.workspace_root,
                     "workspace_display_name": c.get("workspace_display_name").cloned().unwrap_or(Value::Null),
                     "is_auto_archived": c.get("is_auto_archived").cloned().unwrap_or(json!(false)),
+                    "last_user_message_at_ms": c.get("last_user_message_at_ms").cloned().unwrap_or(Value::Null),
                     "revision": rev as i64,
                     "message_count": msg_count,
                     "created_at_ms": s.created_at_ms,

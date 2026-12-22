@@ -34,39 +34,22 @@ enum MacMarkdownTypography {
         }
     }
 
-    static func bodyFont(
-        _ text: String,
-        preference: AppleReadingFontPreference = .current,
-        scale: CGFloat = AppleFontScalePreference.current.multiplier
-    ) -> Font {
+    static func bodyFont(_ text: String, preference: AppleReadingFontPreference = .current, scale: CGFloat = AppleFontScalePreference.current.multiplier) -> Font {
         switch preference {
-        case .system:
-            return .system(size: bodySize * scale, weight: .regular, design: .default)
-        case .serif:
-            if abs(scale - 1.0) < 0.001 {
-                return serifBodyFonts[.resolve(text)] ?? .system(size: 16.5, design: .serif)
-            }
-            return serifProseFont(size: 16.5 * scale, script: .resolve(text))
-        case .mono:
-            return .system(size: (bodySize - 1) * scale, weight: .regular, design: .monospaced)
+        case .system: .system(size: bodySize * scale, weight: .regular, design: .default)
+        case .serif: abs(scale - 1.0) < 0.001
+            ? (serifBodyFonts[.resolve(text)] ?? serifProseFont(size: 16.5, script: .resolve(text)))
+            : serifProseFont(size: 16.5 * scale, script: .resolve(text))
+        case .mono: .system(size: (bodySize - 1) * scale, weight: .regular, design: .monospaced)
         }
     }
 
-    static func proseFont(
-        size: CGFloat,
-        bold: Bool = false,
-        text: String = "",
-        preference: AppleReadingFontPreference = .current,
-        scale: CGFloat = 1.0
-    ) -> Font {
+    static func proseFont(size: CGFloat, bold: Bool = false, text: String = "", preference: AppleReadingFontPreference = .current, scale: CGFloat = 1.0) -> Font {
         let scaled = size * scale
         switch preference {
-        case .system:
-            return .system(size: scaled, weight: bold ? .semibold : .regular, design: .default)
-        case .serif:
-            return serifProseFont(size: scaled, bold: bold, script: .resolve(text))
-        case .mono:
-            return .system(size: max(12, scaled - 1), weight: bold ? .semibold : .regular, design: .monospaced)
+        case .system: return .system(size: scaled, weight: bold ? .semibold : .regular, design: .default)
+        case .serif: return serifProseFont(size: scaled, bold: bold, script: .resolve(text))
+        case .mono: return .system(size: max(12, scaled - 1), weight: bold ? .semibold : .regular, design: .monospaced)
         }
     }
 
@@ -82,31 +65,28 @@ enum MacMarkdownTypography {
     private static func serifProseFont(size: CGFloat, bold: Bool = false, script: Script) -> Font {
         let key = SerifProseCacheKey(sizeTenths: Int((size * 10).rounded()), bold: bold, script: script)
         serifProseCacheLock.lock()
-        if let cached = serifProseCache[key] {
-            serifProseCacheLock.unlock()
-            return cached
-        }
+        if let cached = serifProseCache[key] { serifProseCacheLock.unlock(); return cached }
         serifProseCacheLock.unlock()
 
-        let name = bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT"
-        let face: String
-        switch script {
-        case .japanese: face = bold ? "HiraMinProN-W6" : "HiraMinProN-W3"
-        case .korean: face = bold ? "NanumMyeongjoBold" : "NanumMyeongjo"
-        case .traditional: face = bold ? "STSongti-TC-Bold" : "STSongti-TC-Regular"
-        case .simplified: face = bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular"
+        let latinNames = bold ? ["TimesNewRomanPS-BoldMT", "Georgia-Bold"] : ["TimesNewRomanPSMT", "Georgia"]
+        let cjkNames: [String] = switch script {
+        case .japanese: bold ? ["HiraMinProN-W6", "STSongti-SC-Bold", "AppleMyungjo"] : ["HiraMinProN-W3", "STSongti-SC-Regular", "AppleMyungjo"]
+        case .korean: bold ? ["NanumMyeongjoBold", "AppleMyungjo", "STSongti-SC-Bold"] : ["NanumMyeongjo", "AppleMyungjo", "STSongti-SC-Regular"]
+        case .traditional: bold ? ["STSongti-TC-Bold", "HiraMinProN-W6", "AppleMyungjo"] : ["STSongti-TC-Regular", "HiraMinProN-W3", "AppleMyungjo"]
+        case .simplified: bold ? ["STSongti-SC-Bold", "HiraMinProN-W6", "AppleMyungjo"] : ["STSongti-SC-Regular", "HiraMinProN-W3", "AppleMyungjo"]
         }
-        let cascade = [face, "AppleMyungjo"].compactMap { NSFont(name: $0, size: size)?.fontDescriptor }
-        let descriptor = NSFontDescriptor(name: name, size: size).addingAttributes([.cascadeList: cascade])
+        let cascade = cjkNames.compactMap { NSFont(name: $0, size: size)?.fontDescriptor }
         let resolved: Font
-        if let font = NSFont(descriptor: descriptor, size: size) {
-            resolved = Font(font)
+        if let latinFont = latinNames.lazy.compactMap({ NSFont(name: $0, size: size) }).first {
+            let descriptor = cascade.isEmpty ? latinFont.fontDescriptor : latinFont.fontDescriptor.addingAttributes([.cascadeList: cascade])
+            resolved = Font(NSFont(descriptor: descriptor, size: size) ?? latinFont)
+        } else if let cjkFont = cjkNames.lazy.compactMap({ NSFont(name: $0, size: size) }).first {
+            resolved = Font(cjkFont)
         } else {
-            resolved = .system(size: size, weight: bold ? .bold : .regular, design: .serif)
+            // Never fall back to Font.Design.serif (.NewYork), which renders CJK commas/periods at 1.5em.
+            resolved = Font(NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular))
         }
-        serifProseCacheLock.lock()
-        serifProseCache[key] = resolved
-        serifProseCacheLock.unlock()
+        serifProseCacheLock.lock(); serifProseCache[key] = resolved; serifProseCacheLock.unlock()
         return resolved
     }
 
@@ -116,12 +96,7 @@ enum MacMarkdownTypography {
     static let inlineCodeSize: CGFloat = 14.5
     static let secondaryBodySize: CGFloat = 15
     static func headingSize(_ level: Int) -> CGFloat {
-        switch level {
-        case 1: return 24
-        case 2: return 21
-        case 3: return 18
-        default: return bodySize
-        }
+        switch level { case 1: 24; case 2: 21; case 3: 18; default: bodySize }
     }
 }
 
@@ -141,36 +116,23 @@ enum MacMarkdownTableLayout {
     /// Intrinsic, bounded columns; wide tables scroll instead of compressing
     /// to the chat viewport. Widths depend on content, never on scroll offset.
     static func columnWidths(headers: [String], rows: [[String]], maxColumnWidth: CGFloat = 380) -> [CGFloat] {
-        var cacheKeyParts: [String] = ["\(Int(maxColumnWidth)):\(headers.count):\(rows.count)"]
-        cacheKeyParts.append(contentsOf: headers)
-        for row in rows {
-            cacheKeyParts.append("\u{1E}")
-            cacheKeyParts.append(contentsOf: row)
-        }
+        var cacheKeyParts: [String] = ["\(Int(maxColumnWidth)):\(headers.count):\(rows.count)"] + headers
+        for row in rows { cacheKeyParts.append("\u{1E}"); cacheKeyParts.append(contentsOf: row) }
         let rawKey = cacheKeyParts.joined(separator: "\u{1F}")
         let key: NSString? = rawKey.utf8.count <= 65_536 ? rawKey as NSString : nil
-        if let key, let cached = cache.object(forKey: key) {
-            return cached.widths
-        }
+        if let key, let cached = cache.object(forKey: key) { return cached.widths }
 
         let widths: [CGFloat] = headers.indices.map { index in
-            let values = [headers[index]] + rows.compactMap { row in
-                row.indices.contains(index) ? row[index] : nil
-            }
+            let values = [headers[index]] + rows.compactMap { $0.indices.contains(index) ? $0[index] : nil }
             let extent = values.map { value in
                 MacMarkdownInlinePreprocessor.plainTextForWidthMeasurement(value)
                     .split(separator: "\n", omittingEmptySubsequences: false)
-                    .map { line in
-                        line.unicodeScalars.reduce(CGFloat.zero) { width, scalar in
-                            width + (scalar.isASCII ? 7.5 : 13.5)
-                        }
-                    }.max() ?? 0
+                    .map { $0.unicodeScalars.reduce(CGFloat.zero) { $0 + ($1.isASCII ? 7.5 : 13.5) } }
+                    .max() ?? 0
             }.max() ?? 0
             return min(maxColumnWidth, max(extent <= 28 ? 72 : 148, extent + 26))
         }
-        if let key {
-            cache.setObject(Entry(widths), forKey: key)
-        }
+        if let key { cache.setObject(Entry(widths), forKey: key) }
         return widths
     }
 }
@@ -185,41 +147,24 @@ struct MacSelectableResponseText: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
-        let initialBounds = scroll.contentView.bounds.width > 0
-            ? scroll.contentView.bounds
-            : NSRect(x: 0, y: 0, width: 480, height: 240)
+        let initialBounds = scroll.contentView.bounds.width > 0 ? scroll.contentView.bounds : NSRect(x: 0, y: 0, width: 480, height: 240)
         let view = MacResponseSelectionTextView(frame: initialBounds)
-        view.drawsBackground = false
-        view.isVerticallyResizable = true
-        view.isHorizontallyResizable = false
-        view.autoresizingMask = [.width]
-        view.textContainer?.widthTracksTextView = true
-        view.isEditable = false
-        view.isSelectable = true
-        view.isRichText = false
-        view.font = .systemFont(ofSize: 14)
-        view.textColor = .labelColor
-        view.appearance = context.environment.colorScheme == .dark
-            ? NSAppearance(named: .darkAqua)
-            : NSAppearance(named: .aqua)
-        view.textContainerInset = NSSize(width: 12, height: 12)
-        view.string = text
+        view.drawsBackground = false; view.isVerticallyResizable = true; view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]; view.textContainer?.widthTracksTextView = true
+        view.isEditable = false; view.isSelectable = true; view.isRichText = false
+        view.font = .systemFont(ofSize: 14); view.textColor = .labelColor
+        view.appearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
+        view.textContainerInset = NSSize(width: 12, height: 12); view.string = text
         scroll.documentView = view
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? NSTextView else { return }
-        let targetAppearance = context.environment.colorScheme == .dark
-            ? NSAppearance(named: .darkAqua)
-            : NSAppearance(named: .aqua)
-        if view.appearance?.name != targetAppearance?.name {
-            view.appearance = targetAppearance
-        }
+        let targetAppearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
+        if view.appearance?.name != targetAppearance?.name { view.appearance = targetAppearance }
         view.textColor = .labelColor
-        if view.string != text {
-            view.string = text
-        }
+        if view.string != text { view.string = text }
     }
 }
 
@@ -239,105 +184,69 @@ final class MacResponseSelectionTextView: NSTextView {
 /// Eviction only causes reparsing; text and layout never depend on a cache hit.
 @MainActor
 enum MacInlineMarkdownCache {
-    enum Mode: Int {
-        case literal, streaming, document
-    }
+    enum Mode: Int { case literal, streaming, document }
 
     private final class Entry {
+        let source: String
         let value: AttributedString
-        init(_ value: AttributedString) { self.value = value }
+        init(_ source: String, _ value: AttributedString) { self.source = source; self.value = value }
+    }
+
+    private final class ContentEntry {
+        let source: String
+        let value: MacInlineMarkdownContent
+        init(_ source: String, _ value: MacInlineMarkdownContent) { self.source = source; self.value = value }
     }
 
     private static let entries: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>()
-        cache.countLimit = 4096
-        cache.totalCostLimit = 16 * 1_024 * 1_024
-        return cache
+        let cache = NSCache<NSString, Entry>(); cache.countLimit = 4096; cache.totalCostLimit = 16 * 1_024 * 1_024; return cache
     }()
-
-    private final class ContentEntry {
-        let value: MacInlineMarkdownContent
-        init(_ value: MacInlineMarkdownContent) { self.value = value }
-    }
 
     private static let contentEntries: NSCache<NSString, ContentEntry> = {
-        let cache = NSCache<NSString, ContentEntry>()
-        cache.countLimit = 4096
-        cache.totalCostLimit = 16 * 1_024 * 1_024
-        return cache
+        let cache = NSCache<NSString, ContentEntry>(); cache.countLimit = 4096; cache.totalCostLimit = 16 * 1_024 * 1_024; return cache
     }()
 
-    static func parse(
-        _ source: String,
-        mode: Mode,
-        fontScale: CGFloat = AppleFontScalePreference.current.multiplier
-    ) -> AttributedString {
+    private static func cacheKey(mode: Mode, scaleBucket: Int, source: String, bytes: Int) -> NSString? {
+        guard mode != .streaming, bytes <= 32_768 else { return nil }
+        return "\(mode.rawValue):\(scaleBucket):\(source.hashValue):\(bytes)" as NSString
+    }
+
+    static func parse(_ source: String, mode: Mode, fontScale: CGFloat = AppleFontScalePreference.current.multiplier) -> AttributedString {
         let bytes = source.utf8.count
-        let scaleBucket = Int((fontScale * 100).rounded())
-        // Large individual blocks and mutable streaming tails must not displace the reusable phrase cache.
-        let key: NSString? = (mode != .streaming && bytes <= 32_768)
-            ? "\(mode.rawValue):\(scaleBucket):\(source)" as NSString : nil
-        if let key, let entry = entries.object(forKey: key) { return entry.value }
+        let key = cacheKey(mode: mode, scaleBucket: Int((fontScale * 100).rounded()), source: source, bytes: bytes)
+        if let key, let entry = entries.object(forKey: key), entry.source == source { return entry.value }
 
         var markdown = MacMarkdownMath.lineBreaks(source)
         switch mode {
-        case .literal:
-            break
-        case .streaming:
-            markdown = MacMarkdownInlinePreprocessor.prepare(
-                markdown, repairingIncompleteSyntax: true
-            )
-        case .document:
-            markdown = MacMarkdownInlinePreprocessor.prepare(
-                MacMarkdownParser.preservingSoftBreaks(in: markdown),
-                repairingIncompleteSyntax: false
-            )
+        case .literal: break
+        case .streaming: markdown = MacMarkdownInlinePreprocessor.prepare(markdown, repairingIncompleteSyntax: true)
+        case .document: markdown = MacMarkdownInlinePreprocessor.prepare(MacMarkdownParser.preservingSoftBreaks(in: markdown), repairingIncompleteSyntax: false)
         }
-        var value = (try? AttributedString(
-            markdown: markdown,
-            options: .init(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace,
-                failurePolicy: .returnPartiallyParsedIfPossible
-            )
-        )) ?? AttributedString(source)
+        markdown = AppleInlineReferenceStyle.delimitBareWebURLs(markdown)
+        var value = (try? AttributedString(markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible))) ?? AttributedString(source)
         value = MacMarkdownInlinePreprocessor.repairUnparsedStrongEmphasis(value, source: markdown)
         for run in Array(value.runs) where run.inlinePresentationIntent?.contains(.code) == true {
             value[run.range].font = .system(size: MacMarkdownTypography.inlineCodeSize * fontScale, design: .monospaced)
         }
-        value = AppleInlineReferenceStyle.applying(to: value, color: .accentColor)
+        value = AppleInlineReferenceStyle.applying(to: value, color: AppleInlineReferenceStyle.linkColor)
         if let key {
-            entries.setObject(
-                Entry(value), forKey: key,
-                cost: bytes * 2 + markdown.utf8.count * 2 + value.runs.count * 256
-            )
+            entries.setObject(Entry(source, value), forKey: key, cost: bytes * 2 + markdown.utf8.count * 2 + value.runs.count * 256)
         }
         return value
     }
 
-    static func renderMath(latex: String, display: Bool) -> (image: NSImage, baselineOffset: CGFloat)? {
-        AppleMathRenderer.renderMath(latex: latex, display: display)
+    static func renderMath(latex: String, display: Bool, fontScale: CGFloat = 1.0) -> (image: NSImage, baselineOffset: CGFloat)? {
+        AppleMathRenderer.renderMath(latex: latex, display: display, fontScale: fontScale)
     }
 
-    static func text(
-        _ source: String,
-        mode: Mode,
-        fontScale: CGFloat = AppleFontScalePreference.current.multiplier
-    ) -> Text {
+    static func text(_ source: String, mode: Mode, fontScale: CGFloat = AppleFontScalePreference.current.multiplier) -> Text {
         content(source, mode: mode, fontScale: fontScale).text(reveals: [])
     }
 
-    static func content(
-        _ source: String,
-        mode: Mode,
-        fontScale: CGFloat = AppleFontScalePreference.current.multiplier
-    ) -> MacInlineMarkdownContent {
+    static func content(_ source: String, mode: Mode, fontScale: CGFloat = AppleFontScalePreference.current.multiplier) -> MacInlineMarkdownContent {
         let bytes = source.utf8.count
-        let scaleBucket = Int((fontScale * 100).rounded())
-        let key: NSString? = (mode != .streaming && bytes <= 32_768)
-            ? "\(mode.rawValue):\(scaleBucket):\(source)" as NSString : nil
-        if let key, let cached = contentEntries.object(forKey: key) {
-            return cached.value
-        }
+        let key = cacheKey(mode: mode, scaleBucket: Int((fontScale * 100).rounded()), source: source, bytes: bytes)
+        if let key, let cached = contentEntries.object(forKey: key), cached.source == source { return cached.value }
 
         let segments = MacMarkdownMath.segments(source)
         var template = ""
@@ -346,25 +255,17 @@ enum MacInlineMarkdownCache {
         while source.contains(marker) { marker += "_" }
         for segment in segments {
             switch segment {
-            case .text(let text):
-                template += text
+            case .text(let text): template += text
             case .math(let latex, let display, let original):
                 let placeholder = "\(marker)\(replacements.count)\u{E001}"
                 template += placeholder
-                guard let rendered = renderMath(latex: latex, display: display) else {
-                    // Unsupported/incomplete LaTeX remains readable and copyable.
+                if let rendered = renderMath(latex: latex, display: display, fontScale: fontScale) {
+                    replacements.append((placeholder, Text(Image(nsImage: rendered.image).renderingMode(.template)).baselineOffset(rendered.baselineOffset)))
+                } else {
                     replacements.append((placeholder, Text(original).font(.system(size: 13.5 * fontScale, design: .monospaced))))
-                    continue
                 }
-                replacements.append((
-                    placeholder,
-                    Text(Image(nsImage: rendered.image).renderingMode(.template))
-                        .baselineOffset(rendered.baselineOffset)
-                ))
             }
         }
-        // Parse emphasis/links once across math boundaries, not as unrelated
-        // fragments (which would leak ** in e.g. **bound $r$ is tight**).
         let attributed = parse(template, mode: mode, fontScale: fontScale)
         var start = attributed.startIndex
         var pieces: [MacInlineMarkdownContent.Piece] = []
@@ -376,29 +277,26 @@ enum MacInlineMarkdownCache {
         }
         pieces.append(.attributed(AttributedString(attributed[start..<attributed.endIndex])))
         let result = MacInlineMarkdownContent(pieces: pieces)
-        if let key {
-            contentEntries.setObject(
-                ContentEntry(result),
-                forKey: key,
-                cost: bytes * 2 + pieces.count * 256
-            )
-        }
+        if let key { contentEntries.setObject(ContentEntry(source, result), forKey: key, cost: bytes * 2 + pieces.count * 256) }
         return result
     }
 }
 
 /// Cache completed text partitions only. Streaming text bypasses this cache.
+/// Keyed by `(source.hashValue, source.utf8.count)` with exact source verification
+/// to avoid bridging full markdown strings on lookup while preventing collisions.
 @MainActor
 enum MacMarkdownTextBlockCache {
     private final class Entry {
+        let source: String
         let blocks: [MacMarkdownTextBlock]
-        init(_ blocks: [MacMarkdownTextBlock]) { self.blocks = blocks }
+        init(_ source: String, _ blocks: [MacMarkdownTextBlock]) { self.source = source; self.blocks = blocks }
     }
 
     private static let entries: NSCache<NSString, Entry> = {
         let cache = NSCache<NSString, Entry>()
-        cache.countLimit = 192
-        cache.totalCostLimit = 4 * 1_024 * 1_024
+        cache.countLimit = 512
+        cache.totalCostLimit = 12 * 1_024 * 1_024
         return cache
     }()
 
@@ -409,21 +307,19 @@ enum MacMarkdownTextBlockCache {
     ) -> [MacMarkdownTextBlock] {
         let bytes = source.utf8.count
         let key: NSString? = cacheable && bytes <= 128 * 1_024
-            ? source as NSString
+            ? "\(source.hashValue):\(bytes)" as NSString
             : nil
-        if let key, let entry = entries.object(forKey: key) {
+        if let key, let entry = entries.object(forKey: key), entry.source == source {
             return entry.blocks
         }
         let blocks = parser(source)
         if let key {
-            entries.setObject(Entry(blocks), forKey: key, cost: max(1, bytes * 2))
+            entries.setObject(Entry(source, blocks), forKey: key, cost: max(1, bytes * 2))
         }
         return blocks
     }
 
-    static func removeAll() {
-        entries.removeAllObjects()
-    }
+    static func removeAll() { entries.removeAllObjects() }
 }
 
 struct MacInlineMarkdownContent {
@@ -518,19 +414,6 @@ struct MacMarkdownView: View {
     let animatesAppends: Bool
     var animatesInitialContent = true
     var suppressReveal = false
-    @State private var hasMounted = false
-    @StateObject private var presentation: AppleMarkdownPresentationScheduler
-
-    init(markdown: String, isStreaming: Bool, animatesAppends: Bool,
-         animatesInitialContent: Bool = true, suppressReveal: Bool = false) {
-        self.markdown = markdown
-        self.isStreaming = isStreaming
-        self.animatesAppends = animatesAppends
-        self.animatesInitialContent = animatesInitialContent
-        self.suppressReveal = suppressReveal
-        _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(
-            .init(content: markdown, isStreaming: isStreaming)))
-    }
 
     private var readingFont: AppleReadingFontPreference {
         AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system
@@ -541,9 +424,57 @@ struct MacMarkdownView: View {
     }
 
     var body: some View {
-        let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: isStreaming)
         let activeFont = readingFont
         let activeScale = fontScale
+        if !isStreaming {
+            VStack(alignment: .leading, spacing: MacMarkdownTypography.blockSpacing) {
+                MacMarkdownDocumentView(source: markdown, cacheable: true,
+                    repairsIncompleteInlineSyntax: false, animatesAppends: false,
+                    animatesInitialContent: false, suppressReveal: true,
+                    readingFont: activeFont, fontScale: activeScale)
+                .equatable()
+            }
+            .fontDesign(nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .macMarkdownWebLinks()
+            .transaction { $0.animation = nil }
+        } else {
+            MacStreamingMarkdownHostView(
+                markdown: markdown,
+                animatesAppends: animatesAppends,
+                animatesInitialContent: animatesInitialContent,
+                suppressReveal: suppressReveal,
+                readingFont: activeFont,
+                fontScale: activeScale
+            )
+        }
+    }
+}
+
+private struct MacStreamingMarkdownHostView: View {
+    let markdown: String
+    let animatesAppends: Bool
+    let animatesInitialContent: Bool
+    let suppressReveal: Bool
+    let readingFont: AppleReadingFontPreference
+    let fontScale: CGFloat
+    @State private var hasMounted = false
+    @StateObject private var presentation: AppleMarkdownPresentationScheduler
+
+    init(markdown: String, animatesAppends: Bool, animatesInitialContent: Bool,
+         suppressReveal: Bool, readingFont: AppleReadingFontPreference, fontScale: CGFloat) {
+        self.markdown = markdown
+        self.animatesAppends = animatesAppends
+        self.animatesInitialContent = animatesInitialContent
+        self.suppressReveal = suppressReveal
+        self.readingFont = readingFont
+        self.fontScale = fontScale
+        _presentation = StateObject(wrappedValue: AppleMarkdownPresentationScheduler(
+            .init(content: markdown, isStreaming: true)))
+    }
+
+    var body: some View {
+        let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: true)
         // Stream partitions match MacMarkdownDocumentView's exact block spacing
         // so settling into a single document causes zero vertical layout jump.
         VStack(alignment: .leading, spacing: MacMarkdownTypography.blockSpacing) {
@@ -551,7 +482,7 @@ struct MacMarkdownView: View {
                 MacMarkdownDocumentView(source: presentation.snapshot.content, cacheable: true,
                     repairsIncompleteInlineSyntax: false, animatesAppends: false,
                     animatesInitialContent: false, suppressReveal: true,
-                    readingFont: activeFont, fontScale: activeScale)
+                    readingFont: readingFont, fontScale: fontScale)
                 .equatable()
             } else {
                 ForEach(presentation.buffer.renderBlocks(settleTail: false)) { block in
@@ -566,13 +497,14 @@ struct MacMarkdownView: View {
                             animatesAppends: animatesAppends,
                             animatesInitialContent: hasMounted || animatesInitialContent,
                             suppressReveal: suppressReveal,
-                            readingFont: activeFont,
-                            fontScale: activeScale)
+                            readingFont: readingFont,
+                            fontScale: fontScale)
                         .equatable()
                     }
                 }
             }
         }
+        .fontDesign(nil)
         .frame(maxWidth: .infinity, alignment: .leading)
         .macMarkdownWebLinks()
         .onChange(of: inputSnapshot) { _, next in
@@ -615,6 +547,7 @@ struct MacAssistantPresentationView: View {
                 }
             }
         }
+        .fontDesign(nil)
         .frame(maxWidth: .infinity, alignment: .leading)
         .macMarkdownWebLinks()
     }
@@ -769,6 +702,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
                     .padding(.top, index == 0 ? 0 : spacing(before: block, after: snapshot[index - 1]))
             }
         }
+        .fontDesign(nil)
         .textSelection(.enabled)
         .tint(MacDesignColor.info)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -804,14 +738,15 @@ private struct MacMarkdownDocumentView: View, Equatable {
 
         case .listItem(let marker, let children):
             HStack(alignment: .top, spacing: 7) {
-                Text(marker).font(MacMarkdownTypography.bodyFont(marker, preference: readingFont, scale: fontScale))
-                    .foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
+                Text(marker)
+                    .font(MacMarkdownTypography.bodyFont(marker, preference: readingFont, scale: fontScale).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 22, alignment: .trailing)
                 nested(children)
             }
 
         case .footnote(let label, let text):
-            listRow(marker: "[\(label)]", text: text, depth: 0)
-                .font(.system(size: 12.5 * fontScale))
+            listRow(marker: "[\(label)]", text: text, depth: 0, size: 13)
                 .foregroundStyle(.secondary)
 
         case .quote(let children):
@@ -850,7 +785,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
             MacMermaidBlockView(source: source, isStreaming: repairsIncompleteInlineSyntax)
 
         case .mathBlock(let latex):
-            MacMathBlockView(latex: latex)
+            MacMathBlockView(latex: latex, fontScale: fontScale)
 
         case .divider:
             Divider()
@@ -880,15 +815,25 @@ private struct MacMarkdownDocumentView: View, Equatable {
             suppressReveal: suppressReveal, parsedBlocks: children, readingFont: readingFont, fontScale: fontScale))
     }
 
-    private func listRow(marker: String, text: String, depth: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
+    private func listRow(marker: String, text: String, depth: Int, size: CGFloat? = nil) -> some View {
+        let markerFont: Font = if let size {
+            MacMarkdownTypography.proseFont(size: size, bold: false, text: marker, preference: readingFont, scale: fontScale).monospacedDigit()
+        } else {
+            MacMarkdownTypography.bodyFont(marker, preference: readingFont, scale: fontScale).monospacedDigit()
+        }
+        let bodyFont: Font = if let size {
+            MacMarkdownTypography.proseFont(size: size, bold: false, text: text, preference: readingFont, scale: fontScale)
+        } else {
+            MacMarkdownTypography.bodyFont(text, preference: readingFont, scale: fontScale)
+        }
+        return HStack(alignment: .firstTextBaseline, spacing: 7) {
             Text(marker)
-                .font(.system(size: 13 * fontScale, weight: .medium, design: .rounded))
+                .font(markerFont)
                 .foregroundStyle(Color.accentColor.opacity(0.82))
-                .frame(width: 22, alignment: .trailing)
+                .frame(minWidth: 22, alignment: .trailing)
 
             inlineText(text)
-                .font(MacMarkdownTypography.bodyFont(text, preference: readingFont, scale: fontScale))
+                .font(bodyFont)
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -932,21 +877,9 @@ private struct MacMarkdownDocumentView: View, Equatable {
         }
     }
 
-    private func tableCell(
-        _ source: String,
-        width: CGFloat,
-        isHeader: Bool,
-        isAlternatingRow: Bool = false,
-        isLastRow: Bool = false
-    ) -> some View {
+    private func tableCell(_ source: String, width: CGFloat, isHeader: Bool, isAlternatingRow: Bool = false, isLastRow: Bool = false) -> some View {
         inlineText(MacMarkdownInlinePreprocessor.normalizeTableCell(source))
-            .font(MacMarkdownTypography.proseFont(
-                size: isHeader ? 12.5 : 13.5,
-                bold: isHeader,
-                text: source,
-                preference: readingFont,
-                scale: fontScale
-            ).monospacedDigit())
+            .font(MacMarkdownTypography.proseFont(size: isHeader ? 12.5 : 13.5, bold: isHeader, text: source, preference: readingFont, scale: fontScale).monospacedDigit())
             .foregroundStyle(isHeader ? .secondary : .primary)
             .lineSpacing(isHeader ? 1.5 : 3)
             .lineLimit(nil)
@@ -956,21 +889,9 @@ private struct MacMarkdownDocumentView: View, Equatable {
             .padding(.vertical, isHeader ? 9 : 10.5)
             .frame(minWidth: width, maxWidth: .infinity, minHeight: 36, alignment: .topLeading)
             .gridCellAnchor(.topLeading)
-            .background {
-                if isHeader {
-                    Color.primary.opacity(0.035)
-                } else if isAlternatingRow {
-                    Color.primary.opacity(0.018)
-                } else {
-                    Color.clear
-                }
-            }
+            .background(isHeader ? Color.primary.opacity(0.035) : (isAlternatingRow ? Color.primary.opacity(0.018) : Color.clear))
             .overlay(alignment: .bottom) {
-                if !isLastRow {
-                    Rectangle()
-                        .fill(Color.primary.opacity(isHeader ? 0.10 : 0.06))
-                        .frame(height: isHeader ? 0.75 : 0.5)
-                }
+                if !isLastRow { Rectangle().fill(Color.primary.opacity(isHeader ? 0.10 : 0.06)).frame(height: isHeader ? 0.75 : 0.5) }
             }
     }
 
@@ -994,20 +915,21 @@ nonisolated indirect enum MacMarkdownTextBlock: Equatable {
 
 private struct MacMathBlockView: View {
     let latex: String
+    var fontScale: CGFloat = 1.0
     @State private var copied = false
     @State private var isHovered = false
     @State private var copyResetTask: Task<Void, Never>?
 
     private var mathContent: some View {
         Group {
-            if let rendered = MacInlineMarkdownCache.renderMath(latex: latex, display: true) {
+            if let rendered = MacInlineMarkdownCache.renderMath(latex: latex, display: true, fontScale: fontScale) {
                 Image(nsImage: rendered.image)
                     .renderingMode(.template)
                     .foregroundStyle(.primary)
                     .accessibilityLabel(latex)
             } else {
                 Text(latex)
-                    .font(.system(size: 14, design: .monospaced))
+                    .font(.system(size: 14 * fontScale, design: .monospaced))
                     .foregroundStyle(.primary)
             }
         }
@@ -1059,7 +981,10 @@ private struct MacMathBlockView: View {
                 .accessibilityLabel(String(localized: "Copy LaTeX"))
             }
         }
-        .onHover { isHovered = $0 }
+        .onHover { next in
+            if next && MacTranscriptScrollActivity.isScrolling { return }
+            if isHovered != next { isHovered = next }
+        }
         .onDisappear {
             copyResetTask?.cancel()
             copyResetTask = nil
@@ -1111,82 +1036,45 @@ private struct MacTableBlockView<GridContent: View>: View {
         }
     }
 
+    private func copyButton(fontSize: CGFloat) -> some View {
+        Button(action: copyMarkdown) {
+            Label(copied ? String(localized: "Copied") : String(localized: "Copy"),
+                  systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: fontSize, weight: .medium))
+        }
+        .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                Button {
-                    copyMarkdown()
-                } label: {
-                    Label(
-                        copied ? String(localized: "Copied") : String(localized: "Copy"),
-                        systemImage: copied ? "checkmark" : "doc.on.doc"
-                    )
-                    .font(.system(size: 10.5, weight: .medium))
-                }
-                .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
-
-                Button {
-                    isExpanded = true
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 10.5, weight: .medium))
+                copyButton(fontSize: 10.5)
+                Button { isExpanded = true } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 10.5, weight: .medium))
                 }
                 .buttonStyle(MacActionButtonStyle())
                 .foregroundStyle(Color.secondary)
                 .help(String(localized: "Expand"))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .frame(minHeight: 32)
-            .background(Color.clear)
-
-            Rectangle()
-                .fill(MacDesignColor.hairline)
-                .frame(height: 0.5)
-
-            ScrollView(.horizontal, showsIndicators: true) {
-                makeGrid(380)
-            }
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12).padding(.vertical, 4).frame(minHeight: 32)
+            Rectangle().fill(MacDesignColor.hairline).frame(height: 0.5)
+            ScrollView(.horizontal, showsIndicators: true) { makeGrid(380) }.fixedSize(horizontal: false, vertical: true)
         }
         .background(MacDesignColor.panel)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(MacDesignColor.hairline, lineWidth: 0.75)
-        }
+        .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(MacDesignColor.hairline, lineWidth: 0.75) }
         .sheet(isPresented: $isExpanded) {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Spacer(minLength: 0)
-                    Button {
-                        copyMarkdown()
-                    } label: {
-                        Label(
-                            copied ? String(localized: "Copied") : String(localized: "Copy"),
-                            systemImage: copied ? "checkmark" : "doc.on.doc"
-                        )
-                        .font(.system(size: 12, weight: .medium))
-                    }
-                    .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
-
-                    Button(String(localized: "Close")) {
-                        isExpanded = false
-                    }
-                    .buttonStyle(MarkdownToolbarButtonStyle())
-                    .keyboardShortcut(.cancelAction)
+                    copyButton(fontSize: 12)
+                    Button(String(localized: "Close")) { isExpanded = false }
+                        .buttonStyle(MarkdownToolbarButtonStyle()).keyboardShortcut(.cancelAction)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(Color.primary.opacity(0.035))
-
+                .padding(.horizontal, 16).padding(.vertical, 10).background(Color.primary.opacity(0.035))
                 Divider()
-
-                ScrollView([.horizontal, .vertical], showsIndicators: true) {
-                    makeGrid(520)
-                }
-                .padding(16)
+                ScrollView([.horizontal, .vertical], showsIndicators: true) { makeGrid(520) }.padding(16)
             }
             .frame(minWidth: 820, idealWidth: 1040, minHeight: 420, idealHeight: 620)
         }
@@ -1215,6 +1103,15 @@ final class MacInlineCodeHighlightCache {
         let dark: Bool
         let scaleBucket: Int
     }
+    private final class CachedEntry: NSObject {
+        let source: String
+        let text: AttributedString
+        init(_ source: String, _ text: AttributedString) { self.source = source; self.text = text }
+    }
+    private static let sharedCache: NSCache<NSString, CachedEntry> = {
+        let cache = NSCache<NSString, CachedEntry>(); cache.countLimit = 512; return cache
+    }()
+
     private var entry: (key: Key, text: AttributedString)?
     private(set) var renderCount = 0
 
@@ -1227,37 +1124,39 @@ final class MacInlineCodeHighlightCache {
         let scaleBucket = Int((fontScale * 100).rounded())
         let key = Key(source: source, fileExtension: fileExtension, dark: dark, scaleBucket: scaleBucket)
         if let entry, entry.key == key { return entry.text }
-        // Throttle: reuse the previous highlight while streaming; the final (non-streaming)
-        // pass always performs the full highlight.
+        let cacheKey: NSString? = streaming
+            ? nil
+            : "\(fileExtension):\(dark ? 1 : 0):\(scaleBucket):\(source.hashValue):\(source.utf8.count)" as NSString
+        if let cacheKey, let cached = Self.sharedCache.object(forKey: cacheKey), cached.source == source {
+            entry = (key, cached.text)
+            return cached.text
+        }
         if streaming, let entry, entry.key.fileExtension == fileExtension, entry.key.dark == dark,
            entry.key.scaleBucket == scaleBucket,
            let last = lastRenderAt, now.timeIntervalSince(last) < Self.streamingInterval {
             return entry.text
         }
         lastRenderAt = now
-        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let document = MacCodeReferenceDocument(
             url: URL(fileURLWithPath: "/inline.\(fileExtension)"),
             lines: normalized.components(separatedBy: "\n"),
             byteCount: normalized.utf8.count, encodingName: "UTF-8")
         let baseHighlighted = MacCodeSyntaxHighlighter.attributedText(
-            for: document, targetLine: nil,
-            appearance: NSAppearance(named: dark ? .darkAqua : .aqua))
+            for: document, targetLine: nil, appearance: NSAppearance(named: dark ? .darkAqua : .aqua))
         let text: AttributedString
         if abs(fontScale - 1.0) > 0.001 {
             let scaled = NSMutableAttributedString(attributedString: baseHighlighted)
-            let fullRange = NSRange(location: 0, length: scaled.length)
-            scaled.enumerateAttribute(.font, in: fullRange) { value, range, _ in
+            scaled.enumerateAttribute(.font, in: NSRange(location: 0, length: scaled.length)) { value, range, _ in
                 if let font = value as? NSFont {
-                    let resized = NSFont(descriptor: font.fontDescriptor, size: font.pointSize * fontScale) ?? font
-                    scaled.addAttribute(.font, value: resized, range: range)
+                    scaled.addAttribute(.font, value: NSFont(descriptor: font.fontDescriptor, size: font.pointSize * fontScale) ?? font, range: range)
                 }
             }
             text = AttributedString(scaled)
         } else {
             text = AttributedString(baseHighlighted)
         }
+        if let cacheKey { Self.sharedCache.setObject(CachedEntry(source, text), forKey: cacheKey) }
         entry = (key, text)
         renderCount += 1
         return text
@@ -1265,6 +1164,12 @@ final class MacInlineCodeHighlightCache {
 }
 
 private struct MacCodeBlockView: View {
+    private static let extensionMap: [String: String] = [
+        "python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts", "ts": "ts",
+        "jsx": "jsx", "tsx": "tsx", "shell": "sh", "bash": "sh", "zsh": "sh", "sh": "sh",
+        "swift": "swift", "ruby": "rb", "rb": "rb", "yaml": "yaml", "yml": "yaml",
+        "toml": "toml", "json": "json", "rust": "rs", "rs": "rs", "c++": "cpp", "cpp": "cpp"
+    ]
     let language: String
     let source: String
     var streaming = false
@@ -1275,22 +1180,8 @@ private struct MacCodeBlockView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var fileExtension: String {
-        switch language.lowercased() {
-        case "python", "py": return "py"
-        case "javascript", "js": return "js"
-        case "typescript", "ts": return "ts"
-        case "jsx": return "jsx"
-        case "tsx": return "tsx"
-        case "shell", "bash", "zsh", "sh": return "sh"
-        case "swift": return "swift"
-        case "ruby", "rb": return "rb"
-        case "yaml", "yml": return "yaml"
-        case "toml": return "toml"
-        case "json": return "json"
-        case "rust", "rs": return "rs"
-        case "c++", "cpp": return "cpp"
-        default: return language.lowercased().isEmpty ? "txt" : language.lowercased()
-        }
+        let lower = language.lowercased()
+        return Self.extensionMap[lower] ?? (lower.isEmpty ? "txt" : lower)
     }
 
     var body: some View {
@@ -1304,14 +1195,20 @@ private struct MacCodeBlockView: View {
             let attributed = highlightCache.text(source: source, fileExtension: fileExtension,
                                                  dark: colorScheme == .dark, streaming: streaming,
                                                  fontScale: fontScale)
-            MacStreamingInlineText(content: MacInlineMarkdownContent(pieces: [.attributed(attributed)]),
-                                   streaming: streaming, suppressReveal: suppressReveal,
-                                   visiblePrefixCount: animatesInitialContent ? 0 : attributed.characters.count)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: true, vertical: true)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 12)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Group {
+                if !streaming || suppressReveal {
+                    Text(attributed)
+                } else {
+                    MacStreamingInlineText(content: MacInlineMarkdownContent(pieces: [.attributed(attributed)]),
+                                           streaming: true, suppressReveal: false,
+                                           visiblePrefixCount: animatesInitialContent ? 0 : attributed.characters.count)
+                }
+            }
+            .textSelection(.enabled)
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

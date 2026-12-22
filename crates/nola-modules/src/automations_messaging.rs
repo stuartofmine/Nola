@@ -378,8 +378,86 @@ pub fn handle_inbound_webhook_turn_with_caller(
         .get("chat_id")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
+    let sender_id = normalized
+        .get("sender")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            chat_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+        .unwrap_or_default();
     let thread = sanitize_thread_segment(chat_id.as_deref().unwrap_or("default"));
-    let session_id = format!("channel_{}_{}", sanitize_thread_segment(channel_id), thread);
+    let (session_id, effective_workspace) =
+        crate::im_gateway::resolve_im_thread_binding(store, &channel.id, &thread, workspace_root);
+
+    if let crate::im_gateway::ImAccessDecision::PairingRequired { code } =
+        crate::im_gateway::evaluate_sender_access(store, &channel.id, &sender_id)
+    {
+        let notice = crate::im_gateway::pairing_notice_text_for_channel(
+            &channel.kind,
+            &channel.id,
+            &sender_id,
+            &code,
+        );
+        let delivery = if channel.endpoint.trim().is_empty() {
+            json!({ "delivered": false, "skipped": true, "reason": "channel has no outbound endpoint" })
+        } else {
+            match send_channel_message(&channel, &notice, chat_id.as_deref(), secret_or_token) {
+                Ok(v) => v,
+                Err(err) => json!({ "delivered": false, "error": err }),
+            }
+        };
+        return Ok(json!({
+            "ok": false,
+            "pairing_required": true,
+            "pairing_code": code,
+            "sender_id": sender_id,
+            "channel_id": channel.id,
+            "session_id": session_id,
+            "inbound": normalized,
+            "reply": notice,
+            "delivery": delivery
+        }));
+    }
+
+    if let Some(cmd_reply) = crate::im_gateway::try_handle_im_slash_command(
+        store,
+        &channel,
+        &thread,
+        workspace_root,
+        &route,
+        &user_text,
+    ) {
+        let (bound_session_id, _) = crate::im_gateway::resolve_im_thread_binding(
+            store,
+            &channel.id,
+            &thread,
+            workspace_root,
+        );
+        let delivery = if channel.endpoint.trim().is_empty() {
+            json!({ "delivered": false, "skipped": true, "reason": "channel has no outbound endpoint" })
+        } else {
+            match send_channel_message(&channel, &cmd_reply, chat_id.as_deref(), secret_or_token) {
+                Ok(v) => v,
+                Err(err) => json!({ "delivered": false, "error": err }),
+            }
+        };
+        return Ok(json!({
+            "ok": true,
+            "slash_command": true,
+            "channel_id": channel.id,
+            "session_id": bound_session_id,
+            "inbound": normalized,
+            "reply": cmd_reply,
+            "delivery": delivery
+        }));
+    }
 
     let _ = store.append_event(
         &session_id,
@@ -399,39 +477,48 @@ pub fn handle_inbound_webhook_turn_with_caller(
         .map(PathBuf::from);
     let suite = Arc::new(ModulesSuite::new(
         store.clone(),
-        workspace_root.to_path_buf(),
+        effective_workspace.clone(),
         user_home.clone(),
     ));
     let registry = suite.tool_registry();
     let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
 
     let policy = EffectivePolicy::load(
-        workspace_root,
+        &effective_workspace,
         user_home.as_deref(),
         false,
         Some(nola_types::PermissionProfile::Cautious),
         true,
     );
-    let mut ctx = ToolContext::new(workspace_root).with_session_id(&session_id);
+    let mut ctx = ToolContext::new(&effective_workspace).with_session_id(&session_id);
     ctx.permission_profile = policy.profile;
     ctx.network_allowed = policy.network_allowed;
     ctx.sandbox_mode = SandboxMode::from_env();
 
+    let binding = crate::im_gateway::load_im_thread_binding(store, &channel.id, &thread);
+    let (effective_route, _, _) = crate::im_gateway::resolve_im_effective_model_route(
+        store,
+        None,
+        &route,
+        binding.as_ref().and_then(|b| b.model_override.as_deref()),
+    );
+    let lang_hint = crate::im_gateway::im_language_system_hint(binding.as_ref(), &channel.kind);
+
     let hooks = crate::local_models_plugins::load_configured_hooks(
         store,
-        workspace_root,
+        &effective_workspace,
         user_home.as_deref(),
         policy.workspace_trusted,
     );
     let run_cfg = AgentRunConfig {
         session_id: Some(session_id.clone()),
         resume: true,
-        route,
+        route: effective_route,
         frozen_system_blocks: vec![FrozenSystemBlock {
             id: "messaging_channel".into(),
             text: format!(
-                "You are replying to a user message received via Nola Messaging Channel '{}' ({}). Be concise and helpful.",
-                channel.name, channel.kind
+                "You are replying to a user message received via Nola Messaging Channel '{}' ({}). Be concise and helpful.{}",
+                channel.name, channel.kind, lang_hint
             ),
         }],
         host_capabilities: HostCapabilities {
@@ -675,6 +762,27 @@ pub fn spawn_messaging_channel_worker<F>(
 where
     F: Fn() -> Option<ModelRouteConfig> + Send + 'static,
 {
+    spawn_messaging_channel_worker_with_tools(
+        store,
+        vault,
+        route_provider,
+        workspace_root,
+        shutdown,
+        None,
+    )
+}
+
+pub fn spawn_messaging_channel_worker_with_tools<F>(
+    store: Store,
+    vault: Option<Arc<Vault>>,
+    route_provider: F,
+    workspace_root: PathBuf,
+    shutdown: Arc<AtomicBool>,
+    extra_tools: Option<crate::im_gateway::ExtraToolsHook>,
+) -> JoinHandle<()>
+where
+    F: Fn() -> Option<ModelRouteConfig> + Send + 'static,
+{
     std::thread::Builder::new()
         .name("nola-messaging-worker".into())
         .spawn(move || {
@@ -682,7 +790,10 @@ where
             let messages_processed: u64 = 0;
             let mut outbound_sent: u64 = 0;
             let mut last_error: Option<String> = None;
-            let supervisor = crate::im_gateway::ImGatewaySupervisor::new();
+            let mut supervisor = crate::im_gateway::ImGatewaySupervisor::new();
+            if let Some(hook) = extra_tools {
+                supervisor = supervisor.with_extra_tools(hook);
+            }
             let route_lock = Arc::new(std::sync::Mutex::new(route_provider));
             let route_fn: Arc<dyn Fn() -> Option<ModelRouteConfig> + Send + Sync> = {
                 let rl = Arc::clone(&route_lock);

@@ -87,84 +87,38 @@
         }
     }
 
-    async function saveUserHooks(next: CommandHookItem[]) {
+    async function mutateUserHooks(body: Record<string, unknown>) {
         if (hooksBusy || disposed) return;
-        hooksBusy = true;
-        hooksError = '';
+        hooksBusy = true; hooksError = '';
         try {
-            const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks', {
-                method: 'POST',
-                body: JSON.stringify({ action: 'save', hooks: next }),
-            });
+            const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks', { method: 'POST', body: JSON.stringify(body) });
             if (!disposed && Array.isArray(res?.user_hooks)) {
-                userHooks = res.user_hooks;
-                cachedUserHooks = userHooks;
+                userHooks = res.user_hooks; cachedUserHooks = userHooks;
                 const agentRes = await api<{ hooks_count?: number }>('/api/agent/settings').catch(() => null);
                 if (!disposed) {
                     hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
                     cachedHooksCount = hooksCount;
                 }
             }
-        } catch (cause) {
-            if (!disposed) hooksError = errorMessage(cause);
-        } finally {
-            if (!disposed) hooksBusy = false;
-        }
+        } catch (cause) { if (!disposed) hooksError = errorMessage(cause); }
+        finally { if (!disposed) hooksBusy = false; }
     }
 
     async function addCustomHook() {
         const cmd = newHookCommand.trim();
         if (!cmd) return;
-        const next: CommandHookItem[] = [
-            ...userHooks,
-            {
-                event: newHookEvent,
-                matcher: newHookMatcher.trim() || '*',
-                command: cmd,
-                timeout_ms: 10000,
-                fail_closed: newHookFailClosed,
-            },
-        ];
-        await saveUserHooks(next);
-        if (!hooksError) {
-            newHookCommand = '';
-            newHookMatcher = '*';
-            newHookFailClosed = false;
-        }
+        await mutateUserHooks({ action: 'save', hooks: [...userHooks, { event: newHookEvent, matcher: newHookMatcher.trim() || '*', command: cmd, timeout_ms: 10000, fail_closed: newHookFailClosed }] });
+        if (!hooksError) { newHookCommand = ''; newHookMatcher = '*'; newHookFailClosed = false; }
     }
 
-    async function removeUserHook(index: number) {
-        const next = userHooks.filter((_, i) => i !== index);
-        await saveUserHooks(next);
-    }
+    const removeUserHook = (index: number) => mutateUserHooks({ action: 'save', hooks: userHooks.filter((_, i) => i !== index) });
 
     async function importHooksFile(event: Event) {
         const input = event.currentTarget as HTMLInputElement;
         const file = input.files?.[0];
         input.value = '';
         if (!file || hooksBusy || disposed) return;
-        hooksBusy = true;
-        hooksError = '';
-        try {
-            const raw = await file.text();
-            const res = await api<{ user_hooks?: CommandHookItem[] }>('/api/settings/hooks', {
-                method: 'POST',
-                body: JSON.stringify({ action: 'import', raw }),
-            });
-            if (!disposed && Array.isArray(res?.user_hooks)) {
-                userHooks = res.user_hooks;
-                cachedUserHooks = userHooks;
-                const agentRes = await api<{ hooks_count?: number }>('/api/agent/settings').catch(() => null);
-                if (!disposed) {
-                    hooksCount = typeof agentRes?.hooks_count === 'number' ? agentRes.hooks_count : res.user_hooks.length;
-                    cachedHooksCount = hooksCount;
-                }
-            }
-        } catch (cause) {
-            if (!disposed) hooksError = errorMessage(cause);
-        } finally {
-            if (!disposed) hooksBusy = false;
-        }
+        await mutateUserHooks({ action: 'import', raw: await file.text() });
     }
 
     function exportHooksJson() {
@@ -208,37 +162,20 @@
     function updateWebPref<K extends keyof typeof webPrefs>(key: K, value: (typeof webPrefs)[K]) {
         const previous = webPrefs[key];
         webPrefs = writeWebPreferences({ [key]: value });
-        if (key === 'autoCompactTriggerPercent' && typeof value === 'number') {
-            agentPrefError = '';
-            void api('/api/settings/compaction', {
-                method: 'PATCH',
-                body: JSON.stringify({ autoCompactTriggerPercent: value }),
-            }).catch((cause) => {
-                if (disposed) return;
-                webPrefs = writeWebPreferences({ autoCompactTriggerPercent: previous as number });
-                agentPrefError = errorMessage(cause) || t($locale, 'models.reloadFailed');
-            });
-        } else if (key === 'conversationAutoArchiveDays' && typeof value === 'number') {
-            generalPrefError = '';
-            void api('/api/settings/conversations', {
-                method: 'PATCH',
-                body: JSON.stringify({ autoArchiveDays: value }),
-            }).catch((cause) => {
-                if (disposed) return;
-                webPrefs = writeWebPreferences({ conversationAutoArchiveDays: previous as number });
-                generalPrefError = errorMessage(cause) || t($locale, 'models.reloadFailed');
-            });
-        } else if (key === 'groupConversationsByWorkspace' && typeof value === 'boolean') {
-            generalPrefError = '';
-            void api('/api/settings/conversations', {
-                method: 'PATCH',
-                body: JSON.stringify({ groupByWorkspace: value }),
-            }).catch((cause) => {
-                if (disposed) return;
-                webPrefs = writeWebPreferences({ groupConversationsByWorkspace: previous as boolean });
-                generalPrefError = errorMessage(cause) || t($locale, 'models.reloadFailed');
-            });
-        }
+        const remote = key === 'autoCompactTriggerPercent' && typeof value === 'number'
+            ? { url: '/api/settings/compaction', body: { autoCompactTriggerPercent: value }, setErr: (m: string) => { agentPrefError = m; } }
+            : key === 'conversationAutoArchiveDays' && typeof value === 'number'
+              ? { url: '/api/settings/conversations', body: { autoArchiveDays: value }, setErr: (m: string) => { generalPrefError = m; } }
+              : key === 'groupConversationsByWorkspace' && typeof value === 'boolean'
+                ? { url: '/api/settings/conversations', body: { groupByWorkspace: value }, setErr: (m: string) => { generalPrefError = m; } }
+                : null;
+        if (!remote) return;
+        remote.setErr('');
+        void api(remote.url, { method: 'PATCH', body: JSON.stringify(remote.body) }).catch(cause => {
+            if (disposed) return;
+            webPrefs = writeWebPreferences({ [key]: previous } as Partial<typeof webPrefs>);
+            remote.setErr(errorMessage(cause) || t($locale, 'models.reloadFailed'));
+        });
     }
     let confirmation: ConfirmationDialog;
     let session = $state<SettingsSession | undefined>(cachedSession);
@@ -490,23 +427,12 @@
                 <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
                 <label>{t($locale, 'settings.agentDefaults.executionBackend')}
                     <select value={webPrefs.defaultExecutionBackend} onchange={e => updateWebPref('defaultExecutionBackend', e.currentTarget.value)}>
-                        <option value="nola">Nola</option>
-                        <option value="codex">Codex</option>
-                        <option value="claude_code">Claude Code</option>
-                        <option value="antigravity">Antigravity</option>
-                        <option value="opencode">OpenCode</option>
-                        <option value="dsh">DeepSeek Harness</option>
+                        {#each ([['nola', 'Nola'], ['codex', 'Codex'], ['claude_code', 'Claude Code'], ['antigravity', 'Antigravity'], ['opencode', 'OpenCode'], ['dsh', 'DeepSeek Harness']] as const) as [val, label]}<option value={val}>{label}</option>{/each}
                     </select>
                 </label>
                 <label>{t($locale, 'settings.agentDefaults.reasoning')}
                     <select value={webPrefs.defaultReasoningEffort} onchange={e => updateWebPref('defaultReasoningEffort', e.currentTarget.value as V2ReasoningEffort)}>
-                        <option value="automatic">{t($locale, 'chatSession.automatic')}</option>
-                        <option value="none">{t($locale, 'chatSession.none')}</option>
-                        <option value="low">{t($locale, 'chatSession.low')}</option>
-                        <option value="medium">{t($locale, 'chatSession.medium')}</option>
-                        <option value="high">{t($locale, 'chatSession.high')}</option>
-                        <option value="xhigh">{t($locale, 'chatSession.xhigh')}</option>
-                        <option value="max">{t($locale, 'chatSession.max')}</option>
+                        {#each (['automatic', 'none', 'low', 'medium', 'high', 'xhigh', 'max'] as const) as effort}<option value={effort}>{t($locale, `chatSession.${effort}`)}</option>{/each}
                     </select>
                 </label>
                 <label>{t($locale, 'settings.agentDefaults.autoCompact')}

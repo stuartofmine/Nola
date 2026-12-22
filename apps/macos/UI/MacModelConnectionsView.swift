@@ -18,80 +18,41 @@ private enum MacModelConnectionsCache {
 
 struct MacModelConnectionsView: View {
     private enum ProviderPreset: String, CaseIterable, Identifiable {
-        case openai
-        case anthropic
-        case gemini
-        case deepseek
-        case openrouter
-        case ollama
-        case custom
-
+        case openai, anthropic, gemini, deepseek, openrouter, ollama, custom
         var id: String { rawValue }
-
         var title: String {
             switch self {
-            case .openai: "OpenAI"
-            case .anthropic: "Anthropic"
-            case .gemini: "Google Gemini"
-            case .deepseek: "DeepSeek"
-            case .openrouter: "OpenRouter"
-            case .ollama: "Ollama"
+            case .openai: "OpenAI"; case .anthropic: "Anthropic"; case .gemini: "Google Gemini"
+            case .deepseek: "DeepSeek"; case .openrouter: "OpenRouter"; case .ollama: "Ollama"
             case .custom: String(localized: "Custom", table: "ModelCenter")
             }
         }
-
         var defaultEndpoint: String {
             switch self {
-            case .openai: "https://api.openai.com/v1"
-            case .anthropic: "https://api.anthropic.com"
-            case .gemini: "https://generativelanguage.googleapis.com/v1beta"
-            case .deepseek: "https://api.deepseek.com/v1"
-            case .openrouter: "https://openrouter.ai/api/v1"
-            case .ollama: "http://127.0.0.1:11434/v1"
-            case .custom: ""
+            case .openai: "https://api.openai.com/v1"; case .anthropic: "https://api.anthropic.com"
+            case .gemini: "https://generativelanguage.googleapis.com/v1beta"; case .deepseek: "https://api.deepseek.com/v1"
+            case .openrouter: "https://openrouter.ai/api/v1"; case .ollama: "http://127.0.0.1:11434/v1"; case .custom: ""
             }
         }
-
         var defaultWire: String {
-            switch self {
-            case .openai: "responses"
-            case .anthropic: "anthropic"
-            case .gemini: "gemini"
-            case .deepseek, .openrouter, .ollama, .custom: "chat_completions"
-            }
+            switch self { case .openai: "responses"; case .anthropic: "anthropic"; case .gemini: "gemini"; default: "chat_completions" }
         }
     }
 
     private enum ModelFilter: String, CaseIterable, Identifiable {
-        case all
-        case enabled
-
+        case all, enabled
         var id: String { rawValue }
-
         var title: String {
-            switch self {
-            case .all: String(localized: "All", table: "ModelCenter")
-            case .enabled: String(localized: "Enabled", table: "ModelCenter")
-            }
+            self == .all ? String(localized: "All", table: "ModelCenter") : String(localized: "Enabled", table: "ModelCenter")
         }
     }
 
     private enum SheetTarget: Hashable, Identifiable {
-        case api
-        case edit(String)
-        case imports
-        case accounts
-        case host
-        case siwc(String?)
-
+        case api, edit(String), imports, accounts, host, siwc(String?)
         var id: String {
             switch self {
-            case .api: "api"
-            case .edit(let connectionID): "edit:\(connectionID)"
-            case .imports: "imports"
-            case .accounts: "accounts"
-            case .host: "host"
-            case .siwc(let accountID): "siwc:\(accountID ?? "new")"
+            case .api: "api"; case .edit(let id): "edit:\(id)"; case .imports: "imports"
+            case .accounts: "accounts"; case .host: "host"; case .siwc(let id): "siwc:\(id ?? "new")"
             }
         }
     }
@@ -428,243 +389,132 @@ struct MacModelConnectionsView: View {
         }
     }
 
+    private func searchField(_ placeholder: String, text: Binding<String>, fontSize: CGFloat = 12.5, hPad: CGFloat = 9, vPad: CGFloat = 6, trailingCount: Int? = nil) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").font(.system(size: fontSize)).foregroundStyle(.secondary)
+            TextField(placeholder, text: text).textFieldStyle(.plain)
+            if !text.wrappedValue.isEmpty {
+                Button { text.wrappedValue = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(.secondary) }.buttonStyle(.plain)
+            }
+            if let trailingCount { Text("\(trailingCount)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+        }
+        .padding(.horizontal, hPad).padding(.vertical, vPad)
+        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
+    }
+
+    private func protocolPicker(selection: Binding<String>) -> some View {
+        Picker(String(localized: "Protocol", table: "ModelCenter"), selection: selection) {
+            Text(verbatim: "Responses").tag("responses")
+            Text(verbatim: "Chat Completions").tag("chat_completions")
+            Text(verbatim: "Anthropic Messages").tag("anthropic")
+            Text(verbatim: "Google Gemini").tag("gemini")
+        }
+    }
+
+    private func sidebarQuickButton(_ title: String, systemImage: String, helpText: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage).font(.caption.weight(.medium)).foregroundStyle(Color("NolaTextPrimary"))
+                .frame(maxWidth: .infinity).padding(.vertical, 5)
+                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
+        }
+        .buttonStyle(.plain).help(helpText).accessibilityIdentifier(id).disabled(isEditorBusy)
+    }
+
     // MARK: - Left Sidebar
 
     private var connectionSidebar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                    TextField(String(localized: "Search connections", table: "ModelCenter"), text: $search)
-                        .textFieldStyle(.plain)
-                    if !search.isEmpty {
-                        Button { search = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(
-                    MacDesignColor.subtleFill,
-                    in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                )
-
+                searchField(String(localized: "Search connections", table: "ModelCenter"), text: $search)
                 if busy { ProgressView().controlSize(.small) }
-                Button { reload() } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .buttonStyle(.borderless)
-                .disabled(busy)
-                .help(String(localized: "Refresh connections", table: "ModelCenter"))
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
+                Button { reload() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12.5, weight: .medium)) }
+                    .buttonStyle(.borderless).disabled(busy).help(String(localized: "Refresh connections", table: "ModelCenter"))
+            }.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 10)
 
             VStack(spacing: 6) {
-                Button {
-                    openSheet(.api)
-                } label: {
+                Button { openSheet(.api) } label: {
                     Label(String(localized: "Connect an API account", table: "ModelCenter"), systemImage: "plus.circle.fill")
-                        .font(.callout.weight(.medium))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(
-                            MacDesignColor.brand.opacity(0.11),
-                            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                        )
+                        .font(.callout.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(MacDesignColor.brand.opacity(0.11), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
                         .foregroundStyle(MacDesignColor.brand)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("model.add.api")
-                        .disabled(isEditorBusy)
+                }.buttonStyle(.plain).accessibilityIdentifier("model.add.api").disabled(isEditorBusy)
 
                 HStack(spacing: 6) {
-                    Button {
-                        openSheet(.imports)
-                    } label: {
-                        Label(String(localized: "Import", table: "ModelCenter"), systemImage: "square.and.arrow.down")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color("NolaTextPrimary"))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(
-                                MacDesignColor.subtleFill,
-                                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(String(localized: "Import from this Mac", table: "ModelCenter"))
-                    .accessibilityIdentifier("model.add.import")
-                        .disabled(isEditorBusy)
-
-                    Button {
-                        openSheet(.accounts)
-                    } label: {
-                        Label(String(localized: "ChatGPT", table: "ModelCenter"), systemImage: "person.crop.circle")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(Color("NolaTextPrimary"))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(
-                                MacDesignColor.subtleFill,
-                                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help(String(localized: "ChatGPT authorization on this Mac", table: "ModelCenter"))
-                    .accessibilityIdentifier("model.add.chatgpt")
-                        .disabled(isEditorBusy)
+                    sidebarQuickButton(String(localized: "Import", table: "ModelCenter"), systemImage: "square.and.arrow.down",
+                                       helpText: String(localized: "Import from this Mac", table: "ModelCenter"), id: "model.add.import") { openSheet(.imports) }
+                    sidebarQuickButton(String(localized: "ChatGPT", table: "ModelCenter"), systemImage: "person.crop.circle",
+                                       helpText: String(localized: "ChatGPT authorization on this Mac", table: "ModelCenter"), id: "model.add.chatgpt") { openSheet(.accounts) }
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
-
+            }.padding(.horizontal, 12).padding(.bottom, 10)
             Divider()
-
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     if filteredConnections.isEmpty {
                         Text(String(localized: "No matching connections", table: "ModelCenter"))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 28)
+                            .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 28)
                     } else {
-                        ForEach(filteredConnections) { connection in
-                            sidebarConnectionRow(connection)
-                        }
+                        ForEach(filteredConnections) { sidebarConnectionRow($0) }
                     }
-                }
-                .padding(10)
+                }.padding(10)
             }
-        }
-        .background(MacDesignColor.sidebar.opacity(0.45))
+        }.background(MacDesignColor.sidebar.opacity(0.45))
     }
 
     private func sidebarConnectionRow(_ snapshot: MacModelConnectionSnapshot) -> some View {
         let connection = snapshot.document.connection
-        let isSelected = selectedConnection?.id == snapshot.id
-        let isHovered = hoveredConnectionID == snapshot.id
-        let totalModels = snapshot.document.catalog?.models.count ?? 0
-        let enabledCount = savedEnabled[snapshot.id]?.count ?? 0
-
-        return Button {
-            requestSelectConnection(snapshot.id)
-        } label: {
+        let isSelected = selectedConnection?.id == snapshot.id, isHovered = hoveredConnectionID == snapshot.id
+        let totalModels = snapshot.document.catalog?.models.count ?? 0, enabledCount = savedEnabled[snapshot.id]?.count ?? 0
+        return Button { requestSelectConnection(snapshot.id) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Image(systemName: connection.source == "nola_chatgpt" ? "person.crop.circle.fill" : "network")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(connection.enabled ? MacDesignColor.brand : .secondary)
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(connection.enabled ? MacDesignColor.brand : .secondary)
                         .frame(width: 24, height: 24)
-                        .background(
-                            (connection.enabled ? MacDesignColor.brand : Color.secondary).opacity(0.10),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                    Text(connection.display_name)
-                        .font(.body.weight(.semibold))
-                        .lineLimit(1)
+                        .background((connection.enabled ? MacDesignColor.brand : Color.secondary).opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    Text(connection.display_name).font(.body.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 4)
-                    Circle()
-                        .fill(connection.enabled ? MacDesignColor.success : Color.secondary.opacity(0.45))
-                        .frame(width: 7, height: 7)
+                    Circle().fill(connection.enabled ? MacDesignColor.success : Color.secondary.opacity(0.45)).frame(width: 7, height: 7)
                         .help(connection.enabled ? String(localized: "Enabled") : String(localized: "Disabled"))
                 }
-
-                Text(Self.displayHost(connection.base_url))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
+                Text(Self.displayHost(connection.base_url)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
                     if let proto = connection.protocols.first {
-                        Text(Self.shortProtocolTitle(proto))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(MacDesignColor.subtleFill, in: Capsule())
+                        Text(Self.shortProtocolTitle(proto)).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(MacDesignColor.subtleFill, in: Capsule())
                     }
                     Spacer(minLength: 4)
                     if totalModels > 0 {
                         Text("\(enabledCount)/\(totalModels) " + String(localized: "Models", table: "ModelCenter"))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(enabledCount > 0 ? MacDesignColor.brand : .secondary)
+                            .font(.caption2.monospacedDigit()).foregroundStyle(enabledCount > 0 ? MacDesignColor.brand : .secondary)
                     } else {
-                        Text(String(localized: "Not discovered", table: "ModelCenter"))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        Text(String(localized: "Not discovered", table: "ModelCenter")).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected
-                    ? MacDesignColor.brand.opacity(0.10)
-                    : (isHovered ? MacDesignColor.hover : Color.clear),
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(MacDesignColor.brand.opacity(0.32), lineWidth: 1)
-                }
-            }
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(isSelected ? MacDesignColor.brand.opacity(0.10) : (isHovered ? MacDesignColor.hover : .clear),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay { if isSelected { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(MacDesignColor.brand.opacity(0.32), lineWidth: 1) } }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hoveredConnectionID = $0 ? snapshot.id : nil }
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-        .accessibilityIdentifier("model-connection-" + snapshot.id)
+        .buttonStyle(.plain).onHover { hoveredConnectionID = $0 ? snapshot.id : nil }
+        .accessibilityAddTraits(isSelected ? [.isSelected] : []).accessibilityIdentifier("model-connection-" + snapshot.id)
         .contextMenu {
             if connection.enabled && connection.source != "nola_chatgpt" {
-                Button {
-                    selectedConnectionID = snapshot.id
-                    discoverModels(for: snapshot)
-                } label: {
-                    Label(snapshot.document.catalog == nil
-                        ? String(localized: "Discover models", table: "ModelCenter")
-                        : String(localized: "Refresh", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
+                Button { selectedConnectionID = snapshot.id; discoverModels(for: snapshot) } label: {
+                    Label(snapshot.document.catalog == nil ? String(localized: "Discover models", table: "ModelCenter") : String(localized: "Refresh", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
                 }
             }
             if connection.source != "nola_chatgpt" {
-                Button {
-                    openEditSheet(for: snapshot)
-                } label: {
-                    Label(String(localized: "Edit connection…", table: "ModelCenter"), systemImage: "pencil")
-                }
-                .disabled(isEditorBusy)
+                Button { openEditSheet(for: snapshot) } label: { Label(String(localized: "Edit connection…", table: "ModelCenter"), systemImage: "pencil") }.disabled(isEditorBusy)
             }
-            if connection.enabled {
-                Button {
-                    toggleEnabled(for: snapshot)
-                } label: {
-                    Label(String(localized: "Disconnect", table: "ModelCenter"), systemImage: "pause.circle")
-                }
-            } else {
-                Button {
-                    toggleEnabled(for: snapshot)
-                } label: {
-                    Label(String(localized: "Reconnect", table: "ModelCenter"), systemImage: "play.circle")
-                }
+            Button { toggleEnabled(for: snapshot) } label: {
+                Label(connection.enabled ? String(localized: "Disconnect", table: "ModelCenter") : String(localized: "Reconnect", table: "ModelCenter"),
+                      systemImage: connection.enabled ? "pause.circle" : "play.circle")
             }
             Divider()
-            Button(role: .destructive) {
-                deletionTarget = snapshot
-            } label: {
-                Label(String(localized: "Delete Connection…", table: "ModelCenter"), systemImage: "trash")
-            }
+            Button(role: .destructive) { deletionTarget = snapshot } label: { Label(String(localized: "Delete Connection…", table: "ModelCenter"), systemImage: "trash") }
         }
     }
 
@@ -723,73 +573,35 @@ struct MacModelConnectionsView: View {
         }
     }
 
+    private func statusBanner(text: String, icon: String, color: Color, selectable: Bool = false, showLocalNetworkButton: Bool = false, onDismiss: @escaping () -> Void) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon).foregroundStyle(color).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 6) {
+                Group {
+                    if selectable { Text(text).textSelection(.enabled) } else { Text(text) }
+                }.font(.callout).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                if showLocalNetworkButton {
+                    Button(String(localized: "Open Local Network Settings", table: "ModelCenter")) {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") { openURL(url) }
+                    }.buttonStyle(MacActionButtonStyle()).controlSize(.small)
+                }
+            }
+            Spacer(minLength: 8)
+            Button(action: onDismiss) { Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }.buttonStyle(.plain)
+        }
+        .padding(12)
+        .background(color.opacity(0.10), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous).strokeBorder(color.opacity(0.28), lineWidth: 1) }
+    }
+
     @ViewBuilder
     private var bannerStack: some View {
         if let error {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(MacDesignColor.danger)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(error)
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if error.localizedCaseInsensitiveContains("local network") {
-                        Button(String(localized: "Open Local Network Settings", table: "ModelCenter")) {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
-                                openURL(url)
-                            }
-                        }
-                        .buttonStyle(MacActionButtonStyle())
-                        .controlSize(.small)
-                    }
-                }
-                Spacer(minLength: 8)
-                Button { self.error = nil } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(12)
-            .background(
-                MacDesignColor.danger.opacity(0.10),
-                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                    .strokeBorder(MacDesignColor.danger.opacity(0.28), lineWidth: 1)
-            }
+            statusBanner(text: error, icon: "exclamationmark.triangle.fill", color: MacDesignColor.danger,
+                         selectable: true, showLocalNetworkButton: error.localizedCaseInsensitiveContains("local network")) { self.error = nil }
         }
         if let status {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(MacDesignColor.success)
-                    .padding(.top, 1)
-                Text(status)
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button { self.status = nil } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(12)
-            .background(
-                MacDesignColor.success.opacity(0.09),
-                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                    .strokeBorder(MacDesignColor.success.opacity(0.25), lineWidth: 1)
-            }
+            statusBanner(text: status, icon: "checkmark.circle.fill", color: MacDesignColor.success) { self.status = nil }
         }
     }
 
@@ -797,323 +609,147 @@ struct MacModelConnectionsView: View {
         let connection = snapshot.document.connection
         let account = connection.account_id.flatMap { id in accounts.first(where: { $0.id == id }) }
         let wireLabel = connection.protocols.first.map(Self.protocolTitle) ?? "Chat Completions"
-
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: connection.source == "nola_chatgpt" ? "person.crop.circle.fill" : "network")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(connection.enabled ? MacDesignColor.brand : .secondary)
+                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(connection.enabled ? MacDesignColor.brand : .secondary)
                     .frame(width: 40, height: 40)
-                    .background(
-                        (connection.enabled ? MacDesignColor.brand : Color.secondary).opacity(0.11),
-                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    )
-
+                    .background((connection.enabled ? MacDesignColor.brand : Color.secondary).opacity(0.11), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
-                        Text(connection.display_name)
-                            .font(.title3.weight(.semibold))
-                            .lineLimit(1)
+                        Text(connection.display_name).font(.title3.weight(.semibold)).lineLimit(1)
                         statusPill(enabled: connection.enabled)
-                        Text(wireLabel)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(MacDesignColor.subtleFill, in: Capsule())
+                        Text(wireLabel).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 8).padding(.vertical, 3).background(MacDesignColor.subtleFill, in: Capsule())
                     }
-
                     HStack(spacing: 6) {
-                        Text(connection.base_url)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(connection.base_url)
+                        Text(connection.base_url).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                            .textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(connection.base_url)
                         Button {
                             NSPasteboard.general.clearContents()
                             guard NSPasteboard.general.setString(connection.base_url, forType: .string) else { return }
                             copiedEndpointID = snapshot.id
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                if copiedEndpointID == snapshot.id { copiedEndpointID = nil }
-                            }
-                        } label: {
-                            Image(systemName: copiedEndpointID == snapshot.id ? "checkmark" : "doc.on.doc")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(String(localized: "Copy endpoint URL", table: "ModelCenter"))
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if copiedEndpointID == snapshot.id { copiedEndpointID = nil } }
+                        } label: { Image(systemName: copiedEndpointID == snapshot.id ? "checkmark" : "doc.on.doc").font(.caption2).foregroundStyle(.secondary) }
+                        .buttonStyle(.plain).help(String(localized: "Copy endpoint URL", table: "ModelCenter"))
                     }
-
                     HStack(spacing: 12) {
-                        if let account {
-                            Label(
-                                account.account.source == "nola_chatgpt"
-                                    ? account.account.display_name
-                                    : String(localized: "API key stored in Keychain", table: "ModelCenter"),
-                                systemImage: account.account.source == "nola_chatgpt" ? "person.crop.circle" : "key.fill"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        } else if connection.credential_configured == true {
-                            Label(String(localized: "API key provided by configuration", table: "ModelCenter"), systemImage: "key.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Label(String(localized: "Anonymous endpoint (no API key)", table: "ModelCenter"), systemImage: "lock.open")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Group {
+                            if let account {
+                                Label(account.account.source == "nola_chatgpt" ? account.account.display_name : String(localized: "API key stored in Keychain", table: "ModelCenter"),
+                                      systemImage: account.account.source == "nola_chatgpt" ? "person.crop.circle" : "key.fill")
+                            } else if connection.credential_configured == true {
+                                Label(String(localized: "API key provided by configuration", table: "ModelCenter"), systemImage: "key.fill")
+                            } else {
+                                Label(String(localized: "Anonymous endpoint (no API key)", table: "ModelCenter"), systemImage: "lock.open")
+                            }
+                        }.font(.caption).foregroundStyle(.secondary)
                         if let observedAt = snapshot.document.catalog?.observed_at_ms, observedAt > 0 {
-                            Label(
-                                Date(timeIntervalSince1970: Double(observedAt) / 1000).formatted(date: .abbreviated, time: .shortened),
-                                systemImage: "clock"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            Label(Date(timeIntervalSince1970: Double(observedAt) / 1000).formatted(date: .abbreviated, time: .shortened), systemImage: "clock")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
                 Spacer(minLength: 0)
             }
-
             Divider().opacity(0.6)
-
             HStack(spacing: 8) {
                 if connection.enabled && connection.source != "nola_chatgpt" {
                     if discovering {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(String(localized: "Discovering models…", table: "ModelCenter"))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Button(String(localized: "Cancel", table: "ModelCenter")) {
-                                operationTask?.cancel()
-                            }
-                            .buttonStyle(MacActionButtonStyle())
-                            .controlSize(.small)
+                            Text(String(localized: "Discovering models…", table: "ModelCenter")).font(.callout).foregroundStyle(.secondary)
+                            Button(String(localized: "Cancel", table: "ModelCenter")) { operationTask?.cancel() }.buttonStyle(MacActionButtonStyle()).controlSize(.small)
                         }
                     } else {
-                        Button {
-                            discoverModels(for: snapshot)
-                        } label: {
-                            Label(snapshot.document.catalog == nil
-                                ? String(localized: "Discover models", table: "ModelCenter")
-                                : String(localized: "Refresh", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        .buttonStyle(.nolaProminent)
-                        .disabled(busy)
-                        .accessibilityIdentifier("model-connection-discover")
+                        Button { discoverModels(for: snapshot) } label: {
+                            Label(snapshot.document.catalog == nil ? String(localized: "Discover models", table: "ModelCenter") : String(localized: "Refresh", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
+                        }.buttonStyle(.nolaProminent).disabled(busy).accessibilityIdentifier("model-connection-discover")
                     }
                 }
-
                 if connection.source != "nola_chatgpt" {
-                    Button {
-                        openEditSheet(for: snapshot)
-                    } label: {
-                        Label(String(localized: "Edit", table: "ModelCenter"), systemImage: "pencil")
-                    }
-                    .buttonStyle(MacActionButtonStyle())
-                    .disabled(busy)
-                    .accessibilityIdentifier("model-connection-edit")
+                    Button { openEditSheet(for: snapshot) } label: { Label(String(localized: "Edit", table: "ModelCenter"), systemImage: "pencil") }
+                        .buttonStyle(MacActionButtonStyle()).disabled(busy).accessibilityIdentifier("model-connection-edit")
                 }
-
-                Button {
-                    toggleEnabled(for: snapshot)
-                } label: {
-                    Label(
-                        connection.enabled
-                            ? String(localized: "Disconnect", table: "ModelCenter")
-                            : String(localized: "Reconnect", table: "ModelCenter"),
-                        systemImage: connection.enabled ? "pause.circle" : "play.circle"
-                    )
-                }
-                .buttonStyle(MacActionButtonStyle())
-                .disabled(busy)
-                .accessibilityIdentifier("model-connection-toggle-enabled")
-
+                Button { toggleEnabled(for: snapshot) } label: {
+                    Label(connection.enabled ? String(localized: "Disconnect", table: "ModelCenter") : String(localized: "Reconnect", table: "ModelCenter"),
+                          systemImage: connection.enabled ? "pause.circle" : "play.circle")
+                }.buttonStyle(MacActionButtonStyle()).disabled(busy).accessibilityIdentifier("model-connection-toggle-enabled")
                 Spacer(minLength: 0)
-
-                Button(role: .destructive) {
-                    deletionTarget = snapshot
-                } label: {
-                    Label(String(localized: "Delete", table: "ModelCenter"), systemImage: "trash")
-                        .foregroundStyle(MacDesignColor.danger)
-                }
-                .buttonStyle(MacActionButtonStyle())
-                .disabled(busy)
-                .accessibilityIdentifier("model-connection-delete")
+                Button(role: .destructive) { deletionTarget = snapshot } label: {
+                    Label(String(localized: "Delete", table: "ModelCenter"), systemImage: "trash").foregroundStyle(MacDesignColor.danger)
+                }.buttonStyle(MacActionButtonStyle()).disabled(busy).accessibilityIdentifier("model-connection-delete")
             }
-        }
-        .padding(18)
-        .macPanel()
+        }.padding(18).macPanel()
     }
 
     private func statusPill(enabled: Bool) -> some View {
         HStack(spacing: 5) {
-            Circle()
-                .fill(enabled ? MacDesignColor.success : Color.secondary)
-                .frame(width: 6, height: 6)
-            Text(enabled ? String(localized: "Enabled") : String(localized: "Disabled"))
-                .font(.caption.weight(.medium))
-                .foregroundStyle(enabled ? MacDesignColor.success : .secondary)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(
-            (enabled ? MacDesignColor.success : Color.secondary).opacity(0.10),
-            in: Capsule()
-        )
+            Circle().fill(enabled ? MacDesignColor.success : Color.secondary).frame(width: 6, height: 6)
+            Text(enabled ? String(localized: "Enabled") : String(localized: "Disabled")).font(.caption.weight(.medium)).foregroundStyle(enabled ? MacDesignColor.success : .secondary)
+        }.padding(.horizontal, 8).padding(.vertical, 3).background((enabled ? MacDesignColor.success : Color.secondary).opacity(0.10), in: Capsule())
     }
 
     private func disabledConnectionBanner(_ snapshot: MacModelConnectionSnapshot) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "pause.circle.fill")
-                .font(.title3)
-                .foregroundStyle(.secondary)
+            Image(systemName: "pause.circle.fill").font(.title3).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 3) {
-                Text(String(localized: "Connection is paused", table: "ModelCenter"))
-                    .font(.body.weight(.semibold))
-                Text(String(localized: "This connection is disabled. Reconnect it to discover or use its models in chat.", table: "ModelCenter"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                Text(String(localized: "Connection is paused", table: "ModelCenter")).font(.body.weight(.semibold))
+                Text(String(localized: "This connection is disabled. Reconnect it to discover or use its models in chat.", table: "ModelCenter")).font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Button(String(localized: "Reconnect", table: "ModelCenter")) {
-                toggleEnabled(for: snapshot)
-            }
-            .buttonStyle(.nolaProminent)
-            .disabled(busy)
-        }
-        .padding(16)
-        .macPanel()
+            Button(String(localized: "Reconnect", table: "ModelCenter")) { toggleEnabled(for: snapshot) }.buttonStyle(.nolaProminent).disabled(busy)
+        }.padding(16).macPanel()
     }
 
     private func catalogSection(_ connection: MacModelConnectionSnapshot) -> some View {
-        let allModels = connection.document.catalog?.models ?? []
-        let enabledSet = enabled[connection.id, default: []]
+        let allModels = connection.document.catalog?.models ?? [], enabledSet = enabled[connection.id, default: []]
         let filteredModels = allModels.filter { model in
-            if modelFilter == .enabled && !enabledSet.contains(model.id) {
-                return false
-            }
-            if modelSearch.isEmpty { return true }
-            return model.display_name.localizedCaseInsensitiveContains(modelSearch)
-                || model.model_id.localizedCaseInsensitiveContains(modelSearch)
+            (modelFilter != .enabled || enabledSet.contains(model.id))
+                && (modelSearch.isEmpty || model.display_name.localizedCaseInsensitiveContains(modelSearch) || model.model_id.localizedCaseInsensitiveContains(modelSearch))
         }
-
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Text(String(localized: "Models", table: "ModelCenter"))
-                    .font(.headline)
+                Text(String(localized: "Models", table: "ModelCenter")).font(.headline)
                 if !allModels.isEmpty {
-                    Text("\(enabledSet.count) / \(allModels.count)")
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(MacDesignColor.subtleFill, in: Capsule())
+                    Text("\(enabledSet.count) / \(allModels.count)").font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 2).background(MacDesignColor.subtleFill, in: Capsule())
                 }
                 Spacer(minLength: 8)
                 if !allModels.isEmpty {
                     Picker(String(localized: "Filter", table: "ModelCenter"), selection: $modelFilter) {
-                        ForEach(ModelFilter.allCases) { option in
-                            Text(option.title).tag(option)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 148)
+                        ForEach(ModelFilter.allCases) { Text($0.title).tag($0) }
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 148)
                 }
             }
-
-            if connection.document.connection.source == "nola_chatgpt",
-               allModels.contains(where: { $0.reasoning_levels.contains("ultra") }) {
+            if connection.document.connection.source == "nola_chatgpt", allModels.contains(where: { $0.reasoning_levels.contains("ultra") }) {
                 Text(String(localized: "Ultra is a ChatGPT multi-agent mode, not a model reasoning effort. Nola uses the single-model reasoning levels available for each model.", table: "ModelCenter"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-
             if allModels.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(String(localized: "No models discovered yet", table: "ModelCenter"))
-                        .font(.body.weight(.medium))
+                    Text(String(localized: "No models discovered yet", table: "ModelCenter")).font(.body.weight(.medium))
                     Text(String(localized: "Click “Discover models” above to query the endpoint’s model list without running inference, then toggle the models you want available in chat.", table: "ModelCenter"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .macPanel()
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(16).frame(maxWidth: .infinity, alignment: .leading).macPanel()
             } else {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                    TextField(String(localized: "Search models", table: "ModelCenter"), text: $modelSearch)
-                        .textFieldStyle(.plain)
-                    if !modelSearch.isEmpty {
-                        Button { modelSearch = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if filteredModels.count != allModels.count {
-                        Text("\(filteredModels.count)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    MacDesignColor.subtleFill,
-                    in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                )
-
+                searchField(String(localized: "Search models", table: "ModelCenter"), text: $modelSearch, fontSize: 13, hPad: 10, vPad: 7,
+                            trailingCount: filteredModels.count != allModels.count ? filteredModels.count : nil)
                 if filteredModels.isEmpty {
-                    Text(modelFilter == .enabled
-                        ? String(localized: "No enabled models match your filter.", table: "ModelCenter")
-                        : String(localized: "No matching models", table: "ModelCenter"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 24)
+                    Text(modelFilter == .enabled ? String(localized: "No enabled models match your filter.", table: "ModelCenter") : String(localized: "No matching models", table: "ModelCenter"))
+                        .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 24)
                 } else {
-                    // LazyVStack keeps 477+ OpenRouter models silky smooth at 60fps.
                     LazyVStack(alignment: .leading, spacing: 6) {
                         ForEach(filteredModels) { model in
-                            let isOn = enabledSet.contains(model.id)
                             let isExpanded = expandedModelID == model.id
-                            let hasEvidence = connection.document.capability_assessments?.contains(where: {
-                                $0.model_id == model.model_id && $0.protocol == model.protocol && $0.evidence != nil
-                            }) ?? false
+                            let hasEvidence = connection.document.capability_assessments?.contains(where: { $0.model_id == model.model_id && $0.protocol == model.protocol && $0.evidence != nil }) ?? false
                             ConnectionModelRow(
-                                model: model,
-                                isEnabled: isOn,
-                                isExpanded: isExpanded,
-                                hasVerifiedEvidence: hasEvidence,
-                                onToggle: { value in
-                                    if value { enabled[connection.id, default: []].insert(model.id) }
-                                    else { enabled[connection.id]?.remove(model.id) }
-                                },
-                                onToggleExpand: {
-                                    expandedModelID = isExpanded ? nil : model.id
-                                },
+                                model: model, isEnabled: enabledSet.contains(model.id), isExpanded: isExpanded, hasVerifiedEvidence: hasEvidence,
+                                onToggle: { if $0 { enabled[connection.id, default: []].insert(model.id) } else { enabled[connection.id]?.remove(model.id) } },
+                                onToggleExpand: { expandedModelID = isExpanded ? nil : model.id },
                                 expandedContent: {
                                     if connection.document.connection.source == "nola_chatgpt" {
-                                        MacModelCapabilityOverrideEditor(
-                                            connection: connection,
-                                            model: model,
-                                            service: service,
-                                            onSave: reload,
-                                            onError: { error = $0 }
-                                        )
+                                        MacModelCapabilityOverrideEditor(connection: connection, model: model, service: service, onSave: reload, onError: { error = $0 })
                                     } else {
                                         modelActions(connection, model: model)
                                     }
@@ -1130,111 +766,56 @@ struct MacModelConnectionsView: View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 12) {
-                let count = enabled[connection.id, default: []].count
-                Label(
-                    String(
-                        format: String(localized: "Unsaved model changes (%d selected)", table: "ModelCenter"),
-                        count
-                    ),
-                    systemImage: "circle.badge.exclamationmark"
-                )
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.primary)
+                Label(String(format: String(localized: "Unsaved model changes (%d selected)", table: "ModelCenter"), enabled[connection.id, default: []].count),
+                      systemImage: "circle.badge.exclamationmark").font(.callout.weight(.medium)).foregroundStyle(.primary)
                 Spacer()
-                Button(String(localized: "Revert", table: "ModelCenter")) {
-                    enabled[connection.id] = savedEnabled[connection.id, default: []]
-                }
-                .buttonStyle(MacActionButtonStyle())
-                .disabled(busy)
+                Button(String(localized: "Revert", table: "ModelCenter")) { enabled[connection.id] = savedEnabled[connection.id, default: []] }
+                    .buttonStyle(MacActionButtonStyle()).disabled(busy)
                 Button(String(localized: "Apply enabled models", table: "ModelCenter")) {
                     let chosen = enabled[connection.id, default: []]
                     perform {
-                        try await Task.detached(priority: .userInitiated) { [service] in
-                            try service.enable(connection, modelIDs: chosen)
-                        }.value
+                        try await Task.detached(priority: .userInitiated) { [service] in try service.enable(connection, modelIDs: chosen) }.value
                         savedEnabled[connection.id] = chosen
                         status = String(localized: "Enabled models are available in the chat model picker.", table: "ModelCenter")
                     }
-                }
-                .buttonStyle(.nolaProminent)
-                .disabled(busy)
-                .accessibilityIdentifier("model-connection-apply")
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .background(.regularMaterial)
+                }.buttonStyle(.nolaProminent).disabled(busy).accessibilityIdentifier("model-connection-apply")
+            }.padding(.horizontal, 20).padding(.vertical, 12).background(.regularMaterial)
         }
     }
-
-    // MARK: - Modal Sheets (Add / Edit / Import / Accounts / Host)
 
     private func sheetContainer(_ target: SheetTarget) -> some View {
         VStack(spacing: 0) {
             HStack {
                 Text(sheetTitle(target)).font(.headline)
                 Spacer()
-                Button(String(localized: "Close", table: "ModelCenter")) {
-                    if !isEditorBusy { activeSheet = nil }
-                }
-                .buttonStyle(MacActionButtonStyle())
-                .keyboardShortcut(.cancelAction)
-                .disabled(isEditorBusy)
-                .accessibilityIdentifier("model-editor-close")
-            }
-            .padding(20)
+                Button(String(localized: "Close", table: "ModelCenter")) { if !isEditorBusy { activeSheet = nil } }
+                    .buttonStyle(MacActionButtonStyle()).keyboardShortcut(.cancelAction).disabled(isEditorBusy).accessibilityIdentifier("model-editor-close")
+            }.padding(20)
             Divider()
             Form {
-                if let error {
-                    Text(error)
-                        .foregroundStyle(MacDesignColor.danger)
-                        .textSelection(.enabled)
-                }
-                if let status {
-                    Text(status)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+                if let error { Text(error).foregroundStyle(MacDesignColor.danger).textSelection(.enabled) }
+                if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
                 switch target {
-                case .api:
-                    apiConnectionSection
+                case .api: apiConnectionSection
                 case .edit(let connectionID):
-                    if let snapshot = connections.first(where: { $0.id == connectionID }) {
-                        editConnectionSection(snapshot)
-                    } else {
-                        Text(String(localized: "Connection is no longer available.", table: "ModelCenter"))
-                            .foregroundStyle(.secondary)
-                    }
-                case .imports:
-                    sourceImportSection
-                case .accounts:
-                    accountsSection
-                case .host:
-                    hostManagementSection
-                case .siwc:
-                    EmptyView()
+                    if let snapshot = connections.first(where: { $0.id == connectionID }) { editConnectionSection(snapshot) }
+                    else { Text(String(localized: "Connection is no longer available.", table: "ModelCenter")).foregroundStyle(.secondary) }
+                case .imports: sourceImportSection
+                case .accounts: accountsSection
+                case .host: hostManagementSection
+                case .siwc: EmptyView()
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .background(MacDesignColor.canvas)
-            .disabled(busy)
+            .formStyle(.grouped).scrollContentBackground(.hidden).background(MacDesignColor.canvas).disabled(busy)
             .overlay(alignment: .topTrailing) {
                 if busy {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        if importBridge != nil {
-                            Button(String(localized: "Cancel import", table: "ModelCenter")) { cancelImport() }
-                                .buttonStyle(MacActionButtonStyle())
-                        }
-                    }
-                    .padding(10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    .padding(12)
+                        if importBridge != nil { Button(String(localized: "Cancel import", table: "ModelCenter")) { cancelImport() }.buttonStyle(MacActionButtonStyle()) }
+                    }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)).padding(12)
                 }
             }
-        }
-        .frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: 580)
-        .interactiveDismissDisabled(isEditorBusy)
+        }.frame(minWidth: 480, idealWidth: 560, minHeight: 420, idealHeight: 580).interactiveDismissDisabled(isEditorBusy)
     }
 
     private func sheetTitle(_ target: SheetTarget) -> String {
@@ -1254,87 +835,36 @@ struct MacModelConnectionsView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 8)], alignment: .leading, spacing: 8) {
                     ForEach(ProviderPreset.allCases) { preset in
                         let isSelected = selectedPreset == preset
-                        Button {
-                            applyPreset(preset)
-                        } label: {
-                            Text(preset.title)
-                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? MacDesignColor.brand : .primary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .padding(.horizontal, 10)
-                                .background(
-                                    isSelected ? MacDesignColor.brand.opacity(0.12) : MacDesignColor.subtleFill,
-                                    in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                                )
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                                        .strokeBorder(
-                                            isSelected ? MacDesignColor.brand : MacDesignColor.borderSubtle,
-                                            lineWidth: isSelected ? 1.25 : 0.75
-                                        )
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        .accessibilityIdentifier("model.preset." + preset.rawValue)
+                        Button { applyPreset(preset) } label: {
+                            Text(preset.title).font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? MacDesignColor.brand : .primary).frame(maxWidth: .infinity).padding(.vertical, 7).padding(.horizontal, 10)
+                                .background(isSelected ? MacDesignColor.brand.opacity(0.12) : MacDesignColor.subtleFill,
+                                            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
+                                .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous).strokeBorder(isSelected ? MacDesignColor.brand : MacDesignColor.borderSubtle, lineWidth: isSelected ? 1.25 : 0.75) }
+                        }.buttonStyle(.plain).accessibilityAddTraits(isSelected ? .isSelected : []).accessibilityIdentifier("model.preset." + preset.rawValue)
                     }
-                }
-                .padding(.vertical, 2)
+                }.padding(.vertical, 2)
             }
-
             Section {
                 TextField(String(localized: "Connection name", table: "ModelCenter"), text: $name)
-                TextField(
-                    String(localized: "API endpoint", table: "ModelCenter"),
-                    text: $endpoint,
-                    prompt: Text("https://api.example.com/v1")
-                )
-                .autocorrectionDisabled()
-                SecureField(
-                    String(localized: "API key · optional for anonymous endpoints", table: "ModelCenter"),
-                    text: $secret
-                )
-                DisclosureGroup(String(localized: "Advanced", table: "ModelCenter"), isExpanded: $showsAdvancedProtocol) {
-                    Picker(String(localized: "Protocol", table: "ModelCenter"), selection: $wire) {
-                        Text(verbatim: "Responses").tag("responses")
-                        Text(verbatim: "Chat Completions").tag("chat_completions")
-                        Text(verbatim: "Anthropic Messages").tag("anthropic")
-                    Text(verbatim: "Google Gemini").tag("gemini")
-                    }
-                    .padding(.top, 4)
-                }
+                TextField(String(localized: "API endpoint", table: "ModelCenter"), text: $endpoint, prompt: Text("https://api.example.com/v1")).autocorrectionDisabled()
+                SecureField(String(localized: "API key · optional for anonymous endpoints", table: "ModelCenter"), text: $secret)
+                DisclosureGroup(String(localized: "Advanced", table: "ModelCenter"), isExpanded: $showsAdvancedProtocol) { protocolPicker(selection: $wire).padding(.top, 4) }
                 if !endpoint.isEmpty && !Self.isValidEndpoint(endpoint) {
-                    Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter"))
-                        .font(.callout)
-                        .foregroundStyle(MacDesignColor.danger)
+                    Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter")).font(.callout).foregroundStyle(MacDesignColor.danger)
                 }
                 HStack {
                     Spacer()
                     Button(String(localized: "Connect account", table: "ModelCenter")) {
-                        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let selectedWire = wire
-                        let enteredSecret = secret
+                        let tn = name.trimmingCharacters(in: .whitespacesAndNewlines), te = endpoint.trimmingCharacters(in: .whitespacesAndNewlines), sw = wire, es = secret
                         perform {
                             let created = try await Task.detached(priority: .userInitiated) { [service] in
-                                try service.create(
-                                    name: trimmedName,
-                                    endpoint: trimmedEndpoint,
-                                    wireProtocol: selectedWire,
-                                    secret: enteredSecret
-                                )
+                                try service.create(name: tn, endpoint: te, wireProtocol: sw, secret: es)
                             }.value
-                            secret = ""
-                            applyPreset(.openai)
-                            selectedConnectionID = created.id
-                            showsCompactDetail = true
-                            activeSheet = nil
+                            secret = ""; applyPreset(.openai); selectedConnectionID = created.id; showsCompactDetail = true; activeSheet = nil
                             status = String(localized: "Connection saved. Discover and enable models below.", table: "ModelCenter")
                         }
-                    }
-                    .buttonStyle(.nolaProminent)
-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(endpoint))
+                    }.buttonStyle(.nolaProminent).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(endpoint))
                 }
             }
         }
@@ -1342,95 +872,43 @@ struct MacModelConnectionsView: View {
 
     private func editConnectionSection(_ snapshot: MacModelConnectionSnapshot) -> some View {
         let old = snapshot.document.connection
-        let routeWillChange = editEndpoint.trimmingCharacters(in: .whitespacesAndNewlines) != old.base_url
-            || old.protocols != [editWire]
+        let routeWillChange = editEndpoint.trimmingCharacters(in: .whitespacesAndNewlines) != old.base_url || old.protocols != [editWire]
         let hasExistingAccount = old.account_id != nil
-
         return Group {
             Section(String(localized: "Connection details", table: "ModelCenter")) {
                 TextField(String(localized: "Connection name", table: "ModelCenter"), text: $editName)
-                TextField(
-                    String(localized: "API endpoint", table: "ModelCenter"),
-                    text: $editEndpoint,
-                    prompt: Text("https://api.example.com/v1")
-                )
-                .autocorrectionDisabled()
-                Picker(String(localized: "Protocol", table: "ModelCenter"), selection: $editWire) {
-                    Text(verbatim: "Responses").tag("responses")
-                    Text(verbatim: "Chat Completions").tag("chat_completions")
-                    Text(verbatim: "Anthropic Messages").tag("anthropic")
-                    Text(verbatim: "Google Gemini").tag("gemini")
-                }
+                TextField(String(localized: "API endpoint", table: "ModelCenter"), text: $editEndpoint, prompt: Text("https://api.example.com/v1")).autocorrectionDisabled()
+                protocolPicker(selection: $editWire)
                 if !editEndpoint.isEmpty && !Self.isValidEndpoint(editEndpoint) {
-                    Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter"))
-                        .font(.callout)
-                        .foregroundStyle(MacDesignColor.danger)
+                    Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter")).font(.callout).foregroundStyle(MacDesignColor.danger)
                 }
                 if routeWillChange {
-                    Label(
-                        String(localized: "Changing the endpoint or protocol resets discovered models so you can re-discover them for the new route.", table: "ModelCenter"),
-                        systemImage: "info.circle"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Label(String(localized: "Changing the endpoint or protocol resets discovered models so you can re-discover them for the new route.", table: "ModelCenter"), systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                 }
             }
-
             Section(String(localized: "API Key", table: "ModelCenter")) {
-                SecureField(
-                    hasExistingAccount
-                        ? String(localized: "Leave blank to keep existing API key", table: "ModelCenter")
-                        : String(localized: "Enter API key (optional)", table: "ModelCenter"),
-                    text: $editSecret
-                )
-                .disabled(editClearSecret)
+                SecureField(hasExistingAccount ? String(localized: "Leave blank to keep existing API key", table: "ModelCenter") : String(localized: "Enter API key (optional)", table: "ModelCenter"), text: $editSecret).disabled(editClearSecret)
                 if hasExistingAccount {
                     Toggle(String(localized: "Remove saved API key (switch to anonymous)", table: "ModelCenter"), isOn: $editClearSecret)
-                        .toggleStyle(.macSwitch)
-                        .onChange(of: editClearSecret) { _, cleared in
-                            if cleared { editSecret = "" }
-                        }
+                        .toggleStyle(.macSwitch).onChange(of: editClearSecret) { _, cleared in if cleared { editSecret = "" } }
                 }
             }
-
             Section {
                 HStack {
-                    Button(role: .destructive) {
-                        activeSheet = nil
-                        deletionTarget = snapshot
-                    } label: {
+                    Button(role: .destructive) { activeSheet = nil; deletionTarget = snapshot } label: {
                         Label(String(localized: "Delete Connection…", table: "ModelCenter"), systemImage: "trash")
-                    }
-                    .buttonStyle(MacActionButtonStyle())
+                    }.buttonStyle(MacActionButtonStyle())
                     Spacer()
                     Button(String(localized: "Save changes", table: "ModelCenter")) {
-                        let newName = editName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let newEndpoint = editEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let newWire = editWire
-                        let newSecret = editSecret
-                        let clearKey = editClearSecret
+                        let nn = editName.trimmingCharacters(in: .whitespacesAndNewlines), ne = editEndpoint.trimmingCharacters(in: .whitespacesAndNewlines), nw = editWire, ns = editSecret, ck = editClearSecret
                         perform {
                             let updated = try await Task.detached(priority: .userInitiated) { [service] in
-                                try service.update(
-                                    snapshot,
-                                    name: newName,
-                                    endpoint: newEndpoint,
-                                    wireProtocol: newWire,
-                                    secret: newSecret.isEmpty ? nil : newSecret,
-                                    clearSecret: clearKey
-                                )
+                                try service.update(snapshot, name: nn, endpoint: ne, wireProtocol: nw, secret: ns.isEmpty ? nil : ns, clearSecret: ck)
                             }.value
-                            editSecret = ""
-                            editClearSecret = false
-                            selectedConnectionID = updated.id
-                            activeSheet = nil
-                            status = routeWillChange
-                                ? String(localized: "Connection updated. Click “Discover models” to refresh the model catalog.", table: "ModelCenter")
-                                : String(localized: "Connection updated.", table: "ModelCenter")
+                            editSecret = ""; editClearSecret = false; selectedConnectionID = updated.id; activeSheet = nil
+                            status = routeWillChange ? String(localized: "Connection updated. Click “Discover models” to refresh the model catalog.", table: "ModelCenter") : String(localized: "Connection updated.", table: "ModelCenter")
                         }
-                    }
-                    .buttonStyle(.nolaProminent)
-                    .disabled(editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(editEndpoint))
+                    }.buttonStyle(.nolaProminent).disabled(editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(editEndpoint))
                 }
             }
         }
@@ -1466,132 +944,58 @@ struct MacModelConnectionsView: View {
 
     // MARK: - Actions
 
-    private func openSheet(_ target: SheetTarget) {
-        error = nil
-        status = nil
-        pendingSheetAfterDismiss = nil
-        activeSheet = target
-    }
-
+    private func openSheet(_ target: SheetTarget) { error = nil; status = nil; pendingSheetAfterDismiss = nil; activeSheet = target }
     private func openSiwcSheet(account: MacModelAccountSnapshot?) {
-        siwcAccount = account
-        let target: SheetTarget = .siwc(account?.id)
-        if activeSheet != nil {
-            pendingSheetAfterDismiss = target
-            activeSheet = nil
-        } else {
-            pendingSheetAfterDismiss = nil
-            activeSheet = target
-        }
+        siwcAccount = account; let target: SheetTarget = .siwc(account?.id)
+        if activeSheet != nil { pendingSheetAfterDismiss = target; activeSheet = nil } else { pendingSheetAfterDismiss = nil; activeSheet = target }
     }
-
     private func openEditSheet(for snapshot: MacModelConnectionSnapshot) {
         let conn = snapshot.document.connection
-        editName = conn.display_name
-        editEndpoint = conn.base_url
-        editWire = conn.protocols.first ?? "chat_completions"
-        editSecret = ""
-        editClearSecret = false
-        openSheet(.edit(snapshot.id))
+        editName = conn.display_name; editEndpoint = conn.base_url; editWire = conn.protocols.first ?? "chat_completions"
+        editSecret = ""; editClearSecret = false; openSheet(.edit(snapshot.id))
     }
-
     private func requestSelectConnection(_ id: String) {
-        if id == selectedConnection?.id {
-            showsCompactDetail = true
-            return
-        }
-        if hasModelChanges {
-            pendingSelectionID = id
-            confirmsDiscard = true
-        } else {
-            selectConnectionImmediately(id)
-        }
+        if id == selectedConnection?.id { showsCompactDetail = true; return }
+        if hasModelChanges { pendingSelectionID = id; confirmsDiscard = true } else { selectConnectionImmediately(id) }
     }
-
     private func selectConnectionImmediately(_ id: String) {
-        selectedConnectionID = id
-        showsCompactDetail = true
-        modelSearch = ""
-        modelFilter = .all
-        expandedModelID = nil
-        error = nil
-        status = nil
+        selectedConnectionID = id; showsCompactDetail = true; modelSearch = ""; modelFilter = .all; expandedModelID = nil; error = nil; status = nil
     }
-
     private func discoverModels(for connection: MacModelConnectionSnapshot) {
         perform {
-            discovering = true
-            defer { discovering = false }
-            let updated = try await service.discover(connection)
-            let count = updated.document.catalog?.models.count ?? 0
-            status = String(
-                format: String(localized: "Discovered %d models. Toggle the ones you want and click Apply.", table: "ModelCenter"),
-                count
-            )
+            discovering = true; defer { discovering = false }
+            let count = (try await service.discover(connection)).document.catalog?.models.count ?? 0
+            status = String(format: String(localized: "Discovered %d models. Toggle the ones you want and click Apply.", table: "ModelCenter"), count)
         }
     }
-
     private func toggleEnabled(for connection: MacModelConnectionSnapshot) {
         let wasEnabled = connection.document.connection.enabled
         perform {
             _ = try await Task.detached(priority: .userInitiated) { [service] in
-                if wasEnabled {
-                    return try service.disconnect(connection)
-                } else {
-                    return try service.reconnect(connection)
-                }
+                wasEnabled ? try service.disconnect(connection) : try service.reconnect(connection)
             }.value
-            status = wasEnabled
-                ? String(localized: "Connection disabled. Credentials were not deleted.", table: "ModelCenter")
-                : String(localized: "Connection enabled. Discover or enable models below.", table: "ModelCenter")
+            status = wasEnabled ? String(localized: "Connection disabled. Credentials were not deleted.", table: "ModelCenter")
+                                : String(localized: "Connection enabled. Discover or enable models below.", table: "ModelCenter")
         }
     }
-
     private func deleteConnection(_ snapshot: MacModelConnectionSnapshot) {
-        deletionTarget = nil
-        let removedID = snapshot.id
-        let removedName = snapshot.document.connection.display_name
+        deletionTarget = nil; let removedID = snapshot.id, removedName = snapshot.document.connection.display_name
         perform {
-            try await Task.detached(priority: .userInitiated) { [service] in
-                try service.delete(snapshot, deleteAccount: true)
-            }.value
-            enabled[removedID] = nil
-            savedEnabled[removedID] = nil
-            if selectedConnectionID == removedID {
-                selectedConnectionID = nil
-                showsCompactDetail = false
-            }
-            status = String(
-                format: String(localized: "Deleted “%@”.", table: "ModelCenter"),
-                removedName
-            )
+            try await Task.detached(priority: .userInitiated) { [service] in try service.delete(snapshot, deleteAccount: true) }.value
+            enabled[removedID] = nil; savedEnabled[removedID] = nil
+            if selectedConnectionID == removedID { selectedConnectionID = nil; showsCompactDetail = false }
+            status = String(format: String(localized: "Deleted “%@”.", table: "ModelCenter"), removedName)
         }
     }
-
     private func applyPreset(_ preset: ProviderPreset) {
-        selectedPreset = preset
-        if preset == .custom {
-            name = ""
-            endpoint = ""
-            wire = preset.defaultWire
-            showsAdvancedProtocol = true
-        } else {
-            name = preset.title
-            endpoint = preset.defaultEndpoint
-            wire = preset.defaultWire
-            showsAdvancedProtocol = false
-        }
+        selectedPreset = preset; wire = preset.defaultWire
+        if preset == .custom { name = ""; endpoint = ""; showsAdvancedProtocol = true }
+        else { name = preset.title; endpoint = preset.defaultEndpoint; showsAdvancedProtocol = false }
     }
-
     private func applyPendingActionIfNeeded() {
         guard let pendingAction, handledPendingActionRevision != pendingActionRevision else { return }
         handledPendingActionRevision = pendingActionRevision
-        switch pendingAction {
-        case .api:
-            openSheet(.api)
-        case .accounts:
-            openSheet(.accounts)
-        }
+        switch pendingAction { case .api: openSheet(.api); case .accounts: openSheet(.accounts) }
     }
 
     nonisolated static func protocolTitle(_ value: String) -> String {
@@ -2071,16 +1475,9 @@ struct MacModelConnectionsView: View {
     }
 }
 
-// MARK: - Lightweight Lazy Row for 400+ Model Catalogs
-
 private struct ConnectionModelRow<ExpandedContent: View>: View {
-    let model: MacModelConnectionSnapshot.Model
-    let isEnabled: Bool
-    let isExpanded: Bool
-    let hasVerifiedEvidence: Bool
-    let onToggle: (Bool) -> Void
-    let onToggleExpand: () -> Void
-    @ViewBuilder let expandedContent: () -> ExpandedContent
+    let model: MacModelConnectionSnapshot.Model; let isEnabled, isExpanded, hasVerifiedEvidence: Bool
+    let onToggle: (Bool) -> Void; let onToggleExpand: () -> Void; @ViewBuilder let expandedContent: () -> ExpandedContent
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -2088,149 +1485,75 @@ private struct ConnectionModelRow<ExpandedContent: View>: View {
                 Toggle(isOn: Binding(get: { isEnabled }, set: onToggle)) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(model.display_name)
-                                .font(.body.weight(isEnabled ? .semibold : .regular))
-                                .lineLimit(1)
+                            Text(model.display_name).font(.body.weight(isEnabled ? .semibold : .regular)).lineLimit(1)
                             if hasVerifiedEvidence {
-                                Image(systemName: "checkmark.seal.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(MacDesignColor.success)
+                                Image(systemName: "checkmark.seal.fill").font(.caption).foregroundStyle(MacDesignColor.success)
                                     .help(String(localized: "Text response verified", table: "ModelCenter"))
                             }
                         }
                         HStack(spacing: 6) {
                             if model.display_name != model.model_id {
-                                Text(model.model_id)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                Text(model.model_id).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                             }
-                            if let ctx = model.context_window, ctx > 0 {
-                                capabilityBadge(Self.formatContext(ctx))
-                            }
-                            if model.modalities.contains("image") {
-                                capabilityBadge("Vision")
-                            }
-                            if !model.reasoning_levels.isEmpty {
-                                capabilityBadge("Reasoning")
-                            }
+                            if let ctx = model.context_window, ctx > 0 { capabilityBadge(Self.formatContext(ctx)) }
+                            if model.modalities.contains("image") { capabilityBadge("Vision") }
+                            if !model.reasoning_levels.isEmpty { capabilityBadge("Reasoning") }
                         }
                     }
-                }
-                .toggleStyle(.macSwitch)
-
+                }.toggleStyle(.macSwitch)
                 Spacer(minLength: 8)
-
-                Button(action: onToggleExpand) {
-                    Label(String(localized: "Model options", table: "ModelCenter"), systemImage: "slider.horizontal.3")
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .foregroundStyle(isExpanded ? MacDesignColor.brand : .secondary)
-                .help(String(localized: "Model options", table: "ModelCenter"))
-                .accessibilityValue(isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
+                Button(action: onToggleExpand) { Label(String(localized: "Model options", table: "ModelCenter"), systemImage: "slider.horizontal.3") }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(isExpanded ? MacDesignColor.brand : .secondary)
+                    .help(String(localized: "Model options", table: "ModelCenter"))
+                    .accessibilityValue(isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
             }
-
-            if isExpanded {
-                Divider().opacity(0.5)
-                expandedContent()
-            }
+            if isExpanded { Divider().opacity(0.5); expandedContent() }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            isEnabled ? MacDesignColor.brand.opacity(0.05) : MacDesignColor.panel,
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous)
-                .strokeBorder(
-                    isEnabled ? MacDesignColor.brand.opacity(0.24) : MacDesignColor.borderSubtle.opacity(0.75),
-                    lineWidth: 0.75
-                )
-        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(isEnabled ? MacDesignColor.brand.opacity(0.05) : MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control, style: .continuous).strokeBorder(isEnabled ? MacDesignColor.brand.opacity(0.24) : MacDesignColor.borderSubtle.opacity(0.75), lineWidth: 0.75) }
     }
 
     private func capabilityBadge(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(MacDesignColor.subtleFill, in: Capsule())
+        Text(text).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
+            .padding(.horizontal, 6).padding(.vertical, 1.5).background(MacDesignColor.subtleFill, in: Capsule())
     }
-
     private static func formatContext(_ tokens: UInt64) -> String {
-        if tokens >= 1_000_000 {
-            let m = Double(tokens) / 1_000_000.0
-            return m.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(m))M" : String(format: "%.1fM", m)
-        }
-        if tokens >= 1_000 {
-            return "\(tokens / 1_000)K"
-        }
-        return "\(tokens)"
+        if tokens >= 1_000_000 { let m = Double(tokens) / 1_000_000.0; return m.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(m))M" : String(format: "%.1fM", m) }
+        return tokens >= 1_000 ? "\(tokens / 1_000)K" : "\(tokens)"
     }
 }
 
-// MARK: - Explicit Capability Override Editor
-
 private struct MacModelCapabilityOverrideEditor: View {
-    let connection: MacModelConnectionSnapshot
-    let model: MacModelConnectionSnapshot.Model
-    let service: MacModelConnectionService
-    let onSave: () -> Void
-    let onError: (String) -> Void
-    @State private var values = Values()
-    @State private var expanded = false
-    @State private var declarationError = false
+    let connection: MacModelConnectionSnapshot; let model: MacModelConnectionSnapshot.Model
+    let service: MacModelConnectionService; let onSave: () -> Void; let onError: (String) -> Void
+    @State private var values = Values(); @State private var expanded = false; @State private var declarationError = false
     private struct Values: Codable {
-        var toolCalls = true
-        var imageInput = true
-        var reasoning = false
-        var samplingParameters = false
-        var samplingRequiresNoReasoning = false
+        var toolCalls = true, imageInput = true, reasoning = false, samplingParameters = false, samplingRequiresNoReasoning = false
         var chatOutputTokenField = "auto"
     }
     private var saved: MacCanonicalJSONValue? {
-        connection.document.capability_assessments?.first {
-            $0.model_id == model.model_id && $0.protocol == model.protocol
-        }?.user_override
+        connection.document.capability_assessments?.first { $0.model_id == model.model_id && $0.protocol == model.protocol }?.user_override
     }
     var body: some View {
         DisclosureGroup(String(localized: "Explicit capability settings", table: "ModelCenter"), isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(String(localized: "These are your explicit settings, not test results. Saving disables unchecked capabilities. Clear settings to use the source declaration.", table: "ModelCenter"))
-                    .font(.callout).foregroundStyle(.secondary)
-                Toggle(String(localized: "Tool calls", table: "ModelCenter"), isOn: $values.toolCalls)
-                    .toggleStyle(.macSwitch)
-                Toggle(String(localized: "Image input", table: "ModelCenter"), isOn: $values.imageInput)
-                    .toggleStyle(.macSwitch)
-                Toggle(String(localized: "Reasoning", table: "ModelCenter"), isOn: $values.reasoning)
-                    .toggleStyle(.macSwitch)
-                Toggle(String(localized: "Sampling parameters", table: "ModelCenter"), isOn: $values.samplingParameters)
-                    .toggleStyle(.macSwitch)
-                Toggle(String(localized: "Sampling requires reasoning disabled", table: "ModelCenter"), isOn: $values.samplingRequiresNoReasoning)
-                    .toggleStyle(.macSwitch)
-                    .disabled(!values.samplingParameters)
+                Text(String(localized: "These are your explicit settings, not test results. Saving disables unchecked capabilities. Clear settings to use the source declaration.", table: "ModelCenter")).font(.callout).foregroundStyle(.secondary)
+                Toggle(String(localized: "Tool calls", table: "ModelCenter"), isOn: $values.toolCalls).toggleStyle(.macSwitch)
+                Toggle(String(localized: "Image input", table: "ModelCenter"), isOn: $values.imageInput).toggleStyle(.macSwitch)
+                Toggle(String(localized: "Reasoning", table: "ModelCenter"), isOn: $values.reasoning).toggleStyle(.macSwitch)
+                Toggle(String(localized: "Sampling parameters", table: "ModelCenter"), isOn: $values.samplingParameters).toggleStyle(.macSwitch)
+                Toggle(String(localized: "Sampling requires reasoning disabled", table: "ModelCenter"), isOn: $values.samplingRequiresNoReasoning).toggleStyle(.macSwitch).disabled(!values.samplingParameters)
                 DisclosureGroup(String(localized: "Advanced Overrides", table: "ModelCenter")) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Picker(String(localized: "Output length parameter", table: "ModelCenter"), selection: $values.chatOutputTokenField) {
-                            Text(String(localized: "Automatic (protocol default)", table: "ModelCenter")).tag("auto")
-                            Text(String(localized: "Legacy limit parameter (max_tokens)", table: "ModelCenter")).tag("max_tokens")
-                            Text(String(localized: "Standard completion limit (max_completion_tokens)", table: "ModelCenter")).tag("max_completion_tokens")
-                        }
-                    }
-                    .padding(.top, 6)
-                }
-                .disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
+                    Picker(String(localized: "Output length parameter", table: "ModelCenter"), selection: $values.chatOutputTokenField) {
+                        Text(String(localized: "Automatic (protocol default)", table: "ModelCenter")).tag("auto")
+                        Text(String(localized: "Legacy limit parameter (max_tokens)", table: "ModelCenter")).tag("max_tokens")
+                        Text(String(localized: "Standard completion limit (max_completion_tokens)", table: "ModelCenter")).tag("max_completion_tokens")
+                    }.padding(.top, 6)
+                }.disclosureGroupStyle(MacRowDisclosureStyle(isPlain: true))
                 HStack {
-                    Button(String(localized: "Save explicit settings", table: "ModelCenter")) { save(clear: false) }
-                        .buttonStyle(.nolaProminent)
-                        .disabled(declarationError)
-                    Button(String(localized: "Clear settings", table: "ModelCenter")) { save(clear: true) }
-                        .buttonStyle(MacActionButtonStyle())
-                        .disabled(saved == nil)
+                    Button(String(localized: "Save explicit settings", table: "ModelCenter")) { save(clear: false) }.buttonStyle(.nolaProminent).disabled(declarationError)
+                    Button(String(localized: "Clear settings", table: "ModelCenter")) { save(clear: true) }.buttonStyle(MacActionButtonStyle()).disabled(saved == nil)
                 }
             }.padding(.vertical, 8)
         }
@@ -2239,25 +1562,19 @@ private struct MacModelCapabilityOverrideEditor: View {
             declarationError = false
             guard let declaration = saved ?? model.execution_capabilities else { values = Values(); return }
             do {
-                let decoded = try JSONDecoder().decode(MacModelExecutionCapabilities.self,
-                    from: JSONEncoder().encode(declaration))
-                values = Values(toolCalls: decoded.toolCalls, imageInput: decoded.imageInput,
-                    reasoning: decoded.reasoning, samplingParameters: decoded.samplingParameters,
-                    samplingRequiresNoReasoning: decoded.samplingRequiresNoReasoning,
-                    chatOutputTokenField: decoded.chatOutputTokenField?.rawValue ?? "auto")
+                let d = try JSONDecoder().decode(MacModelExecutionCapabilities.self, from: JSONEncoder().encode(declaration))
+                values = Values(toolCalls: d.toolCalls, imageInput: d.imageInput, reasoning: d.reasoning,
+                                samplingParameters: d.samplingParameters, samplingRequiresNoReasoning: d.samplingRequiresNoReasoning,
+                                chatOutputTokenField: d.chatOutputTokenField?.rawValue ?? "auto")
             } catch { declarationError = true; onError(error.localizedDescription) }
         }
-        .onChange(of: values.samplingParameters) { _, enabled in
-            if !enabled { values.samplingRequiresNoReasoning = false }
-        }
+        .onChange(of: values.samplingParameters) { _, enabled in if !enabled { values.samplingRequiresNoReasoning = false } }
     }
     private func save(clear: Bool) {
         do {
-            let capabilities = clear ? nil : try JSONDecoder().decode(MacCanonicalJSONValue.self,
-                from: JSONEncoder().encode(values))
+            let capabilities = clear ? nil : try JSONDecoder().decode(MacCanonicalJSONValue.self, from: JSONEncoder().encode(values))
             _ = try service.setCapabilityOverride(connection, model: model, capabilities: capabilities)
-            NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
-            onSave()
+            NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil); onSave()
         } catch { onError(error.localizedDescription) }
     }
 }

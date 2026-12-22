@@ -9,11 +9,25 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.TextView
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import com.nola.ui.screen.chat.LocalNolaImageLoader
+import com.nola.ui.screen.chat.NolaFullscreenImageLightbox
+import com.nola.ui.screen.chat.decodeDownsampledBitmap
+import com.nola.ui.screen.chat.loadArtifactImageBytes
+import com.nola.ui.screen.chat.nolaImageActionLabel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -118,7 +132,7 @@ fun MarkdownRenderer(
     replyProse: Boolean = false,
 ) {
     val segments = remember(text, enableMermaid) {
-        if (enableMermaid) splitMermaidSegments(text) else listOf(MarkdownSegment.Markdown(text))
+        splitMermaidSegments(text, enableMermaid = enableMermaid)
     }
     if (segments.size == 1 && segments.first() is MarkdownSegment.Markdown) {
         MarkdownTextSegments(
@@ -151,6 +165,13 @@ fun MarkdownRenderer(
                 is MarkdownSegment.Svg -> {
                     SafeSvgDiagramView(source = segment.source, modifier = Modifier.fillMaxWidth())
                 }
+                is MarkdownSegment.Image -> {
+                    MarkdownImageBlock(
+                        alt = segment.alt,
+                        url = segment.url,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
             if (index < segments.lastIndex) {
                 Spacer(Modifier.height(8.dp))
@@ -182,6 +203,21 @@ private fun MarkdownTextSegments(
     // Always keep the same Column + key(segment.id) tree regardless of whether a
     // code block or table has appeared yet, so earlier prose blocks never unmount
     // and lose their measured height mid-stream.
+    val readingFont = com.nola.ui.theme.LocalNolaReadingFont.current
+    val proseFamily = when (readingFont) {
+        com.nola.data.local.datastore.ReadingFontPreference.System -> FontFamily.Default
+        com.nola.data.local.datastore.ReadingFontPreference.Serif -> FontFamily.Serif
+        com.nola.data.local.datastore.ReadingFontPreference.Mono -> FontFamily.Monospace
+    }
+    val proseTextStyle = if (replyProse) {
+        MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = proseFamily,
+            fontSize = if (readingFont == com.nola.data.local.datastore.ReadingFontPreference.Mono) 15.sp else 16.sp,
+            lineHeight = 25.sp,
+        )
+    } else {
+        MaterialTheme.typography.bodyLarge
+    }
     Column(
         modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -199,24 +235,19 @@ private fun MarkdownTextSegments(
                     is MarkdownBlock.CodeBlock -> MarkdownCodeBlock(structured)
                     is MarkdownBlock.Table -> MarkdownTable(structured)
                     else -> {
-                        val readingFont = com.nola.ui.theme.LocalNolaReadingFont.current
-                        val proseFamily = when (readingFont) {
-                            com.nola.data.local.datastore.ReadingFontPreference.System -> FontFamily.Default
-                            com.nola.data.local.datastore.ReadingFontPreference.Serif -> FontFamily.Serif
-                            com.nola.data.local.datastore.ReadingFontPreference.Mono -> FontFamily.Monospace
+                        val segmentModifier = if (streamInProgress) {
+                            Modifier.fillMaxWidth()
+                        } else {
+                            Modifier.fillMaxWidth().clearAndSetSemantics {
+                                this.text = AnnotatedString(segment.markdown)
+                            }
                         }
                         RichMarkdownRenderer(
                             text = segment.markdown,
-                            textStyle = if (replyProse) MaterialTheme.typography.bodyLarge.copy(
-                                fontFamily = proseFamily,
-                                fontSize = if (readingFont == com.nola.data.local.datastore.ReadingFontPreference.Mono) 15.sp else 16.sp,
-                                lineHeight = 25.sp,
-                            ) else MaterialTheme.typography.bodyLarge,
+                            textStyle = proseTextStyle,
                             revealAppendedText = revealAppendedText,
                             streamInProgress = streamInProgress,
-                            modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
-                                this.text = AnnotatedString(segment.markdown)
-                            },
+                            modifier = segmentModifier,
                         )
                     }
                 }
@@ -229,15 +260,24 @@ private sealed class MarkdownSegment {
     data class Markdown(val text: String) : MarkdownSegment()
     data class Mermaid(val source: String) : MarkdownSegment()
     data class Svg(val source: String) : MarkdownSegment()
+    data class Image(val alt: String, val url: String) : MarkdownSegment()
 }
 
 private val WHITESPACE_REGEX = Regex("\\s+")
+private val STANDALONE_MARKDOWN_IMAGE_REGEX = Regex(
+    """^\s*!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)\s*$"""
+)
 
 private fun String.closesFence(marker: String): Boolean =
     startsWith(marker) && all { it == marker.first() }
 
-private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
-    if (!markdown.contains("mermaid", ignoreCase = true) && !markdown.contains("svg", ignoreCase = true)) {
+private fun splitMermaidSegments(markdown: String, enableMermaid: Boolean = true): List<MarkdownSegment> {
+    val hasImage = markdown.contains("![")
+    val hasDiagram = enableMermaid && (
+        markdown.contains("mermaid", ignoreCase = true) ||
+            markdown.contains("svg", ignoreCase = true)
+        )
+    if (!hasImage && !hasDiagram) {
         return listOf(MarkdownSegment.Markdown(markdown))
     }
     val lines = markdown.split('\n')
@@ -265,7 +305,7 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
 
     for (line in lines) {
         val trimmed = line.trim()
-        // Keep diagram examples inside an ordinary code fence literal.
+        // Keep diagram and image examples inside an ordinary code fence literal.
         if (fenceMarker.isNotEmpty() && activeFenceKind == null) {
             markdownBuffer.add(line)
             if (trimmed.closesFence(fenceMarker)) fenceMarker = ""
@@ -293,12 +333,24 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
         } else {
             ""
         }
-        if (marker.isNotEmpty() && (language.equals("mermaid", ignoreCase = true) || language.equals("svg", ignoreCase = true))) {
+        if (enableMermaid && marker.isNotEmpty() && (language.equals("mermaid", ignoreCase = true) || language.equals("svg", ignoreCase = true))) {
             flushMarkdown()
             activeFenceKind = language.lowercase()
             fenceMarker = marker
             fenceOpeningLine = line
             diagramBuffer.clear()
+        } else if (marker.isEmpty() && hasImage) {
+            val imgMatch = STANDALONE_MARKDOWN_IMAGE_REGEX.matchEntire(line)
+            if (imgMatch != null) {
+                val alt = imgMatch.groupValues[1].trim()
+                val url = (imgMatch.groupValues[2].ifBlank { imgMatch.groupValues[3] }).trim()
+                if (url.isNotEmpty()) {
+                    flushMarkdown()
+                    segments.add(MarkdownSegment.Image(alt = alt, url = url))
+                    continue
+                }
+            }
+            markdownBuffer.add(line)
         } else {
             fenceMarker = marker
             markdownBuffer.add(line)
@@ -310,6 +362,76 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
     }
     flushMarkdown()
     return segments.ifEmpty { listOf(MarkdownSegment.Markdown(markdown)) }
+}
+
+@Composable
+private fun MarkdownImageBlock(alt: String, url: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val imageLoader = LocalNolaImageLoader.current
+    val cacheKey = remember(url) { "md_img|${url.trim()}" }
+    var retryNonce by remember(url) { mutableIntStateOf(0) }
+    val cachedBitmap = remember(cacheKey, retryNonce) { if (retryNonce == 0) NolaBitmapLruCache.get(cacheKey) else null }
+    var loading by remember(url, imageLoader, retryNonce) { mutableStateOf(cachedBitmap == null) }
+    var rawBytes by remember(url, imageLoader, retryNonce) { mutableStateOf<ByteArray?>(null) }
+    var bitmap by remember(url, imageLoader, retryNonce) { mutableStateOf<Bitmap?>(cachedBitmap) }
+    var showLightbox by remember(url) { mutableStateOf(false) }
+
+    LaunchedEffect(url, imageLoader, retryNonce) {
+        if (retryNonce == 0) {
+            NolaBitmapLruCache.get(cacheKey)?.let { bitmap = it; loading = false; return@LaunchedEffect }
+        }
+        loading = true
+        val bytes = loadArtifactImageBytes(context, url, imageLoader, artifactId = null)
+        rawBytes = bytes
+        val decoded = bytes?.let { withContext(Dispatchers.IO) { decodeDownsampledBitmap(it) } }
+        if (decoded != null) NolaBitmapLruCache.put(cacheKey, decoded)
+        bitmap = decoded
+        loading = false
+    }
+
+    if (showLightbox) {
+        bitmap?.let { bmp ->
+            NolaFullscreenImageLightbox(
+                bitmap = bmp, rawBytes = rawBytes,
+                title = alt.ifBlank { url.substringAfterLast('/').substringBefore('?') },
+                onDismiss = { showLightbox = false },
+            )
+        }
+    }
+
+    val shape = RoundedCornerShape(10.dp)
+    val borderCol = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        when {
+            loading -> Box(
+                Modifier.fillMaxWidth().height(140.dp).clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)).border(0.75.dp, borderCol, shape),
+                contentAlignment = Alignment.Center,
+            ) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
+            bitmap != null -> {
+                Image(
+                    bitmap = bitmap!!.asImageBitmap(), contentDescription = alt.ifBlank { null }, contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(shape).border(0.75.dp, borderCol, shape)
+                        .clickable(role = Role.Button) { showLightbox = true },
+                )
+                if (alt.isNotBlank()) Text(alt, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            else -> Row(
+                modifier = Modifier.fillMaxWidth().clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), shape)
+                    .clickable(role = Role.Button) { retryNonce++ }.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Filled.BrokenImage, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(alt.ifBlank { nolaImageActionLabel("load_failed") }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (alt.isNotBlank()) Text(nolaImageActionLabel("load_failed"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -543,9 +665,11 @@ private class MermaidHeightBridge(
     }
 }
 
+private val MERMAID_STYLE_LINE_REGEX = Regex("""^\s*(classDef|style|linkStyle|class)\s+""", RegexOption.IGNORE_CASE)
+
 private fun stripMermaidHardcodedStyles(source: String): String =
     source.lines()
-        .filterNot { Regex("""^\s*(classDef|style|linkStyle|class)\s+""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        .filterNot { MERMAID_STYLE_LINE_REGEX.containsMatchIn(it) }
         .joinToString("\n")
         .trim()
 
@@ -685,15 +809,21 @@ private val SVG_VIEWBOX = Regex("""\bviewBox\s*=\s*["']\s*([+-]?[\d.]+)[,\s]+([+
 private val SVG_WIDTH_ATTR = Regex("""\bwidth\s*=\s*["']\s*([\d.]+)""", RegexOption.IGNORE_CASE)
 private val SVG_HEIGHT_ATTR = Regex("""\bheight\s*=\s*["']\s*([\d.]+)""", RegexOption.IGNORE_CASE)
 
+private val SVG_XML_DECL_REGEX = Regex("""<\?xml[\s\S]*?\?>""", RegexOption.IGNORE_CASE)
+private val SVG_DOCTYPE_REGEX = Regex("""<!DOCTYPE[\s\S]*?>""", RegexOption.IGNORE_CASE)
+private val SVG_COMMENT_REGEX = Regex("""<!--[\s\S]*?-->""")
+private val SVG_OPEN_TAG_REGEX = Regex("""<svg\b""", RegexOption.IGNORE_CASE)
+private val SVG_CLOSE_TAG_REGEX = Regex("""</svg\s*>""", RegexOption.IGNORE_CASE)
+
 internal fun sanitizeInlineSvg(raw: String): SanitizedSvg? {
     if (raw.isEmpty() || raw.length > 512_000) return null
     val cleaned0 = raw
-        .replace(Regex("""<\?xml[\s\S]*?\?>""", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("""<!DOCTYPE[\s\S]*?>""", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("""<!--[\s\S]*?-->"""), "")
+        .replace(SVG_XML_DECL_REGEX, "")
+        .replace(SVG_DOCTYPE_REGEX, "")
+        .replace(SVG_COMMENT_REGEX, "")
         .trim()
-    val startMatch = Regex("""<svg\b""", RegexOption.IGNORE_CASE).find(cleaned0) ?: return null
-    val endMatch = Regex("""</svg\s*>""", RegexOption.IGNORE_CASE).find(cleaned0, startMatch.range.first) ?: return null
+    val startMatch = SVG_OPEN_TAG_REGEX.find(cleaned0) ?: return null
+    val endMatch = SVG_CLOSE_TAG_REGEX.find(cleaned0, startMatch.range.first) ?: return null
     var svg = cleaned0.substring(startMatch.range.first, endMatch.range.last + 1)
 
     repeat(4) {
@@ -708,7 +838,7 @@ internal fun sanitizeInlineSvg(raw: String): SanitizedSvg? {
 
     val openEnd = svg.indexOf('>')
     if (openEnd > 0 && !svg.substring(0, openEnd).contains("xmlns", ignoreCase = true)) {
-        svg = svg.replaceFirst(Regex("""<svg\b""", RegexOption.IGNORE_CASE), """<svg xmlns="http://www.w3.org/2000/svg"""")
+        svg = svg.replaceFirst(SVG_OPEN_TAG_REGEX, """<svg xmlns="http://www.w3.org/2000/svg"""")
     }
 
     val openTag = if (openEnd > 0) svg.substring(0, svg.indexOf('>') + 1) else svg
@@ -959,7 +1089,7 @@ private object MarkwonCache {
                                 override fun updateDrawState(paint: android.text.TextPaint) {
                                     super.updateDrawState(paint)
                                     paint.color = key.linkColor
-                                    paint.isUnderlineText = true
+                                    paint.isUnderlineText = false
                                     paint.isFakeBoldText = false
                                 }
                             }
@@ -1054,6 +1184,13 @@ private fun FormulaViewer(preview: FormulaPreview, dismiss: () -> Unit) {
     }
 }
 
+private data class MarkdownRenderKey(
+    val normalizedText: String,
+    val themeKey: MarkwonThemeKey,
+    val streamingFormula: Boolean,
+    val typeface: android.graphics.Typeface,
+)
+
 @Composable
 private fun RichMarkdownRenderer(
     text: String,
@@ -1063,82 +1200,57 @@ private fun RichMarkdownRenderer(
     textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyLarge,
 ) {
     val context = LocalContext.current
-    val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
-    val linkColor = MaterialTheme.colorScheme.primary.toArgb()
-    val secondaryTextColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
-    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.62f).toArgb()
-    val codeBackgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f).toArgb()
-    val tableOddRowColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.12f).toArgb()
-    val tableEvenRowColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.04f).toArgb()
-    val tableHeaderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f).toArgb()
+    val cs = MaterialTheme.colorScheme
+    val textColor = cs.onSurface.toArgb()
+    val linkColor = (if (cs.background.luminance() < 0.5f) Color(0xFF7BB3F0) else Color(0xFF2F639D)).toArgb()
+    val secondaryTextColor = cs.onSurfaceVariant.toArgb()
+    val outlineColor = cs.outline.copy(alpha = 0.62f).toArgb()
+    val codeBackgroundColor = cs.surfaceVariant.copy(alpha = 0.48f).toArgb()
+    val tableOddRowColor = cs.surfaceVariant.copy(alpha = 0.12f).toArgb()
+    val tableEvenRowColor = cs.surfaceVariant.copy(alpha = 0.04f).toArgb()
+    val tableHeaderColor = cs.primary.copy(alpha = 0.10f).toArgb()
     val density = LocalDensity.current
     var measuredContentHeightPx by remember { mutableIntStateOf(0) }
     var enlarged by remember(textColor, density, text) { mutableStateOf<FormulaPreview?>(null) }
     enlarged?.let { FormulaViewer(it) { enlarged = null } }
-    val normalizedText = remember(text, streamInProgress) {
-        normalizeLatexForMarkwon(text, streaming = streamInProgress)
-    }
-    // JLaTeXMath takes physical pixels. Match the exact font conversion used
-    // by the TextView, including user font scaling and table-cell typography.
+    val normalizedText = remember(text, streamInProgress) { normalizeLatexForMarkwon(text, streaming = streamInProgress) }
+    // JLaTeXMath takes physical pixels. Match the exact font conversion used by the TextView.
     val bodyTextSizePx = with(density) { textStyle.fontSize.toPx() }
     val displayDensity = density.density
     val markwonThemeKey = remember(
-        displayDensity,
-        bodyTextSizePx,
-        textColor,
-        linkColor,
-        secondaryTextColor,
-        outlineColor,
-        codeBackgroundColor,
-        tableOddRowColor,
-        tableEvenRowColor,
-        tableHeaderColor,
+        displayDensity, bodyTextSizePx, textColor, linkColor, secondaryTextColor,
+        outlineColor, codeBackgroundColor, tableOddRowColor, tableEvenRowColor, tableHeaderColor,
     ) {
         MarkwonThemeKey(
-            density = displayDensity,
-            bodyTextSizePx = bodyTextSizePx,
-            textColor = textColor,
-            linkColor = linkColor,
-            secondaryTextColor = secondaryTextColor,
-            outlineColor = outlineColor,
-            codeBackgroundColor = codeBackgroundColor,
-            tableOddRowColor = tableOddRowColor,
-            tableEvenRowColor = tableEvenRowColor,
-            tableHeaderColor = tableHeaderColor,
+            bodyTextSizePx = bodyTextSizePx, density = displayDensity, textColor = textColor, linkColor = linkColor,
+            secondaryTextColor = secondaryTextColor, outlineColor = outlineColor, codeBackgroundColor = codeBackgroundColor,
+            tableOddRowColor = tableOddRowColor, tableEvenRowColor = tableEvenRowColor, tableHeaderColor = tableHeaderColor,
         )
     }
-    val markwon = remember(context.applicationContext ?: context, markwonThemeKey) {
-        MarkwonCache.getOrCreate(context, markwonThemeKey)
+    val markwon = remember(context.applicationContext ?: context, markwonThemeKey) { MarkwonCache.getOrCreate(context, markwonThemeKey) }
+    val resolvedTypeface = when (textStyle.fontFamily) {
+        FontFamily.Serif -> android.graphics.Typeface.SERIF
+        FontFamily.Monospace -> android.graphics.Typeface.MONOSPACE
+        else -> android.graphics.Typeface.DEFAULT
     }
-    val renderKey = remember(normalizedText, markwonThemeKey, streamInProgress) {
-        // Only formula spans have different interactions after streaming.
-        Triple(normalizedText, markwonThemeKey, streamInProgress && (
-            normalizedText.contains('$') || normalizedText.contains("\\(") || normalizedText.contains("\\[")
-        ))
+    val renderKey = remember(normalizedText, markwonThemeKey, streamInProgress, resolvedTypeface) {
+        MarkdownRenderKey(
+            normalizedText = normalizedText,
+            themeKey = markwonThemeKey,
+            streamingFormula = streamInProgress && (normalizedText.contains('$') || normalizedText.contains("\\(") || normalizedText.contains("\\[")),
+            typeface = resolvedTypeface,
+        )
     }
     val bodyLineHeightPx = with(density) { textStyle.lineHeight.toPx() }
-    val measuredHeightModifier = if (measuredContentHeightPx > 0) {
-        // A newly wrapped line or a resolved formula can grow before the
-        // posted height callback. Never cap this frame at the previous height.
-        Modifier.heightIn(min = with(density) { measuredContentHeightPx.toDp() })
-    } else {
-        Modifier
-    }
+    val measuredHeightModifier = if (measuredContentHeightPx > 0) Modifier.heightIn(min = with(density) { measuredContentHeightPx.toDp() }) else Modifier
     AndroidView(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(measuredHeightModifier),
+        modifier = modifier.fillMaxWidth().then(measuredHeightModifier),
         factory = { viewContext ->
             MeasuredMarkdownTextView(viewContext).apply {
                 layoutParams = android.view.ViewGroup.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                 )
-                when (textStyle.fontFamily) {
-                    FontFamily.Serif -> typeface = android.graphics.Typeface.SERIF
-                    FontFamily.Monospace -> typeface = android.graphics.Typeface.MONOSPACE
-                    else -> typeface = android.graphics.Typeface.DEFAULT
-                }
+                typeface = resolvedTypeface
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, bodyTextSizePx)
                 setTextColor(textColor)
                 setLinkTextColor(linkColor)
@@ -1151,43 +1263,18 @@ private fun RichMarkdownRenderer(
                 setTextIsSelectable(!streamInProgress)
             }
         },
-        onReset = { textView ->
-            textView.resetForReuse()
-        },
+        onReset = { it.resetForReuse() },
         update = { textView ->
-            textView.onContentHeightChanged = { contentHeightPx ->
-                if (contentHeightPx > 0 && contentHeightPx != measuredContentHeightPx) {
-                    measuredContentHeightPx = contentHeightPx
-                }
-            }
-            if (textView.isTextSelectable != !streamInProgress) {
-                textView.setTextIsSelectable(!streamInProgress)
-            }
+            textView.onContentHeightChanged = { h -> if (h > 0 && h != measuredContentHeightPx) measuredContentHeightPx = h }
+            if (textView.isTextSelectable != !streamInProgress) textView.setTextIsSelectable(!streamInProgress)
             textView.onFormulaClick = { enlarged = it }
-            val resolvedTypeface = when (textStyle.fontFamily) {
-                FontFamily.Serif -> android.graphics.Typeface.SERIF
-                FontFamily.Monospace -> android.graphics.Typeface.MONOSPACE
-                else -> android.graphics.Typeface.DEFAULT
-            }
-            textView.applyTypographyIfNeeded(
-                textSizePx = bodyTextSizePx,
-                lineHeightPx = bodyLineHeightPx,
-                textColor = textColor,
-                linkColor = linkColor,
-                typeface = resolvedTypeface,
-            )
-            textView.renderMarkdown(
-                markwon = markwon,
-                markdown = normalizedText,
-                renderKey = renderKey,
-                revealAppendedText = revealAppendedText,
-                streamInProgress = streamInProgress,
-            )
-        }
+            textView.applyTypographyIfNeeded(bodyTextSizePx, bodyLineHeightPx, textColor, linkColor, resolvedTypeface)
+            textView.renderMarkdown(markwon, normalizedText, renderKey, revealAppendedText, streamInProgress)
+        },
     )
 }
 
-private val StaticMarkdownSpannedCache = android.util.LruCache<String, android.text.Spanned>(64)
+private val StaticMarkdownSpannedCache = android.util.LruCache<String, android.text.Spanned>(384)
 
 private class MeasuredMarkdownTextView(
     context: Context,
@@ -1365,7 +1452,7 @@ private class MeasuredMarkdownTextView(
         currentRenderKey = renderKey
         val cacheKey = if (!streamInProgress) "${System.identityHashCode(markwon)}:$markdown" else null
         val cachedParsed = cacheKey?.let { StaticMarkdownSpannedCache.get(it) }
-        val parsed = cachedParsed ?: markwon.toMarkdown(markdown)
+        val parsed = cachedParsed ?: markwon.toMarkdown(delimitBareWebURLs(markdown))
         val formulas = if (cachedParsed != null) emptyArray() else parsed.getSpans(0, parsed.length, JLatexAsyncDrawableSpan::class.java)
         if (cachedParsed == null && cacheKey != null && formulas.isEmpty()) {
             StaticMarkdownSpannedCache.put(cacheKey, parsed)
@@ -1489,16 +1576,20 @@ internal fun containsCjkInLatex(latex: String): Boolean =
         code in 0x2E80..0x9FFF || code in 0xAC00..0xD7AF || code in 0xF900..0xFAFF || code in 0xFF00..0xFFEF
     }
 
+private val LATEX_TEXT_CMD_REGEX = Regex("""\\(?:text|textrm|mathrm|textbf|operatorname|mbox)\{([^{}]*)\}""")
+private val LATEX_SUBSCRIPT_REGEX = Regex("""_\{([^{}]+)\}""")
+private val LATEX_SUPERSCRIPT_REGEX = Regex("""\^\{([^{}]+)\}""")
+private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+
 internal fun renderCjkLatexReadableFallback(latex: String): String {
     var out = latex.trim()
     // Unwrap common text/roman commands while preserving inner CJK text cleanly
-    val textCmdRegex = Regex("""\\(?:text|textrm|mathrm|textbf|operatorname|mbox)\{([^{}]*)\}""")
     repeat(3) {
-        out = textCmdRegex.replace(out) { it.groupValues[1] }
+        out = LATEX_TEXT_CMD_REGEX.replace(out) { it.groupValues[1] }
     }
     // Convert subscript/superscript braces to readable inline typography
-    out = Regex("""_\{([^{}]+)\}""").replace(out) { "_${it.groupValues[1]}" }
-    out = Regex("""\^\{([^{}]+)\}""").replace(out) { "^${it.groupValues[1]}" }
+    out = LATEX_SUBSCRIPT_REGEX.replace(out) { "_${it.groupValues[1]}" }
+    out = LATEX_SUPERSCRIPT_REGEX.replace(out) { "^${it.groupValues[1]}" }
     val symbols = listOf(
         "\\qquad" to "  ",
         "\\quad" to " ",
@@ -1527,7 +1618,7 @@ internal fun renderCjkLatexReadableFallback(latex: String): String {
     for ((cmd, repl) in symbols) {
         out = out.replace(cmd, repl)
     }
-    return out.replace("{", "").replace("}", "").replace(Regex("""\s{2,}"""), " ").trim()
+    return out.replace("{", "").replace("}", "").replace(MULTI_SPACE_REGEX, " ").trim()
 }
 
 private val SHELL_VAR_PATH_PREFIX_REGEX =
@@ -1538,6 +1629,22 @@ private val CURRENCY_BODY_REGEX =
 
 private val HTML_LINE_BREAK_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
 
+private fun skipBacktickSpan(source: String, start: Int, stopAtBlankLine: Boolean = false): Int {
+    var run = 1
+    while (start + run < source.length && source[start + run] == '`') run++
+    var k = start + run
+    while (k < source.length) {
+        if (stopAtBlankLine && source[k] == '\n' && k + 1 < source.length && source[k + 1] == '\n') return start + run
+        if (source[k] == '`') {
+            var closeRun = 1
+            while (k + closeRun < source.length && source[k + closeRun] == '`') closeRun++
+            if (closeRun == run) return k + closeRun
+            k += closeRun
+        } else k++
+    }
+    return start + run
+}
+
 internal fun normalizeHtmlLineBreaks(text: String): String {
     if (!text.contains('<')) return text
     val builder = StringBuilder(text.length)
@@ -1545,8 +1652,7 @@ internal fun normalizeHtmlLineBreaks(text: String): String {
     var openFenceChar: Char? = null
     var openFenceLen = 0
     while (i < text.length) {
-        val atLineStart = i == 0 || text[i - 1] == '\n'
-        if (atLineStart) {
+        if (i == 0 || text[i - 1] == '\n') {
             var pos = i
             while (pos < text.length && (text[pos] == ' ' || text[pos] == '\t')) pos++
             val ch = text.getOrNull(pos)
@@ -1556,57 +1662,31 @@ internal fun normalizeHtmlLineBreaks(text: String): String {
                 val fenceLen = fenceEnd - pos
                 if (fenceLen >= 3) {
                     val lineEnd = text.indexOf('\n', fenceEnd).let { if (it < 0) text.length else it }
-                    val restOfLine = text.substring(fenceEnd, lineEnd)
-                    if (openFenceChar == null) {
-                        if (ch == '~' || !restOfLine.contains('`')) {
-                            openFenceChar = ch
-                            openFenceLen = fenceLen
-                            val copyEnd = if (lineEnd < text.length) lineEnd + 1 else lineEnd
-                            builder.append(text, i, copyEnd)
-                            i = copyEnd
-                            continue
-                        }
-                    } else if (ch == openFenceChar && fenceLen >= openFenceLen && restOfLine.isBlank()) {
-                        openFenceChar = null
-                        openFenceLen = 0
-                        val copyEnd = if (lineEnd < text.length) lineEnd + 1 else lineEnd
-                        builder.append(text, i, copyEnd)
-                        i = copyEnd
-                        continue
+                    val rest = text.substring(fenceEnd, lineEnd)
+                    val copyEnd = if (lineEnd < text.length) lineEnd + 1 else lineEnd
+                    if (openFenceChar == null && (ch == '~' || !rest.contains('`'))) {
+                        openFenceChar = ch; openFenceLen = fenceLen
+                        builder.append(text, i, copyEnd); i = copyEnd; continue
+                    } else if (ch == openFenceChar && fenceLen >= openFenceLen && rest.isBlank()) {
+                        openFenceChar = null; openFenceLen = 0
+                        builder.append(text, i, copyEnd); i = copyEnd; continue
                     }
                 }
             }
             if (openFenceChar != null) {
                 val lineEnd = text.indexOf('\n', i).let { if (it < 0) text.length else it + 1 }
-                builder.append(text, i, lineEnd)
-                i = lineEnd
-                continue
+                builder.append(text, i, lineEnd); i = lineEnd; continue
             }
         }
         if (openFenceChar == null && text[i] == '`') {
-            var tickEnd = i
-            while (tickEnd < text.length && text[tickEnd] == '`') tickEnd++
-            val tickCount = tickEnd - i
-            val closing = findClosingBackticks(text, tickEnd, tickCount)
-            if (closing >= tickEnd) {
-                builder.append(text, i, closing + tickCount)
-                i = closing + tickCount
-                continue
-            }
-            builder.append(text, i, tickEnd)
-            i = tickEnd
-            continue
+            val end = skipBacktickSpan(text, i, stopAtBlankLine = true)
+            builder.append(text, i, end); i = end; continue
         }
         if (openFenceChar == null && text[i] == '<') {
             val match = HTML_LINE_BREAK_REGEX.matchAt(text, i)
-            if (match != null) {
-                builder.append('\n')
-                i = match.range.last + 1
-                continue
-            }
+            if (match != null) { builder.append('\n'); i = match.range.last + 1; continue }
         }
-        builder.append(text[i])
-        i++
+        builder.append(text[i++])
     }
     return builder.toString()
 }
@@ -1620,18 +1700,11 @@ internal fun normalizeLatexForMarkwon(
     val builder = StringBuilder(source.length)
     fun appendFormula(body: String) {
         when {
-            previewLabel != null -> {
-                // Keep simple expressions searchable by sight. A single-line preview
-                // cannot lay out TeX commands, fractions or alignment environments.
-                if (body.length <= 48 && body.none { it in "\\{}\n" }) builder.append(body)
-                else builder.append(previewLabel)
-            }
+            previewLabel != null -> builder.append(if (body.length <= 48 && body.none { it in "\\{}\n" }) body else previewLabel)
             containsCjkInLatex(body) -> builder.append(renderCjkLatexReadableFallback(body))
             else -> builder.append("$$").append(body).append("$$")
         }
     }
-    // Only the transient rendering is abbreviated. A final, failed or cancelled
-    // response is always parsed again from the full original Markdown.
     fun pending(start: Int): Boolean = (streaming || previewLabel != null) &&
         source.length - start <= 512 && source.indexOf("\n\n", start) < 0
     fun finishPending(): String = builder.append(previewLabel ?: "…").toString()
@@ -1640,25 +1713,11 @@ internal fun normalizeLatexForMarkwon(
     var inFence = false
     while (i < source.length) {
         if (source.startsWith("```", i) || source.startsWith("~~~", i)) {
-            inFence = !inFence
-            val marker = source.substring(i, i + 3)
-            builder.append(marker)
-            i += 3
-            continue
+            inFence = !inFence; builder.append(source, i, i + 3); i += 3; continue
         }
         if (!inFence && source[i] == '`') {
-            var tickEnd = i
-            while (tickEnd < source.length && source[tickEnd] == '`') tickEnd++
-            val tickCount = tickEnd - i
-            val closing = findClosingBackticks(source, tickEnd, tickCount)
-            if (closing >= tickEnd) {
-                builder.append(source, i, closing + tickCount)
-                i = closing + tickCount
-                continue
-            }
-            builder.append(source, i, tickEnd)
-            i = tickEnd
-            continue
+            val end = skipBacktickSpan(source, i, stopAtBlankLine = true)
+            builder.append(source, i, end); i = end; continue
         }
         val closing = when {
             inFence -> null
@@ -1671,52 +1730,26 @@ internal fun normalizeLatexForMarkwon(
             val close = source.indexOf(closing, i + 2)
             val newline = if (closing == "\\)") source.indexOf('\n', i + 2) else -1
             if (close > i + 2 && (newline < 0 || close < newline)) {
-                appendFormula(source.substring(i + 2, close))
-                i = close + 2
-                continue
+                appendFormula(source.substring(i + 2, close)); i = close + 2; continue
             }
             if (close < 0 && newline < 0 && pending(i)) return finishPending()
         }
-        if (!inFence &&
-            source[i] == '$' &&
-            (i == 0 || source[i - 1] != '\\') &&
-            !source.startsWith("$$", i) &&
-            i + 1 < source.length &&
-            !source[i + 1].isWhitespace()
+        if (!inFence && source[i] == '$' && (i == 0 || source[i - 1] != '\\') &&
+            !source.startsWith("$$", i) && i + 1 < source.length && !source[i + 1].isWhitespace()
         ) {
             val close = findClosingSingleDollar(source, i + 1)
             if (close > i + 1) {
                 val body = source.substring(i + 1, close)
                 if (!isLikelyNonMathDollarSpan(source, i, close, body)) {
-                    appendFormula(body)
-                    i = close + 1
-                    continue
+                    appendFormula(body); i = close + 1; continue
                 }
             } else if (close < 0 && pending(i) && source[i + 1] == '\\' && source.indexOf('\n', i) < 0) {
-                // A bare dollar or currency amount is not a formula.
                 return finishPending()
             }
         }
-        builder.append(source[i])
-        i++
+        builder.append(source[i++])
     }
     return builder.toString()
-}
-
-private fun findClosingBackticks(source: String, start: Int, tickCount: Int): Int {
-    var i = start
-    while (i < source.length) {
-        if (source[i] == '\n' && i + 1 < source.length && source[i + 1] == '\n') return -1
-        if (source[i] == '`') {
-            var end = i
-            while (end < source.length && source[end] == '`') end++
-            if (end - i == tickCount) return i
-            i = end
-            continue
-        }
-        i++
-    }
-    return -1
 }
 
 private fun findClosingSingleDollar(source: String, start: Int): Int {
@@ -2066,27 +2099,14 @@ private fun hasEstablishedMarkdownTable(source: String): Boolean {
         val nl = source.indexOf('\n', lineStart)
         val lineEnd = if (nl == -1) len else nl
         val trimmedEnd = if (lineEnd > lineStart && source[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
-        var hasPipe = false
-        for (i in lineStart until trimmedEnd) {
-            if (source[i] == '|') {
-                hasPipe = true
-                break
-            }
-        }
-        if (prevHasPipe && hasPipe && isMarkdownTableDivider(source.substring(lineStart, trimmedEnd))) {
-            return true
-        }
+        val hasPipe = (lineStart until trimmedEnd).any { source[it] == '|' }
+        if (prevHasPipe && hasPipe && isMarkdownTableDivider(source.substring(lineStart, trimmedEnd))) return true
         prevHasPipe = hasPipe
         if (nl == -1) break
         lineStart = nl + 1
     }
     return false
 }
-
-private fun hasEstablishedMarkdownTable(lines: List<String>): Boolean =
-    lines.indices.any { index ->
-        index > 0 && lines[index - 1].contains('|') && isMarkdownTableDivider(lines[index])
-    }
 
 internal fun isMarkdownTableDivider(line: String): Boolean {
     if (!line.contains('|')) return false
@@ -2149,80 +2169,37 @@ private fun parseSingleStructuredMarkdownBlock(text: String): MarkdownBlock? {
 @Composable
 fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
-            .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+            .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
     ) {
         val narrow = maxWidth < 600.dp
         var wrap by remember(narrow) { mutableStateOf(narrow) }
         val horizontal = rememberScrollState()
         Column {
-            // Header bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f))
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    block.language ?: stringResource(R.string.markdown_code_block_default_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
-                IconToggleButton(checked = wrap, onCheckedChange = { wrap = it },
-                    modifier = Modifier.size(48.dp).testTag("chat.code.wrap"),
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)).padding(horizontal = 12.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(block.language ?: stringResource(R.string.markdown_code_block_default_label), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                IconToggleButton(
+                    checked = wrap, onCheckedChange = { wrap = it }, modifier = Modifier.size(48.dp).testTag("chat.code.wrap"),
                     colors = androidx.compose.material3.IconButtonDefaults.iconToggleButtonColors(
-                        checkedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f),
-                        checkedContentColor = MaterialTheme.colorScheme.onSurface,
-                    ),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.WrapText, stringResource(R.string.markdown_wrap_lines), Modifier.size(19.dp))
-                }
+                        checkedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f), checkedContentColor = MaterialTheme.colorScheme.onSurface),
+                ) { Icon(Icons.AutoMirrored.Filled.WrapText, stringResource(R.string.markdown_wrap_lines), Modifier.size(19.dp)) }
                 MessageCopyAction(block.code, compact = true)
             }
-            // Code content
-            Text(
-                text = block.code,
-                modifier = Modifier
-                    .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(horizontal))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                ),
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Text(block.code, Modifier.then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(horizontal)).padding(horizontal = 12.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp), color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
-
 
 @Composable
 private fun MarkdownTableCell(text: String, width: Dp, header: Boolean) {
     val normalized = remember(text) { normalizeHtmlLineBreaks(text) }
     val modifier = Modifier.width(width).padding(horizontal = 12.dp)
-    val style = if (header) {
-        MaterialTheme.typography.labelMedium.copy(
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    } else {
-        MaterialTheme.typography.bodySmall.copy(
-            fontFeatureSettings = "tnum",
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
-    // Ordinary labels and numeric columns need neither a native TextView nor a Markdown parser.
-    if (normalized.all { it.isLetterOrDigit() || it.isWhitespace() || it in ".,，。%±:：/()-" } && !normalized.contains("://")) {
-        Text(normalized, modifier = modifier, style = style)
-    } else {
-        RichMarkdownRenderer(text = if (header) "**$normalized**" else normalized, modifier = modifier, textStyle = style)
-    }
+    val style = if (header) MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    else MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum", color = MaterialTheme.colorScheme.onSurface)
+    if (normalized.all { it.isLetterOrDigit() || it.isWhitespace() || it in ".,，。%±:：/()-" } && !normalized.contains("://")) Text(normalized, modifier = modifier, style = style)
+    else RichMarkdownRenderer(if (header) "**$normalized**" else normalized, modifier = modifier, textStyle = style)
 }
 
 @Composable
@@ -2230,66 +2207,148 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
     val scrollState = rememberScrollState()
     val intrinsic = remember(block) { markdownTableColumnWidthsDp(block.header, block.rows) }
     if (intrinsic.isEmpty()) return
-    val density = LocalDensity.current
-    val shape = RoundedCornerShape(14.dp)
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), shape)
-    ) {
+    val density = LocalDensity.current; val shape = RoundedCornerShape(14.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surface).border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), shape)) {
         val viewport = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
-        // Allocate whole pixels so fractional densities cannot leave a seam
-        // or introduce a one-pixel scroll range on an otherwise fitting table.
         val widths = remember(intrinsic, viewport, density) {
             with(density) {
                 val pixels = intrinsic.map { it.dp.roundToPx() }
                 val extra = (viewport - pixels.sum()).coerceAtLeast(0)
-                pixels.mapIndexed { index, width ->
-                    val remainder = if (index < extra % pixels.size) 1 else 0
-                    (width + extra / pixels.size + remainder).toDp()
-                }
+                pixels.mapIndexed { idx, w -> (w + extra / pixels.size + if (idx < extra % pixels.size) 1 else 0).toDp() }
             }
         }
-        val tableWidth = widths.fold(0.dp) { total, width -> total + width }
-        Column(modifier = Modifier.horizontalScroll(scrollState)) {
-            // Header
-            Row(
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
-                    .padding(vertical = 10.dp)
-            ) {
-                widths.forEachIndexed { col, w ->
-                    MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true)
-                }
+        val tableWidth = widths.fold(0.dp) { acc, w -> acc + w }
+        Column(Modifier.horizontalScroll(scrollState)) {
+            Row(Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)).padding(vertical = 10.dp)) {
+                widths.forEachIndexed { col, w -> MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true) }
             }
-            androidx.compose.material3.HorizontalDivider(
-                modifier = Modifier.width(tableWidth),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-            )
-            // Rows
+            androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f))
             block.rows.forEachIndexed { i, row ->
-                Row(
-                    modifier = Modifier
-                        .padding(vertical = 9.dp)
-                ) {
-                    widths.forEachIndexed { col, w ->
-                        MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false)
-                    }
+                Row(Modifier.padding(vertical = 9.dp)) {
+                    widths.forEachIndexed { col, w -> MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false) }
                 }
-                if (i < block.rows.lastIndex) {
-                    androidx.compose.material3.HorizontalDivider(
-                        modifier = Modifier.width(tableWidth),
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    )
-                }
+                if (i < block.rows.lastIndex) androidx.compose.material3.HorizontalDivider(Modifier.width(tableWidth), thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
             }
         }
     }
+}
+
+private fun delimitBareWebURLs(source: String): String {
+    if (!source.contains("http://", ignoreCase = true) && !source.contains("https://", ignoreCase = true)) return source
+    val len = source.length
+    val out = StringBuilder(len + 16)
+    fun isAsciiAlnum(ch: Char) = ch.code.let { it in 0x30..0x39 || it in 0x41..0x5A || it in 0x61..0x7A }
+    fun isForbiddenPreceding(ch: Char) = isAsciiAlnum(ch) || ch in "=\"'<(_-"
+    fun isUrlTerminator(ch: Char): Boolean {
+        val code = ch.code
+        return code <= 0x20 || code == 0x7F || code == 0xA0 || ch in "<>\"'`" ||
+            code in 0x2000..0x206F || code in 0x3000..0x30FF || code in 0x3400..0x4DBF ||
+            code in 0x4E00..0x9FFF || code in 0xAC00..0xD7AF || code in 0xF900..0xFAFF ||
+            code in 0xFE30..0xFE4F || code in 0xFF00..0xFFEF || ch.isWhitespace()
+    }
+    fun matchSchemeLength(idx: Int): Int = when {
+        source.regionMatches(idx, "https://", 0, 8, ignoreCase = true) -> 8
+        source.regionMatches(idx, "http://", 0, 7, ignoreCase = true) -> 7
+        else -> 0
+    }
+    fun findBalancedParenEnd(openParen: Int): Int {
+        var depth = 0; var j = openParen
+        while (j < len) {
+            val ch = source[j]
+            if (ch == '\\' && j + 1 < len) { j += 2; continue }
+            if (ch == '\n' && j + 1 < len && source[j + 1] == '\n') return -1
+            if (ch == '(') depth++ else if (ch == ')' && --depth == 0) return j + 1
+            j++
+        }
+        return -1
+    }
+    fun findInlineLinkEnd(openBracket: Int): Int {
+        var depth = 0; var j = openBracket
+        while (j < len) {
+            val ch = source[j]
+            if (ch == '\\' && j + 1 < len) { j += 2; continue }
+            if (ch == '\n' && j + 1 < len && source[j + 1] == '\n') return -1
+            if (ch == '`') { j = skipBacktickSpan(source, j); continue }
+            if (ch == '[') depth++
+            else if (ch == ']' && --depth == 0) return if (j + 1 < len && source[j + 1] == '(') findBalancedParenEnd(j + 1) else -1
+            j++
+        }
+        return -1
+    }
+    fun trimTrailingPunctuation(start: Int, end: Int): Int {
+        var e = end
+        while (e > start) {
+            val last = source[e - 1]
+            when (last) {
+                '.', ',', ';', ':', '!', '?' -> e--
+                ')', ']', '}' -> {
+                    val open = if (last == ')') '(' else if (last == ']') '[' else '{'
+                    var opens = 0; var closes = 0
+                    for (k in start until e) { if (source[k] == open) opens++ else if (source[k] == last) closes++ }
+                    if (closes > opens) e-- else return e
+                }
+                else -> return e
+            }
+        }
+        return e
+    }
+    fun hasValidHost(start: Int, end: Int): Boolean {
+        var h = start
+        while (h < end && source[h] !in "/?#") h++
+        return h > start && (start until h).any { isAsciiAlnum(source[it]) }
+    }
+
+    var i = 0; var atLineStart = true; var fenceChar = '\u0000'; var fenceLen = 0
+    while (i < len) {
+        if (atLineStart) {
+            val lineEnd = source.indexOf('\n', i).let { if (it == -1) len else it }
+            val nextLine = if (lineEnd < len) lineEnd + 1 else lineEnd
+            var indentEnd = i
+            while (indentEnd < lineEnd && indentEnd - i < 3 && (source[indentEnd] == ' ' || source[indentEnd] == '\t')) indentEnd++
+            if (fenceChar != '\u0000') {
+                if (indentEnd < lineEnd && source[indentEnd] == fenceChar) {
+                    var run = 0; while (indentEnd + run < lineEnd && source[indentEnd + run] == fenceChar) run++
+                    if (run >= fenceLen && (indentEnd + run until lineEnd).all { source[it] in " \t\r" }) { fenceChar = '\u0000'; fenceLen = 0 }
+                }
+                out.append(source, i, nextLine); i = nextLine; continue
+            } else if (indentEnd < lineEnd && (source[indentEnd] == '`' || source[indentEnd] == '~')) {
+                val marker = source[indentEnd]
+                var run = 0; while (indentEnd + run < lineEnd && source[indentEnd + run] == marker) run++
+                if (run >= 3 && (marker != '`' || (indentEnd + run until lineEnd).none { source[it] == '`' })) {
+                    fenceChar = marker; fenceLen = run; out.append(source, i, nextLine); i = nextLine; continue
+                }
+            }
+        }
+        val ch = source[i]
+        if (ch == '\n') { out.append(ch); i++; atLineStart = true; continue }
+        atLineStart = false
+        if (ch == '\\' && i + 1 < len) { out.append(source, i, i + 2); atLineStart = source[i + 1] == '\n'; i += 2; continue }
+        if (ch == '`') { val end = skipBacktickSpan(source, i); out.append(source, i, end); atLineStart = source[end - 1] == '\n'; i = end; continue }
+        if (ch == '<' && matchSchemeLength(i + 1) > 0) {
+            var j = i + 1; while (j < len && source[j] != '>' && source[j] != '<' && !source[j].isWhitespace()) j++
+            if (j < len && source[j] == '>') { out.append(source, i, j + 1); i = j + 1; continue }
+        }
+        if (ch == '[') {
+            val linkEnd = findInlineLinkEnd(i)
+            if (linkEnd >= 0) { out.append(source, i, linkEnd); atLineStart = source[linkEnd - 1] == '\n'; i = linkEnd; continue }
+        }
+        if (ch == ']' && i + 1 < len && source[i + 1] == '(') {
+            val destEnd = findBalancedParenEnd(i + 1)
+            if (destEnd >= 0) { out.append(source, i, destEnd); atLineStart = source[destEnd - 1] == '\n'; i = destEnd; continue }
+        }
+        val schemeLen = matchSchemeLength(i)
+        if (schemeLen > 0) {
+            if (i == 0 || !isForbiddenPreceding(source[i - 1])) {
+                var urlEnd = i + schemeLen
+                while (urlEnd < len && !isUrlTerminator(source[urlEnd])) urlEnd++
+                urlEnd = trimTrailingPunctuation(i + schemeLen, urlEnd)
+                if (hasValidHost(i + schemeLen, urlEnd)) { out.append('<').append(source, i, urlEnd).append('>'); i = urlEnd; continue }
+            }
+            out.append(source, i, i + schemeLen); i += schemeLen; continue
+        }
+        out.append(ch); i++
+    }
+    return out.toString()
 }
 
 

@@ -1,50 +1,25 @@
 <script lang="ts">
-    import PrototypeIcon from './PrototypeIcon.svelte';
-    import { workspaceDialog } from '../lib/workspacePageLocation';
-    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
-    const ownDialog = workspaceDialog();
-    import { workspaceUnloadScope } from '../lib/workspacePageLocation';
-    const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { tick } from 'svelte';
+    import PrototypeIcon from './PrototypeIcon.svelte';
+    import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import { workspaceDialog, workspaceUnloadScope } from '../lib/workspacePageLocation';
+    import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { locale, t } from '../lib/i18n';
     import { importExecutionCapabilities, type RemoteProfile } from '../lib/modelProfiles';
     import { validEndpointURL } from '../lib/modelEndpoints';
     import { isValidCredentialToken } from '../lib/endpointCredentials';
     import { newSourceId } from '../lib/dataSources';
-    import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
 
-    let { profiles, stageOnly, onCreate }: { profiles: RemoteProfile[]; stageOnly: boolean; onCreate: (profile: RemoteProfile, apiKey?: string) => Promise<string | null> } = $props();
-    let dialog: HTMLDialogElement;
-    let confirmation: ConfirmationHandle;
-    let endpointId = $state('');
-    let endpointName = $state('');
-    let baseURL = $state('');
-    let apiKey = $state('');
-    let showApiKey = $state(false);
-    let wireProtocol = $state('chat_completions');
-    let modelName = $state('');
-    let displayName = $state('');
-    let priority = $state(50);
-    let temperature = $state<number | null>(null);
-    let topP = $state<number | null>(null);
-    let topK = $state<number | null>(null);
-    let capabilities = $state<string[]>(['chat']);
-    let executionCapabilities = $state(importExecutionCapabilities());
-    let advancedOpen = $state(false);
-    let opened = $state(false);
-    let baseline = $state('');
-    let saving = $state(false);
-    let submitError = $state('');
-    const suggestedEndpointName = $derived.by(() => {
-        if (!validEndpointURL(baseURL)) return '';
-        return new URL(baseURL.trim()).host;
-    });
-    function draftSnapshot() {
-        return JSON.stringify([endpointId, endpointName, baseURL, apiKey, wireProtocol, modelName, displayName, priority, temperature, topP, topK, capabilities, executionCapabilities]);
-    }
-    const dirty = $derived(opened && draftSnapshot() !== baseline);
+    const ownDialog = workspaceDialog();
+    const acceptsWorkspaceUnload = workspaceUnloadScope();
     const uses = ['chat', 'retrieval', 'issue_repair', 'sensitive_data'];
+    const executionFlags = [
+        ['toolCalls', 'remote.execution.tool_calls'],
+        ['imageInput', 'remote.execution.image_input'],
+        ['reasoning', 'remote.execution.reasoning'],
+        ['samplingParameters', 'remote.execution.sampling'],
+    ] as const;
     const providerPresets = [
         { id: 'openai', label: 'OpenAI', name: 'OpenAI', baseURL: 'https://api.openai.com/v1', wireProtocol: 'responses', modelHint: 'gpt-5.4' },
         { id: 'anthropic', label: 'Anthropic', name: 'Anthropic', baseURL: 'https://api.anthropic.com/v1', wireProtocol: 'anthropic', modelHint: 'claude-sonnet-4-5' },
@@ -54,107 +29,111 @@
         { id: 'ollama', label: 'Ollama', name: 'Ollama', baseURL: 'http://127.0.0.1:11434/v1', wireProtocol: 'chat_completions', modelHint: 'llama3.2' },
         { id: 'custom', label: '', name: '', baseURL: '', wireProtocol: 'chat_completions', modelHint: '' },
     ] as const;
-    const activePreset = $derived(providerPresets.find(preset => preset.id !== 'custom' && preset.baseURL === baseURL.trim() && preset.wireProtocol === wireProtocol)?.id ?? 'custom');
+
+    let { profiles, stageOnly, onCreate }: { profiles: RemoteProfile[]; stageOnly: boolean; onCreate: (profile: RemoteProfile, apiKey?: string) => Promise<string | null> } = $props();
+    let dialog: HTMLDialogElement;
+    let confirmation: ConfirmationHandle;
+    let endpointId = $state(''), endpointName = $state(''), baseURL = $state(''), apiKey = $state('');
+    let showApiKey = $state(false), wireProtocol = $state('chat_completions'), modelName = $state(''), displayName = $state('');
+    let priority = $state(50), temperature = $state<number | null>(null), topP = $state<number | null>(null), topK = $state<number | null>(null);
+    let capabilities = $state<string[]>(['chat']);
+    let executionCapabilities = $state(importExecutionCapabilities());
+    let advancedOpen = $state(false), opened = $state(false), baseline = $state(''), saving = $state(false), submitError = $state('');
+
+    const suggestedEndpointName = $derived(validEndpointURL(baseURL) ? new URL(baseURL.trim()).host : '');
+    const draftSnapshot = () => JSON.stringify([endpointId, endpointName, baseURL, apiKey, wireProtocol, modelName, displayName, priority, temperature, topP, topK, capabilities, executionCapabilities]);
+    const dirty = $derived(opened && draftSnapshot() !== baseline);
+    const activePreset = $derived(providerPresets.find(p => p.id !== 'custom' && p.baseURL === baseURL.trim() && p.wireProtocol === wireProtocol)?.id ?? 'custom');
+    const activePresetHint = $derived(providerPresets.find(p => p.id === activePreset)?.modelHint || '');
+
     function applyPreset(preset: typeof providerPresets[number]) {
         submitError = '';
-        if (activePreset !== preset.id) {
-            apiKey = '';
-            showApiKey = false;
-        }
-        if (preset.id === 'custom') {
-            endpointName = '';
-            baseURL = '';
-            wireProtocol = 'chat_completions';
-            return;
-        }
-        endpointName = preset.name;
-        baseURL = preset.baseURL;
-        wireProtocol = preset.wireProtocol;
+        if (activePreset !== preset.id) { apiKey = ''; showApiKey = false; }
+        endpointName = preset.id === 'custom' ? '' : preset.name;
+        baseURL = preset.id === 'custom' ? '' : preset.baseURL;
+        wireProtocol = preset.id === 'custom' ? 'chat_completions' : preset.wireProtocol;
     }
+
     const priorityInvalid = $derived(!Number.isSafeInteger(priority) || priority < 0 || priority > 100);
-    const duplicateModel = $derived(
-        Boolean(modelName.trim()) &&
-            profiles.some(profile => profile.endpoint.id === endpointId && profile.modelName.toLowerCase() === modelName.trim().toLowerCase()),
-    );
+    const duplicateModel = $derived(Boolean(modelName.trim()) && profiles.some(p => p.endpoint.id === endpointId && p.modelName.toLowerCase() === modelName.trim().toLowerCase()));
     const apiKeyInvalid = $derived(!endpointId && Boolean(apiKey.trim()) && !isValidCredentialToken(apiKey));
     const validationErrorKey = $derived.by(() => {
         if (!endpointId && !validEndpointURL(baseURL)) return 'remote.validation_url';
         if (apiKeyInvalid) return 'credential.invalidToken';
         if (!modelName.trim()) return 'remote.validation_model_id';
         if (duplicateModel) return 'remote.validation_duplicate_model';
-        if (!capabilities.some(value => value !== 'sensitive_data')) return 'remote.validation_capabilities';
+        if (!capabilities.some(v => v !== 'sensitive_data')) return 'remote.validation_capabilities';
         if (priorityInvalid) return 'remote.validation_priority';
         return null;
     });
     const valid = $derived(validationErrorKey === null);
 
-    $effect(() => {
-        if (opened && priorityInvalid) {
-            advancedOpen = true;
-        }
-    });
+    $effect(() => { if (opened && priorityInvalid) advancedOpen = true; });
 
     export function open(endpoint?: RemoteProfile['endpoint'], initialModelName = '', initialEndpointName = '') {
-        endpointId = endpoint?.id ?? '';
-        endpointName = endpoint?.name ?? initialEndpointName;
-        baseURL = endpoint?.baseURL ?? '';
-        apiKey = '';
-        showApiKey = false;
+        endpointId = endpoint?.id ?? ''; endpointName = endpoint?.name ?? initialEndpointName;
+        baseURL = endpoint?.baseURL ?? ''; apiKey = ''; showApiKey = false;
         wireProtocol = endpoint?.wireProtocol ?? 'chat_completions';
-        modelName = initialModelName; displayName = ''; priority = 50; temperature = null; topP = null; topK = null; capabilities = ['chat'];
+        modelName = initialModelName; displayName = ''; priority = 50;
+        temperature = null; topP = null; topK = null; capabilities = ['chat'];
         executionCapabilities = importExecutionCapabilities();
-        advancedOpen = false;
-        submitError = '';
-        baseline = draftSnapshot();
-        opened = true;
+        advancedOpen = false; submitError = ''; baseline = draftSnapshot(); opened = true;
         void tick().then(() => {
             if (!opened || !dialog?.isConnected || dialog.open) return;
             dialog.showModal();
-            dialog.querySelector<HTMLInputElement>(endpointId ? 'input[data-model-id]' : 'input[type=url]')?.focus({preventScroll: true});
+            dialog.querySelector<HTMLInputElement>(endpointId ? 'input[data-model-id]' : 'input[type=url]')?.focus({ preventScroll: true });
         });
     }
+
     async function close(event?: Event) {
         event?.preventDefault();
         if (saving) return;
-        if (dirty
-            && !await confirmation.ask({ title: t($locale, 'remote.discard_title'), description: t($locale, 'remote.discard_body'),
-                confirmLabel: t($locale, 'models.discard'), cancelLabel: t($locale, 'models.continueEditing'), destructive: true })) return;
-        apiKey = '';
-        dialog.close(); opened = false;
+        if (dirty && !await confirmation.ask({
+            title: t($locale, 'remote.discard_title'), description: t($locale, 'remote.discard_body'),
+            confirmLabel: t($locale, 'models.discard'), cancelLabel: t($locale, 'models.continueEditing'), destructive: true,
+        })) return;
+        apiKey = ''; dialog.close(); opened = false;
     }
+
     async function save(event: SubmitEvent) {
         event.preventDefault();
         if (saving) return;
         submitError = '';
-        if (!valid) {
-            if (priorityInvalid) advancedOpen = true;
-            return;
-        }
-        const existingEndpoint = profiles.find(profile => profile.endpoint.id === endpointId)?.endpoint;
+        if (!valid) { if (priorityInvalid) advancedOpen = true; return; }
+        const existingEndpoint = profiles.find(p => p.endpoint.id === endpointId)?.endpoint;
         const endpoint = existingEndpoint ? { ...existingEndpoint } : {
             id: newSourceId(), name: endpointName.trim() || suggestedEndpointName, baseURL: baseURL.trim(), wireProtocol,
-            enabled: true, order: new Set(profiles.map(profile => profile.endpoint.id)).size,
+            enabled: true, order: new Set(profiles.map(p => p.endpoint.id)).size,
         };
-        const trimmedKey = !endpointId ? apiKey.trim() : '';
-        const profile: RemoteProfile = { id: newSourceId(), provider: 'openai-compatible', displayName: displayName.trim() || modelName.trim(),
+        const profile: RemoteProfile = {
+            id: newSourceId(), provider: 'openai-compatible', displayName: displayName.trim() || modelName.trim(),
             modelName: modelName.trim(), revision: 0, enabled: true, selected: false, priority, endpoint,
-            order: profiles.filter(profile => profile.endpoint.id === endpoint.id).length,
+            order: profiles.filter(p => p.endpoint.id === endpoint.id).length,
             capabilities: [...capabilities], executionCapabilities: { ...executionCapabilities }, reasoning: null,
-            parameters: { temperature, topP, topK, maxOutputTokens: 16384,
-                presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '' } };
+            parameters: { temperature, topP, topK, maxOutputTokens: 16384, presencePenalty: 0, frequencyPenalty: 0, seed: null, stopSequences: '' },
+        };
         saving = true;
         try {
-            const failure = await onCreate(profile, trimmedKey || undefined);
+            const failure = await onCreate(profile, (!endpointId ? apiKey.trim() : '') || undefined);
             if (failure) { submitError = failure; return; }
-            apiKey = '';
-            dialog.close(); opened = false;
+            apiKey = ''; dialog.close(); opened = false;
         } finally { saving = false; }
+    }
+
+    function setSampling(setter: (v: number | null) => void, event: Event & { currentTarget: HTMLInputElement }) {
+        const raw = event.currentTarget.value;
+        setter(raw === '' ? null : event.currentTarget.valueAsNumber);
+        if (raw !== '' && !executionCapabilities.samplingParameters) executionCapabilities.samplingParameters = true;
     }
 </script>
 
-<svelte:window onbeforeunload={event => { if (!acceptsWorkspaceUnload(event)) return; if (dirty) { event.preventDefault(); event.returnValue = ''; } }} />
+{#snippet samplingInput(labelKey: string, val: number | null, setter: (v: number | null) => void, min: number, max: number, step: string)}
+    <label>{t($locale, labelKey)}<input type="number" value={val == null ? '' : val} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={e => setSampling(setter, e)} {min} {max} {step} /></label>
+{/snippet}
+
+<svelte:window onbeforeunload={event => { if (acceptsWorkspaceUnload(event) && dirty) { event.preventDefault(); event.returnValue = ''; } }} />
 <ConfirmationDialog bind:this={confirmation} />
-<dialog use:ownDialog use:dialogBackdropDismiss={() => { void close(); }} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
+<dialog use:ownDialog use:dialogBackdropDismiss={() => void close()} bind:this={dialog} oncancel={close} aria-label={t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}>
     <form onsubmit={save} aria-busy={saving}>
         <header><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" disabled={saving} aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
         <div class="fields" inert={saving}>
@@ -166,25 +145,17 @@
                     {/each}
                 </div>
                 <label>{t($locale, 'remote.base_url')}<input type="url" bind:value={baseURL} placeholder="https://api.example.com/v1" required /></label>
-                <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={providerPresets.find(p => p.id === activePreset)?.modelHint || ''} required /></label>
-                <label>
-                    {t($locale, 'remote.api_key_optional')}
+            {:else}
+                <p class="muted">{endpointName} · {baseURL}</p>
+            {/if}
+            <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={activePresetHint} required /></label>
+            {#if !endpointId}
+                <label>{t($locale, 'remote.api_key_optional')}
                     <div class="secret-input-row">
-                        <input
-                            type={showApiKey ? 'text' : 'password'}
-                            bind:value={apiKey}
-                            autocomplete="new-password"
-                            autocapitalize="none"
-                            spellcheck="false"
-                            placeholder={t($locale, 'remote.api_key_placeholder')}
-                        />
-                        <button type="button" class="toggle-secret-btn" onclick={() => (showApiKey = !showApiKey)}>
-                            {t($locale, showApiKey ? 'shell.login.hide' : 'shell.login.show')}
-                        </button>
+                        <input type={showApiKey ? 'text' : 'password'} bind:value={apiKey} autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder={t($locale, 'remote.api_key_placeholder')} />
+                        <button type="button" class="toggle-secret-btn" onclick={() => (showApiKey = !showApiKey)}>{t($locale, showApiKey ? 'shell.login.hide' : 'shell.login.show')}</button>
                     </div>
                 </label>
-            {:else}<p class="muted">{endpointName} · {baseURL}</p>
-            <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={providerPresets.find(p => p.id === activePreset)?.modelHint || ''} required /></label>
             {/if}
             <details class="disclosure" bind:open={advancedOpen}>
                 <summary>{t($locale, 'remote.advanced')}</summary>
@@ -192,19 +163,18 @@
                     <label>{t($locale, 'remote.display_name')}<input bind:value={displayName} maxlength="512" placeholder={modelName} /></label>
                     <div class="uses"><span>{t($locale, 'remote.capabilities_hint')}</span>{#each uses as use}<label><input type="checkbox" value={use} bind:group={capabilities} />{t($locale, `remote.capability.${use}`)}</label>{/each}</div>
                     <div class="uses"><span>{t($locale, 'remote.execution_capabilities_hint')}</span>
-                        <label><input type="checkbox" bind:checked={executionCapabilities.toolCalls} />{t($locale, 'remote.execution.tool_calls')}</label>
-                        <label><input type="checkbox" bind:checked={executionCapabilities.imageInput} />{t($locale, 'remote.execution.image_input')}</label>
-                        <label><input type="checkbox" bind:checked={executionCapabilities.reasoning} />{t($locale, 'remote.execution.reasoning')}</label>
-                        <label><input type="checkbox" bind:checked={executionCapabilities.samplingParameters} />{t($locale, 'remote.execution.sampling')}</label>
+                        {#each executionFlags as [key, labelKey]}
+                            <label><input type="checkbox" bind:checked={executionCapabilities[key]} />{t($locale, labelKey)}</label>
+                        {/each}
                     </div>
                     <p class="muted">{t($locale, 'remote.execution_confirm_add')}</p>
                     {#if !endpointId}
                         <label>{t($locale, 'remote.endpoint_name')}<input bind:value={endpointName} maxlength="512" placeholder={suggestedEndpointName} /></label>
                         <label>{t($locale, 'remote.protocol')}<select bind:value={wireProtocol}><option value="chat_completions">Chat Completions</option><option value="responses">Responses</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Google Gemini</option></select></label>
                     {/if}
-                    <label>{t($locale, 'models.temperature')}<input type="number" value={temperature == null ? '' : temperature} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={event => { const raw = event.currentTarget.value; temperature = raw === '' ? null : event.currentTarget.valueAsNumber; if (raw !== '' && !executionCapabilities.samplingParameters) executionCapabilities.samplingParameters = true; }} min="0" max="2" step="any" /></label>
-                    <label>{t($locale, 'modelDisplay.topP')}<input type="number" value={topP == null ? '' : topP} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={event => { const raw = event.currentTarget.value; topP = raw === '' ? null : event.currentTarget.valueAsNumber; if (raw !== '' && !executionCapabilities.samplingParameters) executionCapabilities.samplingParameters = true; }} min="0" max="1" step="any" /></label>
-                    <label>{t($locale, 'modelDisplay.topK')}<input type="number" value={topK == null ? '' : topK} placeholder={t($locale, 'models.samplingDefaultPlaceholder')} oninput={event => { const raw = event.currentTarget.value; topK = raw === '' ? null : event.currentTarget.valueAsNumber; if (raw !== '' && !executionCapabilities.samplingParameters) executionCapabilities.samplingParameters = true; }} min="1" max="1000" step="1" /></label>
+                    {@render samplingInput('models.temperature', temperature, v => (temperature = v), 0, 2, 'any')}
+                    {@render samplingInput('modelDisplay.topP', topP, v => (topP = v), 0, 1, 'any')}
+                    {@render samplingInput('modelDisplay.topK', topK, v => (topK = v), 1, 1000, '1')}
                     <label>{t($locale, 'remote.priority')}<input type="number" bind:value={priority} min="0" max="100" step="1" required /></label>
                     {#if wireProtocol === 'chat_completions'}
                         <label>{t($locale, 'remote.execution.output_field')}

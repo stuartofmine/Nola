@@ -385,3 +385,117 @@ struct AppleResumableExpertMessageCard: View {
         }
     }
 }
+
+/// Shared sender avatar + name column rendered beside expert replies on macOS and iOS.
+struct AppleExpertIdentityColumn: View {
+    let name: String
+    let avatarSize: CGFloat
+    let columnWidth: CGFloat
+    let showsSender: Bool
+    var topPadding: CGFloat = 0
+    var nameIdentifier: String? = nil
+
+    var body: some View {
+        VStack(spacing: 6) {
+            AppleExpertAvatar(name: name, size: avatarSize)
+            AppleExpertName(name: name, alignment: .center)
+                .accessibilityIdentifier(nameIdentifier ?? "")
+        }
+        .frame(width: columnWidth)
+        .padding(.top, topPadding)
+        .opacity(showsSender ? 1 : 0)
+        .accessibilityHidden(!showsSender)
+    }
+}
+
+/// Shared subagent-callable toggle used by both macOS and iOS expert editors.
+struct AppleExpertSubagentToggle: View {
+    @Binding var isOn: Bool
+    let title: String
+    let caption: String
+    let accessibilityIdentifier: String
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    #if os(iOS)
+                    .font(.subheadline.weight(.medium))
+                    #endif
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier(accessibilityIdentifier)
+    }
+}
+
+/// Shared draft dirty-check & role application logic for macOS & iOS expert editors.
+nonisolated enum AppleExpertDraftHelpers {
+    static func applyRole(
+        _ role: AppleExpertRoleTemplate,
+        locale: Locale,
+        configuration: inout AppleExpertConfigurationDraft,
+        name: inout String,
+        description: inout String,
+        forceMetadata: Bool = false
+    ) {
+        configuration.templateID = role.id
+        configuration.systemPrompt = role.prompt
+        configuration.allowedTools = role.toolPack.tools
+        if forceMetadata || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            name = role.localizedName(locale: locale)
+        }
+        if forceMetadata || description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            description = role.localizedDescription(locale: locale)
+        }
+    }
+
+    static func isEditorDirty(
+        name: String,
+        description: String,
+        configuration: AppleExpertConfigurationDraft,
+        bubbleColor: AppleExpertBubbleColor,
+        savedBubbleColor: AppleExpertBubbleColor,
+        original: ApplePersistentAgent<AppleCoreJSONValue>?,
+        isEnabled: Bool? = nil,
+        hasRemovedModelOverrides: Bool = false
+    ) -> Bool {
+        guard let originalDraft = try? AppleExpertConfigurationDraft(defaults: original?.defaults ?? .object([:])) else {
+            return true
+        }
+        let enabledChanged = isEnabled.map { $0 != (original?.availability == "active" || original == nil) } ?? false
+        return name != (original?.name ?? "")
+            || description != (original?.description ?? "")
+            || enabledChanged
+            || configuration != originalDraft
+            || hasRemovedModelOverrides
+            || bubbleColor != savedBubbleColor
+    }
+}
+
+/// Preserve canonical source order even with missing/skewed wall clocks.
+nonisolated enum AppleExpertTimelineOrder {
+    static func attach<Item>(
+        ordinary: [Item],
+        replies: [Item],
+        ordinaryID: (Item) -> String?,
+        parentID: (Item) -> String?
+    ) -> [Item] {
+        var consumed = Set<Int>()
+        var result: [Item] = []
+        for item in ordinary {
+            result.append(item)
+            guard let id = ordinaryID(item) else { continue }
+            for (index, reply) in replies.enumerated() where !consumed.contains(index) {
+                guard let parent = parentID(reply), parent == id ||
+                    (UUID(uuidString: parent) != nil && UUID(uuidString: parent) == UUID(uuidString: id)) else { continue }
+                result.append(reply)
+                consumed.insert(index)
+            }
+        }
+        result.append(contentsOf: replies.enumerated().filter { !consumed.contains($0.offset) }.map(\.element))
+        return result
+    }
+}

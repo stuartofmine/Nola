@@ -183,13 +183,27 @@ struct MacConversationSidebar: View {
         let conversations: [MacConversation]
     }
 
-    private func workspaceDisplayName(for path: String?) -> (label: String, fullPath: String) {
+    private func normalizedWorkspaceKey(for path: String?) -> String {
         let trimmed = (path ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty else { return "" }
+        let standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        let scratchPath = MacAppEnvironment.shared.scratchWorkspaceURL.standardizedFileURL.path
+        if standardized == scratchPath
+            || standardized.hasSuffix("/Nola/Runtime/Scratch")
+            || standardized.hasSuffix("/Nola/Workspace") {
+            return ""
+        }
+        return standardized.hasSuffix("/") && standardized.count > 1
+            ? String(standardized.dropLast())
+            : standardized
+    }
+
+    private func workspaceDisplayName(for path: String?) -> (label: String, fullPath: String) {
+        let clean = normalizedWorkspaceKey(for: path)
+        guard !clean.isEmpty else {
             let fallback = String(localized: "mac.sidebar.default_workspace", defaultValue: "Default Workspace")
             return (fallback, fallback)
         }
-        let clean = trimmed.hasSuffix("/") && trimmed.count > 1 ? String(trimmed.dropLast()) : trimmed
         let last = URL(fileURLWithPath: clean).lastPathComponent
         return (last.isEmpty ? clean : last, clean)
     }
@@ -228,7 +242,7 @@ struct MacConversationSidebar: View {
             var order: [String] = []
             var buckets: [String: (label: String, fullPath: String, items: [MacConversation], latest: Date)] = [:]
             for conversation in activeList {
-                let key = (conversation.workspaceRoot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = normalizedWorkspaceKey(for: conversation.workspaceRoot)
                 if var bucket = buckets[key] {
                     bucket.items.append(conversation)
                     if conversation.updatedAt > bucket.latest { bucket.latest = conversation.updatedAt }

@@ -1,113 +1,62 @@
 package com.nola.ui.screen.chat
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import kotlinx.coroutines.delay
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import android.content.Context
-import android.content.Intent
+import android.content.*
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.*
+import android.provider.MediaStore
+import android.util.Base64
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.*
 import androidx.core.content.FileProvider
 import com.nola.R
 import com.nola.core.NolaJson
 import com.nola.domain.model.AnswerSource
-import com.nola.domain.projection.ConversationProjectionV1
-import com.nola.domain.projection.PartArtifact
-import com.nola.domain.projection.cardFacts
-import com.nola.ui.components.NolaAlertDialog
-import com.nola.ui.components.NolaColors
-import com.nola.ui.components.NolaDisclosureBar
-import com.nola.ui.components.NolaDisclosureChevron
-import com.nola.ui.components.ThinkingBody
-import com.nola.ui.components.ThinkingBodyVisibleCharactersKey
-import com.nola.ui.components.ToolPayloadPanel
-import com.nola.ui.components.hostToolDisplayName
-import com.nola.ui.components.nolaDisclosureEnter
-import com.nola.ui.components.nolaDisclosureExit
-import com.nola.ui.components.openableToolUri
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import com.nola.domain.projection.*
+import com.nola.ui.components.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import java.io.*
 import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
+import java.util.*
+
+private val prettyToolJson = NolaJson.Pretty
+private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+private val PDF_MAGIC = "%PDF-".encodeToByteArray()
+private val IMAGE_FILENAME_SANITIZE_REGEX = Regex("[^A-Za-z0-9._-]")
+private val THINKING_HEADING_REGEX = Regex("(?m)^\\s*#{1,6}\\s+")
+private val THINKING_BOLD_REGEX = Regex("\\*\\*(.+?)\\*\\*")
+private val THINKING_INLINE_CODE_REGEX = Regex("`([^`]+)`")
+private val THINKING_MULTI_NEWLINE_REGEX = Regex("\\n{3,}")
+private val IMAGE_EXTENSIONS = listOf(".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".heic", ".heif")
+private val TEXT_EXTENSIONS = listOf(
+    ".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".log",
+    ".rs", ".kt", ".kts", ".java", ".swift", ".ts", ".tsx", ".js", ".jsx", ".py", ".sh", ".sql", ".html", ".css",
+)
 
 /** Production cards read typed canonical facts directly, for both live and restored messages. */
 @Composable
@@ -120,318 +69,137 @@ internal fun CanonicalActivityCards(
     thinkingEnabled: Boolean = true,
     hasStreamingText: Boolean = false,
 ) {
-    // Callers pass a contiguous canonical segment. Keep steps in that order.
     require(parts.all {
         it is ConversationProjectionV1.Part.Reasoning ||
             it is ConversationProjectionV1.Part.Tool ||
             it is ConversationProjectionV1.Part.Compaction
     })
-    val activity = parts
-    val placeholderId = visibleReasoningPlaceholderId(activity, isLive)
-    val visible = activity.filter { it !is ConversationProjectionV1.Part.Reasoning ||
-        (thinkingEnabled && (!it.summary.isNullOrBlank() || it.partId == placeholderId)) }
+    val placeholderId = visibleReasoningPlaceholderId(parts, isLive)
+    val visible = parts.filter {
+        it !is ConversationProjectionV1.Part.Reasoning ||
+            (thinkingEnabled && (!it.summary.isNullOrBlank() || it.partId == placeholderId))
+    }
     if (visible.isEmpty()) return
-    // The live preview never opens earlier calls, including recovered failures.
-    val expanded = choices.expandedFor(activity) ?: false
+    val expanded = choices.expandedFor(parts) ?: false
     val singleReasoning = visible.singleOrNull() as? ConversationProjectionV1.Part.Reasoning
     val hasReasoning = visible.any { it is ConversationProjectionV1.Part.Reasoning }
-    val heading = if (isLive) R.string.chat_processing else if (singleReasoning != null) when {
-        reasoningIsFinished(singleReasoning.state, isLive) -> R.string.thinking_process
-        singleReasoning.summary.isNullOrBlank() -> R.string.chat_processing
-        else -> R.string.chat_thinking
-    } else if (hasReasoning) {
-        R.string.thinking_process
-    } else {
-        R.string.chat_execution_process
+    val heading = when {
+        isLive -> R.string.chat_processing
+        singleReasoning != null -> when {
+            reasoningIsFinished(singleReasoning.state, isLive) -> R.string.thinking_process
+            singleReasoning.summary.isNullOrBlank() -> R.string.chat_processing
+            else -> R.string.chat_thinking
+        }
+        hasReasoning -> R.string.thinking_process
+        else -> R.string.chat_execution_process
     }
-    val steps = visible.filter {
-        it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
-    }
+    val steps = visible.filter { it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction }
     val singleTool = steps.singleOrNull() as? ConversationProjectionV1.Part.Tool
     val completedStageCounts = summarizeCompletedStageCounts(visible)
     val reasoningOnly = visible.all { it is ConversationProjectionV1.Part.Reasoning }
     val activeThinkingSummary = remember(visible, isLive, hasStreamingText) {
-        if (!isLive || hasStreamingText) null
-        else if (visible.any { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES }) null
-        else visible.asReversed()
-            .filterIsInstance<ConversationProjectionV1.Part.Reasoning>()
-            .firstOrNull { !it.summary.isNullOrBlank() }
-            ?.summary?.trim()
+        if (!isLive || hasStreamingText || visible.any { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES }) null
+        else visible.asReversed().filterIsInstance<ConversationProjectionV1.Part.Reasoning>().firstOrNull { !it.summary.isNullOrBlank() }?.summary?.trim()
     }
     val isActivelyThinking = activeThinkingSummary != null
     var thinkingStartMs by remember { mutableStateOf<Long?>(null) }
     var thinkingElapsedSec by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(hasStreamingText) {
-        if (hasStreamingText && expanded) {
-            onChoicesChanged(choices.expanded(activity, false))
-        }
-    }
+    LaunchedEffect(hasStreamingText) { if (hasStreamingText && expanded) onChoicesChanged(choices.expanded(parts, false)) }
     LaunchedEffect(isActivelyThinking) {
         if (isActivelyThinking) {
             val start = thinkingStartMs ?: System.currentTimeMillis().also { thinkingStartMs = it }
-            while (true) {
-                thinkingElapsedSec = ((System.currentTimeMillis() - start) / 1000L).toInt().coerceAtLeast(0)
-                delay(1000L)
-            }
-        } else if (thinkingStartMs != null) {
-            val start = thinkingStartMs!!
-            thinkingElapsedSec = ((System.currentTimeMillis() - start + 500L) / 1000L).toInt().coerceAtLeast(1)
-            thinkingStartMs = null
-        }
+            while (true) { thinkingElapsedSec = ((System.currentTimeMillis() - start) / 1000L).toInt().coerceAtLeast(0); delay(1000L) }
+        } else thinkingStartMs?.let { thinkingElapsedSec = ((System.currentTimeMillis() - it + 500L) / 1000L).toInt().coerceAtLeast(1); thinkingStartMs = null }
     }
-    val activeThinkingHeading = remember(activeThinkingSummary) {
-        extractActiveThinkingHeading(activeThinkingSummary)
-    }
-    val collapsedNarrative = if (isActivelyThinking) {
-        val secs = thinkingElapsedSec ?: 0
-        val base = if (secs >= 1) stringResource(R.string.chat_thinking_live_seconds, secs)
-        else stringResource(R.string.chat_thinking)
-        if (!activeThinkingHeading.isNullOrBlank()) "$base · $activeThinkingHeading" else base
-    } else if (reasoningOnly) {
-        val secs = thinkingElapsedSec
-        if (secs != null && secs >= 1) stringResource(R.string.chat_thought_for_seconds, secs)
-        else stringResource(if (isLive && !hasStreamingText) R.string.chat_thinking else R.string.thinking_process)
-    } else if (isLive) {
-        val activeTool = visible.lastOrNull {
-            it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
-        } as? ConversationProjectionV1.Part.Tool
-        val activeToolIntent = activeTool?.let { tool ->
-            val desc = ((tool.input as? kotlinx.serialization.json.JsonObject)?.get("description")
-                as? kotlinx.serialization.json.JsonPrimitive)?.content?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            desc ?: tool.title.trim().takeIf {
-                it.isNotEmpty() && !it.equals(tool.capabilityId, ignoreCase = true)
+    val activeThinkingHeading = remember(activeThinkingSummary) { extractActiveThinkingHeading(activeThinkingSummary) }
+    val collapsedNarrative = when {
+        isActivelyThinking -> {
+            val base = (thinkingElapsedSec ?: 0).let { if (it >= 1) stringResource(R.string.chat_thinking_live_seconds, it) else stringResource(R.string.chat_thinking) }
+            if (!activeThinkingHeading.isNullOrBlank()) "$base · $activeThinkingHeading" else base
+        }
+        reasoningOnly -> thinkingElapsedSec?.takeIf { it >= 1 }?.let { stringResource(R.string.chat_thought_for_seconds, it) }
+            ?: stringResource(if (isLive && !hasStreamingText) R.string.chat_thinking else R.string.thinking_process)
+        isLive -> {
+            val activeTool = visible.lastOrNull { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES } as? ConversationProjectionV1.Part.Tool
+            val activeToolIntent = activeTool?.let { t ->
+                ((t.input as? JsonObject)?.get("description") as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: t.title.trim().takeIf { it.isNotEmpty() && !it.equals(t.capabilityId, ignoreCase = true) }
             }
+            activeToolIntent ?: stringResource(if (!hasStreamingText && completedStageCounts.isNotEmpty() && activeTool == null) R.string.chat_thinking
+                else resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
         }
-        val betweenTools = !hasStreamingText && completedStageCounts.isNotEmpty() && activeTool == null
-        activeToolIntent ?: stringResource(if (betweenTools) R.string.chat_thinking
-            else resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
-    } else if (singleTool != null) {
-        hostToolDisplayName(singleTool.capabilityId)
-    } else if (completedStageCounts.isNotEmpty()) {
-        val partsSummary = mutableListOf<String>()
-        for ((stage, count) in completedStageCounts) {
-            partsSummary += stringResource(stage.doneSummaryResId(), count)
-        }
-        partsSummary.joinToString(" · ")
-    } else {
-        stringResource(heading)
+        singleTool != null -> hostToolDisplayName(singleTool.capabilityId)
+        completedStageCounts.isNotEmpty() -> buildList { for ((s, c) in completedStageCounts) add(stringResource(s.doneSummaryResId(), c)) }.joinToString(" · ")
+        else -> stringResource(heading)
     }
     val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
     val cardShape = RoundedCornerShape(12.dp)
-    // Keep pure thinking blocks borderless (Claude/Cursor style); keep card surface for tool pipelines.
-    val containerModifier = if (reasoningOnly) {
-        Modifier.fillMaxWidth().padding(vertical = 2.dp)
-    } else {
-        Modifier.fillMaxWidth()
-            .clip(cardShape)
-            .background(MaterialTheme.colorScheme.surfaceContainer, cardShape)
-            .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
-            .padding(horizontal = 12.dp)
-    }
-    val shimmerTransition = rememberInfiniteTransition(label = "thinkingShimmer")
-    val shimmerAlpha by shimmerTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
+    val containerModifier = if (reasoningOnly) Modifier.fillMaxWidth().padding(vertical = 2.dp)
+    else Modifier.fillMaxWidth().clip(cardShape).background(MaterialTheme.colorScheme.surfaceContainer, cardShape)
+        .border(0.75.dp, NolaColors.hairlineBorder, cardShape).padding(horizontal = 12.dp)
+    val shimmerAlpha by rememberInfiniteTransition(label = "thinkingShimmer").animateFloat(
+        initialValue = 0.55f, targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Reverse),
         label = "thinkingShimmerAlpha",
     )
     Column(containerModifier) {
-        // Lock the collapsed header row to a constant single-line height so state transitions never shift reply text vertically.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(32.dp)
-                .clickable(role = Role.Button) { onChoicesChanged(choices.expanded(activity, !expanded)) },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                if (isLive) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                    )
-                }
+        Row(Modifier.fillMaxWidth().height(32.dp).clickable(role = Role.Button) { onChoicesChanged(choices.expanded(parts, !expanded)) }, verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                if (isLive) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
+                else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
             }
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = collapsedNarrative,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                color = if (isActivelyThinking) {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha)
-                } else if (isLive) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(collapsedNarrative, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = when { isActivelyThinking -> MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha); isLive -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant },
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!isLive && steps.size > 1) {
                 Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.execution_steps_count, steps.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(stringResource(R.string.execution_steps_count, steps.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)).padding(horizontal = 7.dp, vertical = 2.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(4.dp))
             NolaDisclosureChevron(expanded, reasoning = hasReasoning)
         }
-        AnimatedVisibility(
-            visible = isActivelyThinking && !expanded,
-            enter = nolaDisclosureEnter(reasoning = true),
-            exit = nolaDisclosureExit(reasoning = true),
-        ) {
-            val previewText = remember(activeThinkingSummary) {
-                cleanLiveThinkingPreview(activeThinkingSummary.orEmpty())
-            }
-            val needsTopMask = previewText.length > 110 || previewText.count { it == '\n' } >= 3
-            val topMaskAlpha by animateFloatAsState(
-                targetValue = if (needsTopMask) 0f else 1f,
-                animationSpec = tween(durationMillis = 200),
-                label = "thinkingTopMaskAlpha",
-            )
+        AnimatedVisibility(isActivelyThinking && !expanded, enter = nolaDisclosureEnter(reasoning = true), exit = nolaDisclosureExit(reasoning = true)) {
+            val previewText = remember(activeThinkingSummary) { cleanLiveThinkingPreview(activeThinkingSummary.orEmpty()) }
+            val topMaskAlpha by animateFloatAsState(if (previewText.length > 110 || previewText.count { it == '\n' } >= 3) 0f else 1f, tween(200), label = "thinkingTopMaskAlpha")
             val previewScroll = rememberScrollState()
-            LaunchedEffect(previewText) {
-                if (!previewScroll.isScrollInProgress) {
-                    previewScroll.scrollTo(previewScroll.maxValue)
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .padding(start = 6.dp, top = 2.dp, bottom = 6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(NolaColors.hairlineBorder),
-                )
+            LaunchedEffect(previewText) { if (!previewScroll.isScrollInProgress) previewScroll.scrollTo(previewScroll.maxValue) }
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 6.dp, top = 2.dp, bottom = 6.dp)) {
+                Box(Modifier.width(2.dp).fillMaxHeight().background(NolaColors.hairlineBorder))
                 Spacer(Modifier.width(10.dp))
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(max = 78.dp)
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
-                            if (topMaskAlpha < 0.99f) {
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0.0f to Color.Black.copy(alpha = topMaskAlpha),
-                                        0.30f to Color.Black,
-                                        1.0f to Color.Black,
-                                    ),
-                                    blendMode = BlendMode.DstIn,
-                                )
-                            }
-                        }
-                        .verticalScroll(previewScroll),
-                ) {
-                    Text(
-                        text = previewText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
-                    )
+                Box(Modifier.weight(1f).heightIn(max = 78.dp).graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+                    drawContent()
+                    if (topMaskAlpha < 0.99f) drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = topMaskAlpha), 0.3f to Color.Black, 1f to Color.Black), blendMode = BlendMode.DstIn)
+                }.verticalScroll(previewScroll)) {
+                    Text(previewText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f), modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
                 }
             }
         }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = nolaDisclosureEnter(reasoning = hasReasoning),
-            exit = nolaDisclosureExit(reasoning = hasReasoning),
-        ) {
+        AnimatedVisibility(expanded, enter = nolaDisclosureEnter(reasoning = hasReasoning), exit = nolaDisclosureExit(reasoning = hasReasoning)) {
             Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val showStageHeaders = stageGroups.size > 1 || visible.any {
-                    it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
-                }
+                val showStageHeaders = stageGroups.size > 1 || visible.any { it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction }
                 stageGroups.forEachIndexed { groupIndex, group ->
                     key("${group.stage.name}:$groupIndex:${group.parts.first().partId}") {
-                        if (showStageHeaders) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = if (groupIndex == 0) 2.dp else 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(group.stage.headerLabelResId()),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
-                                )
-                                if (group.parts.size > 1) {
-                                    Text(
-                                        text = "· ${group.parts.size}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
+                        if (showStageHeaders) Row(Modifier.fillMaxWidth().padding(top = if (groupIndex == 0) 2.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(group.stage.headerLabelResId()), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f))
+                            if (group.parts.size > 1) Text("· ${group.parts.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         group.parts.forEach { part ->
                             key(part.partId) {
                                 when (part) {
                                     is ConversationProjectionV1.Part.Reasoning -> ThinkingBody(
-                                        thinking = part.summary.orEmpty(),
-                                        modifier = Modifier.testTag("assistant.reasoning.block").semantics {
-                                            this[ThinkingBodyVisibleCharactersKey] = part.summary.orEmpty().length
-                                        },
+                                        part.summary.orEmpty(),
+                                        Modifier.testTag("assistant.reasoning.block").semantics { this[ThinkingBodyVisibleCharactersKey] = part.summary.orEmpty().length },
                                         finished = reasoningIsFinished(part.state, isLive),
                                     )
-                                    is ConversationProjectionV1.Part.Compaction -> CanonicalCompactionPillRow(
-                                        label = part.summary.takeIf { it.isNotBlank() }
-                                            ?: stringResource(R.string.execution_stage_compacting_header),
-                                        isRunning = false,
-                                    )
-                                    is ConversationProjectionV1.Part.Tool -> {
-                                        if (AndroidExecutionStage.classifyTool(part.capabilityId) == AndroidExecutionStage.COMPACTING) {
-                                            val facts = part.cardFacts()
-                                            val visualKind = resolveToolStatusVisualKind(facts.state)
-                                            CanonicalCompactionPillRow(
-                                                label = facts.summary?.takeIf { it.isNotBlank() }
-                                                    ?: stringResource(
-                                                        if (visualKind == ToolStatusVisualKind.Running) {
-                                                            R.string.execution_stage_compacting_live
-                                                        } else {
-                                                            R.string.execution_stage_compacting_header
-                                                        }
-                                                    ),
-                                                isRunning = visualKind == ToolStatusVisualKind.Running,
-                                            )
-                                        } else {
-                                            CanonicalActivityRow(
-                                                part,
-                                                details = part.partId in choices.detailsPartIds,
-                                                onDetailsChanged = { onChoicesChanged(choices.details(activity, part.partId, it)) },
-                                                onReadText = onReadText,
-                                            )
-                                        }
-                                    }
+                                    is ConversationProjectionV1.Part.Compaction -> CanonicalCompactionPillRow(part.summary.ifBlank { stringResource(R.string.execution_stage_compacting_header) }, false)
+                                    is ConversationProjectionV1.Part.Tool -> if (AndroidExecutionStage.classifyTool(part.capabilityId) == AndroidExecutionStage.COMPACTING) {
+                                        val facts = part.cardFacts()
+                                        val running = resolveToolStatusVisualKind(facts.state) == ToolStatusVisualKind.Running
+                                        CanonicalCompactionPillRow(facts.summary?.takeIf { it.isNotBlank() } ?: stringResource(if (running) R.string.execution_stage_compacting_live else R.string.execution_stage_compacting_header), running)
+                                    } else CanonicalActivityRow(part, part.partId in choices.detailsPartIds, { onChoicesChanged(choices.details(parts, part.partId, it)) }, onReadText)
                                     else -> Unit
                                 }
                             }
@@ -444,55 +212,28 @@ internal fun CanonicalActivityCards(
 }
 
 @Composable
-private fun CanonicalCompactionPillRow(
-    label: String,
-    isRunning: Boolean,
-) {
+private fun CanonicalCompactionPillRow(label: String, isRunning: Boolean) {
     val pillShape = RoundedCornerShape(999.dp)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(pillShape)
+        Modifier.fillMaxWidth().clip(pillShape)
             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f), pillShape)
             .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), pillShape)
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (isRunning) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(13.dp),
-                strokeWidth = 1.75.dp,
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Filled.CheckCircle,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = NolaColors.success,
-            )
-        }
-        Text(
-            text = label,
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (isRunning) CircularProgressIndicator(
+            Modifier.size(13.dp), strokeWidth = 1.75.dp, color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+        ) else Icon(Icons.Filled.CheckCircle, null, Modifier.size(14.dp), tint = NolaColors.success)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
-
-private val prettyToolJson = NolaJson.Pretty
 
 internal fun formatToolJsonPayload(element: JsonElement): String = when (element) {
     is JsonNull -> ""
     is JsonPrimitive -> if (element.isString) element.content else element.toString()
-    else -> runCatching {
-        prettyToolJson.encodeToString(JsonElement.serializer(), element)
-    }.getOrElse { element.toString() }
+    else -> runCatching { prettyToolJson.encodeToString(JsonElement.serializer(), element) }.getOrElse { element.toString() }
 }
 
 internal fun formatCanonicalErrorMessage(code: String, displayKey: String?, fallback: String): String {
@@ -500,12 +241,10 @@ internal fun formatCanonicalErrorMessage(code: String, displayKey: String?, fall
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
         if (trimmed.any { it.isWhitespace() }) return trimmed
-        val leaf = trimmed.substringAfterLast('.')
-        val spaced = leaf.replace('_', ' ').replace('-', ' ').trim()
-        return spaced.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        return trimmed.substringAfterLast('.').replace('_', ' ').replace('-', ' ').trim()
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
     }
-    val primary = displayKey?.let(::humanize).orEmpty().ifBlank { humanize(code) }
-    return primary.ifBlank { fallback }
+    return displayKey?.let(::humanize).orEmpty().ifBlank { humanize(code) }.ifBlank { fallback }
 }
 
 /** Error parts expose typed code/display-key facts and surface a readable summary directly. */
@@ -518,38 +257,35 @@ internal fun CanonicalErrorPart(
     var details by remember(part.partId, part.code, part.displayKey) { mutableStateOf(false) }
     val headline = if (part.code == "run_failed") {
         stringResource(if (partialAnswer) R.string.chat_response_failed else R.string.chat_response_failed_empty)
-    } else {
-        formatCanonicalErrorMessage(part.code, part.displayKey, stringResource(R.string.canonical_part_error))
-    }
+    } else formatCanonicalErrorMessage(part.code, part.displayKey, stringResource(R.string.canonical_part_error))
     Column(Modifier.fillMaxWidth().testTag("chat.error.${part.partId}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(headline, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        NolaDisclosureBar(
-            title = stringResource(if (details) R.string.canonical_hide_details else R.string.canonical_details),
-            expanded = details,
-            onToggle = { details = !details }
-        )
+        NolaDisclosureBar(stringResource(if (details) R.string.canonical_hide_details else R.string.canonical_details), details, onToggle = { details = !details })
         if (details) {
             Fact(part.partId, CanonicalPartReadField.ErrorIdentity, onReadText, stringResource(R.string.canonical_identity), part.partId)
-            val summaryText = listOfNotNull(
-                part.code.takeIf { it.isNotBlank() },
-                part.displayKey?.takeIf { it.isNotBlank() },
-            ).joinToString(" · ")
-            if (summaryText.isNotEmpty()) {
-                Fact(part.partId, CanonicalPartReadField.ErrorMetadata, onReadText, stringResource(R.string.canonical_preview), summaryText)
-            }
+            val summaryText = listOfNotNull(part.code.takeIf { it.isNotBlank() }, part.displayKey?.takeIf { it.isNotBlank() }).joinToString(" · ")
+            if (summaryText.isNotEmpty()) Fact(part.partId, CanonicalPartReadField.ErrorMetadata, onReadText, stringResource(R.string.canonical_preview), summaryText)
         }
     }
 }
 
 @Composable
-private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, details: Boolean, onDetailsChanged: (Boolean) -> Unit, onReadText: (CanonicalPartTextSnapshot) -> Unit) {
+private fun CanonicalActivityRow(
+    part: ConversationProjectionV1.Part.Tool,
+    details: Boolean,
+    onDetailsChanged: (Boolean) -> Unit,
+    onReadText: (CanonicalPartTextSnapshot) -> Unit,
+) {
     val facts = part.cardFacts()
     val visualKind = resolveToolStatusVisualKind(facts.state)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { onDetailsChanged(!details) }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { onDetailsChanged(!details) },
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
             ToolStatusVisualIcon(visualKind, size = 16.dp, spinnerSize = 16.dp, includeNeutral = true)
-            Text(hostToolDisplayName(facts.capabilityId, facts.title), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(hostToolDisplayName(facts.capabilityId, facts.title), Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             ActivityStateBadge(facts.state)
             NolaDisclosureChevron(details, Modifier.size(18.dp), reasoning = true)
         }
@@ -558,16 +294,13 @@ private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, detai
                 maxLines = if (details) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
                 color = if (visualKind == ToolStatusVisualKind.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (facts.artifacts.isNotEmpty()) {
-            Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                facts.artifacts.forEach { ArtifactCard(it) }
-            }
+        if (facts.artifacts.isNotEmpty()) Column(Modifier.padding(start = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            facts.artifacts.forEach { ArtifactCard(it) }
         }
-        AnimatedVisibility(visible = details, modifier = Modifier.padding(start = 24.dp),
-            enter = nolaDisclosureEnter(reasoning = true), exit = nolaDisclosureExit(reasoning = true)) {
+        AnimatedVisibility(details, Modifier.padding(start = 24.dp), nolaDisclosureEnter(reasoning = true), nolaDisclosureExit(reasoning = true)) {
             var showRawDetails by remember(part.partId) { mutableStateOf(false) }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val result = facts.result?.let { formatToolJsonPayload(it) }.orEmpty()
+                val result = facts.result?.let(::formatToolJsonPayload).orEmpty()
                 val output = result.ifBlank { facts.preview.orEmpty() }
                 ToolPayloadPanel(output, formatToolJsonPayload(facts.input), visualKind == ToolStatusVisualKind.Failed) { input, label, text ->
                     val field = when {
@@ -577,36 +310,30 @@ private fun CanonicalActivityRow(part: ConversationProjectionV1.Part.Tool, detai
                     }
                     onReadText(CanonicalPartTextSnapshot(part.partId, field, label, text, true))
                 }
-                val friendlyOrigin = listOfNotNull(facts.origin.providerTitle, facts.origin.namespace).joinToString(" · ")
-                if (friendlyOrigin.isNotEmpty()) {
-                    Text(friendlyOrigin, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                listOfNotNull(facts.origin.providerTitle, facts.origin.namespace).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                facts.permission?.let { permission ->
-                    Fact(part.partId, CanonicalPartReadField.ToolPermission, onReadText, stringResource(R.string.canonical_permission_record), listOfNotNull(permission.rationale, permission.permissionDomain, permission.decision).joinToString(" · "))
+                facts.permission?.let { p ->
+                    Fact(part.partId, CanonicalPartReadField.ToolPermission, onReadText, stringResource(R.string.canonical_permission_record),
+                        listOfNotNull(p.rationale, p.permissionDomain, p.decision).joinToString(" · "))
                 }
                 facts.preview?.takeIf { it != output }?.let {
                     Fact(part.partId, CanonicalPartReadField.ToolPreview, onReadText, stringResource(R.string.canonical_preview), it, code = true)
                 }
-                facts.startedAtMs?.let {
-                    Fact(part.partId, CanonicalPartReadField.ToolStarted, onReadText, stringResource(R.string.canonical_started), formatTimestamp(it))
-                }
-                facts.finishedAtMs?.let {
-                    Fact(part.partId, CanonicalPartReadField.ToolFinished, onReadText, stringResource(R.string.canonical_finished), formatTimestamp(it))
-                }
-                NolaDisclosureBar(
-                    title = stringResource(R.string.canonical_raw_details),
-                    expanded = showRawDetails,
-                    onToggle = { showRawDetails = !showRawDetails },
-                )
-                AnimatedVisibility(visible = showRawDetails, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+                facts.startedAtMs?.let { Fact(part.partId, CanonicalPartReadField.ToolStarted, onReadText, stringResource(R.string.canonical_started), formatTimestamp(it)) }
+                facts.finishedAtMs?.let { Fact(part.partId, CanonicalPartReadField.ToolFinished, onReadText, stringResource(R.string.canonical_finished), formatTimestamp(it)) }
+                NolaDisclosureBar(stringResource(R.string.canonical_raw_details), showRawDetails, onToggle = { showRawDetails = !showRawDetails })
+                AnimatedVisibility(showRawDetails, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(listOfNotNull(facts.capabilityId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Fact(part.partId, CanonicalPartReadField.ToolOrigin, onReadText, stringResource(R.string.canonical_origin), listOfNotNull(facts.origin.kind, facts.origin.providerId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "))
+                        Fact(part.partId, CanonicalPartReadField.ToolOrigin, onReadText, stringResource(R.string.canonical_origin),
+                            listOfNotNull(facts.origin.kind, facts.origin.providerId, facts.origin.providerTitle, facts.origin.namespace).joinToString(" · "))
                         facts.permission?.let { Fact(part.partId, CanonicalPartReadField.ToolPermissionIdentity, onReadText, stringResource(R.string.canonical_permission_record), it.requestId) }
-                        // Owner facts are selectable display only; there is intentionally no open/download action.
-                        facts.fullOutput?.let { owner -> Fact(part.partId, CanonicalPartReadField.ToolOutputOwner, onReadText, stringResource(R.string.canonical_retained_output),
-                            listOf(owner.messageId, owner.partId, owner.toolCallId).joinToString(" · ")) }
+                        facts.fullOutput?.let { o ->
+                            Fact(part.partId, CanonicalPartReadField.ToolOutputOwner, onReadText, stringResource(R.string.canonical_retained_output),
+                                listOf(o.messageId, o.partId, o.toolCallId).joinToString(" · "))
+                        }
                     }
                 }
             }
@@ -633,30 +360,33 @@ internal fun CanonicalSourceCards(parts: List<ConversationProjectionV1.Part>, on
             key(part.partId) {
                 var details by remember(part.partId) { mutableStateOf(false) }
                 AnswerSourceRowCard(
-                    index = index,
-                    title = facts.title,
-                    uri = facts.uri,
-                    onClick = {
-                        openAnswerSource(context, AnswerSource(id = facts.identity, sourceId = facts.sourceId, title = facts.title, uri = facts.uri, mimeType = facts.mimeType))
-                    },
+                    index = index, title = facts.title, uri = facts.uri,
+                    onClick = { openAnswerSource(context, AnswerSource(facts.identity, facts.sourceId, facts.title, facts.uri, facts.mimeType)) },
                     trailing = {
                         IconButton(onClick = { details = true }, modifier = Modifier.size(38.dp)) {
                             Icon(Icons.Filled.Info, stringResource(R.string.canonical_details), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                         }
                     },
                 )
-                if (details) NolaAlertDialog(onDismissRequest = { details = false }, title = { Text(facts.title) },
-                    text = { SelectionContainer { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(facts.uri, style = MaterialTheme.typography.bodySmall)
-                        facts.location?.let { Text(listOfNotNull(it.section, it.page?.let { "p. $it" }, it.lineStart?.let { start -> "L$start–${it.lineEnd ?: start}" }).joinToString(" · ")) }
-                        facts.snippet?.let { Text(it) }
-                        facts.evidence?.usage?.let { Text(listOfNotNull(it.title, it.source, it.observedAt).joinToString(" · ")) }
-                    } } },
-                    confirmButton = { TextButton(onClick = { details = false }) { Text(stringResource(R.string.common_done)) } })
+                if (details) NolaAlertDialog(
+                    onDismissRequest = { details = false }, title = { Text(facts.title) },
+                    text = {
+                        SelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(facts.uri, style = MaterialTheme.typography.bodySmall)
+                                facts.location?.let { Text(listOfNotNull(it.section, it.page?.let { p -> "p. $p" }, it.lineStart?.let { s -> "L$s–${it.lineEnd ?: s}" }).joinToString(" · ")) }
+                                facts.snippet?.let { Text(it) }
+                                facts.evidence?.usage?.let { Text(listOfNotNull(it.title, it.source, it.observedAt).joinToString(" · ")) }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { details = false }) { Text(stringResource(R.string.common_done)) } },
+                )
             }
         }
         if (references.size > 3) TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("chat.sources.toggle")) {
-            Text(stringResource(if (expanded) R.string.chat_sources_fewer else R.string.chat_sources_all), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(if (expanded) R.string.chat_sources_fewer else R.string.chat_sources_all),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         parts.filterIsInstance<ConversationProjectionV1.Part.Attachment>().forEach { part ->
             key(part.partId) { PartCard { ArtifactCard(PartArtifact(part.uri, part.name, part.mimeType, part.operation)) } }
@@ -664,23 +394,14 @@ internal fun CanonicalSourceCards(parts: List<ConversationProjectionV1.Part>, on
     }
 }
 
-internal enum class ToolStatusVisualKind {
-    Running,
-    Completed,
-    Failed,
-    Waiting,
-    Neutral,
-}
+internal enum class ToolStatusVisualKind { Running, Completed, Failed, Waiting, Neutral }
 
 internal fun resolveToolStatusVisualKind(state: ConversationProjectionV1.ActivityState): ToolStatusVisualKind = when (state) {
-    ConversationProjectionV1.ActivityState.Running,
-    ConversationProjectionV1.ActivityState.Pending -> ToolStatusVisualKind.Running
+    ConversationProjectionV1.ActivityState.Running, ConversationProjectionV1.ActivityState.Pending -> ToolStatusVisualKind.Running
     ConversationProjectionV1.ActivityState.Completed -> ToolStatusVisualKind.Completed
     ConversationProjectionV1.ActivityState.Failed -> ToolStatusVisualKind.Failed
-    ConversationProjectionV1.ActivityState.WaitingForPermission,
-    ConversationProjectionV1.ActivityState.WaitingForInput -> ToolStatusVisualKind.Waiting
-    ConversationProjectionV1.ActivityState.Sealed,
-    ConversationProjectionV1.ActivityState.Cancelled -> ToolStatusVisualKind.Neutral
+    ConversationProjectionV1.ActivityState.WaitingForPermission, ConversationProjectionV1.ActivityState.WaitingForInput -> ToolStatusVisualKind.Waiting
+    ConversationProjectionV1.ActivityState.Sealed, ConversationProjectionV1.ActivityState.Cancelled -> ToolStatusVisualKind.Neutral
 }
 
 @Composable
@@ -693,19 +414,12 @@ private fun ToolStatusVisualKind.tintColor(): Color = when (this) {
 }
 
 @Composable
-private fun ToolStatusVisualIcon(
-    visualKind: ToolStatusVisualKind,
-    size: Dp,
-    spinnerSize: Dp = size,
-    includeNeutral: Boolean = false,
-) {
+private fun ToolStatusVisualIcon(visualKind: ToolStatusVisualKind, size: Dp, spinnerSize: Dp = size, includeNeutral: Boolean = false) {
     val color = visualKind.tintColor()
     val icon = when (visualKind) {
         ToolStatusVisualKind.Running -> {
             CircularProgressIndicator(
-                modifier = Modifier.size(spinnerSize),
-                strokeWidth = 2.dp,
-                color = color,
+                Modifier.size(spinnerSize), strokeWidth = 2.dp, color = color,
                 trackColor = (if (includeNeutral) MaterialTheme.colorScheme.onSurfaceVariant else color).copy(alpha = 0.25f),
             )
             return
@@ -733,60 +447,38 @@ internal fun ActivityStateBadge(state: ConversationProjectionV1.ActivityState) {
     val visualKind = resolveToolStatusVisualKind(state)
     val color = visualKind.tintColor()
     Row(
-        modifier = Modifier
-            .widthIn(max = 180.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(color.copy(alpha = 0.14f))
+        Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = 0.14f))
             .padding(horizontal = 7.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         ToolStatusVisualIcon(visualKind, size = 12.dp, spinnerSize = 11.dp)
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
-internal data class AndroidInlinePreviewRequest(
-    val uri: String,
-    val mimeType: String?,
-    val title: String,
-)
+internal data class AndroidInlinePreviewRequest(val uri: String, val mimeType: String?, val title: String)
 
-internal val LocalAndroidAttachmentPreview =
-    androidx.compose.runtime.staticCompositionLocalOf<((AndroidInlinePreviewRequest) -> Unit)?> { null }
+internal val LocalAndroidAttachmentPreview = staticCompositionLocalOf<((AndroidInlinePreviewRequest) -> Unit)?> { null }
+internal typealias NolaImageLoader = suspend (uri: String, artifactId: String?) -> ByteArray?
+internal val LocalNolaImageLoader = staticCompositionLocalOf<NolaImageLoader?> { null }
 
 internal fun canPreviewAttachmentUri(uriString: String): Boolean {
     val trimmed = uriString.trim()
-    if (trimmed.isEmpty()) return false
-    return isExternalAnswerSource(trimmed) ||
-        trimmed.startsWith("content://", ignoreCase = true) ||
-        trimmed.startsWith("file:", ignoreCase = true) ||
-        trimmed.startsWith("/")
+    return trimmed.isNotEmpty() && (isExternalAnswerSource(trimmed) || trimmed.startsWith("data:image/", true) ||
+        trimmed.startsWith("content://", true) || trimmed.startsWith("file:", true) || trimmed.startsWith("/"))
 }
 
-internal fun openAttachmentPreview(
-    context: Context,
-    uriString: String,
-    mimeType: String?,
-    title: String,
-) {
+internal fun openAttachmentPreview(context: Context, uriString: String, mimeType: String?, title: String) {
     val trimmed = uriString.trim()
     if (trimmed.isEmpty()) return
     if (isExternalAnswerSource(trimmed)) {
-        openAnswerSource(context, AnswerSource(id = trimmed, sourceId = trimmed, title = title, uri = trimmed, mimeType = mimeType))
+        openAnswerSource(context, AnswerSource(trimmed, trimmed, title, trimmed, mimeType))
         return
     }
     runCatching {
         val targetUri: Uri = when {
-            trimmed.startsWith("content://", ignoreCase = true) -> Uri.parse(trimmed)
-            trimmed.startsWith("file:", ignoreCase = true) || trimmed.startsWith("/") -> {
+            trimmed.startsWith("content://", true) -> Uri.parse(trimmed)
+            trimmed.startsWith("file:", true) || trimmed.startsWith("/") -> {
                 val path = localFilePathFromUri(trimmed) ?: return@runCatching
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
             }
@@ -798,71 +490,49 @@ internal fun openAttachmentPreview(
         }
         context.startActivity(Intent.createChooser(intent, title))
     }.onFailure { error ->
-        val message = runCatching {
-            context.getString(R.string.chat_attachment_open_failed)
-        }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: error.localizedMessage?.takeIf { it.isNotBlank() }
-            ?: error.javaClass.simpleName
+        val message = runCatching { context.getString(R.string.chat_attachment_open_failed) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: error.localizedMessage?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
 }
 
-internal enum class AttachmentPreviewTarget {
-    InlineInspector,
-    ExternalBrowser,
-    Unsupported,
-}
+internal enum class AttachmentPreviewTarget { InlineInspector, ExternalBrowser, Unsupported }
 
-internal fun resolveAttachmentPreviewTarget(
-    uriString: String,
-    hasInlineInspector: Boolean = true,
-): AttachmentPreviewTarget {
+internal fun resolveAttachmentPreviewTarget(uriString: String, hasInlineInspector: Boolean = true): AttachmentPreviewTarget {
     val trimmed = uriString.trim()
     if (!canPreviewAttachmentUri(trimmed)) return AttachmentPreviewTarget.Unsupported
     if (isExternalAnswerSource(trimmed)) return AttachmentPreviewTarget.ExternalBrowser
     return if (hasInlineInspector) AttachmentPreviewTarget.InlineInspector else AttachmentPreviewTarget.ExternalBrowser
 }
 
-private const val ARTIFACT_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+internal const val ARTIFACT_IMAGE_MAX_BYTES = 16 * 1024 * 1024
 internal const val ARTIFACT_TEXT_PREVIEW_MAX_BYTES = 128 * 1024
 internal const val ARTIFACT_TEXT_TRUNCATION_NOTICE = "\n\n… [truncated at 128 KB]"
 
 internal fun isImagePreviewUri(uriString: String, mimeType: String?): Boolean {
-    val mime = mimeType?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
-    if (mime.startsWith("image/")) return true
-    val lowerUri = uriString.trim().lowercase(java.util.Locale.ROOT)
-        .substringBefore('?')
-        .substringBefore('#')
-    return lowerUri.endsWith(".png") || lowerUri.endsWith(".jpg") || lowerUri.endsWith(".jpeg") ||
-        lowerUri.endsWith(".webp") || lowerUri.endsWith(".gif") || lowerUri.endsWith(".bmp") ||
-        lowerUri.endsWith(".heic") || lowerUri.endsWith(".heif")
+    if (mimeType?.trim()?.lowercase(Locale.ROOT)?.startsWith("image/") == true) return true
+    val trimmed = uriString.trim()
+    if (trimmed.startsWith("data:image/", true)) return true
+    val lowerUri = trimmed.lowercase(Locale.ROOT).substringBefore('?').substringBefore('#')
+    return IMAGE_EXTENSIONS.any { lowerUri.endsWith(it) }
 }
 
-internal fun isImageArtifact(artifact: PartArtifact): Boolean =
-    isImagePreviewUri(artifact.uri, artifact.mimeType)
+internal fun isImageArtifact(artifact: PartArtifact): Boolean = isImagePreviewUri(artifact.uri, artifact.mimeType)
 
 private fun localFilePathFromUri(uriString: String): String? {
     val trimmed = uriString.trim()
     if (trimmed.startsWith("/")) return trimmed
-    if (!trimmed.startsWith("file:", ignoreCase = true)) return null
-    return runCatching { java.net.URI(trimmed).path }.getOrNull()
-        ?.takeIf { it.isNotBlank() }
+    if (!trimmed.startsWith("file:", true)) return null
+    return runCatching { java.net.URI(trimmed).path }.getOrNull()?.takeIf { it.isNotBlank() }
         ?: runCatching { Uri.parse(trimmed).path }.getOrNull()?.takeIf { it.isNotBlank() }
         ?: trimmed.removePrefix("file://").removePrefix("file:").substringBefore('?').substringBefore('#').takeIf { it.isNotBlank() }
 }
 
-private fun <T> withLocalAttachmentStream(
-    context: Context?,
-    trimmed: String,
-    maxFileBytes: Long? = null,
-    read: (InputStream) -> T,
-): T? = when {
-    trimmed.startsWith("content://", ignoreCase = true) ->
-        context?.contentResolver?.openInputStream(Uri.parse(trimmed))?.use(read)
-    trimmed.startsWith("file:", ignoreCase = true) || trimmed.startsWith("/") -> {
+private fun <T> withLocalAttachmentStream(context: Context?, trimmed: String, maxFileBytes: Long? = null, read: (InputStream) -> T): T? = when {
+    trimmed.startsWith("content://", true) -> context?.contentResolver?.openInputStream(Uri.parse(trimmed))?.use(read)
+    trimmed.startsWith("file:", true) || trimmed.startsWith("/") -> {
         val file = localFilePathFromUri(trimmed)?.let(::File)
-        if (file == null || !file.isFile || (maxFileBytes != null && file.length() > maxFileBytes)) null
-        else file.inputStream().use(read)
+        if (file == null || !file.isFile || (maxFileBytes != null && file.length() > maxFileBytes)) null else file.inputStream().use(read)
     }
     else -> null
 }
@@ -884,39 +554,216 @@ private fun readBoundedStream(stream: InputStream, maxBytes: Int, failOnOverflow
     }
 }
 
-internal suspend fun loadArtifactImageBitmap(context: Context, uriString: String): Bitmap? = withContext(Dispatchers.IO) {
+internal fun decodeDataImageBytes(uriString: String, maxBytes: Int = ARTIFACT_IMAGE_MAX_BYTES): ByteArray? {
     val trimmed = uriString.trim()
-    if (trimmed.isEmpty()) return@withContext null
-    runCatching {
-        val bytes = openableToolUri(trimmed)?.let { safeUrl ->
-            val connection = (URL(safeUrl).openConnection() as? HttpURLConnection) ?: return@runCatching null
-            connection.connectTimeout = 5_000
-            connection.readTimeout = 10_000
-            connection.instanceFollowRedirects = false
-            try {
-                if (connection.responseCode !in 200..299) return@runCatching null
-                val contentType = connection.contentType?.lowercase(Locale.ROOT).orEmpty()
-                if (contentType.isNotBlank() && !contentType.startsWith("image/")) return@runCatching null
-                readBoundedStream(connection.inputStream, ARTIFACT_IMAGE_MAX_BYTES, failOnOverflow = true)?.first
-            } finally {
-                connection.disconnect()
-            }
-        } ?: withLocalAttachmentStream(context, trimmed, ARTIFACT_IMAGE_MAX_BYTES.toLong()) {
-            readBoundedStream(it, ARTIFACT_IMAGE_MAX_BYTES, failOnOverflow = true)?.first
-        } ?: return@runCatching null
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    if (!trimmed.startsWith("data:image/", true)) return null
+    val comma = trimmed.indexOf(',').takeIf { it > 0 } ?: return null
+    if (!trimmed.substring(0, comma).contains(";base64", true)) return null
+    val payload = trimmed.substring(comma + 1).trim()
+    if (payload.isEmpty() || payload.length > (maxBytes * 4L / 3L) + 16L) return null
+    return runCatching { Base64.decode(payload, Base64.DEFAULT).takeIf { it.isNotEmpty() && it.size <= maxBytes } }.getOrNull()
+}
+
+internal fun readLocalImageBytes(context: Context?, uriString: String, maxBytes: Int = ARTIFACT_IMAGE_MAX_BYTES): ByteArray? {
+    val trimmed = uriString.trim()
+    if (trimmed.isEmpty()) return null
+    decodeDataImageBytes(trimmed, maxBytes)?.let { return it }
+    return runCatching {
+        withLocalAttachmentStream(context, trimmed, maxBytes.toLong()) { readBoundedStream(it, maxBytes, failOnOverflow = true)?.first }
     }.getOrNull()
 }
 
-private val PNG_MAGIC = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
-private val PDF_MAGIC = "%PDF-".encodeToByteArray()
-
-private fun looksLikeBinaryPayload(bytes: ByteArray): Boolean {
-    if (bytes.isEmpty()) return false
-    if (bytes.size >= PNG_MAGIC.size && PNG_MAGIC.indices.all { bytes[it] == PNG_MAGIC[it] }) return true
-    if (bytes.size >= PDF_MAGIC.size && PDF_MAGIC.indices.all { bytes[it] == PDF_MAGIC[it] }) return true
-    return (0 until minOf(bytes.size, 8 * 1024)).any { bytes[it] == 0.toByte() }
+internal fun decodeDownsampledBitmap(bytes: ByteArray, maxDimensionPx: Int = 2048): Bitmap? {
+    if (bytes.isEmpty()) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (bounds.outWidth / sampleSize > maxDimensionPx || bounds.outHeight / sampleSize > maxDimensionPx) sampleSize *= 2
+    return runCatching {
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+    }.getOrNull()
 }
+
+internal suspend fun loadArtifactImageBytes(
+    context: Context, uriString: String, imageLoader: NolaImageLoader? = null, artifactId: String? = null,
+): ByteArray? = withContext(Dispatchers.IO) {
+    val trimmed = uriString.trim()
+    if (trimmed.isEmpty()) return@withContext null
+    runCatching { imageLoader?.invoke(trimmed, artifactId) ?: readLocalImageBytes(context, trimmed, ARTIFACT_IMAGE_MAX_BYTES) }.getOrNull()
+}
+
+internal suspend fun loadArtifactImageBitmap(
+    context: Context, uriString: String, imageLoader: NolaImageLoader? = null, artifactId: String? = null, maxDimensionPx: Int = 2048,
+): Bitmap? = withContext(Dispatchers.IO) {
+    val cacheKey = "artifact|${uriString.trim()}|${artifactId.orEmpty()}|$maxDimensionPx"
+    NolaBitmapLruCache.get(cacheKey)?.let { return@withContext it }
+    val bytes = loadArtifactImageBytes(context, uriString, imageLoader, artifactId) ?: return@withContext null
+    decodeDownsampledBitmap(bytes, maxDimensionPx)?.also { NolaBitmapLruCache.put(cacheKey, it) }
+}
+
+private val IMAGE_ACTION_LABELS: Map<String, Array<String>> = mapOf(
+    // Order: [en, zh-Hans, zh-Hant, ja, ko, de, es, fr, ru]
+    "photos" to arrayOf("Photos", "照片", "相片", "写真", "사진", "Fotos", "Fotos", "Photos", "Фото"),
+    "share" to arrayOf("Share", "分享", "分享", "共有", "공유", "Teilen", "Compartir", "Partager", "Поделиться"),
+    "saved" to arrayOf("Saved to gallery", "已保存到相册", "已儲存至相簿", "写真に保存しました", "갤러리에 저장됨", "In Galerie gespeichert", "Guardado en la galería", "Enregistré dans la galerie", "Сохранено в галерею"),
+    "save_failed" to arrayOf("Could not save image", "无法保存图片", "無法儲存圖片", "画像を保存できませんでした", "이미지를 저장할 수 없습니다", "Bild konnte nicht gespeichert werden", "No se pudo guardar la imagen", "Impossible d'enregistrer l'image", "Не удалось сохранить изображение"),
+    "share_failed" to arrayOf("Could not share image", "无法分享图片", "無法分享圖片", "画像を共有できませんでした", "이미지를 공유할 수 없습니다", "Bild konnte nicht geteilt werden", "No se pudo compartir la imagen", "Impossible de partager l'image", "Не удалось поделиться изображением"),
+    "load_failed" to arrayOf("Failed to load image. Tap to retry", "图片加载失败，点击重试", "圖片載入失敗，點擊重試", "画像を読み込めませんでした。タップして再試行", "이미지를 불러올 수 없습니다. 탭하여 다시 시도", "Bild konnte nicht geladen werden. Tippen zum Wiederholen", "Error al cargar la imagen. Toca para reintentar", "Échec du chargement de l'image. Appuyer pour réessayer", "Не удалось загрузить изображение. Нажмите для повтора"),
+)
+
+internal fun nolaImageActionLabel(key: String): String {
+    val row = IMAGE_ACTION_LABELS[key] ?: return key
+    val locale = Locale.getDefault()
+    val idx = when (locale.language.lowercase(Locale.ROOT)) {
+        "zh" -> if (locale.script.equals("Hant", true) || locale.country.uppercase(Locale.ROOT) in setOf("TW", "HK", "MO")) 2 else 1
+        "ja" -> 3; "ko" -> 4; "de" -> 5; "es" -> 6; "fr" -> 7; "ru" -> 8; else -> 0
+    }
+    return row[idx]
+}
+
+private fun imageExtensionAndMime(title: String, mimeType: String?, rawBytes: ByteArray?): Pair<String, String> {
+    mimeType?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.startsWith("image/") }?.let { m ->
+        val ext = when {
+            m.contains("jpeg") || m.contains("jpg") -> "jpg"
+            m.contains("webp") -> "webp"
+            m.contains("gif") -> "gif"
+            else -> "png"
+        }
+        return ext to m
+    }
+    if (rawBytes != null && rawBytes.size >= 12) {
+        if (rawBytes[0] == 0xFF.toByte() && rawBytes[1] == 0xD8.toByte()) return "jpg" to "image/jpeg"
+        if (rawBytes[0] == 0x52.toByte() && rawBytes[1] == 0x49.toByte() && rawBytes[2] == 0x46.toByte() &&
+            rawBytes[8] == 0x57.toByte() && rawBytes[9] == 0x45.toByte() && rawBytes[10] == 0x42.toByte() && rawBytes[11] == 0x50.toByte()
+        ) return "webp" to "image/webp"
+        if (rawBytes[0] == 0x47.toByte() && rawBytes[1] == 0x49.toByte() && rawBytes[2] == 0x46.toByte()) return "gif" to "image/gif"
+    }
+    val lower = title.lowercase(Locale.ROOT)
+    return when {
+        lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "jpg" to "image/jpeg"
+        lower.endsWith(".webp") -> "webp" to "image/webp"
+        lower.endsWith(".gif") -> "gif" to "image/gif"
+        else -> "png" to "image/png"
+    }
+}
+
+private fun sanitizeImageFileName(title: String, ext: String): String {
+    val base = title.trim().substringAfterLast('/').substringBeforeLast('.')
+        .replace(IMAGE_FILENAME_SANITIZE_REGEX, "_").trim('_', '.').take(48)
+        .ifEmpty { "nola_image_${System.currentTimeMillis()}" }
+    return "$base.$ext"
+}
+
+private fun resolveImagePayload(bitmap: Bitmap, rawBytes: ByteArray?, title: String, mimeType: String?): Triple<String, String, ByteArray> {
+    val (ext, resolvedMime) = imageExtensionAndMime(title, mimeType, rawBytes)
+    val hasRaw = rawBytes != null && rawBytes.isNotEmpty()
+    val bytes = if (hasRaw) rawBytes!! else ByteArrayOutputStream().use {
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, it); it.toByteArray()
+    }
+    return Triple(sanitizeImageFileName(title, if (hasRaw) ext else "png"), if (hasRaw) resolvedMime else "image/png", bytes)
+}
+
+private suspend fun saveImageToGallery(context: Context, bitmap: Bitmap, rawBytes: ByteArray?, title: String, mimeType: String?): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        val (finalName, finalMime, encodedBytes) = resolveImagePayload(bitmap, rawBytes, title, mimeType)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, finalName); put(MediaStore.Images.Media.MIME_TYPE, finalMime)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Nola"); put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+            try {
+                resolver.openOutputStream(uri)?.use { it.write(encodedBytes); it.flush() } ?: return@runCatching false
+                values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0); resolver.update(uri, values, null, null); true
+            } catch (e: Throwable) { resolver.delete(uri, null, null); throw e }
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Nola").apply { mkdirs() }
+            val outFile = File(dir, finalName).apply { outputStream().use { it.write(encodedBytes); it.flush() } }
+            @Suppress("DEPRECATION") MediaStore.Images.Media.insertImage(context.contentResolver, outFile.absolutePath, finalName, null); true
+        }
+    }.getOrDefault(false)
+}
+
+private suspend fun shareImageViaFileProvider(context: Context, bitmap: Bitmap, rawBytes: ByteArray?, title: String, mimeType: String?): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        val (finalName, finalMime, bytes) = resolveImagePayload(bitmap, rawBytes, title, mimeType)
+        val file = File(File(context.cacheDir, "shared-images").apply { mkdirs() }, finalName).apply { outputStream().use { it.write(bytes); it.flush() } }
+        val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val chooser = Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = finalMime; putExtra(Intent.EXTRA_STREAM, contentUri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, nolaImageActionLabel("share")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        withContext(Dispatchers.Main) { context.startActivity(chooser) }; true
+    }.getOrDefault(false)
+}
+
+@Composable
+private fun LightboxCircleButton(enabled: Boolean = true, onClick: () -> Unit, content: @Composable () -> Unit) {
+    IconButton(
+        enabled = enabled, onClick = onClick,
+        modifier = Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+        content = content,
+    )
+}
+
+@Composable
+internal fun NolaFullscreenImageLightbox(
+    bitmap: Bitmap,
+    rawBytes: ByteArray? = null,
+    title: String = "",
+    mimeType: String? = null,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var scale by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var saving by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.94f))) {
+            Image(
+                bitmap.asImageBitmap(), title.ifBlank { null }, contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+                    .pointerInput(Unit) { detectTapGestures(onDoubleTap = { if (scale > 1.05f) { scale = 1f; offset = Offset.Zero } else scale = 2.5f }) }
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val next = (scale * zoom).coerceIn(1f, 5f); scale = next
+                            offset = if (next <= 1.01f) Offset.Zero else (1000f * (next - 1f)).let { max -> Offset((offset.x + pan.x).coerceIn(-max, max), (offset.y + pan.y).coerceIn(-max, max)) }
+                        }
+                    }
+                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
+            )
+            Row(
+                Modifier.fillMaxWidth().align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
+                    .statusBarsPadding().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(title, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                LightboxCircleButton(enabled = !saving, onClick = {
+                    saving = true
+                    scope.launch {
+                        val ok = saveImageToGallery(context, bitmap, rawBytes, title, mimeType); saving = false
+                        Toast.makeText(context, nolaImageActionLabel(if (ok) "saved" else "save_failed"), Toast.LENGTH_SHORT).show()
+                    }
+                }) { if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White) else Icon(Icons.Filled.Download, stringResource(R.string.common_save), tint = Color.White) }
+                LightboxCircleButton(onClick = {
+                    scope.launch { if (!shareImageViaFileProvider(context, bitmap, rawBytes, title, mimeType)) Toast.makeText(context, nolaImageActionLabel("share_failed"), Toast.LENGTH_SHORT).show() }
+                }) { Icon(Icons.Filled.Share, nolaImageActionLabel("share"), tint = Color.White) }
+                LightboxCircleButton(onClick = onDismiss) { Icon(Icons.Filled.Close, stringResource(R.string.common_close), tint = Color.White) }
+            }
+        }
+    }
+}
+
+private fun looksLikeBinaryPayload(bytes: ByteArray): Boolean = bytes.isNotEmpty() && (
+    (bytes.size >= PNG_MAGIC.size && PNG_MAGIC.indices.all { bytes[it] == PNG_MAGIC[it] }) ||
+        (bytes.size >= PDF_MAGIC.size && PDF_MAGIC.indices.all { bytes[it] == PDF_MAGIC[it] }) ||
+        (0 until minOf(bytes.size, 8 * 1024)).any { bytes[it] == 0.toByte() }
+    )
 
 private fun trimTrailingIncompleteUtf8Sequence(bytes: ByteArray): ByteArray {
     if (bytes.isEmpty()) return bytes
@@ -924,37 +771,23 @@ private fun trimTrailingIncompleteUtf8Sequence(bytes: ByteArray): ByteArray {
     var continuationCount = 0
     while (end > 0 && continuationCount < 4) {
         val b = bytes[end - 1].toInt() and 0xFF
-        if ((b and 0xC0) == 0x80) {
-            continuationCount++
-            end--
-            continue
-        }
-        val expectedLength = when {
-            (b and 0x80) == 0 -> 1
-            (b and 0xE0) == 0xC0 -> 2
-            (b and 0xF0) == 0xE0 -> 3
-            (b and 0xF8) == 0xF0 -> 4
+        if ((b and 0xC0) == 0x80) { continuationCount++; end--; continue }
+        val expected = when {
+            (b and 0x80) == 0 -> 1; (b and 0xE0) == 0xC0 -> 2; (b and 0xF0) == 0xE0 -> 3; (b and 0xF8) == 0xF0 -> 4
             else -> return bytes.copyOf(end - 1)
         }
-        return if (continuationCount + 1 < expectedLength) bytes.copyOf(end - 1) else bytes
+        return if (continuationCount + 1 < expected) bytes.copyOf(end - 1) else bytes
     }
     return bytes.copyOf(end)
 }
 
-internal suspend fun loadAttachmentPreviewText(
-    context: Context?,
-    uriString: String,
-    mimeType: String?,
-): String? = withContext(Dispatchers.IO) {
+internal suspend fun loadAttachmentPreviewText(context: Context?, uriString: String, mimeType: String?): String? = withContext(Dispatchers.IO) {
     val trimmed = uriString.trim()
     if (trimmed.isEmpty() || isImagePreviewUri(trimmed, mimeType)) return@withContext null
     val mime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
     val lowerUri = trimmed.lowercase(Locale.ROOT).substringBefore('?').substringBefore('#')
-    val looksText = mime.startsWith("text/") ||
-        mime.contains("json") || mime.contains("xml") || mime.contains("yaml") || mime.contains("javascript") ||
-        listOf(".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".toml", ".xml", ".csv", ".log",
-            ".rs", ".kt", ".kts", ".java", ".swift", ".ts", ".tsx", ".js", ".jsx", ".py", ".sh", ".sql", ".html", ".css")
-            .any { lowerUri.endsWith(it) }
+    val looksText = mime.startsWith("text/") || mime.contains("json") || mime.contains("xml") ||
+        mime.contains("yaml") || mime.contains("javascript") || TEXT_EXTENSIONS.any { lowerUri.endsWith(it) }
     if (!looksText) return@withContext null
     runCatching {
         val (rawBytes, truncated) = withLocalAttachmentStream(context, trimmed) {
@@ -962,8 +795,7 @@ internal suspend fun loadAttachmentPreviewText(
         } ?: return@runCatching null
         if (looksLikeBinaryPayload(rawBytes)) return@runCatching null
         val decoded = (if (truncated) trimTrailingIncompleteUtf8Sequence(rawBytes) else rawBytes).toString(Charsets.UTF_8)
-        if (truncated) decoded + (context?.getString(R.string.chat_artifact_text_truncated) ?: ARTIFACT_TEXT_TRUNCATION_NOTICE)
-        else decoded
+        if (truncated) decoded + (context?.getString(R.string.chat_artifact_text_truncated) ?: ARTIFACT_TEXT_TRUNCATION_NOTICE) else decoded
     }.getOrNull()
 }
 
@@ -971,62 +803,60 @@ internal suspend fun loadAttachmentPreviewText(
 private fun ArtifactCard(artifact: PartArtifact) {
     val context = LocalContext.current
     val inlinePreview = LocalAndroidAttachmentPreview.current
+    val imageLoader = LocalNolaImageLoader.current
     val canOpen = canPreviewAttachmentUri(artifact.uri)
     val openInInspectorOrExternal = {
-        val req = AndroidInlinePreviewRequest(artifact.uri, artifact.mimeType, artifact.name)
         when (resolveAttachmentPreviewTarget(artifact.uri, hasInlineInspector = inlinePreview != null)) {
-            AttachmentPreviewTarget.InlineInspector -> inlinePreview?.invoke(req)
+            AttachmentPreviewTarget.InlineInspector -> inlinePreview?.invoke(AndroidInlinePreviewRequest(artifact.uri, artifact.mimeType, artifact.name))
             AttachmentPreviewTarget.ExternalBrowser -> openAttachmentPreview(context, artifact.uri, artifact.mimeType, artifact.name)
             AttachmentPreviewTarget.Unsupported -> Unit
         }
     }
-    val showImagePreview = canOpen && isImageArtifact(artifact)
-    var previewBitmap by remember(artifact.uri) { mutableStateOf<Bitmap?>(null) }
-    if (showImagePreview) {
-        LaunchedEffect(artifact.uri) {
-            previewBitmap = loadArtifactImageBitmap(context, artifact.uri)
+    var previewBytes by remember(artifact.uri, imageLoader) { mutableStateOf<ByteArray?>(null) }
+    var previewBitmap by remember(artifact.uri, imageLoader) { mutableStateOf<Bitmap?>(null) }
+    var showLightbox by remember(artifact.uri) { mutableStateOf(false) }
+    if (canOpen && isImageArtifact(artifact)) {
+        LaunchedEffect(artifact.uri, imageLoader) {
+            val bytes = loadArtifactImageBytes(context, artifact.uri, imageLoader, artifact.name)
+            previewBytes = bytes
+            previewBitmap = bytes?.let { withContext(Dispatchers.IO) { decodeDownsampledBitmap(it) } }
         }
+    }
+    if (showLightbox) previewBitmap?.let {
+        NolaFullscreenImageLightbox(it, previewBytes, artifact.name, artifact.mimeType) { showLightbox = false }
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         previewBitmap?.let { bitmap ->
             Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = artifact.name,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 220.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button) {
-                        openInInspectorOrExternal()
-                    },
+                bitmap.asImageBitmap(), artifact.name,
+                Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { showLightbox = true },
                 contentScale = ContentScale.Fit,
             )
         }
         val titleModifier = if (canOpen) Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
-            openInInspectorOrExternal()
+            if (previewBitmap != null) showLightbox = true else openInInspectorOrExternal()
         } else Modifier
         Text(artifact.name, titleModifier, style = MaterialTheme.typography.labelMedium,
             color = if (canOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-        val metadata = listOfNotNull(artifact.mimeType, artifact.operation).filter { it.isNotBlank() }.joinToString(" · ")
-        if (metadata.isNotEmpty()) Text(metadata, style = MaterialTheme.typography.labelSmall)
+        listOfNotNull(artifact.mimeType, artifact.operation).filter { it.isNotBlank() }.joinToString(" · ")
+            .takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
     }
 }
 
 @Composable
 private fun PartCard(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
-        .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+    Column(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) { content() }
 }
 
 @Composable
-private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (CanonicalPartTextSnapshot) -> Unit,
-    label: String, value: String, code: Boolean = false) {
+private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (CanonicalPartTextSnapshot) -> Unit, label: String, value: String, code: Boolean = false) {
     Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (value.length > 2000) {
-        TextButton(onClick = { onReadText(CanonicalPartTextSnapshot(partId, field, label, value, code)) }) {
-            Text(stringResource(R.string.canonical_reader_open))
-        }
+    if (value.length > 2000) TextButton(onClick = { onReadText(CanonicalPartTextSnapshot(partId, field, label, value, code)) }) {
+        Text(stringResource(R.string.canonical_reader_open))
     }
     SelectionContainer {
         Text(if (value.length > 2000) value.take(2000) + "…" else value,
@@ -1034,14 +864,9 @@ private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (Can
     }
 }
 
-private fun cleanLiveThinkingPreview(raw: String): String {
-    return raw
-        .replace(Regex("(?m)^\\s*#{1,6}\\s+"), "")
-        .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
-        .replace(Regex("`([^`]+)`"), "$1")
-        .replace(Regex("\\n{3,}"), "\n\n")
-        .trim()
-}
+private fun cleanLiveThinkingPreview(raw: String): String = raw
+    .replace(THINKING_HEADING_REGEX, "").replace(THINKING_BOLD_REGEX, "$1")
+    .replace(THINKING_INLINE_CODE_REGEX, "$1").replace(THINKING_MULTI_NEWLINE_REGEX, "\n\n").trim()
 
 private fun extractActiveThinkingHeading(reasoning: String?): String? {
     if (reasoning.isNullOrBlank()) return null
@@ -1052,15 +877,9 @@ private fun extractActiveThinkingHeading(reasoning: String?): String? {
         if (line.startsWith("**")) {
             var stripped = line.removePrefix("**")
             if (stripped.endsWith(":") || stripped.endsWith("：")) stripped = stripped.dropLast(1)
-            if (stripped.endsWith("**")) {
-                val heading = stripped.removeSuffix("**").trim()
-                if (heading.length in 3..60) return heading
-            }
+            if (stripped.endsWith("**")) stripped.removeSuffix("**").trim().takeIf { it.length in 3..60 }?.let { return it }
         }
-        if (line.startsWith("#")) {
-            val heading = line.trimStart('#', ' ').replace("*", "").trim()
-            if (heading.length in 3..60) return heading
-        }
+        if (line.startsWith("#")) line.trimStart('#', ' ').replace("*", "").trim().takeIf { it.length in 3..60 }?.let { return it }
     }
     return null
 }

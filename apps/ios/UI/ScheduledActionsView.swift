@@ -1,16 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-// File Overview:
-// - Purpose: Implements ScheduledActionsView logic in the iOS UI layer.
-// - Interfaces:
-//   - ScheduledActionsView
-//   - ScheduledActionsHeroCard
-//   - ScheduledActionsMetricCard
-//   - ScheduledActionsEmptyCard
-//   - ScheduledActionSimpleRow
-//   - ScheduledActionInfoBadge
-// - APIs:
-//   - none
-//
 import SwiftUI
 
 struct ScheduledActionsView: View {
@@ -18,7 +6,7 @@ struct ScheduledActionsView: View {
     @Environment(\.scenePhase) private var scenePhase
     private let embedded: Bool
 
-    @State private var refreshNonce: Int = 0
+    @State private var refreshNonce = 0
     @State private var latestRunsByActionId: [String: LocalJSONStorage.ScheduledActionRunRecord] = [:]
     @State private var latestSummaryByActionId: [String: String] = [:]
     @State private var latestRunsError: String? = nil
@@ -30,31 +18,19 @@ struct ScheduledActionsView: View {
     @State private var selectedFilter: ScheduledActionFilter = .all
     @State private var editingSource: URLDataSource? = nil
 
-    private var enabledCount: Int {
-        scheduledActions.filter { $0.source.enabled }.count
-    }
+    private var enabledCount: Int { scheduledActions.filter { $0.source.enabled }.count }
 
-    init(embedded: Bool = false) {
-        self.embedded = embedded
-    }
+    init(embedded: Bool = false) { self.embedded = embedded }
 
     var body: some View {
         Group {
-            if embedded {
-                pageContent
-            } else {
-                NavigationStack {
-                    pageContent
-                }
-            }
+            if embedded { pageContent } else { NavigationStack { pageContent } }
         }
         .confirmationDialog(Text("scheduled.timeline.create"), isPresented: $choosingSource) {
             ForEach(availableSources) { source in
                 Button(source.name) { editingSource = source }
             }
-            Button(NSLocalizedString("editor.add", tableName: "CanonicalDataSourceEditor", comment: "Add data source")) {
-                addingSource = true
-            }
+            Button(NSLocalizedString("editor.add", tableName: "CanonicalDataSourceEditor", comment: "Add data source")) { addingSource = true }
         }
         .sheet(isPresented: $addingSource, onDismiss: {
             editingSource = addedSource
@@ -62,32 +38,17 @@ struct ScheduledActionsView: View {
         }) {
             AddURLDataSourceSheet { source in
                 if source.accessPolicy != .blocked { addedSource = source }
-            }
-            .environmentObject(container)
+            }.environmentObject(container)
         }
         .sheet(item: $editingSource) { source in
-            ScheduledActionEditorSheet(source: source) {
-                refreshNonce += 1
-                scheduleLoadLatestRuns()
-            }
-            .environmentObject(container)
+            ScheduledActionEditorSheet(source: source) { reloadOverview() }.environmentObject(container)
         }
-        .onAppear {
-            refreshNonce += 1
-            scheduleLoadLatestRuns()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .nolaCustomSourcesUpdated)) { _ in
-            refreshNonce += 1
-            scheduleLoadLatestRuns()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .nolaScheduledActionRunsUpdated)) { _ in
-            refreshNonce += 1
-            scheduleLoadLatestRuns()
-        }
+        .onAppear { reloadOverview() }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaCustomSourcesUpdated)) { _ in reloadOverview() }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaScheduledActionRunsUpdated)) { _ in reloadOverview() }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
-            refreshNonce += 1
-            scheduleLoadLatestRuns()
+            reloadOverview()
         }
         .onDisappear {
             loadRunsTask?.cancel()
@@ -95,98 +56,79 @@ struct ScheduledActionsView: View {
         }
     }
 
+    private func reloadOverview() {
+        refreshNonce += 1
+        scheduleLoadLatestRuns()
+    }
+
     private var pageContent: some View {
         NolaPage {
-                if !embedded {
-                    NolaPageHeader(
-                        title: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title")
-                    )
-                }
+            if !embedded {
+                NolaPageHeader(title: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title"))
+            }
 
-                if !scheduledActions.isEmpty {
-                    let nextEntry = scheduledActions.first {
-                        $0.source.enabled && $0.nextRun != nil
-                    }
-                    ScheduledActionsHeroCard(
-                        enabledCount: enabledCount,
-                        totalCount: scheduledActions.count,
-                        nextActionName: nextEntry?.source.name,
-                        nextRun: nextEntry?.nextRun,
-                        onCreate: createAutomation
-                    )
-                }
+            if !scheduledActions.isEmpty {
+                let nextEntry = scheduledActions.first { $0.source.enabled && $0.nextRun != nil }
+                ScheduledActionsHeroCard(
+                    enabledCount: enabledCount, totalCount: scheduledActions.count,
+                    nextActionName: nextEntry?.source.name, nextRun: nextEntry?.nextRun,
+                    onCreate: createAutomation
+                )
+            }
 
-                if let latestRunsError {
-                    NolaCard {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
-                                .foregroundStyle(DesignTokens.warningColor)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(NSLocalizedString("scheduled.runs.load_failed", value: "Run history is temporarily unavailable", comment: "Scheduled run history load failure"))
-                                    .font(.callout.weight(.semibold))
-                                Text(latestRunsError)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                            Spacer(minLength: 8)
-                            Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry action")) {
-                                scheduleLoadLatestRuns()
-                            }
-                            .buttonStyle(NolaSecondaryButtonStyle())
-                            .controlSize(.regular)
-                            .frame(minHeight: 44)
+            if let latestRunsError {
+                NolaCard {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.arrow.triangle.2.circlepath").foregroundStyle(DesignTokens.warningColor)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(NSLocalizedString("scheduled.runs.load_failed", value: "Run history is temporarily unavailable", comment: "Scheduled run history load failure")).font(.callout.weight(.semibold))
+                            Text(latestRunsError).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
+                        Spacer(minLength: 8)
+                        Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry action")) { scheduleLoadLatestRuns() }
+                            .buttonStyle(NolaSecondaryButtonStyle()).controlSize(.regular).frame(minHeight: 44)
                     }
                 }
+            }
 
-                if !scheduledActions.isEmpty {
-                    ScheduledActionsFilterBar(
-                        searchText: $searchText,
-                        selectedFilter: $selectedFilter,
-                        totalCount: scheduledActions.count,
-                        enabledCount: enabledCount,
-                        pausedCount: scheduledActions.count - enabledCount,
-                        attentionCount: attentionCount
+            if !scheduledActions.isEmpty {
+                ScheduledActionsFilterBar(
+                    searchText: $searchText, selectedFilter: $selectedFilter,
+                    totalCount: scheduledActions.count, enabledCount: enabledCount,
+                    pausedCount: scheduledActions.count - enabledCount, attentionCount: attentionCount
+                )
+            }
+
+            if scheduledActions.isEmpty {
+                ScheduledActionsEmptyCard(onCreate: createAutomation)
+            } else if visibleScheduledActions.isEmpty {
+                NolaCard {
+                    NolaInlineEmptyState(
+                        icon: "line.3.horizontal.decrease.circle",
+                        title: NSLocalizedString("scheduled.filter.empty.title", value: "No matching automations", comment: "No filtered automations title"),
+                        message: NSLocalizedString("scheduled.filter.empty.detail", value: "Try another name or status filter.", comment: "No filtered automations detail"),
+                        tint: DesignTokens.primaryColor
+                    )
+                    Button(NSLocalizedString("scheduled.filter.reset", value: "Reset filters", comment: "Reset automation filters")) {
+                        searchText = ""
+                        selectedFilter = .all
+                    }
+                    .buttonStyle(NolaSecondaryButtonStyle()).frame(maxWidth: .infinity)
+                }
+            } else {
+                ForEach(visibleScheduledActions) { entry in
+                    ScheduledActionSimpleRow(
+                        source: entry.source, nextRun: entry.nextRun,
+                        latestRun: entry.latestRun, latestSummary: entry.latestSummary,
+                        onEdit: { editingSource = entry.source },
+                        onToggleEnabled: {
+                            container.urlFetcher?.toggleSource(id: entry.source.id)
+                            container.scheduler.scheduleNextRefresh()
+                            refreshNonce += 1
+                        }
                     )
                 }
-
-                if scheduledActions.isEmpty {
-                    ScheduledActionsEmptyCard(onCreate: createAutomation)
-                } else if visibleScheduledActions.isEmpty {
-                    NolaCard {
-                        NolaInlineEmptyState(
-                            icon: "line.3.horizontal.decrease.circle",
-                            title: NSLocalizedString("scheduled.filter.empty.title", value: "No matching automations", comment: "No filtered automations title"),
-                            message: NSLocalizedString("scheduled.filter.empty.detail", value: "Try another name or status filter.", comment: "No filtered automations detail"),
-                            tint: DesignTokens.primaryColor
-                        )
-                        Button(NSLocalizedString("scheduled.filter.reset", value: "Reset filters", comment: "Reset automation filters")) {
-                            searchText = ""
-                            selectedFilter = .all
-                        }
-                        .buttonStyle(NolaSecondaryButtonStyle())
-                        .frame(maxWidth: .infinity)
-                    }
-                } else {
-                    ForEach(visibleScheduledActions) { entry in
-                        ScheduledActionSimpleRow(
-                            source: entry.source,
-                            nextRun: entry.nextRun,
-                            latestRun: entry.latestRun,
-                            latestSummary: entry.latestSummary,
-                            onEdit: {
-                                editingSource = entry.source
-                            },
-                            onToggleEnabled: {
-                                container.urlFetcher?.toggleSource(id: entry.source.id)
-                                container.scheduler.scheduleNextRefresh()
-                                refreshNonce += 1
-                            }
-                        )
-                    }
-                }
-
+            }
         }
         .navigationTitle(embedded ? NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title") : "")
         .navigationBarTitleDisplayMode(.inline)
@@ -202,11 +144,8 @@ struct ScheduledActionsView: View {
     }
 
     private func createAutomation() {
-        if availableSources.isEmpty { addingSource = true }
-        else { choosingSource = true }
+        if availableSources.isEmpty { addingSource = true } else { choosingSource = true }
     }
-
-    // MARK: - Derived Data
 
     private struct ScheduledActionEntry: Identifiable {
         let source: URLDataSource
@@ -218,8 +157,7 @@ struct ScheduledActionsView: View {
 
     private var attentionCount: Int {
         scheduledActions.filter { entry in
-            guard let latestRun = entry.latestRun else { return false }
-            return ScheduledActionRunText.statusCategory(latestRun.status) == .issues
+            entry.latestRun.map { ScheduledActionRunText.statusCategory($0.status) == .issues } ?? false
         }.count
     }
 
@@ -233,14 +171,10 @@ struct ScheduledActionsView: View {
                 || entry.source.userPrompt?.localizedCaseInsensitiveContains(normalizedQuery) == true
             let matchesFilter: Bool
             switch selectedFilter {
-            case .all:
-                matchesFilter = true
-            case .enabled:
-                matchesFilter = entry.source.enabled
-            case .paused:
-                matchesFilter = !entry.source.enabled
-            case .attention:
-                matchesFilter = entry.latestRun.map { ScheduledActionRunText.statusCategory($0.status) == .issues } ?? false
+            case .all: matchesFilter = true
+            case .enabled: matchesFilter = entry.source.enabled
+            case .paused: matchesFilter = !entry.source.enabled
+            case .attention: matchesFilter = entry.latestRun.map { ScheduledActionRunText.statusCategory($0.status) == .issues } ?? false
             }
             return matchesQuery && matchesFilter
         }
@@ -249,40 +183,29 @@ struct ScheduledActionsView: View {
     private var scheduledActions: [ScheduledActionEntry] {
         _ = refreshNonce
         guard let fetcher = container.urlFetcher else { return [] }
-        let actions = fetcher.sources
-            .filter { $0.isScheduledAutomation }
-        let entries = actions.map { src in
-            ScheduledActionEntry(
-                source: src,
-                nextRun: nextExecutionDate(for: src),
-                latestRun: latestRunsByActionId[src.id.uuidString],
-                latestSummary: latestSummaryByActionId[src.id.uuidString]
-            )
-        }
-        return entries.sorted { lhs, rhs in
-            if lhs.source.enabled != rhs.source.enabled {
-                return lhs.source.enabled
+        return fetcher.sources
+            .filter(\.isScheduledAutomation)
+            .map { src in
+                ScheduledActionEntry(
+                    source: src, nextRun: nextExecutionDate(for: src),
+                    latestRun: latestRunsByActionId[src.id.uuidString],
+                    latestSummary: latestSummaryByActionId[src.id.uuidString]
+                )
             }
-            switch (lhs.nextRun, rhs.nextRun) {
-            case let (left?, right?) where left != right:
-                return left < right
-            case (_?, nil):
-                return true
-            case (nil, _?):
-                return false
-            default:
-                break
+            .sorted { lhs, rhs in
+                if lhs.source.enabled != rhs.source.enabled { return lhs.source.enabled }
+                switch (lhs.nextRun, rhs.nextRun) {
+                case let (left?, right?) where left != right: return left < right
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: return lhs.source.name.localizedCaseInsensitiveCompare(rhs.source.name) == .orderedAscending
+                }
             }
-            return lhs.source.name.localizedCaseInsensitiveCompare(rhs.source.name) == .orderedAscending
-        }
     }
 
     private func nextExecutionDate(for source: URLDataSource, now: Date = Date()) -> Date? {
-        guard source.enabled,
-              let frequency = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) else { return nil }
-        if frequency == "manual" {
-            return nil
-        }
+        guard source.enabled, let frequency = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) else { return nil }
+        if frequency == "manual" { return nil }
         if frequency == "once" {
             guard let target = source.scheduledDate, target > now else { return nil }
             return target
@@ -299,9 +222,7 @@ struct ScheduledActionsView: View {
             return
         }
         do {
-            let overview = try await Task.detached(priority: .utility) {
-                try storage.scheduledOverview()
-            }.value
+            let overview = try await Task.detached(priority: .utility) { try storage.scheduledOverview() }.value
             guard !Task.isCancelled else { return }
             (latestRunsByActionId, latestSummaryByActionId) = overview
             latestRunsError = nil
@@ -314,15 +235,9 @@ struct ScheduledActionsView: View {
     @MainActor
     private func scheduleLoadLatestRuns() {
         loadRunsTask?.cancel()
-        loadRunsTask = Task {
-            await loadLatestRuns()
-        }
+        loadRunsTask = Task { await loadLatestRuns() }
     }
-
 }
-
-
-// MARK: - Scheduled Actions Cards
 
 private struct ScheduledActionsHeroCard: View {
     let enabledCount: Int
@@ -334,34 +249,19 @@ private struct ScheduledActionsHeroCard: View {
     var body: some View {
         NolaCard {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 12) {
-                    heroIcon
-                    heroCopy
-                    Spacer(minLength: 4)
-                    enabledBadge
-                }
+                HStack(alignment: .top, spacing: 12) { heroIcon; heroCopy; Spacer(minLength: 4); enabledBadge }
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center) {
-                        heroIcon
-                        Spacer(minLength: 8)
-                        enabledBadge
-                    }
+                    HStack(alignment: .center) { heroIcon; Spacer(minLength: 8); enabledBadge }
                     heroCopy
                 }
             }
-
             HStack {
                 Spacer()
                 Button(action: onCreate) {
-                    Label(
-                        NSLocalizedString("scheduled.timeline.create", comment: "Create automation"),
-                        systemImage: "plus"
-                    )
-                    .font(.callout.weight(.semibold))
+                    Label(NSLocalizedString("scheduled.timeline.create", comment: "Create automation"), systemImage: "plus")
+                        .font(.callout.weight(.semibold))
                 }
-                .buttonStyle(NolaSecondaryButtonStyle())
-                .controlSize(.regular)
-                .frame(minHeight: 44)
+                .buttonStyle(NolaSecondaryButtonStyle()).controlSize(.regular).frame(minHeight: 44)
             }
         }
     }
@@ -371,31 +271,19 @@ private struct ScheduledActionsHeroCard: View {
             .font(.system(size: 18, weight: .semibold))
             .foregroundStyle(DesignTokens.primaryColor)
             .frame(width: 40, height: 40)
-            .background(
-                DesignTokens.primaryColor.opacity(0.11),
-                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
-            )
+            .background(DesignTokens.primaryColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
     }
 
     private var heroCopy: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(NSLocalizedString("scheduled.timeline.next", value: "Next automation", comment: "Next automation label"))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-                .tracking(0.45)
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase).tracking(0.45)
             Text(nextActionName ?? NSLocalizedString("scheduled.timeline.none", value: "Nothing scheduled yet", comment: "No next automation"))
-                .font(.title3.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
+                .font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             if let nextRun {
-                Text(nextRun.formatted(date: .abbreviated, time: .shortened))
-                    .font(.callout)
-                    .foregroundStyle(DesignTokens.primaryColor)
+                Text(nextRun.formatted(date: .abbreviated, time: .shortened)).font(.callout).foregroundStyle(DesignTokens.primaryColor)
             } else {
-                Text("scheduled.timeline.create.detail")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("scheduled.timeline.create.detail").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -405,39 +293,23 @@ private struct ScheduledActionsHeroCard: View {
     private var enabledBadge: some View {
         if totalCount > 0 {
             Text("\(enabledCount)/\(totalCount)")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(DesignTokens.primaryColor)
+                .font(.caption.weight(.bold)).foregroundStyle(DesignTokens.primaryColor)
                 .frame(minWidth: 28, minHeight: 28)
                 .background(DesignTokens.primaryColor.opacity(0.1), in: Capsule())
-                .accessibilityLabel(
-                    String(
-                        format: NSLocalizedString("scheduled.timeline.enabled.total", value: "%d of %d enabled", comment: "Enabled automation total count"),
-                        enabledCount,
-                        totalCount
-                    )
-                )
+                .accessibilityLabel(String(format: NSLocalizedString("scheduled.timeline.enabled.total", value: "%d of %d enabled", comment: "Enabled automation total count"), enabledCount, totalCount))
         }
     }
 }
 
 private enum ScheduledActionFilter: String, CaseIterable, Identifiable {
-    case all
-    case enabled
-    case paused
-    case attention
-
+    case all, enabled, paused, attention
     var id: String { rawValue }
-
     var title: String {
         switch self {
-        case .all:
-            return NSLocalizedString("scheduled.filter.all", value: "All", comment: "All automations filter")
-        case .enabled:
-            return NSLocalizedString("scheduled.filter.enabled", value: "Enabled", comment: "Enabled automations filter")
-        case .paused:
-            return NSLocalizedString("scheduled.filter.paused", value: "Paused", comment: "Paused automations filter")
-        case .attention:
-            return NSLocalizedString("scheduled.filter.attention", value: "Needs attention", comment: "Automation attention filter")
+        case .all: return NSLocalizedString("scheduled.filter.all", value: "All", comment: "All automations filter")
+        case .enabled: return NSLocalizedString("scheduled.filter.enabled", value: "Enabled", comment: "Enabled automations filter")
+        case .paused: return NSLocalizedString("scheduled.filter.paused", value: "Paused", comment: "Paused automations filter")
+        case .attention: return NSLocalizedString("scheduled.filter.attention", value: "Needs attention", comment: "Automation attention filter")
         }
     }
 }
@@ -454,34 +326,20 @@ private struct ScheduledActionsFilterBar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField(
-                    NSLocalizedString("scheduled.filter.search", value: "Search automations", comment: "Search automations placeholder"),
-                    text: $searchText
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(NSLocalizedString("scheduled.filter.search", value: "Search automations", comment: "Search automations placeholder"), text: $searchText)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
                 if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                    Button { searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary).frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(NSLocalizedString("common.clear", value: "Clear", comment: "Clear search"))
                 }
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
+            .padding(.horizontal, 14).frame(minHeight: 44)
             .background(Color.secondary.opacity(0.08), in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            }
+            .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 let selectedForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
@@ -489,20 +347,13 @@ private struct ScheduledActionsFilterBar: View {
                 HStack(spacing: 8) {
                     ForEach(ScheduledActionFilter.allCases) { filter in
                         let selected = selectedFilter == filter
-                        Button {
-                            selectedFilter = filter
-                        } label: {
+                        Button { selectedFilter = filter } label: {
                             Text("\(filter.title) \(count(for: filter))")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(selected ? selectedForeground : unselectedForeground)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 7)
-                                .frame(minHeight: 44)
+                                .padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 44)
                                 .contentShape(Capsule())
-                                .background(
-                                    selected ? DesignTokens.accentSubtleColor : Color.clear,
-                                    in: Capsule()
-                                )
+                                .background(selected ? DesignTokens.accentSubtleColor : Color.clear, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -528,97 +379,56 @@ private struct ScheduledActionsEmptyCard: View {
     var body: some View {
         VStack(spacing: 16) {
             Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(DesignTokens.contentColor)
+                .font(.system(size: 22, weight: .semibold)).foregroundStyle(DesignTokens.contentColor)
                 .frame(width: 52, height: 52)
-                .background(
-                    DesignTokens.rowFillColor,
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                )
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityHidden(true)
 
             VStack(spacing: 8) {
                 Text(NSLocalizedString("scheduled.actions.ai_only.empty.title", value: "No automations yet", comment: "AI-only scheduled actions empty title"))
-                    .font(.headline)
-                    .foregroundStyle(DesignTokens.contentColor)
-                    .multilineTextAlignment(.center)
+                    .font(.headline).foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.center)
                 Text("scheduled.timeline.create.detail")
-                    .font(.subheadline)
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 320)
+                    .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 320)
             }
 
             Button(action: onCreate) {
                 HStack(spacing: 8) {
-                    Image(systemName: "plus")
-                        .resizable()
-                        .renderingMode(.template)
-                        .scaledToFit()
-                        .frame(width: 16, height: 16)
-                        .accessibilityHidden(true)
+                    Image(systemName: "plus").resizable().renderingMode(.template).scaledToFit().frame(width: 16, height: 16).accessibilityHidden(true)
                     Text(NSLocalizedString("scheduled.timeline.create", comment: "Create automation"))
                 }
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
-                .padding(.horizontal, 22)
-                .frame(minHeight: 44)
+                .font(.callout.weight(.semibold)).foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
+                .padding(.horizontal, 22).frame(minHeight: 44)
                 .background(DesignTokens.choiceSelectedFillColor, in: Capsule(style: .continuous))
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1)
-                )
+                .overlay(Capsule(style: .continuous).strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1))
                 .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.nolaTactileControl)
             .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 44)
+        .frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.vertical, 44)
     }
 }
 
 extension URLDataSource {
     var scheduleSummary: String? {
-        guard isScheduledAutomation else { return nil }
-        guard let freq = ScheduledTimeParser.normalizeFrequency(scheduleFrequency) else {
-            return nil
-        }
+        guard isScheduledAutomation, let freq = ScheduledTimeParser.normalizeFrequency(scheduleFrequency) else { return nil }
         let freqLabel = ScheduledTimeParser.localizedFrequencyLabel(freq)
-
-        if freq == "manual" {
-            return freqLabel
-        }
-
-        if freq == "custom_cron", let cron = scheduleCron, !cron.isEmpty {
-            return "\(freqLabel) · \(cron)"
-        }
-
-        if freq == "once", let targetDate = scheduledDate {
-            return "\(freqLabel) · \(targetDate.formatted(date: .abbreviated, time: .shortened))"
-        }
-
-        if freq == "weekly", let wd = scheduledWeekday, (1...7).contains(wd),
-           let time = scheduledTimeISO, !time.isEmpty {
-            let symbols = DateFormatter().weekdaySymbols ?? []
-            let dayName = (symbols.count == 7) ? symbols[wd - 1] : "\(wd)"
+        if freq == "manual" { return freqLabel }
+        if freq == "custom_cron", let cron = scheduleCron, !cron.isEmpty { return "\(freqLabel) · \(cron)" }
+        if freq == "once", let targetDate = scheduledDate { return "\(freqLabel) · \(targetDate.formatted(date: .abbreviated, time: .shortened))" }
+        if freq == "weekly", let wd = scheduledWeekday, (1...7).contains(wd), let time = scheduledTimeISO, !time.isEmpty {
+            let symbols = Calendar.current.weekdaySymbols
+            let dayName = symbols.count == 7 ? symbols[wd - 1] : "\(wd)"
             return "\(freqLabel) · \(dayName) · \(time)"
         }
-
-        if ScheduledTimeParser.frequencyRequiresTime(freq),
-           let time = scheduledTimeISO, !time.isEmpty {
-            return "\(freqLabel) · \(time)"
-        }
-
+        if ScheduledTimeParser.frequencyRequiresTime(freq), let time = scheduledTimeISO, !time.isEmpty { return "\(freqLabel) · \(time)" }
         return freqLabel
     }
 }
 
 private struct ScheduledActionSimpleRow: View {
     @EnvironmentObject var container: ServiceContainer
-
     @State private var running = false
     @State private var runDetail: LocalJSONStorage.ScheduledActionRunRecord?
     @State private var historyUnavailable = false
@@ -632,100 +442,61 @@ private struct ScheduledActionSimpleRow: View {
 
     private var formatBadgeText: String? {
         switch source.format {
-        case .dataSource:
-            return NSLocalizedString("format.data_source", tableName: "AutomationCenter", value: "Data source sync", comment: "Data source sync format")
-        case .webhook:
-            return NSLocalizedString("format.webhook", tableName: "AutomationCenter", value: "Outbound webhook", comment: "Outbound webhook format")
-        default:
-            return nil
+        case .dataSource: return NSLocalizedString("format.data_source", tableName: "AutomationCenter", value: "Data source sync", comment: "Data source sync format")
+        case .webhook: return NSLocalizedString("format.webhook", tableName: "AutomationCenter", value: "Outbound webhook", comment: "Outbound webhook format")
+        default: return nil
         }
     }
 
     var body: some View {
+        let iconTint = source.enabled ? DesignTokens.primaryColor : Color.secondary
         NolaCard {
             HStack(alignment: .top, spacing: DesignTokens.spacing_md) {
                 Image(systemName: "clock.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(source.enabled ? DesignTokens.primaryColor : Color.secondary)
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(iconTint)
                     .frame(width: 36, height: 36)
-                    .background(
-                        (source.enabled ? DesignTokens.primaryColor : Color.secondary).opacity(0.1),
-                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    )
+                    .background(iconTint.opacity(0.1), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
 
-                VStack(alignment: .leading, spacing: DesignTokens.spacing_sm) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                actionTitle
-                                actionStatusBadge
-                            }
-                            VStack(alignment: .leading, spacing: 6) {
-                                actionTitle
-                                actionStatusBadge
-                            }
+                VStack(alignment: .leading, spacing: 10) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) { actionTitle; actionStatusBadge }
+                        VStack(alignment: .leading, spacing: 6) { actionTitle; actionStatusBadge }
+                    }
+
+                    IOSBadgeFlowLayout(spacing: 7) {
+                        metadataBadge(source.scheduleSummary ?? L10n.scheduledActionsScheduleNotSet, systemImage: "repeat", tint: .secondary)
+                        if let formatBadgeText {
+                            metadataBadge(formatBadgeText, systemImage: source.format == .webhook ? "paperplane" : "externaldrive", tint: .secondary)
                         }
-
-                        IOSBadgeFlowLayout(spacing: 7) {
-                            metadataBadge(source.scheduleSummary ?? L10n.scheduledActionsScheduleNotSet, systemImage: "repeat", tint: .secondary)
-                            if let formatBadgeText {
-                                metadataBadge(formatBadgeText, systemImage: source.format == .webhook ? "paperplane" : "externaldrive", tint: .secondary)
-                            }
-                            if let nextRun {
-                                metadataBadge(nextRun.formatted(date: .numeric, time: .shortened),
-                                              systemImage: "calendar.badge.clock",
-                                              tint: source.enabled ? DesignTokens.primaryColor : .secondary)
-                                    .accessibilityLabel(Text(NSLocalizedString("scheduled.timeline.next", value: "Next automation", comment: "Next automation label")) + Text(" ") + Text(nextRun.formatted()))
-                            }
-                        }
-
-                        if let latestRun {
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(statusColor(for: latestRun))
-                                        .frame(width: 6, height: 6)
-                                    Text("\(L10n.scheduledActionsOverviewLastRun) · \(latestRun.finishedAt.formatted(date: .numeric, time: .shortened))")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundColor(.secondary)
-                                }
-                                if let s = latestSummary?.nolaSanitizedSummary(), !s.isEmpty {
-                                    Text(s)
-                                        .font(.callout)
-                                        .foregroundColor(.secondary)
-                                        .lineLimit(2)
-                                }
-                            }
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                            }
+                        if let nextRun {
+                            metadataBadge(nextRun.formatted(date: .numeric, time: .shortened), systemImage: "calendar.badge.clock", tint: iconTint)
+                                .accessibilityLabel(Text(NSLocalizedString("scheduled.timeline.next", value: "Next automation", comment: "Next automation label")) + Text(" ") + Text(nextRun.formatted()))
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let latestRun {
+                        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                Circle().fill(statusColor(for: latestRun)).frame(width: 6, height: 6)
+                                Text("\(L10n.scheduledActionsOverviewLastRun) · \(latestRun.finishedAt.formatted(date: .numeric, time: .shortened))")
+                                    .font(.caption.weight(.medium)).foregroundColor(.secondary)
+                            }
+                            if let s = latestSummary?.nolaSanitizedSummary(), !s.isEmpty {
+                                Text(s).font(.callout).foregroundColor(.secondary).lineLimit(2)
+                            }
+                        }
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.secondary.opacity(0.055), in: shape)
+                        .overlay { shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 Toggle("", isOn: Binding(get: { source.enabled }, set: { _ in onToggleEnabled() }))
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityLabel(
-                        Text(
-                            String(
-                                format: NSLocalizedString("scheduled.actions.toggle.accessibility", value: "Enable %@", comment: "Automation toggle accessibility label"),
-                                source.name
-                            )
-                        )
-                    )
-                    .accessibilityValue(
-                        Text(
-                            source.enabled
-                                ? NSLocalizedString("scheduled.filter.enabled", value: "Enabled", comment: "Enabled automation status")
-                                : NSLocalizedString("scheduled.filter.paused", value: "Paused", comment: "Paused automation status")
-                        )
-                    )
+                    .labelsHidden().fixedSize()
+                    .accessibilityLabel(Text(String(format: NSLocalizedString("scheduled.actions.toggle.accessibility", value: "Enable %@", comment: "Automation toggle accessibility label"), source.name)))
+                    .accessibilityValue(Text(source.enabled ? NSLocalizedString("scheduled.filter.enabled", value: "Enabled", comment: "Enabled automation status") : NSLocalizedString("scheduled.filter.paused", value: "Paused", comment: "Paused automation status")))
                     .accessibilityIdentifier("scheduled.action.toggle.\(source.id.uuidString)")
             }
 
@@ -736,11 +507,9 @@ private struct ScheduledActionSimpleRow: View {
                     Task { await runNow() }
                 } label: {
                     Group {
-                        if running { ProgressView().controlSize(.small) }
-                        else { Image(systemName: "play.fill").foregroundStyle(DesignTokens.primaryColor) }
+                        if running { ProgressView().controlSize(.small) } else { Image(systemName: "play.fill").foregroundStyle(DesignTokens.primaryColor) }
                     }
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(running || !source.enabled || source.accessPolicy == .blocked)
@@ -748,33 +517,17 @@ private struct ScheduledActionSimpleRow: View {
                 .accessibilityIdentifier("scheduled.action.run.\(source.id.uuidString)")
                 Spacer()
                 Button(action: onEdit) {
-                    Label(
-                        NSLocalizedString("Edit", tableName: "AutomationCenter", value: "Edit", comment: "Edit automation"),
-                        systemImage: "slider.horizontal.3"
-                    )
-                    .font(.caption.weight(.semibold))
+                    Label(NSLocalizedString("Edit", tableName: "AutomationCenter", value: "Edit", comment: "Edit automation"), systemImage: "slider.horizontal.3").font(.caption.weight(.semibold))
                 }
-                .buttonStyle(NolaSecondaryButtonStyle())
-                .controlSize(.regular)
-                .frame(minHeight: 44)
+                .buttonStyle(NolaSecondaryButtonStyle()).controlSize(.regular).frame(minHeight: 44)
                 .accessibilityIdentifier("scheduled.action.edit.\(source.id.uuidString)")
 
                 NavigationLink {
-                    ScheduledActionRunsView(
-                        actionId: source.id.uuidString,
-                        titleOverride: source.name
-                    )
-                    .environmentObject(container)
+                    ScheduledActionRunsView(actionId: source.id.uuidString, titleOverride: source.name).environmentObject(container)
                 } label: {
-                    Label(
-                        NSLocalizedString("scheduled.timeline.history", value: "Run history", comment: "Automation run history link"),
-                        systemImage: "clock.arrow.circlepath"
-                    )
-                    .font(.caption.weight(.semibold))
+                    Label(NSLocalizedString("scheduled.timeline.history", value: "Run history", comment: "Automation run history link"), systemImage: "clock.arrow.circlepath").font(.caption.weight(.semibold))
                 }
-                .buttonStyle(NolaSecondaryButtonStyle())
-                .controlSize(.regular)
-                .frame(minHeight: 44)
+                .buttonStyle(NolaSecondaryButtonStyle()).controlSize(.regular).frame(minHeight: 44)
                 .accessibilityIdentifier("scheduled.action.history.\(source.id.uuidString)")
             }
         }
@@ -806,46 +559,31 @@ private struct ScheduledActionSimpleRow: View {
     }
 
     private var actionTitle: some View {
-        Text(source.name)
-            .font(.body.weight(.semibold))
-            .foregroundColor(.primary)
-            .lineLimit(2)
-            .fixedSize(horizontal: false, vertical: true)
+        Text(source.name).font(.body.weight(.semibold)).foregroundColor(.primary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
     private var actionStatusBadge: some View {
         if !source.enabled {
-            ScheduledActionInfoBadge(
-                label: NSLocalizedString("scheduled.actions.badge.paused", value: "Paused", comment: "Scheduled action paused badge"),
-                tint: .secondary
-            )
+            ScheduledActionInfoBadge(label: NSLocalizedString("scheduled.actions.badge.paused", value: "Paused", comment: "Scheduled action paused badge"), tint: .secondary)
         } else if let latestRun, !latestRun.status.isSuccessful {
-            ScheduledActionInfoBadge(
-                label: statusText(for: latestRun),
-                tint: statusColor(for: latestRun)
-            )
+            ScheduledActionInfoBadge(label: statusText(for: latestRun), tint: statusColor(for: latestRun))
         }
     }
 
     private func metadataBadge(_ text: String, systemImage: String, tint: Color) -> some View {
         Label(text, systemImage: systemImage)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(tint)
-            .lineLimit(1)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .font(.caption.weight(.medium)).foregroundStyle(tint).lineLimit(1)
+            .padding(.horizontal, 9).padding(.vertical, 6)
             .background(tint.opacity(0.075), in: Capsule())
     }
 
     private func statusColor(for run: LocalJSONStorage.ScheduledActionRunRecord) -> Color {
         switch run.status {
         case .success, .answered, .actionCompleted: return DesignTokens.successColor
-        case .partial: return DesignTokens.warningColor
-        case .skipped: return .secondary
+        case .partial, .incomplete, .blocked: return DesignTokens.warningColor
+        case .skipped, .delegationAccepted, .cancelled: return .secondary
         case .failed: return DesignTokens.dangerColor
-        case .delegationAccepted, .cancelled: return .secondary
-        case .incomplete, .blocked: return DesignTokens.warningColor
         }
     }
 
@@ -865,22 +603,15 @@ private struct ScheduledActionSimpleRow: View {
     }
 }
 
-
 private struct ScheduledActionInfoBadge: View {
     let label: String
     let tint: Color
 
     var body: some View {
         Text(label)
-            .font(.caption.weight(.semibold))
-            .lineLimit(1)
-            .foregroundColor(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(tint.opacity(DesignTokens.overlaySoftOpacity))
-            )
+            .font(.caption.weight(.semibold)).lineLimit(1).foregroundColor(tint)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(Capsule().fill(tint.opacity(DesignTokens.overlaySoftOpacity)))
     }
 }
 
@@ -905,8 +636,7 @@ private struct ScheduledActionEditorSheet: View {
     init(source: URLDataSource, onSaved: @escaping () -> Void) {
         self.source = source
         self.onSaved = onSaved
-        let normalizedFreq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) ?? "daily"
-        _frequency = State(initialValue: normalizedFreq)
+        _frequency = State(initialValue: ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) ?? "daily")
         _weekday = State(initialValue: source.scheduledWeekday ?? Calendar.current.component(.weekday, from: Date()))
         let hm = source.scheduledTimeISO.flatMap(ScheduledTimeParser.parseHourMinute) ?? (9, 0)
         var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
@@ -918,45 +648,29 @@ private struct ScheduledActionEditorSheet: View {
         _notifyChannelId = State(initialValue: source.notifyChannelId ?? "")
     }
 
-    private var isCronInvalid: Bool {
-        frequency == "custom_cron" && !ScheduledTimeParser.isValidCronExpression(cronExpression)
-    }
-
-    private var canSave: Bool {
-        !isSaving && !isCronInvalid && models.contains { $0.id == modelID }
-    }
+    private var isCronInvalid: Bool { frequency == "custom_cron" && !ScheduledTimeParser.isValidCronExpression(cronExpression) }
+    private var canSave: Bool { !isSaving && !isCronInvalid && models.contains { $0.id == modelID } }
 
     var body: some View {
         NavigationStack {
             Form {
                 if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(DesignTokens.dangerColor)
-                    }
+                    Section { Text(errorMessage).font(.callout).foregroundStyle(DesignTokens.dangerColor) }
                 }
 
                 Section {
                     Picker("settings.model", selection: $modelID) {
                         if modelID.isEmpty { Text("model.not_selected").tag("") }
-                        ForEach(models) { model in
-                            Text(model.name).tag(model.id)
-                        }
+                        ForEach(models) { model in Text(model.name).tag(model.id) }
                     }
                     .disabled(models.isEmpty)
                     if models.isEmpty {
-                        Text("onboarding.guide.runtime.auto_detail")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        Text("onboarding.guide.runtime.auto_detail").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
 
                 Section(NSLocalizedString("Frequency", tableName: "AutomationCenter", value: "Frequency", comment: "Frequency section")) {
-                    Picker(
-                        NSLocalizedString("Frequency", tableName: "AutomationCenter", value: "Frequency", comment: "Frequency picker"),
-                        selection: $frequency
-                    ) {
+                    Picker(NSLocalizedString("Frequency", tableName: "AutomationCenter", value: "Frequency", comment: "Frequency picker"), selection: $frequency) {
                         ForEach(ScheduledTimeParser.allAutomationFrequencies, id: \.self) { freq in
                             Text(ScheduledTimeParser.localizedFrequencyLabel(freq)).tag(freq)
                         }
@@ -965,56 +679,35 @@ private struct ScheduledActionEditorSheet: View {
                     .accessibilityIdentifier("scheduled.action.editor.frequency")
 
                     if frequency == "weekly" {
-                        Picker(
-                            NSLocalizedString("Weekday", tableName: "AutomationCenter", value: "Weekday", comment: "Weekday picker"),
-                            selection: $weekday
-                        ) {
-                            let symbols = DateFormatter().weekdaySymbols ?? []
-                            ForEach(1...7, id: \.self) { day in
-                                let label = symbols.count == 7 ? symbols[day - 1] : "\(day)"
-                                Text(label).tag(day)
-                            }
+                        Picker(NSLocalizedString("Weekday", tableName: "AutomationCenter", value: "Weekday", comment: "Weekday picker"), selection: $weekday) {
+                            let symbols = Calendar.current.weekdaySymbols
+                            ForEach(1...7, id: \.self) { day in Text(symbols.count == 7 ? symbols[day - 1] : "\(day)").tag(day) }
                         }
                         .pickerStyle(.menu)
                     }
 
                     if ScheduledTimeParser.frequencyRequiresTime(frequency) {
-                        DatePicker(
-                            NSLocalizedString("Time", tableName: "AutomationCenter", value: "Time", comment: "Time picker"),
-                            selection: $scheduledTime,
-                            displayedComponents: .hourAndMinute
-                        )
+                        DatePicker(NSLocalizedString("Time", tableName: "AutomationCenter", value: "Time", comment: "Time picker"), selection: $scheduledTime, displayedComponents: .hourAndMinute)
                     }
 
                     if frequency == "custom_cron" {
-                        TextField(
-                            NSLocalizedString("cron.expression", tableName: "AutomationCenter", value: "5-field Cron expression", comment: "Cron expression field"),
-                            text: $cronExpression
-                        )
-                        .font(.body.monospaced())
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("scheduled.action.editor.cron")
-
+                        TextField(NSLocalizedString("cron.expression", tableName: "AutomationCenter", value: "5-field Cron expression", comment: "Cron expression field"), text: $cronExpression)
+                            .font(.body.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .accessibilityIdentifier("scheduled.action.editor.cron")
                         if isCronInvalid {
                             Text(NSLocalizedString("cron.invalid", tableName: "AutomationCenter", value: "Enter a valid 5-field Cron expression (e.g. */15 * * * *).", comment: "Invalid cron expression"))
-                                .font(.caption)
-                                .foregroundStyle(DesignTokens.dangerColor)
+                                .font(.caption).foregroundStyle(DesignTokens.dangerColor)
                         }
                     }
 
                     if frequency == "manual" || format == .webhook {
                         Text(NSLocalizedString("webhook.trigger_hint", tableName: "AutomationCenter", value: "External systems can trigger via POST /api/automations/{id}/trigger.", comment: "Webhook trigger hint"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
 
                 Section(NSLocalizedString("format.section", tableName: "AutomationCenter", value: "Format & Delivery", comment: "Format and delivery section")) {
-                    Picker(
-                        NSLocalizedString("format.label", tableName: "AutomationCenter", value: "Format", comment: "Automation format picker"),
-                        selection: $format
-                    ) {
+                    Picker(NSLocalizedString("format.label", tableName: "AutomationCenter", value: "Format", comment: "Automation format picker"), selection: $format) {
                         Text(L10n.urlSourcesFormatHTML).tag(URLDataFormat.html)
                         Text(L10n.urlSourcesFormatRSS).tag(URLDataFormat.rss)
                         Text(L10n.urlSourcesFormatJSON).tag(URLDataFormat.json)
@@ -1025,13 +718,9 @@ private struct ScheduledActionEditorSheet: View {
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("scheduled.action.editor.format")
 
-                    TextField(
-                        NSLocalizedString("notify.channel_id", tableName: "AutomationCenter", value: "Notification channel ID (optional)", comment: "Optional notification channel ID"),
-                        text: $notifyChannelId
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .accessibilityIdentifier("scheduled.action.editor.notifyChannelId")
+                    TextField(NSLocalizedString("notify.channel_id", tableName: "AutomationCenter", value: "Notification channel ID (optional)", comment: "Optional notification channel ID"), text: $notifyChannelId)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("scheduled.action.editor.notifyChannelId")
                 }
             }
             .nolaGroupedSurface()
@@ -1047,17 +736,11 @@ private struct ScheduledActionEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(NSLocalizedString("Cancel", tableName: "AutomationCenter", value: "Cancel", comment: "Cancel")) {
-                        dismiss()
-                    }
-                    .disabled(isSaving)
+                    Button(NSLocalizedString("Cancel", tableName: "AutomationCenter", value: "Cancel", comment: "Cancel")) { dismiss() }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(NSLocalizedString("Save", tableName: "AutomationCenter", value: "Save", comment: "Save")) {
-                        saveChanges()
-                    }
-                    .disabled(!canSave)
-                    .accessibilityIdentifier("scheduled.action.editor.save")
+                    Button(NSLocalizedString("Save", tableName: "AutomationCenter", value: "Save", comment: "Save")) { saveChanges() }
+                        .disabled(!canSave).accessibilityIdentifier("scheduled.action.editor.save")
                 }
             }
         }
@@ -1073,11 +756,7 @@ private struct ScheduledActionEditorSheet: View {
         updated.scheduleFrequency = frequency
         updated.format = format
         updated.scheduledWeekday = frequency == "weekly" ? weekday : nil
-        if ScheduledTimeParser.frequencyRequiresTime(frequency) {
-            updated.scheduledTimeISO = ScheduledTimeParser.formatHHmm(from: scheduledTime)
-        } else {
-            updated.scheduledTimeISO = nil
-        }
+        updated.scheduledTimeISO = ScheduledTimeParser.frequencyRequiresTime(frequency) ? ScheduledTimeParser.formatHHmm(from: scheduledTime) : nil
         let trimmedCron = cronExpression.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.scheduleCron = (frequency == "custom_cron" && !trimmedCron.isEmpty) ? trimmedCron : nil
         let trimmedChannel = notifyChannelId.trimmingCharacters(in: .whitespacesAndNewlines)

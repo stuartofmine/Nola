@@ -6,9 +6,15 @@
 		| string
 		| {
 				key?: string;
+				dataIndex?: string;
+				accessorKey?: string;
+				accessor?: string;
+				field?: string;
 				id?: string;
+				name?: string;
 				label?: string;
 				title?: string;
+				header?: string;
 				align?: ColumnAlign;
 				sortable?: boolean;
 		  };
@@ -23,6 +29,8 @@
 
 	interface Props {
 		columns?: RawColumn[];
+		headers?: RawColumn[];
+		cols?: RawColumn[];
 		rows?: Array<Record<string, unknown> | unknown[]>;
 		caption?: string;
 		title?: string;
@@ -35,6 +43,8 @@
 
 	let {
 		columns = [],
+		headers = [],
+		cols = [],
 		rows = [],
 		caption,
 		title,
@@ -53,13 +63,35 @@
 	const tableCaption = $derived(caption ?? title ?? '');
 
 	const normalizedColumns = $derived.by<NormalizedColumn[]>(() => {
-		if (Array.isArray(columns) && columns.length > 0) {
-			return columns.map((col, index) => {
+		const rawCols =
+			Array.isArray(columns) && columns.length > 0
+				? columns
+				: Array.isArray(headers) && headers.length > 0
+					? headers
+					: Array.isArray(cols) && cols.length > 0
+						? cols
+						: [];
+		if (rawCols.length > 0) {
+			return rawCols.map((col, index) => {
 				if (typeof col === 'string') {
 					return { key: col, label: col, align: 'left', sortable, index };
 				}
-				const key = String(col.key ?? col.id ?? col.label ?? col.title ?? index);
-				const label = String(col.label ?? col.title ?? col.key ?? col.id ?? '');
+				const key = String(
+					col.key ??
+						col.dataIndex ??
+						col.accessorKey ??
+						col.accessor ??
+						col.field ??
+						col.id ??
+						col.name ??
+						col.label ??
+						col.title ??
+						col.header ??
+						index
+				);
+				const label = String(
+					col.label ?? col.title ?? col.header ?? col.name ?? col.key ?? col.field ?? col.id ?? ''
+				);
 				const align: ColumnAlign =
 					col.align === 'center' || col.align === 'right' ? col.align : 'left';
 				return {

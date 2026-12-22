@@ -20,14 +20,10 @@ struct MacRoomCanonicalMessage: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             if usesExpertIdentity {
-                VStack(spacing: 6) {
-                    AppleExpertAvatar(name: participantName, size: 32)
-                    AppleExpertName(name: participantName, alignment: .center)
-                }
-                .frame(width: identityColumnWidth)
-                .padding(.top, 3)
-                .opacity(showsSender ? 1 : 0)
-                .accessibilityHidden(!showsSender)
+                AppleExpertIdentityColumn(
+                    name: participantName, avatarSize: 32,
+                    columnWidth: identityColumnWidth, showsSender: showsSender, topPadding: 3
+                )
             }
             let context = contextID
             let streaming = model.isSelectedConversationVisiblyRunning && message.role == .assistant && message.id == model.selectedMessages.last?.id
@@ -426,11 +422,12 @@ struct MacExpertDirectoryManagementView: View {
         AppleExpertDirectoryFilter.filterAgents(workspace.directory, query: sidebarQuery)
     }
     private var hasUnsavedChanges: Bool {
-        if builtinPreview != nil { return false }
-        guard let original = try? AppleExpertConfigurationDraft(defaults: selected?.defaults ?? .object([:])) else { return true }
-        return name != (selected?.name ?? "") || responsibilities != (selected?.description ?? "")
-            || isEnabled != (selected?.availability == "active" || selected == nil) || configuration != original
-            || draftBubbleColor != savedBubbleColor
+        guard builtinPreview == nil else { return false }
+        return AppleExpertDraftHelpers.isEditorDirty(
+            name: name, description: responsibilities, configuration: configuration,
+            bubbleColor: draftBubbleColor, savedBubbleColor: savedBubbleColor,
+            original: selected, isEnabled: isEnabled
+        )
     }
 
     /// The persisted bubble color for the edited expert; the draft only persists on Save.
@@ -582,16 +579,13 @@ struct MacExpertDirectoryManagementView: View {
                             Section(String(localized: "Tool Suite & Subagent", table: "ExpertLibrary")) {
                                 AppleExpertToolsets(selection: $configuration.toolsetIDs) { try MacApplicationPort.shared.listToolsets() }
                                 DisclosureGroup("tools.ui.advanced") { toolSuiteControls }
-                                Toggle(isOn: $configuration.subagentCallable) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Callable as Subagent")
-                                        Text("Allow the main assistant to directly invoke this expert with its prompt and tool suite via delegate_expert / spawn_agent.")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
+                                AppleExpertSubagentToggle(
+                                    isOn: $configuration.subagentCallable,
+                                    title: String(localized: "Callable as Subagent"),
+                                    caption: String(localized: "Allow the main assistant to directly invoke this expert with its prompt and tool suite via delegate_expert / spawn_agent."),
+                                    accessibilityIdentifier: "mac-expert-subagent-callable"
+                                )
                                 .toggleStyle(.macSwitch)
-                                .accessibilityIdentifier("mac-expert-subagent-callable")
                             }
                         }
                         .formStyle(.grouped)
@@ -712,12 +706,22 @@ struct MacExpertDirectoryManagementView: View {
             }
             .task(id: supportsExecutors) {
                 guard supportsExecutors else { executorOptions = []; return }
-                do {
-                    executorOptions = try await MacLocalExecutionBackendCatalog.fetch().filter { $0.id != "nola" }.map { item in
+                let store = MacExecutionBackendCatalogStore.shared
+                let initial = store.backends.filter { $0.id != "nola" }
+                if !initial.isEmpty {
+                    executorOptions = initial.map { item in
                         .init(id: item.id, name: item.displayName, available: item.isAvailable,
                             models: item.models.map { .init(id: $0.id, display_name: $0.displayName, provider_id: $0.providerID) })
                     }
-                } catch { configurationError = error.localizedDescription }
+                }
+                let refreshed = await store.refresh(forceRefresh: false, withUsage: false)
+                executorOptions = refreshed.filter { $0.id != "nola" }.map { item in
+                    .init(id: item.id, name: item.displayName, available: item.isAvailable,
+                        models: item.models.map { .init(id: $0.id, display_name: $0.displayName, provider_id: $0.providerID) })
+                }
+                if let error = store.lastError, executorOptions.isEmpty {
+                    configurationError = error
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in refreshModelOptions() }
             .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in
@@ -880,14 +884,8 @@ struct MacExpertDirectoryManagementView: View {
 
     private func applyPreviewRole() {
         guard let role = roleTemplates.first(where: { $0.id == previewRoleID }) else { return }
-        configuration.templateID = role.id
-        configuration.systemPrompt = role.prompt
-        configuration.allowedTools = role.toolPack.tools
+        AppleExpertDraftHelpers.applyRole(role, locale: locale, configuration: &configuration, name: &name, description: &responsibilities)
         showsTemplateOverride = false
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { name = role.localizedName(locale: locale) }
-        if responsibilities.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            responsibilities = role.localizedDescription(locale: locale)
-        }
     }
 
     private func refreshReasoningEfforts() {

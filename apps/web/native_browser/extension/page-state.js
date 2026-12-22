@@ -111,10 +111,11 @@ function collectPageState(limit) {
   const onscreen = [];
   const other = [];
   for (const el of document.querySelectorAll(
-    "a, button, input, textarea, select, summary, [role='button'], [role='link'], [contenteditable='true'], [tabindex]:not([tabindex='-1'])"
+    "a, button, input, textarea, select, summary, [role='button'], [role='link'], [role='application'], [contenteditable='true'], [tabindex]:not([tabindex='-1']), .xterm, .xterm-screen, canvas"
   )) {
     if (!isVisible(el)) continue;
     const rect = el.getBoundingClientRect();
+    if (el.tagName.toLowerCase() === "canvas" && (rect.width < 120 || rect.height < 60)) continue;
     if (rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth) {
       onscreen.push(el);
       if (onscreen.length >= maxElements) break;

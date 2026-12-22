@@ -9,7 +9,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use nola_llm::is_loopback_url;
-use nola_modules::{spawn_messaging_channel_worker, ModulesSuite};
+use nola_modules::automations_messaging::spawn_messaging_channel_worker_with_tools;
+use nola_modules::ModulesSuite;
 use nola_store::{Store, Vault};
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde_json::{json, Value};
@@ -74,7 +75,13 @@ pub(super) fn reconcile_messaging_worker(
             .ok()
             .map(Arc::new);
         let store_for_route = store.clone();
-        let _handle = spawn_messaging_channel_worker(
+        let extra_tools: nola_modules::im_gateway::ExtraToolsHook =
+            Arc::new(|st, registry| {
+                registry.register(Arc::new(crate::image_gen_tool::ImageGenerationTool::new(
+                    Arc::new(st.clone()),
+                )));
+            });
+        let _handle = spawn_messaging_channel_worker_with_tools(
             store.clone(),
             vault_arc,
             move || {
@@ -83,6 +90,7 @@ pub(super) fn reconcile_messaging_worker(
             },
             workspace_root.to_path_buf(),
             Arc::clone(&stop_flag),
+            Some(extra_tools),
         );
         *guard = Some(stop_flag);
         true

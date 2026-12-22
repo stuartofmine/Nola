@@ -1,71 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-// File Overview:
-// - Purpose: Implements ConversationStore logic in the iOS service layer.
-// - Interfaces:
-//   - ChatRole
-//   - CompactedMemoryEntry
-//   - Conversation
-//   - ConversationMessage
-//   - ConversationStore
-//   - LocalConversationStore
-//   - AnyEncodable
-// - APIs:
-//   - none
-//
-//
-//  ConversationStore.swift
-//  Nola
-//
-
 import Foundation
 
-// MARK: - Chat Role Enum
-nonisolated public enum ChatRole: String, Codable {
-    case user
-    case assistant
-    case system
-}
+nonisolated public enum ChatRole: String, Codable { case user, assistant, system }
 
 nonisolated public struct CompactedMemoryEntry: Identifiable, Codable, Equatable {
     public let id: UUID
     public let createdAt: Date
-    public let summary: String
-    public let rawExcerpt: String
+    public let summary, rawExcerpt: String
     public let archivedMessageIDs: [String]
-    public let archiveID: String?
-    public let archiveDigest: String?
-    public let payloadDigest: String?
+    public let archiveID, archiveDigest, payloadDigest: String?
 
-    public init(
-        id: UUID = UUID(),
-        createdAt: Date = Date(),
-        summary: String,
-        rawExcerpt: String,
-        archivedMessageIDs: [String],
-        archiveID: String? = nil,
-        archiveDigest: String? = nil,
-        payloadDigest: String? = nil
-    ) {
-        self.id = id
-        self.createdAt = createdAt
-        self.summary = summary
-        self.rawExcerpt = rawExcerpt
-        self.archivedMessageIDs = archivedMessageIDs
-        self.archiveID = archiveID
-        self.archiveDigest = archiveDigest
-        self.payloadDigest = payloadDigest
+    public init(id: UUID = UUID(), createdAt: Date = Date(), summary: String, rawExcerpt: String, archivedMessageIDs: [String], archiveID: String? = nil, archiveDigest: String? = nil, payloadDigest: String? = nil) {
+        self.id = id; self.createdAt = createdAt; self.summary = summary; self.rawExcerpt = rawExcerpt
+        self.archivedMessageIDs = archivedMessageIDs; self.archiveID = archiveID; self.archiveDigest = archiveDigest; self.payloadDigest = payloadDigest
     }
 }
 
-/// Read-only ownership derived from canonical settings, never a client configuration field.
 nonisolated public struct ConversationAgentRoomOwner: Equatable, Sendable {
-    public let roomID: String
-    public let participantID: String
-    public let agentID: String
+    public let roomID, participantID, agentID: String
 
     static func read(_ value: Any) throws -> Self {
-        guard let fields = value as? [String: Any],
-              Set(fields.keys) == Set(["room_id", "participant_id", "agent_id"]),
+        guard let fields = value as? [String: Any], Set(fields.keys) == ["room_id", "participant_id", "agent_id"],
               let room = fields["room_id"] as? String, UUID(uuidString: room) != nil,
               let participant = fields["participant_id"] as? String, UUID(uuidString: participant) != nil,
               let agent = fields["agent_id"] as? String, !agent.isEmpty else {
@@ -77,107 +32,72 @@ nonisolated public struct ConversationAgentRoomOwner: Equatable, Sendable {
 
 nonisolated public struct Conversation: Identifiable, Codable {
     public let id: UUID
-    public var title: String?
-    public var createdAt: Date
-    public var lastActiveAt: Date
-    public var language: String? // "en" / "zh-Hans"
-    public var sessionMemory: String
-    public var knowledgePoints: String
-    public var wiki: String
+    public var title, language, modelSelectionID, modelUnavailableReason: String?
+    public var createdAt, lastActiveAt: Date
+    public var sessionMemory, knowledgePoints, wiki, executionBackend: String
     public var lastCompactedAt: Date?
-    // Optional conversation-scoped prompt template (user can pick a template for this conversation)
     public var selectedPromptTemplateID: UUID?
-    // Explicit per-conversation decisions. Missing means the source policy decides.
     public var dataSourceOverrides: [String: Bool]
     public var selectedModelInfo: ModelInfo?
-    public var modelSelectionID: String? = nil
     public var configurationRevision: Int64? = nil
-    /// Derived availability; never persisted as conversation configuration.
-    public var modelUnavailableReason: String? = nil
     public fileprivate(set) var agentRoomOwner: ConversationAgentRoomOwner? = nil
     public var appearsInOrdinaryHistory: Bool { agentRoomOwner == nil }
-    /// Shared settings_json contract: nil inherits the selected model's defaults.
     public var promptResponseStyle: PromptResponseStyle? = nil
-    /// Conversation-scoped Agent execution unit. External executors live on
-    /// the connected Host; iOS only persists the selection and resume handle.
-    public var executionBackend: String
     public var externalExecutionSessions: [String: String]
     public var persistenceEnabled: Bool
     public var permissionMode: IOSPermissionMode
-    // Raw memory snapshots captured on compact for future lookup.
     public var compactedMemoryEntries: [CompactedMemoryEntry]
+
     public init(id: UUID = UUID(), title: String? = nil, createdAt: Date = Date(), lastActiveAt: Date = Date(), language: String? = nil, sessionMemory: String = "", knowledgePoints: String = "", wiki: String = "", lastCompactedAt: Date? = nil, selectedPromptTemplateID: UUID? = nil, dataSourceOverrides: [String: Bool] = [:], selectedModelInfo: ModelInfo? = nil, executionBackend: String = "nola", externalExecutionSessions: [String: String] = [:], persistenceEnabled: Bool = true, permissionMode: IOSPermissionMode = .workspaceAuto, compactedMemoryEntries: [CompactedMemoryEntry] = []) {
-        self.id = id
-        self.title = title
-        self.createdAt = createdAt
-        self.lastActiveAt = lastActiveAt
-        self.language = language
-        self.sessionMemory = sessionMemory
-        self.knowledgePoints = knowledgePoints
-        self.wiki = wiki
-        self.lastCompactedAt = lastCompactedAt
-        self.selectedPromptTemplateID = selectedPromptTemplateID
-        self.dataSourceOverrides = dataSourceOverrides
-        self.selectedModelInfo = selectedModelInfo
-        self.executionBackend = executionBackend
-        self.externalExecutionSessions = externalExecutionSessions
-        self.persistenceEnabled = persistenceEnabled
-        self.permissionMode = permissionMode
-        self.compactedMemoryEntries = compactedMemoryEntries
+        self.id = id; self.title = title; self.createdAt = createdAt; self.lastActiveAt = lastActiveAt; self.language = language
+        self.sessionMemory = sessionMemory; self.knowledgePoints = knowledgePoints; self.wiki = wiki; self.lastCompactedAt = lastCompactedAt
+        self.selectedPromptTemplateID = selectedPromptTemplateID; self.dataSourceOverrides = dataSourceOverrides
+        self.selectedModelInfo = selectedModelInfo; self.executionBackend = executionBackend
+        self.externalExecutionSessions = externalExecutionSessions; self.persistenceEnabled = persistenceEnabled
+        self.permissionMode = permissionMode; self.compactedMemoryEntries = compactedMemoryEntries
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, createdAt, lastActiveAt, language, sessionMemory
-        case knowledgePoints, wiki, lastCompactedAt, selectedPromptTemplateID
-        case dataSourceOverrides, modelSelectionID, promptResponseStyle, executionBackend, externalExecutionSessions
-        case configurationRevision
-        case persistenceEnabled, permissionMode, compactedMemoryEntries
+        case id, title, createdAt, lastActiveAt, language, sessionMemory, knowledgePoints, wiki, lastCompactedAt
+        case selectedPromptTemplateID, dataSourceOverrides, modelSelectionID, promptResponseStyle, executionBackend
+        case externalExecutionSessions, configurationRevision, persistenceEnabled, permissionMode, compactedMemoryEntries
     }
 
     public init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = try values.decode(UUID.self, forKey: .id)
-        title = try values.decodeIfPresent(String.self, forKey: .title)
-        createdAt = try values.decode(Date.self, forKey: .createdAt)
-        lastActiveAt = try values.decode(Date.self, forKey: .lastActiveAt)
-        language = try values.decodeIfPresent(String.self, forKey: .language)
-        sessionMemory = try values.decode(String.self, forKey: .sessionMemory)
-        knowledgePoints = try values.decode(String.self, forKey: .knowledgePoints)
-        wiki = try values.decode(String.self, forKey: .wiki)
-        lastCompactedAt = try values.decodeIfPresent(Date.self, forKey: .lastCompactedAt)
-        selectedPromptTemplateID = try values.decodeIfPresent(UUID.self, forKey: .selectedPromptTemplateID)
-        dataSourceOverrides = try values.decode([String: Bool].self, forKey: .dataSourceOverrides)
+        let v = try decoder.container(keyedBy: CodingKeys.self)
+        id = try v.decode(UUID.self, forKey: .id)
+        title = try v.decodeIfPresent(String.self, forKey: .title)
+        createdAt = try v.decode(Date.self, forKey: .createdAt)
+        lastActiveAt = try v.decode(Date.self, forKey: .lastActiveAt)
+        language = try v.decodeIfPresent(String.self, forKey: .language)
+        sessionMemory = try v.decode(String.self, forKey: .sessionMemory)
+        knowledgePoints = try v.decode(String.self, forKey: .knowledgePoints)
+        wiki = try v.decode(String.self, forKey: .wiki)
+        lastCompactedAt = try v.decodeIfPresent(Date.self, forKey: .lastCompactedAt)
+        selectedPromptTemplateID = try v.decodeIfPresent(UUID.self, forKey: .selectedPromptTemplateID)
+        dataSourceOverrides = try v.decode([String: Bool].self, forKey: .dataSourceOverrides)
         selectedModelInfo = nil
-        modelSelectionID = try values.decodeIfPresent(String.self, forKey: .modelSelectionID)
-        configurationRevision = try values.decodeIfPresent(Int64.self, forKey: .configurationRevision)
-        promptResponseStyle = try values.decodeIfPresent(PromptResponseStyle.self, forKey: .promptResponseStyle)
-        executionBackend = try values.decode(String.self, forKey: .executionBackend)
-        externalExecutionSessions = try values.decode([String: String].self, forKey: .externalExecutionSessions)
-        persistenceEnabled = try values.decode(Bool.self, forKey: .persistenceEnabled)
-        permissionMode = values.contains(.permissionMode)
-            ? try values.decode(IOSPermissionMode.self, forKey: .permissionMode) : .workspaceAuto
-        compactedMemoryEntries = try values.decode([CompactedMemoryEntry].self, forKey: .compactedMemoryEntries)
+        modelSelectionID = try v.decodeIfPresent(String.self, forKey: .modelSelectionID)
+        configurationRevision = try v.decodeIfPresent(Int64.self, forKey: .configurationRevision)
+        promptResponseStyle = try v.decodeIfPresent(PromptResponseStyle.self, forKey: .promptResponseStyle)
+        executionBackend = try v.decode(String.self, forKey: .executionBackend)
+        externalExecutionSessions = try v.decode([String: String].self, forKey: .externalExecutionSessions)
+        persistenceEnabled = try v.decode(Bool.self, forKey: .persistenceEnabled)
+        permissionMode = v.contains(.permissionMode) ? try v.decode(IOSPermissionMode.self, forKey: .permissionMode) : .workspaceAuto
+        compactedMemoryEntries = try v.decode([CompactedMemoryEntry].self, forKey: .compactedMemoryEntries)
     }
-
 }
 
 nonisolated public struct ConversationMessage: Identifiable, Codable {
     var canonicalMessageID: String { meta?["nola.canonicalMessageID"] ?? id.uuidString }
-
-    public let id: UUID
-    public let conversationId: UUID
+    public let id, conversationId: UUID
     public let role: ChatRole
     public let text: String
     public let createdAt: Date
     public let meta: [String: String]?
 
     public init(id: UUID = UUID(), conversationId: UUID, role: ChatRole, text: String, createdAt: Date = Date(), meta: [String: String]? = nil) {
-        self.id = id
-        self.conversationId = conversationId
-        self.role = role
-        self.text = text
-        self.createdAt = createdAt
-        self.meta = meta
+        self.id = id; self.conversationId = conversationId; self.role = role; self.text = text; self.createdAt = createdAt; self.meta = meta
     }
 }
 
@@ -187,9 +107,7 @@ protocol ConversationContextStore {
 }
 
 nonisolated public enum ConversationMessageImportSource: String, Codable {
-    case backupRestore = "backup_restore"
-    case remoteSync = "remote_sync"
-    case externalArchive = "external_archive"
+    case backupRestore = "backup_restore", remoteSync = "remote_sync", externalArchive = "external_archive"
 }
 
 nonisolated protocol ConversationPermissionStore: AnyObject {
@@ -203,54 +121,30 @@ nonisolated public protocol ConversationStore: AnyObject {
     func deleteConversation(conversationId: UUID) throws
     func exportConversation(conversationId: UUID) throws -> Data
     func getAllConversations() throws -> [Conversation]
-    // Update conversation metadata (e.g. title)
     func updateConversationTitle(conversationId: UUID, title: String) throws
     func setPromptResponseStyle(conversationId: UUID, style: PromptResponseStyle?) throws
-    // Update conversation metadata: language, selected prompt template, and associated data sources
     func updateConversationMetadata(conversationId: UUID, language: String?, selectedPromptTemplateID: UUID?, dataSourceOverrides: [String: Bool]?) throws
-    // Merge a conversation from remote source into local store.
     func updateConversationConfiguration(_ conversation: Conversation) throws
-    // Append only messages not already present locally (incremental sync, dedup by remoteMessageId).
     func upsertMessages(conversationId: UUID, messages: [ConversationMessage]) throws
-    // Import finalized history with explicit provenance. Interactive messages
-    // must not use this path.
-    func importMessages(
-        conversationId: UUID,
-        messages: [ConversationMessage],
-        source: ConversationMessageImportSource
-    ) throws
+    func importMessages(conversationId: UUID, messages: [ConversationMessage], source: ConversationMessageImportSource) throws
 }
 
-/// The two request limits shared with Mac's sparse `modelOverrides` contract.
-/// Nil inherits the selected model profile; zero is never a valid token limit.
 nonisolated struct IOSConversationGenerationOverride: Equatable, Sendable {
-    var maxContextLength: Int?
-    var maxOutputTokens: Int?
-
-    static func modelKey(for model: ModelInfo) -> String {
-        if model.isWebBackend { return "execution-host" }
-        return "\(model.isLocal ? "local" : "configured"):\(model.id)"
-    }
-
+    var maxContextLength, maxOutputTokens: Int?
+    static func modelKey(for model: ModelInfo) -> String { model.isWebBackend ? "execution-host" : "\(model.isLocal ? "local" : "configured"):\(model.id)" }
     func applying(to defaults: ModelParameters) -> ModelParameters {
         var result = defaults
         if let maxContextLength { result.maxContextLength = maxContextLength }
         if let maxOutputTokens { result.maxOutputTokens = maxOutputTokens }
         return result
     }
-
     var isEmpty: Bool { maxContextLength == nil && maxOutputTokens == nil }
 }
 
 nonisolated protocol ConversationGenerationOverrideStore: AnyObject {
     func generationOverride(conversationId: UUID, modelKey: String) throws -> IOSConversationGenerationOverride
-    func setGenerationOverride(
-        conversationId: UUID,
-        modelKey: String,
-        override: IOSConversationGenerationOverride
-    ) throws
-    func setGenerationOverride(conversationId: UUID, modelKey: String,
-        override: IOSConversationGenerationOverride, expectedBaseline: IOSConversationGenerationOverride) throws
+    func setGenerationOverride(conversationId: UUID, modelKey: String, override: IOSConversationGenerationOverride) throws
+    func setGenerationOverride(conversationId: UUID, modelKey: String, override: IOSConversationGenerationOverride, expectedBaseline: IOSConversationGenerationOverride) throws
 }
 
 nonisolated protocol ConfiguredConversationCreationStore: AnyObject {
@@ -260,66 +154,48 @@ nonisolated protocol ConfiguredConversationCreationStore: AnyObject {
 
 nonisolated final class LocalConversationStore: ConversationPermissionStore, ConversationStore, ConversationProjectionStore, ConfiguredConversationCreationStore,
     ConversationRemoteTurnStore, ConversationGenerationOverrideStore, ConversationParameterSnapshotStore, ConversationContextStore {
-    private let encoder: JSONEncoder
-    private let decoder: JSONDecoder
-    private let queue: DispatchQueue
-    func conversationAccess(for owner: UUID) throws -> IOSConversationAccess.Policy {
-        try IOSConversationAccess.policy(owner.uuidString, runtime: applicationRuntime)
-    }
-
-    func allowedSystemSources(for owner: UUID) throws -> Set<String> {
-        try IOSConversationAccess.systemSources(owner.uuidString, runtime: applicationRuntime).allowed
-    }
-
+    private let queue = DispatchQueue(label: "com.nola.conversation.store")
     private let applicationRuntime: IOSApplicationRuntime
 
-    init(
-        applicationRuntime: IOSApplicationRuntime? = IOSApplicationRuntime.shared
-    ) throws {
-        self.encoder = JSONEncoder()
-        self.encoder.dateEncodingStrategy = .iso8601
-        self.decoder = JSONDecoder()
-        self.decoder.dateDecodingStrategy = .iso8601
-        self.queue = DispatchQueue(label: "com.nola.conversation.store")
+    init(applicationRuntime: IOSApplicationRuntime? = IOSApplicationRuntime.shared) throws {
         guard let applicationRuntime else { throw IOSApplicationRuntimeError.applicationUnavailable }
         self.applicationRuntime = applicationRuntime
     }
 
+    private func requireHeader(_ id: UUID, includeSourceOverrides: Bool = false) throws -> IOSCanonicalConversation {
+        guard let stored = try applicationRuntime.loadConversationHeader(id: id.uuidString, includeSourceOverrides: includeSourceOverrides) else {
+            throw IOSApplicationRuntimeError.rejected("Conversation not found")
+        }
+        return stored
+    }
+
+    func conversationAccess(for owner: UUID) throws -> IOSConversationAccess.Policy { try IOSConversationAccess.policy(owner.uuidString, runtime: applicationRuntime) }
+    func allowedSystemSources(for owner: UUID) throws -> Set<String> { try IOSConversationAccess.systemSources(owner.uuidString, runtime: applicationRuntime).allowed }
+
     public func createConversation(title: String?, language: String?) throws -> Conversation {
         try queue.sync {
             let now = Date()
-            let conversation = Conversation(title: title, createdAt: now, lastActiveAt: now,
-                language: language, persistenceEnabled: true)
+            let conversation = Conversation(title: title, createdAt: now, lastActiveAt: now, language: language, persistenceEnabled: true)
             return try create(conversation, settings: settingsJSON(conversation))
         }
     }
 
     public func getMessages(conversationId: UUID, limit: Int = 100) throws -> [ConversationMessage] {
-        return try queue.sync {
-            let sorted = try applicationRuntime.loadConversationProjectionV1(id: conversationId.uuidString)
-                .messages.compactMap { domainMessage($0, conversationID: conversationId) }
-            if limit > 0 && sorted.count > limit {
-                return Array(sorted.suffix(limit))
-            }
-            return sorted
+        try queue.sync {
+            let sorted = try applicationRuntime.loadConversationProjectionV1(id: conversationId.uuidString).messages.compactMap { domainMessage($0, conversationID: conversationId) }
+            return limit > 0 && sorted.count > limit ? Array(sorted.suffix(limit)) : sorted
         }
     }
 
     func createConfiguredConversation(title: String?, language: String?, model: ModelInfo, parameters: ModelParameters) throws -> Conversation {
         try queue.sync {
             let now = Date()
-            var conversation = Conversation(title: title, createdAt: now, lastActiveAt: now,
-                language: language, persistenceEnabled: true)
+            var conversation = Conversation(title: title, createdAt: now, lastActiveAt: now, language: language, persistenceEnabled: true)
             conversation.selectedModelInfo = model.redactedForPersistence
             let key = IOSConversationGenerationOverride.modelKey(for: model)
-            var fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(
-                settingsJSON(conversation), modelKey: key, parameters: parameters))
-            if model.isWebBackend {
-                fields["executionHostBinding"] = try hostBinding(model)
-            } else {
-                try validateModel(model)
-                fields["modelSelectionID"] = key
-            }
+            var fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(settingsJSON(conversation), modelKey: key, parameters: parameters))
+            if model.isWebBackend { fields["executionHostBinding"] = try hostBinding(model) }
+            else { try validateModel(model); fields["modelSelectionID"] = key }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
             return try create(conversation, settings: json)
         }
@@ -327,12 +203,8 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     private func create(_ conversation: Conversation, settings: String) throws -> Conversation {
         let id = conversation.id.uuidString
-        try applicationRuntime.createConversation(id: id, title: conversation.title ?? "",
-            settingsJSON: settings, createdAtMs: conversation.createdAt.millisecondsSince1970,
-            updatedAtMs: conversation.lastActiveAt.millisecondsSince1970)
-        guard let created = try applicationRuntime.loadConversationHeader(id: id) else {
-            throw IOSApplicationRuntimeError.rejected("Created conversation is unavailable")
-        }
+        try applicationRuntime.createConversation(id: id, title: conversation.title ?? "", settingsJSON: settings, createdAtMs: conversation.createdAt.millisecondsSince1970, updatedAtMs: conversation.lastActiveAt.millisecondsSince1970)
+        guard let created = try applicationRuntime.loadConversationHeader(id: id) else { throw IOSApplicationRuntimeError.rejected("Created conversation is unavailable") }
         return try domainConversation(created)
     }
 
@@ -342,109 +214,62 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     func selectConversationModel(conversationID: UUID, model: ModelInfo, initialParameters: ModelParameters) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationID.uuidString) else {
-                throw IOSApplicationRuntimeError.rejected("Conversation not found")
-            }
+            let stored = try requireHeader(conversationID)
             if !model.isWebBackend { try validateModel(model) }
             let key = IOSConversationGenerationOverride.modelKey(for: model)
             var fields = try IOSConversationSettingsObject.decode(stored.settingsJSON)
-            if (model.isWebBackend && fields["clientHostParameters"] != nil) ||
-                (fields["modelOverrides"] as? [String: Any])?[key] != nil {
+            if (model.isWebBackend && fields["clientHostParameters"] != nil) || (fields["modelOverrides"] as? [String: Any])?[key] != nil {
                 _ = try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: key)
             } else {
-                guard fields["modelOverrides"] == nil || fields["modelOverrides"] is [String: Any] else {
-                    throw IOSApplicationRuntimeError.rejected("Invalid conversation parameters")
-                }
-                fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(
-                    stored.settingsJSON, modelKey: key, parameters: initialParameters))
+                guard fields["modelOverrides"] == nil || fields["modelOverrides"] is [String: Any] else { throw IOSApplicationRuntimeError.rejected("Invalid conversation parameters") }
+                fields = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(stored.settingsJSON, modelKey: key, parameters: initialParameters))
             }
-            guard let revision = stored.configurationRevision else {
-                throw IOSApplicationRuntimeError.rejected("Missing configuration revision")
-            }
+            guard let revision = stored.configurationRevision else { throw IOSApplicationRuntimeError.rejected("Missing configuration revision") }
             func wire(_ fields: [String: Any]) throws -> [String: AgentCoreJSONValue] {
-                try JSONDecoder().decode([String: AgentCoreJSONValue].self,
-                    from: JSONSerialization.data(withJSONObject: fields))
+                try AppleJSONCodec.decoder.decode([String: AgentCoreJSONValue].self, from: JSONSerialization.data(withJSONObject: fields))
             }
-            let parameters = model.isWebBackend ? fields["clientHostParameters"] as? [String: Any]
-                : (fields["modelOverrides"] as? [String: Any])?[key] as? [String: Any]
+            let parameters = model.isWebBackend ? fields["clientHostParameters"] as? [String: Any] : (fields["modelOverrides"] as? [String: Any])?[key] as? [String: Any]
             guard let parameters else { throw IOSApplicationRuntimeError.rejected("Missing selected model parameters") }
             let presentation = (fields["clientModelPresentation"] as? [String: Any])?[key] as? [String: Any] ?? [:]
-            let selection: SelectConversationExecutionCommand<AgentCoreJSONValue>.Selection
-            if model.isWebBackend {
-                selection = .host(binding: try wire(hostBinding(model)), parameters: try wire(parameters), presentation: try wire(presentation))
-            } else {
-                selection = .model(id: key, parameters: try wire(parameters), presentation: try wire(presentation))
-            }
-            try applicationRuntime.selectConversationExecution(.init(input: .init(conversation_id: conversationID.uuidString,
-                expected_revision: revision, selection: selection, updated_at_ms: Int64(Date().timeIntervalSince1970 * 1000)))).requireCommitted()
-
+            let selection: SelectConversationExecutionCommand<AgentCoreJSONValue>.Selection = model.isWebBackend
+                ? .host(binding: try wire(hostBinding(model)), parameters: try wire(parameters), presentation: try wire(presentation))
+                : .model(id: key, parameters: try wire(parameters), presentation: try wire(presentation))
+            try applicationRuntime.selectConversationExecution(.init(input: .init(conversation_id: conversationID.uuidString, expected_revision: revision, selection: selection, updated_at_ms: Int64(Date().timeIntervalSince1970 * 1000)))).requireCommitted()
         }
     }
 
-    func loadConversationProjectionWindow(
-        conversationId: UUID,
-        beforeOrdinal: Int64?,
-        limit: Int,
-        contentByteLimit: Int
-    ) throws -> IOSConversationProjectionWindowV1 {
-        try queue.sync {
-            try applicationRuntime.loadConversationProjectionWindowV1(
-                id: conversationId.uuidString,
-                beforeOrdinal: beforeOrdinal,
-                limit: limit,
-                contentByteLimit: contentByteLimit
-            )
-        }
+    func loadConversationProjectionWindow(conversationId: UUID, beforeOrdinal: Int64?, limit: Int, contentByteLimit: Int) throws -> IOSConversationProjectionWindowV1 {
+        try queue.sync { try applicationRuntime.loadConversationProjectionWindowV1(id: conversationId.uuidString, beforeOrdinal: beforeOrdinal, limit: limit, contentByteLimit: contentByteLimit) }
     }
 
     func prepareRemoteSubmission(_ descriptor: IOSRemoteConversationTurnDescriptor) throws {
-        try queue.sync {
-            try IOSCanonicalRemoteConversationCommands.prepare(
-                store: applicationRuntime,
-                descriptor: descriptor
-            )
-        }
+        try queue.sync { try IOSCanonicalRemoteConversationCommands.prepare(store: applicationRuntime, descriptor: descriptor) }
     }
 
     func executeRemoteJournalCommand(_ command: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
         try queue.sync { try applicationRuntime.executeAgentCommand(command) }
     }
 
-    @MainActor
-    func bindAuxiliaryInvocation(_ invocation: LLMSummaryInvocation) -> LLMSummaryInvocation {
-        invocation.usingLedger(applicationRuntime)
-    }
+    @MainActor func bindAuxiliaryInvocation(_ invocation: LLMSummaryInvocation) -> LLMSummaryInvocation { invocation.usingLedger(applicationRuntime) }
 
     public func getConversation(conversationId: UUID) throws -> Conversation? {
-        return try queue.sync {
+        try queue.sync {
             guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString, includeSourceOverrides: true) else { return nil }
             return try domainConversation(stored)
         }
     }
 
     func generationOverride(conversationId: UUID, modelKey: String) throws -> IOSConversationGenerationOverride {
-        try queue.sync {
-            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
-                throw IOSApplicationRuntimeError.rejected("Conversation not found")
-            }
-            return IOSConversationGenerationOverrides.read(stored.settingsJSON, modelKey: modelKey)
-        }
+        try queue.sync { IOSConversationGenerationOverrides.read(try requireHeader(conversationId).settingsJSON, modelKey: modelKey) }
     }
 
     func conversationParameters(conversationId: UUID, modelKey: String) throws -> ModelParameters {
-        try queue.sync {
-            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
-                throw IOSApplicationRuntimeError.rejected("Conversation not found")
-            }
-            return try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: modelKey)
-        }
+        try queue.sync { try ConversationParameterSnapshot.read(try requireHeader(conversationId).settingsJSON, modelKey: modelKey) }
     }
 
     func hasConversationParameters(conversationId: UUID, modelKey: String) throws -> Bool {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
-                throw IOSApplicationRuntimeError.rejected("Conversation not found")
-            }
+            let stored = try requireHeader(conversationId)
             let root = try IOSConversationSettingsObject.decode(stored.settingsJSON)
             if modelKey == "execution-host" {
                 guard root["clientHostParameters"] != nil else { return false }
@@ -461,47 +286,29 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     func saveConversationParameters(conversationId: UUID, modelKey: String, parameters: ModelParameters) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
-                throw IOSApplicationRuntimeError.rejected("Conversation not found")
-            }
-            let updated = try IOSConversationSettingsObject.decode(
-                ConversationParameterSnapshot.updating(stored.settingsJSON, modelKey: modelKey, parameters: parameters))
+            let stored = try requireHeader(conversationId)
+            let updated = try IOSConversationSettingsObject.decode(ConversationParameterSnapshot.updating(stored.settingsJSON, modelKey: modelKey, parameters: parameters))
             let patch = updated.filter { ["modelOverrides", "clientModelPresentation", "clientHostParameters"].contains($0.key) }
-            let patchJSON = String(decoding: try JSONSerialization.data(withJSONObject: patch, options: [.sortedKeys]), as: UTF8.self)
-            try patchConfiguration(stored: stored, patchJSON: patchJSON)
+            try patchConfiguration(stored: stored, patchJSON: String(decoding: try JSONSerialization.data(withJSONObject: patch, options: [.sortedKeys]), as: UTF8.self))
         }
     }
 
-    func setGenerationOverride(
-        conversationId: UUID,
-        modelKey: String,
-        override value: IOSConversationGenerationOverride
-    ) throws {
+    func setGenerationOverride(conversationId: UUID, modelKey: String, override value: IOSConversationGenerationOverride) throws {
         try updateGenerationOverride(conversationId: conversationId, modelKey: modelKey, value: value, expectedBaseline: nil)
     }
 
-    func setGenerationOverride(conversationId: UUID, modelKey: String,
-        override value: IOSConversationGenerationOverride, expectedBaseline: IOSConversationGenerationOverride) throws {
+    func setGenerationOverride(conversationId: UUID, modelKey: String, override value: IOSConversationGenerationOverride, expectedBaseline: IOSConversationGenerationOverride) throws {
         try updateGenerationOverride(conversationId: conversationId, modelKey: modelKey, value: value, expectedBaseline: expectedBaseline)
     }
 
-    private func updateGenerationOverride(conversationId: UUID, modelKey: String,
-        value: IOSConversationGenerationOverride, expectedBaseline: IOSConversationGenerationOverride?) throws {
+    private func updateGenerationOverride(conversationId: UUID, modelKey: String, value: IOSConversationGenerationOverride, expectedBaseline: IOSConversationGenerationOverride?) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
-                throw IOSApplicationRuntimeError.rejected("Conversation not found")
-            }
-            if let expectedBaseline,
-               IOSConversationGenerationOverrides.read(stored.settingsJSON, modelKey: modelKey) != expectedBaseline {
+            let stored = try requireHeader(conversationId)
+            if let expectedBaseline, IOSConversationGenerationOverrides.read(stored.settingsJSON, modelKey: modelKey) != expectedBaseline {
                 throw IOSApplicationRuntimeError.rejected("Conversation parameters changed while editing; reload and retry")
             }
-            let updated = try IOSConversationGenerationOverrides.patching(
-                stored.settingsJSON, modelKey: modelKey, override: value
-            )
-            let fields = try IOSConversationSettingsObject.decode(updated)
-            let patch = ["modelOverrides": fields["modelOverrides"] ?? [:]]
-            let patchJSON = String(decoding: try JSONSerialization.data(withJSONObject: patch), as: UTF8.self)
-            try patchConfiguration(stored: stored, patchJSON: patchJSON)
+            let fields = try IOSConversationSettingsObject.decode(IOSConversationGenerationOverrides.patching(stored.settingsJSON, modelKey: modelKey, override: value))
+            try patchConfiguration(stored: stored, patchJSON: String(decoding: try JSONSerialization.data(withJSONObject: ["modelOverrides": fields["modelOverrides"] ?? [:]]), as: UTF8.self))
         }
     }
 
@@ -511,26 +318,16 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     }
 
     public func updateConversationTitle(conversationId: UUID, title: String) throws {
-        try queue.sync {
-            try applicationRuntime.renameConversation(
-                id: conversationId.uuidString,
-                title: title,
-                updatedAtMs: Date().millisecondsSince1970
-            )
-        }
+        try queue.sync { try applicationRuntime.renameConversation(id: conversationId.uuidString, title: title, updatedAtMs: Date().millisecondsSince1970) }
     }
 
     func setSourceSelection(owner: UUID, source: String, allowed: Bool) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversationHeader(id: owner.uuidString) else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
+            guard let stored = try applicationRuntime.loadConversationHeader(id: owner.uuidString) else { throw IOSApplicationRuntimeError.invalidResponse }
             if UUID(uuidString: source) != nil {
-                try applicationRuntime.setDataSourceOverride(conversationID: stored.id, sourceID: source,
-                    value: allowed ? .enabled : .disabled, updatedAtMs: Date().millisecondsSince1970)
+                try applicationRuntime.setDataSourceOverride(conversationID: stored.id, sourceID: source, value: allowed ? .enabled : .disabled, updatedAtMs: Date().millisecondsSince1970)
             } else {
-                _ = try IOSConversationAccess.systemSources(stored.id, runtime: applicationRuntime,
-                                                            change: (source, allowed))
+                _ = try IOSConversationAccess.systemSources(stored.id, runtime: applicationRuntime, change: (source, allowed))
             }
         }
     }
@@ -541,26 +338,15 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                 throw NSError(domain: "LocalConversationStore", code: -1, userInfo: [NSLocalizedDescriptionKey: L10n.format("conversation_store.error.conversation_not_found_format", conversationId.uuidString)])
             }
             var conv = try domainConversation(stored)
-            if let lang = language {
-                conv.language = lang
-            }
-            if let tid = selectedPromptTemplateID {
-                conv.selectedPromptTemplateID = tid
-            } else if dataSourceOverrides != nil || language == nil {
-                conv.selectedPromptTemplateID = nil
-            }
+            if let lang = language { conv.language = lang }
+            if let tid = selectedPromptTemplateID { conv.selectedPromptTemplateID = tid }
+            else if dataSourceOverrides != nil || language == nil { conv.selectedPromptTemplateID = nil }
             if let dataSourceOverrides {
-                // Only an explicit context edit changes canonical source overrides.
-                // Ordinary conversation snapshot saves must not replay stale switches.
                 let now = Date().millisecondsSince1970
                 for source in try applicationRuntime.listDataSources() {
-                    let desired: IOSCanonicalDataSourceOverride = dataSourceOverrides[source.id]
-                        .map { $0 ? .enabled : .disabled } ?? .inherit
+                    let desired: IOSCanonicalDataSourceOverride = dataSourceOverrides[source.id].map { $0 ? .enabled : .disabled } ?? .inherit
                     if try applicationRuntime.dataSourceOverride(conversationID: conversationId.uuidString, sourceID: source.id) != desired {
-                        try applicationRuntime.setDataSourceOverride(
-                            conversationID: conversationId.uuidString, sourceID: source.id,
-                            value: desired, updatedAtMs: now
-                        )
+                        try applicationRuntime.setDataSourceOverride(conversationID: conversationId.uuidString, sourceID: source.id, value: desired, updatedAtMs: now)
                     }
                 }
                 conv.dataSourceOverrides = dataSourceOverrides
@@ -574,10 +360,8 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         try queue.sync { try applicationRuntime.prepareContextMaintenance(source: source, input: input) }
     }
 
-    func commitContextMaintenance(plan: IOSContextMaintenancePlan, validatedSource: IOSContextCompactionSource,
-                                  currentInput: AgentCoreContextPrepareInput, summary: String) throws {
-        try queue.sync { try applicationRuntime.commitContextMaintenance(plan: plan, validatedSource: validatedSource,
-            currentInput: currentInput, summary: summary) }
+    func commitContextMaintenance(plan: IOSContextMaintenancePlan, validatedSource: IOSContextCompactionSource, currentInput: AgentCoreContextPrepareInput, summary: String) throws {
+        try queue.sync { try applicationRuntime.commitContextMaintenance(plan: plan, validatedSource: validatedSource, currentInput: currentInput, summary: summary) }
     }
 
     func prepareContextCompaction(conversationId: UUID) throws -> IOSContextCompactionSource {
@@ -589,9 +373,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     }
 
     func setConversationPermission(_ command: SetConversationPermissionCommand) throws {
-        try queue.sync {
-            try applicationRuntime.setConversationPermission(command).requireCommitted()
-        }
+        try queue.sync { try applicationRuntime.setConversationPermission(command).requireCommitted() }
     }
 
     public func updateConversationConfiguration(_ conversation: Conversation) throws {
@@ -609,8 +391,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found: \(conversationId)")
             }
-            try patchConfiguration(stored: stored, patchJSON: String(decoding: JSONSerialization.data(
-                withJSONObject: ["promptResponseStyle": style.map { $0.rawValue as Any } ?? NSNull()]), as: UTF8.self))
+            try patchConfiguration(stored: stored, patchJSON: String(decoding: JSONSerialization.data(withJSONObject: ["promptResponseStyle": style.map { $0.rawValue as Any } ?? NSNull()]), as: UTF8.self))
         }
     }
 
@@ -621,10 +402,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             let existing = stored.messages.compactMap { domainMessage($0, conversationID: conversationId) }
             let existingIDs = Set(existing.map(\.id))
             let remoteIDs = Set(existing.compactMap { $0.meta?["remoteMessageId"] })
-            let additions = messages.filter { message in
-                !existingIDs.contains(message.id)
-                    && message.meta?["remoteMessageId"].map { !remoteIDs.contains($0) } != false
-            }
+            let additions = messages.filter { !existingIDs.contains($0.id) && $0.meta?["remoteMessageId"].map { !remoteIDs.contains($0) } != false }
             guard !additions.isEmpty else { return }
             let start = stored.messages.count + 1
             try applicationRuntime.importConversationTranscript(
@@ -638,19 +416,11 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         }
     }
 
-    public func importMessages(
-        conversationId: UUID,
-        messages: [ConversationMessage],
-        source: ConversationMessageImportSource
-    ) throws {
+    public func importMessages(conversationId: UUID, messages: [ConversationMessage], source: ConversationMessageImportSource) throws {
         guard !messages.isEmpty else { return }
         try queue.sync {
             guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
-                throw NSError(
-                    domain: "LocalConversationStore",
-                    code: -1,
-                    userInfo: [NSLocalizedDescriptionKey: L10n.format("conversation_store.error.conversation_not_found_format", conversationId.uuidString)]
-                )
+                throw NSError(domain: "LocalConversationStore", code: -1, userInfo: [NSLocalizedDescriptionKey: L10n.format("conversation_store.error.conversation_not_found_format", conversationId.uuidString)])
             }
             let start = stored.messages.count + 1
             try applicationRuntime.importConversationTranscript(
@@ -658,28 +428,19 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                 source: source.rawValue,
                 conversationID: conversationId.uuidString,
                 expectedMessageCount: stored.messages.count,
-                messages: messages.enumerated().map {
-                    canonicalMessage($0.element, ordinal: Int64(start + $0.offset))
-                },
-                importedAtMs: messages.map(\.createdAt).max()?.millisecondsSince1970
-                    ?? Date().millisecondsSince1970
+                messages: messages.enumerated().map { canonicalMessage($0.element, ordinal: Int64(start + $0.offset)) },
+                importedAtMs: messages.map(\.createdAt).max()?.millisecondsSince1970 ?? Date().millisecondsSince1970
             )
         }
     }
 
     public func exportConversation(conversationId: UUID) throws -> Data {
-        let conv = try getConversation(conversationId: conversationId)
-        let messages = try getMessages(conversationId: conversationId, limit: 0)
-        let payload: [String: Any] = [
-            "conversation": conv as Any,
-            "messages": messages
-        ]
-        let data = try JSONSerialization.data(withJSONObject: payload.mapValues { encodableToJson($0) }, options: [.prettyPrinted, .sortedKeys])
-        return data
+        let payload: [String: Any] = ["conversation": try getConversation(conversationId: conversationId) as Any, "messages": try getMessages(conversationId: conversationId, limit: 0)]
+        return try JSONSerialization.data(withJSONObject: payload.mapValues { encodableToJson($0) }, options: [.prettyPrinted, .sortedKeys])
     }
 
     public func getAllConversations() throws -> [Conversation] {
-        return try queue.sync {
+        try queue.sync {
             try applicationRuntime.listConversations().compactMap { summary in
                 guard let stored = try applicationRuntime.loadConversationHeader(id: summary.id, includeSourceOverrides: true) else { return nil }
                 return try domainConversation(stored)
@@ -689,8 +450,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     private func patchConfiguration(stored: IOSCanonicalConversation, patchJSON: String) throws {
         guard let revision = stored.configurationRevision else { throw IOSApplicationRuntimeError.rejected("Missing configuration revision") }
-        try applicationRuntime.patchConversationConfiguration(id: stored.id, expectedRevision: revision,
-            patchJSON: patchJSON, updatedAtMs: Date().millisecondsSince1970).requireCommitted()
+        try applicationRuntime.patchConversationConfiguration(id: stored.id, expectedRevision: revision, patchJSON: patchJSON, updatedAtMs: Date().millisecondsSince1970).requireCommitted()
     }
 
     private func patchConfiguration(stored: IOSCanonicalConversation, conversation: Conversation) throws {
@@ -700,20 +460,17 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         }
         let canonicalSourceIDs = Set(try applicationRuntime.listDataSources().map(\.id))
         func fields(_ value: Conversation) -> [String: Any] {
-            ["language": value.language as Any? ?? NSNull(),
-             "selectedPromptTemplateID": value.selectedPromptTemplateID?.uuidString as Any? ?? NSNull(),
-             "dataSourceOverrides": value.dataSourceOverrides.filter { !canonicalSourceIDs.contains($0.key) },
-             "executionBackend": value.executionBackend,
-             "externalExecutionSessions": value.externalExecutionSessions,
-             "persistenceEnabled": value.persistenceEnabled,
-             "promptResponseStyle": value.promptResponseStyle?.rawValue as Any? ?? NSNull(),
-             "knowledge": ["keyPointsMarkdown": value.knowledgePoints, "wikiMarkdown": value.wiki]]
+            [
+                "language": value.language as Any? ?? NSNull(),
+                "selectedPromptTemplateID": value.selectedPromptTemplateID?.uuidString as Any? ?? NSNull(),
+                "dataSourceOverrides": value.dataSourceOverrides.filter { !canonicalSourceIDs.contains($0.key) },
+                "executionBackend": value.executionBackend, "externalExecutionSessions": value.externalExecutionSessions,
+                "persistenceEnabled": value.persistenceEnabled, "promptResponseStyle": value.promptResponseStyle?.rawValue as Any? ?? NSNull(),
+                "knowledge": ["keyPointsMarkdown": value.knowledgePoints, "wikiMarkdown": value.wiki]
+            ]
         }
-        let before = fields(current)
-        let after = fields(conversation)
-        var changed = after.filter { key, value in
-            !NSDictionary(dictionary: ["v": value]).isEqual(to: ["v": before[key] ?? NSNull()])
-        }
+        let before = fields(current), after = fields(conversation)
+        var changed = after.filter { !NSDictionary(dictionary: ["v": $0.value]).isEqual(to: ["v": before[$0.key] ?? NSNull()]) }
         if changed["dataSourceOverrides"] != nil {
             let previous = before["dataSourceOverrides"] as? [String: Bool] ?? [:]
             let desired = after["dataSourceOverrides"] as? [String: Bool] ?? [:]
@@ -722,72 +479,46 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             changed["dataSourceOverrides"] = updates
         }
         guard !changed.isEmpty else { return }
-        try patchConfiguration(stored: stored, patchJSON: String(decoding:
-            JSONSerialization.data(withJSONObject: changed, options: [.sortedKeys]), as: UTF8.self))
+        try patchConfiguration(stored: stored, patchJSON: String(decoding: JSONSerialization.data(withJSONObject: changed, options: [.sortedKeys]), as: UTF8.self))
     }
 
     private func settingsJSON(_ conversation: Conversation, existingJSON: String? = nil) throws -> String {
         var settings = conversation
         let canonicalIDs = Set(try applicationRuntime.listDataSources().map(\.id))
         settings.dataSourceOverrides = settings.dataSourceOverrides.filter { !canonicalIDs.contains($0.key) }
-        let encoded = try encoder.encode(IOSConversationSettings(settings))
+        let encoded = try AppleJSONCodec.iso8601Encoder.encode(IOSConversationSettings(settings))
         var merged = try IOSConversationSettingsObject.decode(existingJSON)
-        // Only replace fields owned by the iOS settings projection. Other clients'
-        // metadata must survive an unrelated conversation edit.
         for key in IOSConversationSettings.ownedKeys { merged.removeValue(forKey: key) }
-        let own = try IOSConversationSettingsObject.decode(String(decoding: encoded, as: UTF8.self))
-        merged.merge(own) { _, new in new }
-        // Import/create may carry a canonical identity. Existing records retain
-        // their stored identity; only the explicit configuration command changes it.
+        merged.merge(try IOSConversationSettingsObject.decode(String(decoding: encoded, as: UTF8.self))) { _, new in new }
         if existingJSON == nil {
             merged["titleSource"] = (conversation.title ?? "").isEmpty ? "automatic" : "user"
-        }
-        if existingJSON == nil, let identity = conversation.modelSelectionID {
-            merged["modelSelectionID"] = identity
+            if let identity = conversation.modelSelectionID { merged["modelSelectionID"] = identity }
         }
         merged["promptResponseStyle"] = settings.promptResponseStyle.map { $0.rawValue as Any } ?? NSNull()
         merged.removeValue(forKey: "permissionMode")
         merged["permissionModeRawValue"] = settings.permissionMode.rawValue
-        merged.removeValue(forKey: "knowledgePoints")
-        merged.removeValue(forKey: "wiki")
+        merged.removeValue(forKey: "knowledgePoints"); merged.removeValue(forKey: "wiki")
         merged["knowledge"] = ["keyPointsMarkdown": settings.knowledgePoints, "wikiMarkdown": settings.wiki, "updatedAt": NSNull()]
         return String(decoding: try JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys]), as: UTF8.self)
     }
 
     private func domainConversation(_ stored: IOSCanonicalConversation) throws -> Conversation {
         let fields = try IOSConversationSettingsObject.decode(stored.settingsJSON)
-        let configuredPermission: IOSPermissionMode?
+        var conversation = Conversation(id: UUID(uuidString: stored.id) ?? UUID(), title: stored.title, createdAt: Date(millisecondsSince1970: stored.createdAtMs), lastActiveAt: Date(millisecondsSince1970: stored.updatedAtMs))
         if let value = fields["permissionModeRawValue"] {
             guard let raw = value as? String, let mode = IOSPermissionMode(rawValue: raw) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: [],
-                    debugDescription: "Permission mode must be cautious or allow_all."))
+                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Permission mode must be cautious or allow_all."))
             }
-            configuredPermission = mode
-        } else {
-            configuredPermission = nil
+            conversation.permissionMode = mode
         }
-        var conversation = Conversation(
-            id: UUID(uuidString: stored.id) ?? UUID(),
-            title: stored.title,
-            createdAt: Date(millisecondsSince1970: stored.createdAtMs),
-            lastActiveAt: Date(millisecondsSince1970: stored.updatedAtMs)
-        )
-        if let owner = fields["agentRoomOwner"] {
-            conversation.agentRoomOwner = try ConversationAgentRoomOwner.read(owner)
-        }
+        if let owner = fields["agentRoomOwner"] { conversation.agentRoomOwner = try ConversationAgentRoomOwner.read(owner) }
         conversation.sessionMemory = fields["sessionMemory"] as? String ?? ""
-        if let date = fields["lastCompactedAt"] as? String { conversation.lastCompactedAt = ISO8601DateFormatter().date(from: date) }
+        if let date = fields["lastCompactedAt"] as? String { conversation.lastCompactedAt = AppleJSONCodec.parseISO8601Date(date) }
         if let entries = fields["compactedMemoryEntries"] as? [Any] {
-            conversation.compactedMemoryEntries = try decoder.decode([CompactedMemoryEntry].self,
-                from: JSONSerialization.data(withJSONObject: entries))
+            conversation.compactedMemoryEntries = try AppleJSONCodec.iso8601Decoder.decode([CompactedMemoryEntry].self, from: JSONSerialization.data(withJSONObject: entries))
         }
-        if let configuredPermission { conversation.permissionMode = configuredPermission }
-        // Shared configuration is readable even when another client did not
-        // encode the historical iOS settings projection's required fields.
         if let language = fields["language"] as? String { conversation.language = language }
-        if let template = fields["selectedPromptTemplateID"] as? String {
-            conversation.selectedPromptTemplateID = UUID(uuidString: template)
-        }
+        if let template = fields["selectedPromptTemplateID"] as? String { conversation.selectedPromptTemplateID = UUID(uuidString: template) }
         if let backend = fields["executionBackend"] as? String { conversation.executionBackend = backend }
         if let sessions = fields["externalExecutionSessions"] as? [String: String] { conversation.externalExecutionSessions = sessions }
         if let enabled = fields["persistenceEnabled"] as? Bool { conversation.persistenceEnabled = enabled }
@@ -809,17 +540,10 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             if conversation.selectedModelInfo == nil {
                 conversation.modelUnavailableReason = "The conversation's selected model is unavailable. Select a model to continue; history is preserved."
             }
-        } else if let binding = fields["executionHostBinding"] as? [String: Any],
-                  let baseURL = binding["baseURL"] as? String {
-            conversation.selectedModelInfo = ModelInfo(id: "web-backend:local-host", name: "Web Host", source: "web",
-                isLocal: false, baseURL: baseURL, tlsCertificateSHA256: binding["tlsCertificateSHA256"] as? String)
+        } else if let binding = fields["executionHostBinding"] as? [String: Any], let baseURL = binding["baseURL"] as? String {
+            conversation.selectedModelInfo = ModelInfo(id: "web-backend:local-host", name: "Web Host", source: "web", isLocal: false, baseURL: baseURL, tlsCertificateSHA256: binding["tlsCertificateSHA256"] as? String)
         }
-        // Read the shared field even when settings originated on another client
-        // and do not decode as the iOS-specific projection.
-        if let json = stored.settingsJSON {
-            let fields = try IOSConversationSettingsObject.decode(json)
-            conversation.promptResponseStyle = (fields["promptResponseStyle"] as? String).flatMap(PromptResponseStyle.init(rawValue:))
-        }
+        conversation.promptResponseStyle = (fields["promptResponseStyle"] as? String).flatMap(PromptResponseStyle.init(rawValue:))
         let overrides: [String: IOSCanonicalDataSourceOverride]
         if let bundled = stored.sourceOverrides {
             overrides = bundled
@@ -861,44 +585,23 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     private func canonicalMessage(_ message: ConversationMessage, ordinal: Int64) -> IOSCanonicalConversationMessage {
         let canonicalID = message.canonicalMessageID
+        let ts = message.createdAt.millisecondsSince1970
         return IOSCanonicalConversationMessage(
-            id: canonicalID,
-            runID: nil,
-            role: message.role.rawValue,
-            status: "completed",
-            ordinal: ordinal,
-            createdAtMs: message.createdAt.millisecondsSince1970,
-            completedAtMs: message.createdAt.millisecondsSince1970,
+            id: canonicalID, runID: nil, role: message.role.rawValue, status: "completed", ordinal: ordinal, createdAtMs: ts, completedAtMs: ts,
             parts: [IOSCanonicalConversationPart(
-                id: "\(canonicalID):text",
-                kind: "text",
-                ordinal: 1,
-                state: "completed",
-                contentText: message.text,
-                contentJSON: message.meta.flatMap { try? String(decoding: JSONEncoder().encode($0), as: UTF8.self) },
-                createdAtMs: message.createdAt.millisecondsSince1970,
-                updatedAtMs: message.createdAt.millisecondsSince1970
+                id: "\(canonicalID):text", kind: "text", ordinal: 1, state: "completed", contentText: message.text,
+                contentJSON: message.meta.flatMap { try? String(decoding: AppleJSONCodec.encoder.encode($0), as: UTF8.self) },
+                createdAtMs: ts, updatedAtMs: ts
             )]
         )
     }
 
     private func domainMessage(_ stored: IOSCanonicalConversationMessage, conversationID: UUID) -> ConversationMessage? {
         guard let role = ChatRole(rawValue: stored.role) else { return nil }
-        let id = UUID(uuidString: stored.id)
-            ?? IOSCanonicalMessageIdentity.stableUUID(for: stored.id)
         let part = stored.parts.first(where: { $0.kind == "text" }) ?? stored.parts.first
-        var meta = part?.contentJSON.flatMap {
-            try? JSONDecoder().decode([String: String].self, from: Data($0.utf8))
-        } ?? [:]
+        var meta = part?.contentJSON.flatMap { try? AppleJSONCodec.decoder.decode([String: String].self, from: Data($0.utf8)) } ?? [:]
         meta["nola.canonicalMessageID"] = stored.id
-        return ConversationMessage(
-            id: id,
-            conversationId: conversationID,
-            role: role,
-            text: part?.contentText ?? "",
-            createdAt: Date(millisecondsSince1970: stored.createdAtMs),
-            meta: meta
-        )
+        return ConversationMessage(id: UUID(uuidString: stored.id) ?? IOSCanonicalMessageIdentity.stableUUID(for: stored.id), conversationId: conversationID, role: role, text: part?.contentText ?? "", createdAt: Date(millisecondsSince1970: stored.createdAtMs), meta: meta)
     }
 
     private func domainMessage(_ projected: IOSConversationProjectionV1.Message, conversationID: UUID) -> ConversationMessage? {
@@ -915,36 +618,10 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         return ConversationMessage(id: UUID(uuidString: projected.messageID) ?? IOSCanonicalMessageIdentity.stableUUID(for: projected.messageID), conversationId: conversationID, role: role, text: text, createdAt: Date(millisecondsSince1970: projected.createdAtMs), meta: ["nola.canonicalMessageID": projected.messageID])
     }
 
-    private func getConversationUnlocked(_ id: UUID) throws -> Conversation? {
-        guard let stored = try applicationRuntime.loadConversationHeader(id: id.uuidString, includeSourceOverrides: true) else { return nil }
-        return try domainConversation(stored)
-    }
-
-    private func getMessagesUnlocked(_ id: UUID, limit: Int) throws -> [ConversationMessage] {
-        let messages = try applicationRuntime.loadConversationProjectionV1(id: id.uuidString).messages
-            .compactMap { domainMessage($0, conversationID: id) }
-        return limit > 0 && messages.count > limit ? Array(messages.suffix(limit)) : messages
-    }
-
-    // Helpers
     private func encodableToJson(_ v: Any) -> Any {
-        // JSONEncoder -> Data -> JSON object
-        if let enc = v as? Encodable {
-            do {
-                let d = try encoder.encode(AnyEncodable(enc))
-                let obj = try JSONSerialization.jsonObject(with: d, options: [])
-                return obj
-            } catch {
-                return "<encoding_error>"
-            }
-        }
-        return "<not_encodable>"
-    }
-
-    private func atomicWrite(_ data: Data, to url: URL) throws {
-        let tmp = url.appendingPathExtension("tmp")
-        try data.write(to: tmp, options: [.atomic])
-        _ = try? FileManager.default.replaceItemAt(url, withItemAt: tmp)
+        guard let enc = v as? Encodable else { return "<not_encodable>" }
+        do { return try JSONSerialization.jsonObject(with: AppleJSONCodec.iso8601Encoder.encode(AnyEncodable(enc)), options: []) }
+        catch { return "<encoding_error>" }
     }
 }
 
@@ -958,33 +635,21 @@ nonisolated enum IOSConversationSettingsObject {
     }
 }
 
-/// Patches only iOS-owned generation fields. The containing model declaration
-/// may include Mac-owned protocol/reasoning fields, which must survive reset.
 nonisolated enum IOSConversationGenerationOverrides {
     static func read(_ json: String?, modelKey: String) -> IOSConversationGenerationOverride {
         guard let fields = try? IOSConversationSettingsObject.decode(json),
               let models = fields["modelOverrides"] as? [String: Any],
               let model = models[modelKey] as? [String: Any] else { return .init() }
-        return .init(
-            maxContextLength: model["maxContextLength"] as? Int,
-            maxOutputTokens: model["maxOutputTokens"] as? Int
-        )
+        return .init(maxContextLength: model["maxContextLength"] as? Int, maxOutputTokens: model["maxOutputTokens"] as? Int)
     }
 
-    static func patching(
-        _ json: String?, modelKey: String, override value: IOSConversationGenerationOverride
-    ) throws -> String {
+    static func patching(_ json: String?, modelKey: String, override value: IOSConversationGenerationOverride) throws -> String {
         guard !modelKey.isEmpty else { throw IOSApplicationRuntimeError.rejected("Model key is required") }
-        if let limit = value.maxContextLength, !ModelParameterLimits.remoteContextTokens.contains(limit) {
-            throw IOSApplicationRuntimeError.rejected("Invalid context window")
-        }
-        if let limit = value.maxOutputTokens, !ModelParameterLimits.outputTokens.contains(limit) {
-            throw IOSApplicationRuntimeError.rejected("Invalid output token limit")
-        }
+        if let limit = value.maxContextLength, !ModelParameterLimits.remoteContextTokens.contains(limit) { throw IOSApplicationRuntimeError.rejected("Invalid context window") }
+        if let limit = value.maxOutputTokens, !ModelParameterLimits.outputTokens.contains(limit) { throw IOSApplicationRuntimeError.rejected("Invalid output token limit") }
         var fields = try IOSConversationSettingsObject.decode(json)
         var models = fields["modelOverrides"] as? [String: Any] ?? [:]
         var model = models[modelKey] as? [String: Any] ?? [:]
-        // Absence means no change, not inheritance from mutable app defaults.
         if let limit = value.maxContextLength { model["maxContextLength"] = limit }
         if let limit = value.maxOutputTokens { model["maxOutputTokens"] = limit }
         if model.isEmpty { models.removeValue(forKey: modelKey) } else { models[modelKey] = model }
@@ -995,57 +660,34 @@ nonisolated enum IOSConversationGenerationOverrides {
 
 nonisolated private struct IOSConversationSettings: Encodable {
     static let ownedKeys = ["version", "language", "sessionMemory", "knowledgePoints", "wiki", "lastCompactedAt", "selectedPromptTemplateID", "dataSourceOverrides", "selectedModelInfo", "executionBackend", "externalExecutionSessions", "persistenceEnabled", "permissionMode", "compactedMemoryEntries", "promptResponseStyle"]
-    let version: Int
+    let version = 1
     let language: String?
-    let sessionMemory: String
-    let knowledgePoints: String
-    let wiki: String
+    let sessionMemory, knowledgePoints, wiki, executionBackend: String
     let lastCompactedAt: Date?
     let selectedPromptTemplateID: UUID?
     let dataSourceOverrides: [String: Bool]
     let promptResponseStyle: PromptResponseStyle?
-    let executionBackend: String
     let externalExecutionSessions: [String: String]
     let persistenceEnabled: Bool
     let permissionMode: IOSPermissionMode?
     let compactedMemoryEntries: [CompactedMemoryEntry]
 
-    init(_ conversation: Conversation) {
-        version = 1
-        language = conversation.language
-        sessionMemory = conversation.sessionMemory
-        knowledgePoints = conversation.knowledgePoints
-        wiki = conversation.wiki
-        lastCompactedAt = conversation.lastCompactedAt
-        selectedPromptTemplateID = conversation.selectedPromptTemplateID
-        dataSourceOverrides = conversation.dataSourceOverrides
-        promptResponseStyle = conversation.promptResponseStyle
-        executionBackend = conversation.executionBackend
-        externalExecutionSessions = conversation.externalExecutionSessions
-        persistenceEnabled = conversation.persistenceEnabled
-        permissionMode = conversation.permissionMode
-        compactedMemoryEntries = conversation.compactedMemoryEntries
+    init(_ c: Conversation) {
+        language = c.language; sessionMemory = c.sessionMemory; knowledgePoints = c.knowledgePoints; wiki = c.wiki
+        lastCompactedAt = c.lastCompactedAt; selectedPromptTemplateID = c.selectedPromptTemplateID
+        dataSourceOverrides = c.dataSourceOverrides; promptResponseStyle = c.promptResponseStyle
+        executionBackend = c.executionBackend; externalExecutionSessions = c.externalExecutionSessions
+        persistenceEnabled = c.persistenceEnabled; permissionMode = c.permissionMode; compactedMemoryEntries = c.compactedMemoryEntries
     }
-
 }
 
 nonisolated private extension Date {
     var millisecondsSince1970: Int64 { Int64((timeIntervalSince1970 * 1_000).rounded()) }
-
-    init(millisecondsSince1970: Int64) {
-        self.init(timeIntervalSince1970: TimeInterval(millisecondsSince1970) / 1_000)
-    }
+    init(millisecondsSince1970: Int64) { self.init(timeIntervalSince1970: TimeInterval(millisecondsSince1970) / 1_000) }
 }
 
-// Wrapper to encode Encodable existential
 nonisolated private struct AnyEncodable: Encodable {
     private let _encode: (Encoder) throws -> Void
-
-    init(_ enc: Encodable) {
-        self._encode = enc.encode
-    }
-
-    func encode(to encoder: Encoder) throws {
-        try _encode(encoder)
-    }
+    init(_ enc: Encodable) { _encode = enc.encode }
+    func encode(to encoder: Encoder) throws { try _encode(encoder) }
 }

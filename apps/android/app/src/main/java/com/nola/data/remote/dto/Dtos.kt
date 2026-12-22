@@ -8,40 +8,6 @@ import kotlinx.serialization.json.JsonNames
 
 const val HOST_PERMISSION_PROTOCOL_VERSION = 1
 
-@Serializable
-data class ModelsListResponse(
-    val `data`: List<ModelData>? = null,
-    val models: List<String>? = null
-)
-
-@Serializable
-data class ModelData(
-    val id: String,
-    val `object`: String? = null,
-    val ownedBy: String? = null
-)
-
-@Serializable
-data class NotificationsListResponse(
-    val notifications: List<NotificationDto>,
-    val count: Int = 0,
-    val unreadCount: Int = 0
-)
-
-@Serializable
-data class NotificationDto(
-    val id: String,
-    val title: String,
-    val body: String? = null,
-    val source: String? = null,
-    val type: String? = null,
-    val dedupeKey: String? = null,
-    val payload: Map<String, String>? = null,
-    val isRead: Boolean = false,
-    val createdAt: String? = null,
-    val readAt: String? = null
-)
-
 enum class VerifiedHostTransport { Direct, DirectWithoutTailcat, Tailcat }
 
 @Serializable

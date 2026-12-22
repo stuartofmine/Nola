@@ -3,7 +3,6 @@ package com.nola.data.repository
 import com.nola.core.NolaJson
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import com.nola.data.local.CanonicalModelProfile
-import com.nola.data.remote.api.BackendApiService
 import com.nola.domain.model.ModelInfo
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ModelExecutionCapabilities
@@ -19,7 +18,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 interface ModelRepository {
-    suspend fun listOfficialModels(): List<ModelInfo>
     suspend fun listConfiguredModels(): List<ModelInfo>
     suspend fun getApiModelConfig(): ApiModelConfig?
     suspend fun getApiModelConfigFor(model: ModelInfo, parameters: ModelParameters? = null): ApiModelConfig?
@@ -39,23 +37,11 @@ data class ApiModelConfig(
 
 @Singleton
 class ModelRepositoryImpl @Inject constructor(
-    private val api: BackendApiService,
     private val memoryProfileDataStore: MemoryProfileDataStore
 ) : ModelRepository {
 
     override suspend fun listConfiguredModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
         memoryProfileDataStore.configuredApiModelProfiles().map(CanonicalModelProfile::toConfiguredModelInfo)
-    }
-
-    override suspend fun listOfficialModels(): List<ModelInfo> = withContext(Dispatchers.IO) {
-        try {
-            val response = api.listModels()
-            (response.data?.map { ModelInfo(id = it.id, name = it.id) }
-                ?: response.models?.map { ModelInfo(id = it, name = it) }
-                ?: emptyList())
-        } catch (_: Exception) {
-            emptyList()
-        }
     }
 
     override suspend fun getApiModelConfig(): ApiModelConfig? = withContext(Dispatchers.IO) {

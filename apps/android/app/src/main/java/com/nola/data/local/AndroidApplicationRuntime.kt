@@ -1,6 +1,5 @@
 package com.nola.data.local
 
-import com.nola.util.DiagnosticLog as Log
 import android.content.Context
 import com.nola.core.AgentCoreNative
 import com.nola.core.CoreAgentTurnClient
@@ -17,21 +16,23 @@ import com.nola.data.remote.api.decodeRemoteSubmissionIntent
 import com.nola.domain.model.CustomDataSourceConfig
 import com.nola.domain.model.DataSourceUsageRecord
 import com.nola.domain.model.McpServerConfig
+import com.nola.domain.model.ReplyAttribution
 import com.nola.domain.model.StructuredMemoryRecord
 import com.nola.domain.model.UploadedContent
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.domain.projection.ConversationProjectionV1Decoder
 import com.nola.domain.projection.ConversationProjectionWindowV1
+import com.nola.util.DiagnosticLog as Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
-import kotlin.concurrent.write
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -68,71 +69,48 @@ class AndroidApplicationRuntime(
 
     companion object {
         val isAvailable: Boolean get() = AgentCoreNative.isApplicationAvailable
-
-        fun defaultDatabaseFile(context: Context): File =
-            File(context.noBackupFilesDir, "nola-product.db")
+        fun defaultDatabaseFile(context: Context): File = File(context.noBackupFilesDir, "nola-product.db")
     }
 
     private val applicationContext = context.applicationContext
     internal val expertHostFactory by lazy { AndroidExpertHostFactory(context.applicationContext, this) }
-    private val json = NolaJson.Default
+    @PublishedApi internal val json = NolaJson.Default
     private val rwLock = ReentrantReadWriteLock()
-    @Volatile
-    private var handle: Long
+    @Volatile private var handle: Long
 
-    private inline fun cmd(type: String, block: JsonObjectBuilder.() -> Unit = {}): JsonObject =
+    @PublishedApi internal inline fun cmd(type: String, block: JsonObjectBuilder.() -> Unit = {}): JsonObject =
         buildJsonObject { put("type", type); block() }
-
-    private inline fun exec(type: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
-        execute(cmd(type, block))
-
-    private inline fun query(type: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
-        executeQuery(cmd(type, block))
-
-    private inline fun mutate(
-        type: String,
-        requestId: String? = null,
-        expectedRevision: Long? = null,
-        block: JsonObjectBuilder.() -> Unit = {},
+    @PublishedApi internal inline fun exec(type: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement = execute(cmd(type, block))
+    @PublishedApi internal inline fun query(type: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement = executeQuery(cmd(type, block))
+    @PublishedApi internal inline fun mutate(
+        type: String, requestId: String? = null, expectedRevision: Long? = null, block: JsonObjectBuilder.() -> Unit = {},
     ): JsonElement = submitMutation(cmd(type, block), requestId, expectedRevision)
+
+    inline fun <reified T> executeQueryDecoded(type: String, block: JsonObjectBuilder.() -> Unit = {}): T =
+        json.decodeFromJsonElement(query(type, block))
+    inline fun <reified T> executeMutationDecoded(
+        type: String, requestId: String? = null, expectedRevision: Long? = null, block: JsonObjectBuilder.() -> Unit = {},
+    ): T = json.decodeFromJsonElement(mutate(type, requestId, expectedRevision, block))
 
     private inline fun execDomain(domain: String, action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
         exec(domain) { put("command", cmd(action, block)) }
-
     private inline fun mutateDomain(domain: String, action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
         mutate(domain) { put("command", cmd(action, block)) }
-
     private inline fun execAutomationRun(action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
         execDomain("automation", "run") { put("command", cmd(action, block)) }
-
     private inline fun execAutomationDef(action: String, block: JsonObjectBuilder.() -> Unit = {}): JsonElement =
         execDomain("automation", "definition") { put("command", cmd(action, block)) }
 
-    /** Core owns the worker and all leases; native only services its mailbox. */
-    internal fun intelligenceIngest(input: ByteArray) = rwLock.write {
-        AgentCoreNative.nativeApplicationIntelligenceIngest(handle, input)
-    }
-
-    internal fun intelligenceRecall(input: ByteArray) = rwLock.read {
-        AgentCoreNative.nativeApplicationIntelligenceRecall(handle, input)
-    }
-
-    internal fun intelligenceSnapshot() = rwLock.read {
-        AgentCoreNative.nativeApplicationIntelligenceSnapshot(handle)
-    }
-
-    internal fun intelligenceClear() = rwLock.write {
-        AgentCoreNative.nativeApplicationIntelligenceClear(handle)
-    }
+    internal fun intelligenceIngest(input: ByteArray) = rwLock.write { AgentCoreNative.nativeApplicationIntelligenceIngest(handle, input) }
+    internal fun intelligenceRecall(input: ByteArray) = rwLock.read { AgentCoreNative.nativeApplicationIntelligenceRecall(handle, input) }
+    internal fun intelligenceSnapshot() = rwLock.read { AgentCoreNative.nativeApplicationIntelligenceSnapshot(handle) }
+    internal fun intelligenceClear() = rwLock.write { AgentCoreNative.nativeApplicationIntelligenceClear(handle) }
 
     fun startChildPump(input: JsonObject): Long = rwLock.read {
         check(handle != 0L) { "Application is closed" }
-        AgentCoreNative.nativeChildPumpStart(handle, input.toString().encodeToByteArray()).also {
-            check(it != 0L) { "Core child pump did not start" }
-        }
+        AgentCoreNative.nativeChildPumpStart(handle, input.toString().encodeToByteArray()).also { check(it != 0L) { "Core child pump did not start" } }
     }
 
-    /** Start a unified Rust Core `AgentEngine` multi-step turn backed by this application store. */
     fun startAgentTurn(input: JsonObject): CoreAgentTurnSession = rwLock.read {
         check(handle != 0L) { "Application is closed" }
         CoreAgentTurnClient.start(handle, input)
@@ -146,8 +124,7 @@ class AndroidApplicationRuntime(
         requireNotNull(identity.nonBlankExactStr("conversation_id")) { "Run has no canonical conversation owner" }
     }
 
-    // Distinct private namespace: ordinary queued renderer JSON is never
-    // recovered through the trusted Host transport, even after a crash.
+    // Distinct private namespace: ordinary queued renderer JSON is never recovered through the trusted Host transport.
     private val expertHostJournal = ApplicationSubmissionJournal(
         File(databaseFile.path + ".expert-host-intents.json"),
         privateCommandScope = ::expertHostOperationScope,
@@ -156,61 +133,38 @@ class AndroidApplicationRuntime(
 
     init {
         check(AgentCoreNative.isApplicationAvailable) { "Nola Application runtime is unavailable" }
-        if (databaseFile.absoluteFile == defaultDatabaseFile(context).absoluteFile) {
-            secureApplicationDirectory(context.noBackupFilesDir, context.dataDir)
-        }
+        if (databaseFile.absoluteFile == defaultDatabaseFile(context).absoluteFile) secureApplicationDirectory(context.noBackupFilesDir, context.dataDir)
         databaseFile.parentFile?.mkdirs()
         handle = AgentCoreNative.nativeApplicationOpen(databaseFile.absolutePath.encodeToByteArray())
         if (handle == 0L) {
-            val detail = runCatching { AgentCoreNative.nativeApplicationLastOpenError() }
-                .getOrNull()
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            val message = if (detail != null) {
-                "Unable to open Nola Application runtime: $detail"
-            } else {
-                "Unable to open Nola Application runtime"
-            }
+            val detail = runCatching { AgentCoreNative.nativeApplicationLastOpenError() }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            val message = if (detail != null) "Unable to open Nola Application runtime: $detail" else "Unable to open Nola Application runtime"
             android.util.Log.e("AndroidApplicationRuntime", message)
             throw IllegalStateException(message)
         }
         try {
             recoveredReceipts.addAll(retryPendingCommands())
         } catch (failure: Exception) {
-            AgentCoreNative.nativeApplicationFree(handle)
-            handle = 0L
-            throw failure
+            AgentCoreNative.nativeApplicationFree(handle); handle = 0L; throw failure
         }
     }
 
-    fun readHistoricalPart(owner: JsonObject, revision: Long): ConversationProjectionV1.HistoricalProjection? {
-        val result = exec("read_historical_part") {
-            put("owner", owner)
-            put("expected_conversation_revision", revision)
-            put("maximum_output_bytes", 32768)
-        }
-        return if (result == JsonNull) null else ConversationProjectionV1Decoder.decodeHistoricalProjection(result)
-    }
+    fun readHistoricalPart(owner: JsonObject, revision: Long): ConversationProjectionV1.HistoricalProjection? =
+        exec("read_historical_part") {
+            put("owner", owner); put("expected_conversation_revision", revision); put("maximum_output_bytes", 32768)
+        }.takeUnless { it == JsonNull }?.let(ConversationProjectionV1Decoder::decodeHistoricalProjection)
 
     fun execute(command: JsonObject): JsonElement {
         if (ApplicationCommandEffect.isObservation(command)) return executeQuery(command)
-        // A queue acknowledgement may be lost after the reducer committed. Use
-        // its original Application receipt instead of reducing the input twice.
         val requestId = when (command.str("type")) {
-            "reduce_and_commit_active_submission" ->
-                command.obj("input")?.str("transition_id")?.let { "active-submission:$it" }
-            "begin_queued_user_turn" -> {
-                val input = command.getValue("input").jsonObject
-                "queued-admission:${input.reqStr("command_id")}:${input.reqStr("delivery_attempt")}"
-            }
+            "reduce_and_commit_active_submission" -> command.obj("input")?.str("transition_id")?.let { "active-submission:$it" }
+            "begin_queued_user_turn" -> command.getValue("input").jsonObject.let { "queued-admission:${it.reqStr("command_id")}:${it.reqStr("delivery_attempt")}" }
             else -> null
         }
         return submitMutation(command, requestId)
     }
 
     internal fun mobileMcpHost(command: JsonObject): JsonObject {
-        // Retain the store while I/O runs, without holding its native lock or
-        // preventing lease renewal/cancellation on another coroutine.
         val retained = if (command["type"] == JsonPrimitive("cancel")) 0L else rwLock.read {
             check(handle != 0L) { "Application is closed" }
             AgentCoreNative.nativeMobileMcpRetain(handle).also { check(it != 0L) }
@@ -218,9 +172,7 @@ class AndroidApplicationRuntime(
         try {
             val bytes = checkNotNull(AgentCoreNative.nativeMobileMcpHost(retained, command.toString().encodeToByteArray()))
             val reply = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
-            check(reply["ok"] == JsonPrimitive(true)) {
-                reply.obj("error")?.str("message") ?: "MCP Host rejected request"
-            }
+            check(reply["ok"] == JsonPrimitive(true)) { reply.obj("error")?.str("message") ?: "MCP Host rejected request" }
             return reply.getValue("result") as? JsonObject ?: JsonObject(emptyMap())
         } finally {
             if (retained != 0L) AgentCoreNative.nativeApplicationFree(retained)
@@ -242,128 +194,52 @@ class AndroidApplicationRuntime(
         return AndroidConversationAccess(names("blocked"), names("blocked_tools"), names("blocked_context_kinds"))
     }
 
+    private inline fun queueAction(action: String, conversationId: String, block: JsonObjectBuilder.() -> Unit = {}): ConversationQueueResponse =
+        ConversationRuntimeSnapshotDecoder.decodeQueueResponse(exec("conversation_queue_$action") { put("conversation_id", conversationId); block() })
+
     fun conversationRuntimeSnapshot(conversationId: String): ConversationRuntimeSnapshot =
-        ConversationRuntimeSnapshotDecoder.decode(
-            conversationId,
-            exec("conversation_runtime_snapshot") { put("conversation_id", conversationId) },
-        )
+        ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_runtime_snapshot") { put("conversation_id", conversationId) })
+    fun patchConversationControlState(conversationId: String, patch: ConversationControlPatch): ConversationRuntimeSnapshot =
+        ConversationRuntimeSnapshotDecoder.decode(conversationId, exec("conversation_control_patch") { put("conversation_id", conversationId); put("patch", patch.toJsonObject()) })
+    fun enqueueConversationMessage(conversationId: String, content: String, mode: String = "queue"): ConversationQueueResponse =
+        queueAction("enqueue", conversationId) { put("content", content); put("mode", mode) }
+    fun steerQueuedMessageNow(conversationId: String, itemId: String): ConversationQueueResponse =
+        queueAction("steer_now", conversationId) { put("item_id", itemId) }
+    fun removeQueuedMessage(conversationId: String, itemId: String): ConversationQueueResponse =
+        queueAction("remove", conversationId) { put("item_id", itemId) }
+    fun popNextQueuedMessage(conversationId: String): ConversationQueueResponse = queueAction("pop", conversationId)
 
-    fun patchConversationControlState(
-        conversationId: String,
-        patch: ConversationControlPatch,
-    ): ConversationRuntimeSnapshot = ConversationRuntimeSnapshotDecoder.decode(
-        conversationId,
-        exec("conversation_control_patch") {
-            put("conversation_id", conversationId)
-            put("patch", patch.toJsonObject())
-        },
-    )
-
-    fun enqueueConversationMessage(
-        conversationId: String,
-        content: String,
-        mode: String = "queue",
-    ): ConversationQueueResponse = ConversationRuntimeSnapshotDecoder.decodeQueueResponse(
-        exec("conversation_queue_enqueue") {
-            put("conversation_id", conversationId)
-            put("content", content)
-            put("mode", mode)
-        },
-    )
-
-    fun steerQueuedMessageNow(
-        conversationId: String,
-        itemId: String,
-    ): ConversationQueueResponse = ConversationRuntimeSnapshotDecoder.decodeQueueResponse(
-        exec("conversation_queue_steer_now") {
-            put("conversation_id", conversationId)
-            put("item_id", itemId)
-        },
-    )
-
+    @Serializable
     data class CoreSlashCommandResult(
-        val ok: Boolean,
-        val command: String,
-        val kind: String,
-        val title: String,
-        val output: String,
-        val action: String,
-        val argument: String,
-        val prompt: String,
-        val stateChanged: Boolean,
+        val ok: Boolean = true, val command: String = "", val kind: String = "", val title: String = "",
+        val output: String = "", val action: String = "", val argument: String = "", val prompt: String = "",
+        @SerialName("state_changed") val stateChanged: Boolean = false,
     )
 
-    fun executeSlashCommand(
-        conversationId: String?,
-        input: String,
-        locale: String,
-    ): CoreSlashCommandResult {
-        val raw = exec("slash_command_execute") {
+    fun executeSlashCommand(conversationId: String?, input: String, locale: String): CoreSlashCommandResult = runCatching {
+        json.decodeFromJsonElement<CoreSlashCommandResult>(exec("slash_command_execute") {
             if (!conversationId.isNullOrBlank()) put("conversation_id", conversationId)
             put("input", input)
             if (locale.isNotBlank()) put("locale", locale)
-        }
-        val obj = raw as? kotlinx.serialization.json.JsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap())
-        fun str(key: String): String = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
-        fun bool(key: String, default: Boolean = false): Boolean =
-            (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: default
-        return CoreSlashCommandResult(
-            ok = bool("ok", true),
-            command = str("command"),
-            kind = str("kind"),
-            title = str("title"),
-            output = str("output"),
-            action = str("action"),
-            argument = str("argument"),
-            prompt = str("prompt"),
-            stateChanged = bool("state_changed", false),
-        )
-    }
-
-    fun removeQueuedMessage(
-        conversationId: String,
-        itemId: String,
-    ): ConversationQueueResponse = ConversationRuntimeSnapshotDecoder.decodeQueueResponse(
-        exec("conversation_queue_remove") {
-            put("conversation_id", conversationId)
-            put("item_id", itemId)
-        },
-    )
-
-    fun popNextQueuedMessage(
-        conversationId: String,
-    ): ConversationQueueResponse = ConversationRuntimeSnapshotDecoder.decodeQueueResponse(
-        exec("conversation_queue_pop") {
-            put("conversation_id", conversationId)
-        },
-    )
+        })
+    }.getOrDefault(CoreSlashCommandResult())
 
     data class ChatGptPlanModel(val id: String, val name: String)
     data class ChatGptPlanStatus(
-        val state: String,
-        val attemptId: String? = null,
-        val authorizationUrl: String? = null,
-        val account: String? = null,
-        val error: String? = null,
-        val models: List<ChatGptPlanModel> = emptyList(),
+        val state: String, val attemptId: String? = null, val authorizationUrl: String? = null,
+        val account: String? = null, val error: String? = null, val models: List<ChatGptPlanModel> = emptyList(),
     )
 
     private fun decodeChatGptPlanStatus(raw: JsonObject): ChatGptPlanStatus = ChatGptPlanStatus(
-        state = raw.optStr("state") ?: "signed_out",
-        attemptId = raw.optStr("attemptId"),
-        authorizationUrl = raw.optStr("authorizationUrl"),
-        account = raw.optStr("account"),
-        error = raw.optStr("error"),
-        models = raw["models"]?.jsonArray?.mapNotNull { elem ->
-            val obj = elem.jsonObject
-            val id = obj.optStr("id") ?: return@mapNotNull null
-            ChatGptPlanModel(id = id, name = obj.optStr("name") ?: id)
+        state = raw.optStr("state") ?: "signed_out", attemptId = raw.optStr("attemptId"),
+        authorizationUrl = raw.optStr("authorizationUrl"), account = raw.optStr("account"), error = raw.optStr("error"),
+        models = raw.arr("models")?.mapNotNull { elem ->
+            val o = elem.jsonObject; val id = o.optStr("id") ?: return@mapNotNull null
+            ChatGptPlanModel(id, o.optStr("name") ?: id)
         }.orEmpty(),
     )
 
-    fun chatgptPlanStatus(): ChatGptPlanStatus =
-        decodeChatGptPlanStatus(exec("chatgpt_plan_status").jsonObject)
-
+    fun chatgptPlanStatus(): ChatGptPlanStatus = decodeChatGptPlanStatus(exec("chatgpt_plan_status").jsonObject)
     fun chatgptPlanAction(action: String, attemptId: String? = null): ChatGptPlanStatus = decodeChatGptPlanStatus(
         exec("chatgpt_plan_action") {
             put("action", action)
@@ -383,32 +259,22 @@ class AndroidApplicationRuntime(
         return SystemSources(ids("allowed"), ids("selectable"), reply.optLong("configuration_revision"))
     }
 
-    /** Only the native fresh Host factory calls this with its actual complete config. */
     internal fun attestEditedResendHostPolicy(target: String, config: JsonObject, submission: JsonObject): JsonObject = rwLock.read {
         check(handle != 0L) { "Application is closed" }
-        val bytes = checkNotNull(
-            AgentCoreNative.nativeApplicationAttestEditedResendHostPolicy(
-                handle,
-                target.encodeToByteArray(),
-                buildJsonObject { put("core_config", config); put("submission", submission) }.toString().encodeToByteArray(),
-            )
-        ) { "Fresh resend policy attestation returned no receipt" }
+        val bytes = checkNotNull(AgentCoreNative.nativeApplicationAttestEditedResendHostPolicy(
+            handle, target.encodeToByteArray(),
+            buildJsonObject { put("core_config", config); put("submission", submission) }.toString().encodeToByteArray(),
+        )) { "Fresh resend policy attestation returned no receipt" }
         val envelope = Json.parseToJsonElement(bytes.decodeToString()).jsonObject
-        check(envelope["ok"] == JsonPrimitive(true)) {
-            envelope.obj("error")?.str("message") ?: "Fresh resend policy attestation rejected"
-        }
+        check(envelope["ok"] == JsonPrimitive(true)) { envelope.obj("error")?.str("message") ?: "Fresh resend policy attestation rejected" }
         envelope.getValue("result").jsonObject
     }
 
     internal open class ExpertHostPending(val requestId: String, val reopenRequired: Boolean = false) :
         IllegalStateException("The original expert request is awaiting confirmation: $requestId")
-
     internal class ExpertHostRejected(val code: String, message: String) : IllegalStateException("$code: $message")
-
     internal class ExpertHostBlocked(val originalRequestId: String) :
         IllegalStateException("An earlier native Host request still requires confirmation; this new intent was not sent")
-
-    /** Only a native factory builds these operations, never execute()/renderer JSON. */
     internal data class PendingExpertHostOperation(val requestId: String, val operation: JsonObject)
 
     internal fun pendingExpertHostOperations(authority: JsonObject): List<PendingExpertHostOperation> = rwLock.write {
@@ -419,22 +285,20 @@ class AndroidApplicationRuntime(
                 }
                 require(envelope.getValue("command").jsonObject.getValue("type") == JsonPrimitive("native_expert_host_operation"))
                 val operation = envelope.getValue("command").jsonObject.getValue("arguments").jsonObject.getValue("operation").jsonObject
-                if (expertHostAuthority(operation) != authority) null
-                else PendingExpertHostOperation(envelope.reqStr("request_id"), operation)
+                if (expertHostAuthority(operation) != authority) null else PendingExpertHostOperation(envelope.reqStr("request_id"), operation)
             }
         }
     }
 
     private fun expertHostAuthority(operation: JsonObject): JsonElement? =
-        if (operation.str("kind") in setOf("admit", "admit_peer")) operation.getValue("context").jsonObject.let { capture ->
-            buildJsonObject { put("actor", capture.getValue("actor")); put("request_host_id", capture.getValue("request_host_id")) }
+        if (operation.str("kind") in setOf("admit", "admit_peer")) operation.getValue("context").jsonObject.let { c ->
+            buildJsonObject { put("actor", c.getValue("actor")); put("request_host_id", c.getValue("request_host_id")) }
         } else operation["authority"]
 
     internal fun pendingExpertHostMutation(kind: String, input: JsonElement, authority: JsonObject): JsonObject? = rwLock.write {
         require(kind in setOf("admit", "admit_peer", "prepare_edited_resend"))
-        pendingExpertHostOperations(authority).filter {
-            it.operation["kind"] == JsonPrimitive(kind) && it.operation["input"] == input
-        }.also { require(it.size <= 1) { "The original Host intent is not unique" } }.singleOrNull()?.operation
+        pendingExpertHostOperations(authority).filter { it.operation["kind"] == JsonPrimitive(kind) && it.operation["input"] == input }
+            .also { require(it.size <= 1) { "The original Host intent is not unique" } }.singleOrNull()?.operation
     }
 
     internal fun executeExpertHostMutation(operation: JsonObject): JsonElement = rwLock.write {
@@ -443,42 +307,30 @@ class AndroidApplicationRuntime(
         var activeRequest: JsonObject? = null
         try {
             expertHostJournal.transaction {
-                // Close the preview→send race: a concurrent native factory may
-                // have durably prepared this same business intent meanwhile.
                 val authority = checkNotNull(expertHostAuthority(operation)).jsonObject
                 val actualOperation = pendingExpertHostOperations(authority).filter {
                     it.operation["kind"] == operation["kind"] && expertHostIntentIdentity(it.operation) == expertHostIntentIdentity(operation)
                 }.also { require(it.size <= 1) { "The original Host intent is not unique" } }.singleOrNull()?.operation ?: operation
                 val request = expertHostJournal.prepare(
                     cmd("native_expert_host_operation") { put("operation", actualOperation) },
-                    AgentCoreNative.nativeApplicationProtocolVersion(),
-                    null,
-                    null,
+                    AgentCoreNative.nativeApplicationProtocolVersion(), null, null,
                 )
                 activeRequest = request
                 val wire = buildJsonObject { put("request_id", request.getValue("request_id")); put("operation", actualOperation) }
                 val response = try {
                     AgentCoreNative.nativeApplicationExpertHostOperation(handle, wire.toString().encodeToByteArray())
                 } catch (_: Exception) {
-                    throw ApplicationSubmissionJournal.PendingSubmission(
-                        request.reqStr("request_id"),
-                        "Native Host transport outcome is unavailable",
-                    )
+                    throw ApplicationSubmissionJournal.PendingSubmission(request.reqStr("request_id"), "Native Host transport outcome is unavailable")
                 }
                 expertHostResult(
                     expertHostJournal.acceptExpertHostResponse(request, response) { result ->
                         when (actualOperation.reqStr("kind")) {
-                            "admit" -> {
-                                val manifest = Json.decodeFromJsonElement<AndroidExpertMessageManifest>(result)
-                                require(
-                                    Json.encodeToJsonElement(manifest.input) == actualOperation["input"] &&
-                                        manifest.entries.map { it.participant } == manifest.input.selectedParticipants
-                                )
+                            "admit" -> Json.decodeFromJsonElement<AndroidExpertMessageManifest>(result).let { m ->
+                                require(Json.encodeToJsonElement(m.input) == actualOperation["input"] && m.entries.map { it.participant } == m.input.selectedParticipants)
                             }
-                            "prepare_edited_resend" -> {
-                                val prepared = Json.decodeFromJsonElement<AndroidPreparedExpertResend>(result)
-                                require(Json.encodeToJsonElement(prepared.input) == actualOperation["input"] && prepared.entries.isNotEmpty())
-                                prepared.entries.forEach { it.prepared.requireIdentity() }
+                            "prepare_edited_resend" -> Json.decodeFromJsonElement<AndroidPreparedExpertResend>(result).let { p ->
+                                require(Json.encodeToJsonElement(p.input) == actualOperation["input"] && p.entries.isNotEmpty())
+                                p.entries.forEach { it.prepared.requireIdentity() }
                             }
                             "admit_peer", "prepare_peer_task", "peer_task_action", "abort_peer_task_preparation" ->
                                 validateExpertPeerHostReceipt(actualOperation, result)
@@ -535,30 +387,19 @@ class AndroidApplicationRuntime(
     }
 
     class RejectedMutation(message: String, val code: String? = null) : IllegalStateException(message)
-
     class PendingMutation(val requestId: String) : IllegalStateException("Command outcome pending: $requestId")
 
-    private fun <T> durableTransaction(block: () -> T): T = rwLock.write {
-        submissionJournal.transaction(block)
-    }
+    private fun <T> durableTransaction(block: () -> T): T = rwLock.write { submissionJournal.transaction(block) }
 
-    /** Replays exact durable envelopes; accepted/unknown outcomes remain available for later retry. */
     fun retryPendingCommands(): List<JsonObject> = durableTransaction {
         check(handle != 0L) { "Nola Application runtime is closed" }
         submissionJournal.pending().forEach { request ->
             requireCurrentEnvelope(request)
             val wire = request.getValue("command").jsonObject
             val command = JsonObject(wire.getValue("arguments").jsonObject + ("type" to wire.getValue("type")))
-            if (ApplicationCommandEffect.isObservation(command)) {
-                submissionJournal.retireObservation(request)
-                return@forEach
-            }
+            if (ApplicationCommandEffect.isObservation(command)) { submissionJournal.retireObservation(request); return@forEach }
             if (unknownEffectIntent(request) != null) return@forEach
-            try {
-                recoveredReceipts += acceptSubmission(request, recoverEnvelope(request))
-            } catch (_: PendingMutation) {
-                // A later retry must use this same client, request ID, and command.
-            }
+            try { recoveredReceipts += acceptSubmission(request, recoverEnvelope(request)) } catch (_: PendingMutation) {}
         }
         recoveredReceipts.toList().also { recoveredReceipts.clear() }
     }
@@ -567,20 +408,13 @@ class AndroidApplicationRuntime(
         check(handle != 0L) { "Nola Application runtime is closed" }
         val pendingIds = submissionJournal.pending().map { it["request_id"] }.toSet()
         val request = prepareSubmission(command, requestId, expectedRevision)
-        terminalResult(
-            acceptSubmission(
-                request,
-                if (request["request_id"] in pendingIds) recoverEnvelope(request) else transmitEnvelope(request),
-            )
-        )
+        terminalResult(acceptSubmission(request, if (request["request_id"] in pendingIds) recoverEnvelope(request) else transmitEnvelope(request)))
     }
 
     private fun prepareSubmission(command: JsonObject, requestId: String?, expectedRevision: Long?): JsonObject = try {
         check(handle != 0L) { "Nola Application runtime is closed" }
         submissionJournal.prepare(command, AgentCoreNative.nativeApplicationProtocolVersion(), requestId, expectedRevision)
-    } catch (pending: ApplicationSubmissionJournal.PendingSubmission) {
-        throw PendingMutation(pending.requestId)
-    }
+    } catch (pending: ApplicationSubmissionJournal.PendingSubmission) { throw PendingMutation(pending.requestId) }
 
     private fun transmitEnvelope(request: JsonObject, readOnly: Boolean = false): JsonObject {
         check(handle != 0L) { "Nola Application runtime is closed" }
@@ -588,17 +422,11 @@ class AndroidApplicationRuntime(
         val response = try {
             AgentCoreNative.nativeApplicationSubmit(handle, request.toString().encodeToByteArray())
         } catch (error: Exception) {
-            if (readOnly) {
-                runCatching { Log.e("AndroidApplicationRuntime", "Read-only JNI submit failed", error) }
-                throw error
-            }
+            if (readOnly) { runCatching { Log.e("AndroidApplicationRuntime", "Read-only JNI submit failed", error) }; throw error }
             throw PendingMutation(request.reqStr("request_id"))
         }
-        return try {
-            ApplicationReceiptValidation.decode(request, response, readOnly)
-        } catch (pending: ApplicationSubmissionJournal.PendingSubmission) {
-            throw PendingMutation(pending.requestId)
-        }
+        return try { ApplicationReceiptValidation.decode(request, response, readOnly) }
+        catch (pending: ApplicationSubmissionJournal.PendingSubmission) { throw PendingMutation(pending.requestId) }
     }
 
     private fun acceptSubmission(request: JsonObject, receipt: JsonObject): JsonObject = try {
@@ -608,9 +436,7 @@ class AndroidApplicationRuntime(
                 Json.decodeFromJsonElement<UnknownEffectRecoveryReply>(validated.getValue("result")).validate(intent.decision)
             }
         }
-    } catch (pending: ApplicationSubmissionJournal.PendingSubmission) {
-        throw PendingMutation(pending.requestId)
-    }
+    } catch (pending: ApplicationSubmissionJournal.PendingSubmission) { throw PendingMutation(pending.requestId) }
 
     private fun recoverEnvelope(request: JsonObject): JsonObject {
         requireCurrentEnvelope(request)
@@ -618,8 +444,7 @@ class AndroidApplicationRuntime(
         if (lookup.str("status") != "committed") throw PendingMutation(request.reqStr("request_id"))
         val result = lookup.getValue("result")
         if (result == JsonNull) return transmitEnvelope(request)
-        val receipt = result as? JsonObject ?: throw PendingMutation(request.reqStr("request_id"))
-        return ApplicationReceiptValidation.recovered(request, receipt)
+        return ApplicationReceiptValidation.recovered(request, result as? JsonObject ?: throw PendingMutation(request.reqStr("request_id")))
     }
 
     private fun unknownEffectIntent(request: JsonObject): PendingUnknownEffectRecovery? {
@@ -635,23 +460,19 @@ class AndroidApplicationRuntime(
         require(request["protocol_version"] == JsonPrimitive(AgentCoreNative.nativeApplicationProtocolVersion())) {
             "Pending Application command uses an incompatible protocol; the original intent was preserved"
         }
-        require(request["client_id"] == JsonPrimitive(submissionJournal.clientId)) {
-            "Pending Application command belongs to another client"
-        }
+        require(request["client_id"] == JsonPrimitive(submissionJournal.clientId)) { "Pending Application command belongs to another client" }
     }
 
-    fun inspectUnknownEffectRecovery(conversationId: String, runId: String, assistantMessageId: String): UnknownEffectRecoveryInspection? {
-        val result = query("inspect_unknown_effect_recovery") {
+    fun inspectUnknownEffectRecovery(conversationId: String, runId: String, assistantMessageId: String): UnknownEffectRecoveryInspection? =
+        query("inspect_unknown_effect_recovery") {
             put("conversation_id", conversationId); put("expected_run_id", runId); put("assistant_message_id", assistantMessageId)
-        }
-        return if (result == JsonNull) null else Json.decodeFromJsonElement<UnknownEffectRecoveryInspection>(result)
-            .also { it.validate(conversationId, runId, assistantMessageId) }
-    }
+        }.takeUnless { it == JsonNull }?.let { Json.decodeFromJsonElement<UnknownEffectRecoveryInspection>(it).also { i -> i.validate(conversationId, runId, assistantMessageId) } }
 
     fun submitUnknownEffectDecision(decision: UnknownEffectRecoveryDecision, requestId: String): UnknownEffectRecoveryReply {
         decision.validate()
-        val result = mutate("resolve_unknown_effect_recovery", requestId) { put("input", Json.encodeToJsonElement(decision)) }
-        return Json.decodeFromJsonElement<UnknownEffectRecoveryReply>(result).also { it.validate(decision) }
+        return executeMutationDecoded<UnknownEffectRecoveryReply>("resolve_unknown_effect_recovery", requestId) {
+            put("input", Json.encodeToJsonElement(decision))
+        }.also { it.validate(decision) }
     }
 
     fun pendingConversationCommand(conversationId: String): String? = durableTransaction {
@@ -664,8 +485,7 @@ class AndroidApplicationRuntime(
     fun pendingOwnedTaskDecision(owner: JsonObject): PendingUnknownEffectRecovery? = durableTransaction {
         submissionJournal.pending().singleOrNull {
             val command = it.getValue("command").jsonObject
-            command["type"] == JsonPrimitive("resolve_owned_task_recovery") &&
-                command.getValue("arguments").jsonObject["owner"] == owner
+            command["type"] == JsonPrimitive("resolve_owned_task_recovery") && command.getValue("arguments").jsonObject["owner"] == owner
         }?.let(::unknownEffectIntent)
     }
 
@@ -677,81 +497,46 @@ class AndroidApplicationRuntime(
         val request = submissionJournal.pending().singleOrNull { it["request_id"] == JsonPrimitive(expected.requestId) }
             ?: throw PendingMutation(expected.requestId)
         require(unknownEffectIntent(request) == expected) { "Recovery intent owner changed" }
-        val result = terminalResult(acceptSubmission(request, recoverEnvelope(request)))
-        Json.decodeFromJsonElement<UnknownEffectRecoveryReply>(result).also { it.validate(expected.decision) }
+        Json.decodeFromJsonElement<UnknownEffectRecoveryReply>(terminalResult(acceptSubmission(request, recoverEnvelope(request))))
+            .also { it.validate(expected.decision) }
     }
 
     private fun terminalResult(receipt: JsonObject): JsonElement = when (receipt.reqStr("status")) {
         "committed" -> receipt.getValue("result")
-        "rejected" -> {
-            val failure = receipt.getValue("error").jsonObject
-            throw RejectedMutation(failure.str("message") ?: "Command rejected", failure.str("code"))
-        }
-        "conflict" -> {
-            val conflict = receipt.getValue("conflict").jsonObject
-            throw RevisionConflict(conflict.reqStr("scope_id"), conflict.reqLong("expected_revision"), conflict.reqLong("actual_revision"))
+        "rejected" -> receipt.getValue("error").jsonObject.let { throw RejectedMutation(it.str("message") ?: "Command rejected", it.str("code")) }
+        "conflict" -> receipt.getValue("conflict").jsonObject.let {
+            throw RevisionConflict(it.reqStr("scope_id"), it.reqLong("expected_revision"), it.reqLong("actual_revision"))
         }
         else -> error("Invalid terminal command receipt")
     }
 
     fun putProductSetting(key: String, valueJson: String, updatedAtMs: Long): CanonicalProductSetting =
-        mutate("put_product_setting") {
-            put("key", key); put("value_json", valueJson); put("updated_at_ms", updatedAtMs)
-        }.jsonObject.toCanonicalProductSetting()
-
+        mutate("put_product_setting") { put("key", key); put("value_json", valueJson); put("updated_at_ms", updatedAtMs) }.jsonObject.toCanonicalProductSetting()
     fun productSetting(key: String): CanonicalProductSetting? =
-        exec("get_product_setting") { put("key", key) }
-            .takeUnless { it == JsonNull }?.jsonObject?.toCanonicalProductSetting()
-
-    fun subagentRoutingConfig(): SubagentRoutingConfig {
-        val setting = productSetting(PRODUCT_SETTING_SUBAGENT_ROUTING) ?: return SubagentRoutingConfig()
-        return SubagentRoutingConfig.fromValueJson(setting.valueJson)
-    }
-
-    fun saveSubagentRoutingConfig(
-        config: SubagentRoutingConfig,
-        updatedAtMs: Long = System.currentTimeMillis(),
-    ): SubagentRoutingConfig {
-        val normalized = config.normalized()
-        val saved = putProductSetting(
-            key = PRODUCT_SETTING_SUBAGENT_ROUTING,
-            valueJson = normalized.toValueJson(),
-            updatedAtMs = updatedAtMs,
-        )
-        return SubagentRoutingConfig.fromValueJson(saved.valueJson)
-    }
-
-    fun deleteProductSetting(key: String): Boolean =
-        mutate("delete_product_setting") { put("key", key) }.extractOkBoolean()
+        exec("get_product_setting") { put("key", key) }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalProductSetting()
+    fun subagentRoutingConfig(): SubagentRoutingConfig =
+        productSetting(PRODUCT_SETTING_SUBAGENT_ROUTING)?.let { SubagentRoutingConfig.fromValueJson(it.valueJson) } ?: SubagentRoutingConfig()
+    fun saveSubagentRoutingConfig(config: SubagentRoutingConfig, updatedAtMs: Long = System.currentTimeMillis()): SubagentRoutingConfig =
+        SubagentRoutingConfig.fromValueJson(putProductSetting(PRODUCT_SETTING_SUBAGENT_ROUTING, config.normalized().toValueJson(), updatedAtMs).valueJson)
+    fun deleteProductSetting(key: String): Boolean = mutate("delete_product_setting") { put("key", key) }.extractOkBoolean()
 
     fun upsertModelProfile(profile: CanonicalModelProfile) {
         execDomain("model", "upsert_profile") { put("input", json.encodeToJsonElement(CanonicalModelProfile.serializer(), profile)) }
     }
-
     fun modelProfile(id: String): CanonicalModelProfile? =
-        execDomain("model", "get_profile") { put("id", id) }
-            .takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }
-
+        execDomain("model", "get_profile") { put("id", id) }.takeUnless { it == JsonNull }?.let { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }
     fun resetModelParameters(profileIds: List<String>, parametersJson: String, updatedAtMs: Long) {
         execDomain("model", "reset_parameters") {
-            put("profile_ids", JsonArray(profileIds.map(::JsonPrimitive)))
-            put("parameters_json", parametersJson)
-            put("updated_at_ms", updatedAtMs)
+            put("profile_ids", JsonArray(profileIds.map(::JsonPrimitive))); put("parameters_json", parametersJson); put("updated_at_ms", updatedAtMs)
         }
     }
 
     class RevisionConflict(val scope: String, val expected: Long, val actual: Long) :
         IllegalStateException("Revision conflict for $scope: expected $expected, actual $actual")
 
-    fun configureModelParameters(
-        profile: CanonicalModelProfile,
-        expectedRevision: Long,
-        requestId: String? = null,
-    ): Long = durableTransaction {
+    fun configureModelParameters(profile: CanonicalModelProfile, expectedRevision: Long, requestId: String? = null): Long = durableTransaction {
         require(expectedRevision >= 0)
-        val command = cmd("model") {
-            put("command", cmd("configure_parameters") { put("input", json.encodeToJsonElement(CanonicalModelProfile.serializer(), profile)) })
-        }
+        val command = cmd("model") { put("command", cmd("configure_parameters") { put("input", json.encodeToJsonElement(CanonicalModelProfile.serializer(), profile)) }) }
         val alreadyPending = submissionJournal.pending().isNotEmpty()
         val request = prepareSubmission(command, requestId, expectedRevision)
         val receipt = acceptSubmission(request, if (alreadyPending) recoverEnvelope(request) else transmitEnvelope(request))
@@ -760,8 +545,7 @@ class AndroidApplicationRuntime(
     }
 
     fun replaceModelProfiles(
-        provider: String, runtime: String, profiles: List<CanonicalModelProfile>,
-        expectedRevisions: Map<String, Long>, updatedAtMs: Long,
+        provider: String, runtime: String, profiles: List<CanonicalModelProfile>, expectedRevisions: Map<String, Long>, updatedAtMs: Long,
     ) {
         execDomain("model", "replace_profiles") {
             put("provider", provider); put("runtime", runtime)
@@ -774,17 +558,14 @@ class AndroidApplicationRuntime(
     fun listModelProfiles(): List<CanonicalModelProfile> =
         execDomain("model", "list_profiles").extractJsonArray("profiles", "items", "records")
             .map { json.decodeFromJsonElement(CanonicalModelProfile.serializer(), it) }
-
     fun deleteModelProfile(id: String, deletedAtMs: Long): Boolean =
         execDomain("model", "delete_profile") { put("id", id); put("deleted_at_ms", deletedAtMs) }.extractOkBoolean()
 
     private val dataSources by lazy {
         AndroidCanonicalDataSources(CanonicalDataSourceClient(::execute), File(databaseFile.parentFile, "data-source-content"))
     }
-
     fun saveDataSource(source: CustomDataSourceConfig) = dataSources.save(source)
-    suspend fun refreshDataSource(source: CustomDataSourceConfig, read: suspend () -> CustomDataSourceConfig): CustomDataSourceConfig =
-        dataSources.refresh(source, read)
+    suspend fun refreshDataSource(source: CustomDataSourceConfig, read: suspend () -> CustomDataSourceConfig): CustomDataSourceConfig = dataSources.refresh(source, read)
     fun listDataSources(contentIds: Set<String>? = null): List<CustomDataSourceConfig> = dataSources.list(contentIds)
     fun deleteDataSource(id: String) = dataSources.delete(id)
     fun setDataSourceEnabled(id: String, enabled: Boolean) = dataSources.setEnabled(id, enabled)
@@ -793,28 +574,20 @@ class AndroidApplicationRuntime(
         execDomain("data_source", "record_usage") {
             put("input", buildJsonObject {
                 put("id", record.id); put("source_id", record.sourceId); put("source_title", record.sourceTitle)
-                put("consumer", record.consumer); put("purpose", record.purpose)
-                put("conversation_id", record.conversationId); put("disclosed_to_cloud", record.disclosedToCloud)
-                put("metadata", buildJsonObject {}); put("used_at_ms", record.usedAt)
+                put("consumer", record.consumer); put("purpose", record.purpose); put("conversation_id", record.conversationId)
+                put("disclosed_to_cloud", record.disclosedToCloud); put("metadata", buildJsonObject {}); put("used_at_ms", record.usedAt)
             })
         }
     }
 
     fun listDataSourceUsage(limit: Int = 200): List<DataSourceUsageRecord> =
-        execDomain("data_source", "list_usage") { put("limit", limit) }
-            .extractJsonArray("usage", "items", "records").map { value ->
-                val r = value.jsonObject
-                DataSourceUsageRecord(
-                    id = r.reqStr("id"),
-                    sourceId = r.reqStr("source_id"),
-                    sourceTitle = r.reqStr("source_title"),
-                    consumer = r.reqStr("consumer"),
-                    purpose = r.reqStr("purpose"),
-                    conversationId = r.optStr("conversation_id"),
-                    disclosedToCloud = r.optStr("disclosed_to_cloud")?.toBooleanStrict() ?: false,
-                    usedAt = r.reqLong("used_at_ms"),
-                )
-            }
+        execDomain("data_source", "list_usage") { put("limit", limit) }.extractJsonArray("usage", "items", "records").map {
+            val r = it.jsonObject
+            DataSourceUsageRecord(
+                r.reqStr("id"), r.reqStr("source_id"), r.reqStr("source_title"), r.reqStr("consumer"), r.reqStr("purpose"),
+                r.optStr("conversation_id"), r.optStr("disclosed_to_cloud")?.toBooleanStrict() ?: false, r.reqLong("used_at_ms"),
+            )
+        }
 
     fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> =
         listOf("personal", "long_term", "user_preferences").flatMap { namespace ->
@@ -857,9 +630,7 @@ class AndroidApplicationRuntime(
                         put("supersedes", JsonArray(record.supersedes.map(::JsonPrimitive)))
                         put("retention", buildJsonObject {
                             put("mode", record.retention)
-                            if (record.retention == "expires_at") {
-                                put("expires_at", Instant.ofEpochMilli(requireNotNull(record.expiresAt)).toString())
-                            }
+                            if (record.retention == "expires_at") put("expires_at", Instant.ofEpochMilli(requireNotNull(record.expiresAt)).toString())
                         })
                         put("provenance", buildJsonObject {
                             put("kind", record.provenanceKind)
@@ -872,17 +643,12 @@ class AndroidApplicationRuntime(
         }
     }
 
-    fun upsertMemory(record: StructuredMemoryRecord): StructuredMemoryRecord =
-        decodeMemory(submitMutation(memoryCommitCommand(record)))
+    fun upsertMemory(record: StructuredMemoryRecord): StructuredMemoryRecord = decodeMemory(submitMutation(memoryCommitCommand(record)))
 
     data class MemorySnapshot(val canonical: JsonArray, val records: List<StructuredMemoryRecord>)
 
-    fun memorySnapshot(limit: Int = Int.MAX_VALUE): MemorySnapshot {
-        val canonical = execDomain("memory", "list") { put("limit", limit) }
-            .extractJsonArray("memories", "items", "records")
-        return MemorySnapshot(canonical, canonical.map(::decodeMemory))
-    }
-
+    fun memorySnapshot(limit: Int = Int.MAX_VALUE): MemorySnapshot =
+        execDomain("memory", "list") { put("limit", limit) }.extractJsonArray("memories", "items", "records").let { MemorySnapshot(it, it.map(::decodeMemory)) }
     fun listMemories(limit: Int = Int.MAX_VALUE): List<StructuredMemoryRecord> = memorySnapshot(limit).records
 
     fun replaceMemories(expected: JsonArray, records: List<StructuredMemoryRecord>): MemorySnapshot {
@@ -890,13 +656,8 @@ class AndroidApplicationRuntime(
         val candidates = records.map { record ->
             val original = existing[record.id]
             if (original != null && decodeMemory(original) == record) {
-                buildJsonObject {
-                    put("record", original.jsonObject.getValue("record"))
-                    put("quality", JsonNull); put("proposed_at_ms", record.updatedAt)
-                }
-            } else {
-                memoryCommitCommand(record).getValue("command").jsonObject.getValue("input")
-            }
+                buildJsonObject { put("record", original.jsonObject.getValue("record")); put("quality", JsonNull); put("proposed_at_ms", record.updatedAt) }
+            } else memoryCommitCommand(record).getValue("command").jsonObject.getValue("input")
         }
         val committed = mutateDomain("memory", "replace") {
             put("expected", expected); put("candidates", JsonArray(candidates))
@@ -913,54 +674,38 @@ class AndroidApplicationRuntime(
         }
         val wrapped = envelope.obj("record")
         if (wrapped != null) {
-            val namespace = wrapped.getValue("namespace").jsonObject
-            val provenance = wrapped.getValue("provenance").jsonObject
-            val retention = wrapped.getValue("retention").jsonObject
+            val ns = wrapped.getValue("namespace").jsonObject
+            val prov = wrapped.getValue("provenance").jsonObject
+            val ret = wrapped.getValue("retention").jsonObject
             return StructuredMemoryRecord(
-                id = wrapped.reqStr("id"),
-                owner = wrapped.getValue("owner").jsonObject,
-                namespace = if (namespace.reqStr("kind") == "custom") namespace.reqStr("name") else namespace.reqStr("kind"),
-                scope = wrapped.reqStr("scope"),
-                kind = wrapped.reqStr("kind"),
-                content = wrapped.reqStr("content"),
-                confidence = wrapped.reqStr("confidence").toDouble(),
-                sensitivity = wrapped.optStr("sensitivity"),
-                provenanceKind = provenance.reqStr("kind"),
-                sourceReference = provenance.reqStr("source"),
-                observedAt = instant(provenance["observed_at"]),
-                createdAt = envelope.reqLong("created_at_ms"),
-                updatedAt = envelope.reqLong("updated_at_ms"),
-                retention = retention.reqStr("mode"),
-                expiresAt = instant(retention["expires_at"]),
+                id = wrapped.reqStr("id"), owner = wrapped.getValue("owner").jsonObject,
+                namespace = if (ns.reqStr("kind") == "custom") ns.reqStr("name") else ns.reqStr("kind"),
+                scope = wrapped.reqStr("scope"), kind = wrapped.reqStr("kind"), content = wrapped.reqStr("content"),
+                confidence = wrapped.reqStr("confidence").toDouble(), sensitivity = wrapped.optStr("sensitivity"),
+                provenanceKind = prov.reqStr("kind"), sourceReference = prov.reqStr("source"), observedAt = instant(prov["observed_at"]),
+                createdAt = envelope.reqLong("created_at_ms"), updatedAt = envelope.reqLong("updated_at_ms"),
+                retention = ret.reqStr("mode"), expiresAt = instant(ret["expires_at"]),
                 tags = wrapped.getValue("tags").jsonArray.map { it.jsonPrimitive.content },
                 supersedes = wrapped.getValue("supersedes").jsonArray.map { it.jsonPrimitive.content },
             )
         }
-        val namespace = when (val ns = envelope["namespace"]) {
-            is JsonObject -> if (ns.str("kind") == "custom") ns.str("name").orEmpty() else ns.str("kind").orEmpty()
-            is JsonPrimitive -> ns.contentOrNull.orEmpty()
+        val ns = when (val n = envelope["namespace"]) {
+            is JsonObject -> if (n.str("kind") == "custom") n.str("name").orEmpty() else n.str("kind").orEmpty()
+            is JsonPrimitive -> n.contentOrNull.orEmpty()
             else -> "general"
         }.ifBlank { "general" }
-        val provenance = envelope.obj("provenance")
-        val retentionObj = envelope.obj("retention")
-        val createdAt = envelope.optLong("created_at_ms") ?: envelope.optLong("createdAtMs") ?: instant(envelope["created_at"]) ?: 0L
-        val updatedAt = envelope.optLong("updated_at_ms") ?: envelope.optLong("updatedAtMs") ?: instant(envelope["updated_at"]) ?: createdAt
+        val prov = envelope.obj("provenance"); val ret = envelope.obj("retention")
+        val createdAt = envelope.optLong("created_at_ms", "createdAtMs") ?: instant(envelope["created_at"]) ?: 0L
+        val updatedAt = envelope.optLong("updated_at_ms", "updatedAtMs") ?: instant(envelope["updated_at"]) ?: createdAt
         return StructuredMemoryRecord(
-            id = envelope.str("id").orEmpty(),
-            owner = envelope.obj("owner") ?: JsonObject(emptyMap()),
-            namespace = namespace,
-            scope = envelope.str("scope") ?: "user",
-            kind = envelope.str("kind") ?: "fact",
-            content = envelope.str("content").orEmpty(),
-            confidence = envelope.str("confidence")?.toDoubleOrNull() ?: 1.0,
-            sensitivity = envelope.optStr("sensitivity"),
-            provenanceKind = provenance?.str("kind") ?: envelope.str("provenance_kind") ?: "user",
-            sourceReference = provenance?.str("source") ?: envelope.str("source") ?: "",
-            observedAt = instant(provenance?.get("observed_at") ?: envelope["observed_at"]),
-            createdAt = createdAt,
-            updatedAt = updatedAt,
-            retention = retentionObj?.str("mode") ?: envelope.str("retention") ?: "persistent",
-            expiresAt = instant(retentionObj?.get("expires_at") ?: envelope["expires_at"]),
+            id = envelope.str("id").orEmpty(), owner = envelope.obj("owner") ?: JsonObject(emptyMap()), namespace = ns,
+            scope = envelope.str("scope") ?: "user", kind = envelope.str("kind") ?: "fact", content = envelope.str("content").orEmpty(),
+            confidence = envelope.str("confidence")?.toDoubleOrNull() ?: 1.0, sensitivity = envelope.optStr("sensitivity"),
+            provenanceKind = prov?.str("kind") ?: envelope.str("provenance_kind") ?: "user",
+            sourceReference = prov?.str("source") ?: envelope.str("source") ?: "",
+            observedAt = instant(prov?.get("observed_at") ?: envelope["observed_at"]), createdAt = createdAt, updatedAt = updatedAt,
+            retention = ret?.str("mode") ?: envelope.str("retention") ?: "persistent",
+            expiresAt = instant(ret?.get("expires_at") ?: envelope["expires_at"]),
             tags = envelope.arr("tags")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
             supersedes = envelope.arr("supersedes")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
         )
@@ -969,52 +714,33 @@ class AndroidApplicationRuntime(
     data class SkillEditorSnapshot(val record: JsonObject, val revision: Long)
 
     fun skillEditor(id: String): SkillEditorSnapshot? =
-        execDomain("skill", "get_editor") { put("id", id) }
-            .takeUnless { it == JsonNull }?.let(::decodeSkillEditor)
-
-    private fun decodeSkillEditor(value: JsonElement): SkillEditorSnapshot {
-        val envelope = value.jsonObject
-        return SkillEditorSnapshot(
-            envelope.getValue("record").jsonObject,
-            envelope.reqLong("revision").also { require(it > 0) },
-        )
+        execDomain("skill", "get_editor") { put("id", id) }.takeUnless { it == JsonNull }?.let(::decodeSkillEditor)
+    private fun decodeSkillEditor(value: JsonElement): SkillEditorSnapshot = value.jsonObject.let {
+        SkillEditorSnapshot(it.getValue("record").jsonObject, it.reqLong("revision").also { r -> require(r > 0) })
     }
 
     fun configureUserSkill(
-        original: SkillEditorSnapshot,
-        name: String,
-        content: String,
-        description: String = original.record.reqStr("summary"),
+        original: SkillEditorSnapshot, name: String, content: String, description: String = original.record.reqStr("summary"),
     ): SkillEditorSnapshot {
         require(name.isNotBlank() && content.isNotBlank())
-        // Preserve the complete canonical record, including non-builtin tool references.
         val input = JsonObject(original.record.toMutableMap().apply {
             remove("deleted_at_ms")
-            put("display_name", JsonPrimitive(name))
-            put("summary", JsonPrimitive(description))
-            put("instructions_text", JsonPrimitive(content))
-            if (original.record.reqStr("instructions_text") != content) {
-                put("version", JsonPrimitive(UUID.randomUUID().toString()))
-            }
+            put("display_name", JsonPrimitive(name)); put("summary", JsonPrimitive(description)); put("instructions_text", JsonPrimitive(content))
+            if (original.record.reqStr("instructions_text") != content) put("version", JsonPrimitive(UUID.randomUUID().toString()))
             put("updated_at_ms", JsonPrimitive(System.currentTimeMillis()))
         })
-        return decodeSkillEditor(mutateDomain("skill", "configure_user") {
-            put("input", input); put("expected_revision", original.revision)
-        })
+        return decodeSkillEditor(mutateDomain("skill", "configure_user") { put("input", input); put("expected_revision", original.revision) })
     }
 
     fun setSkillEnabled(original: SkillEditorSnapshot, enabled: Boolean): SkillEditorSnapshot =
         decodeSkillEditor(mutateDomain("skill", "set_enabled_checked") {
-            put("id", original.record.getValue("id"))
-            put("enabled", enabled); put("expected_revision", original.revision)
-            put("updated_at_ms", System.currentTimeMillis())
+            put("id", original.record.getValue("id")); put("enabled", enabled)
+            put("expected_revision", original.revision); put("updated_at_ms", System.currentTimeMillis())
         })
 
     fun deleteUserSkill(original: SkillEditorSnapshot) {
         mutateDomain("skill", "delete_user_checked") {
-            put("id", original.record.getValue("id"))
-            put("expected_revision", original.revision)
-            put("deleted_at_ms", System.currentTimeMillis())
+            put("id", original.record.getValue("id")); put("expected_revision", original.revision); put("deleted_at_ms", System.currentTimeMillis())
         }
     }
 
@@ -1022,15 +748,11 @@ class AndroidApplicationRuntime(
 
     internal fun registerGithubSkill(prepared: JsonObject): SkillEditorSnapshot {
         require(prepared.reqStr("status") == "prepared")
-        val id = prepared.reqStr("id")
-        val reference = prepared.reqStr("instructions_ref")
+        val id = prepared.reqStr("id"); val reference = prepared.reqStr("instructions_ref")
         require(reference.startsWith("nola://github-skills/"))
         val skill = UploadedContent(
-            resourceId = id,
-            name = prepared.str("name") ?: id,
-            content = prepared.reqStr("content"),
-            description = prepared.reqStr("description"),
-            version = prepared.reqStr("version"),
+            resourceId = id, name = prepared.str("name") ?: id, content = prepared.reqStr("content"),
+            description = prepared.reqStr("description"), version = prepared.reqStr("version"),
         )
         fun enableExisting(editor: SkillEditorSnapshot): SkillEditorSnapshot {
             require(editor.record.str("source") == "user" && editor.record.str("instructions_ref") == reference) {
@@ -1039,27 +761,19 @@ class AndroidApplicationRuntime(
             return if (editor.record.reqStr("enabled") == "true") editor else setSkillEnabled(editor, true)
         }
         skillEditor(id)?.let { return enableExisting(it) }
-        return try {
-            decodeSkillEditor(writeNewSkill(skill, reference))
-        } catch (error: RejectedMutation) {
-            enableExisting(skillEditor(id) ?: throw error)
-        }
+        return try { decodeSkillEditor(writeNewSkill(skill, reference)) }
+        catch (error: RejectedMutation) { enableExisting(skillEditor(id) ?: throw error) }
     }
 
     private fun writeNewSkill(skill: UploadedContent, packageReference: String? = null): JsonElement {
-        val id = skill.resourceId ?: UUID.randomUUID().toString()
-        val now = System.currentTimeMillis()
+        val id = skill.resourceId ?: UUID.randomUUID().toString(); val now = System.currentTimeMillis()
         return mutateDomain("skill", "create_user") {
             put("input", buildJsonObject {
                 put("id", id); put("source", "user"); put("version", skill.version ?: "user")
                 put("display_name", skill.name); put("summary", skill.description); put("category", "user")
-                put("instructions_ref", packageReference ?: "nola://android/skills/$id")
-                put("instructions_text", skill.content)
-                put("required_tools", JsonArray(skill.requiredTools.map { toolName ->
-                    buildJsonObject { put("provider", "builtin"); put("tool_name", toolName) }
-                }))
-                put("default_mode", JsonNull); put("enabled", skill.enabled)
-                put("created_at_ms", now); put("updated_at_ms", now)
+                put("instructions_ref", packageReference ?: "nola://android/skills/$id"); put("instructions_text", skill.content)
+                put("required_tools", JsonArray(skill.requiredTools.map { buildJsonObject { put("provider", "builtin"); put("tool_name", it) } }))
+                put("default_mode", JsonNull); put("enabled", skill.enabled); put("created_at_ms", now); put("updated_at_ms", now)
             })
         }
     }
@@ -1067,77 +781,52 @@ class AndroidApplicationRuntime(
     fun listSkills(): List<UploadedContent> =
         decodeAndroidUserSkills(execDomain("skill", "list_editors").extractJsonArray("skills", "items", "records"))
 
-    fun createMcpServer(server: McpServerConfig): McpEditorSnapshot = decodeMcpSnapshot(
-        mutateDomain("mcp", "create") {
-            put("id", server.serverId); put("display_name", server.name); put("enabled", server.enabled)
-            put("configuration_json", json.encodeToString(server)); put("created_at_ms", System.currentTimeMillis())
-        }
-    )
+    fun createMcpServer(server: McpServerConfig): McpEditorSnapshot = decodeMcpSnapshot(mutateDomain("mcp", "create") {
+        put("id", server.serverId); put("display_name", server.name); put("enabled", server.enabled)
+        put("configuration_json", json.encodeToString(server)); put("created_at_ms", System.currentTimeMillis())
+    })
 
     data class McpEditorSnapshot(val server: McpServerConfig, val revision: Long)
-
     fun listMcpServers(): List<McpServerConfig> = mcpEditorSnapshots().map { it.server }
-
     fun mcpEditorSnapshots(): List<McpEditorSnapshot> =
         execDomain("mcp", "list").extractJsonArray("servers", "items", "records").map(::decodeMcpSnapshot)
 
     private fun decodeMcpSnapshot(value: JsonElement): McpEditorSnapshot {
-        val record = value.jsonObject
-        val configuration = record.reqStr("configuration_json")
-        val revision = record.reqLong("revision")
+        val r = value.jsonObject; val cfg = r.reqStr("configuration_json"); val rev = r.reqLong("revision")
         return McpEditorSnapshot(
-            json.decodeFromString<McpServerConfig>(configuration).copy(
-                canonicalConfiguration = json.parseToJsonElement(configuration).jsonObject,
-                canonicalRevision = revision,
-                serverId = record.reqStr("id"),
-                name = record.reqStr("display_name"),
-                enabled = record.reqStr("enabled").toBooleanStrict(),
+            json.decodeFromString<McpServerConfig>(cfg).copy(
+                canonicalConfiguration = json.parseToJsonElement(cfg).jsonObject, canonicalRevision = rev,
+                serverId = r.reqStr("id"), name = r.reqStr("display_name"), enabled = r.reqStr("enabled").toBooleanStrict(),
             ),
-            revision,
+            rev,
         )
     }
 
     fun configureMcpServer(snapshot: McpEditorSnapshot, edited: McpServerConfig): McpEditorSnapshot {
         require(edited.serverId == snapshot.server.serverId) { "MCP editor cannot change server identity" }
-        val configuration = requireNotNull(snapshot.server.canonicalConfiguration) {
-            "Reload the MCP server before editing"
-        }.toMutableMap()
+        val configuration = requireNotNull(snapshot.server.canonicalConfiguration) { "Reload the MCP server before editing" }.toMutableMap()
         val before = json.parseToJsonElement(json.encodeToString(snapshot.server)).jsonObject
         val after = json.parseToJsonElement(json.encodeToString(edited)).jsonObject
-        for (key in before.keys + after.keys) {
-            if (before[key] != after[key]) {
-                val value = after[key]
-                if (value == null) configuration.remove(key) else configuration[key] = value
-            }
-        }
+        for (key in before.keys + after.keys) if (before[key] != after[key]) after[key]?.let { configuration[key] = it } ?: configuration.remove(key)
         return decodeMcpSnapshot(mutateDomain("mcp", "configure") {
             put("id", snapshot.server.serverId); put("expected_revision", snapshot.revision)
             put("display_name", edited.name); put("enabled", edited.enabled)
-            put("configuration_json", JsonObject(configuration).toString())
-            put("updated_at_ms", System.currentTimeMillis())
+            put("configuration_json", JsonObject(configuration).toString()); put("updated_at_ms", System.currentTimeMillis())
         })
     }
 
     fun deleteMcpServer(snapshot: McpEditorSnapshot) {
         mutateDomain("mcp", "delete_checked") {
-            put("id", snapshot.server.serverId); put("expected_revision", snapshot.revision)
-            put("deleted_at_ms", System.currentTimeMillis())
+            put("id", snapshot.server.serverId); put("expected_revision", snapshot.revision); put("deleted_at_ms", System.currentTimeMillis())
         }
     }
 
     fun enqueueAutomationRun(
-        automationId: String,
-        definitionRevision: Long,
-        occurrenceKey: String,
-        trigger: String,
-        scheduledForMs: Long,
+        automationId: String, definitionRevision: Long, occurrenceKey: String, trigger: String, scheduledForMs: Long,
     ): CanonicalAutomationRun {
         require(definitionRevision > 0)
         val occurrenceId = automationOccurrenceId(automationId, occurrenceKey)
-        loadAutomationRun(occurrenceId)?.let {
-            require(it.automationId == automationId && it.occurrenceKey == occurrenceKey)
-            return it
-        }
+        loadAutomationRun(occurrenceId)?.let { require(it.automationId == automationId && it.occurrenceKey == occurrenceKey); return it }
         val now = System.currentTimeMillis()
         return execAutomationRun("enqueue") {
             put("input", buildJsonObject {
@@ -1152,31 +841,25 @@ class AndroidApplicationRuntime(
     }
 
     fun findAutomationOccurrence(automationId: String, occurrenceKey: String): CanonicalAutomationRun? =
-        loadAutomationRun(automationOccurrenceId(automationId, occurrenceKey))?.also {
-            require(it.automationId == automationId && it.occurrenceKey == occurrenceKey)
-        }
+        loadAutomationRun(automationOccurrenceId(automationId, occurrenceKey))?.also { require(it.automationId == automationId && it.occurrenceKey == occurrenceKey) }
 
     private fun automationOccurrenceId(automationId: String, occurrenceKey: String): String = "automation-run-" +
-        MessageDigest.getInstance("SHA-256")
-            .digest("$automationId\u0000$occurrenceKey".toByteArray(Charsets.UTF_8))
+        MessageDigest.getInstance("SHA-256").digest("$automationId\u0000$occurrenceKey".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }
 
     fun claimAutomationRun(id: String, workerId: String, leaseToken: String, nowMs: Long, leaseUntilMs: Long): Boolean =
         execAutomationRun("claim") {
-            put("id", id); put("worker_id", workerId); put("lease_token", leaseToken)
-            put("now_ms", nowMs); put("lease_until_ms", leaseUntilMs)
+            put("id", id); put("worker_id", workerId); put("lease_token", leaseToken); put("now_ms", nowMs); put("lease_until_ms", leaseUntilMs)
         }.jsonPrimitive.content.toBoolean()
 
     fun loadAutomationDefinition(id: String): AndroidAutomationDefinition? =
         execAutomationDef("get") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject?.let(::decodeAndroidAutomationDefinition)
 
     fun saveAutomationDefinition(
-        id: String, name: String, enabled: Boolean, metadata: JsonObject,
-        spec: AndroidAutomationSpec, expectedRevision: Long? = null,
+        id: String, name: String, enabled: Boolean, metadata: JsonObject, spec: AndroidAutomationSpec, expectedRevision: Long? = null,
     ): AndroidAutomationDefinition {
         val previous = execAutomationDef("get") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject
-        val revision = previous?.reqLong("revision") ?: 0L
-        val now = System.currentTimeMillis()
+        val revision = previous?.reqLong("revision") ?: 0L; val now = System.currentTimeMillis()
         require(expectedRevision == null || expectedRevision == revision) { "Automation definition changed" }
         val input = buildJsonObject {
             put("id", id); put("name", name); put("enabled", enabled)
@@ -1186,118 +869,81 @@ class AndroidApplicationRuntime(
             put("created_at_ms", previous?.getValue("created_at_ms") ?: JsonPrimitive(now))
             put("updated_at_ms", now); put("deleted_at_ms", JsonNull)
         }
-        val result = execAutomationDef(if (previous == null) "upsert" else "update_if_revision") {
-            put("input", input)
-            if (previous != null) put("expected_revision", revision)
-        }
-        return decodeAndroidAutomationDefinition(result.jsonObject)
+        return decodeAndroidAutomationDefinition(execAutomationDef(if (previous == null) "upsert" else "update_if_revision") {
+            put("input", input); if (previous != null) put("expected_revision", revision)
+        }.jsonObject)
     }
 
     fun deleteAutomationDefinition(id: String) {
         execAutomationDef("delete") { put("id", id); put("deleted_at_ms", System.currentTimeMillis()) }
     }
-
-    fun observeAutomationExecution(occurrenceId: String): JsonObject =
-        exec("observe_automation_execution") { put("occurrence_id", occurrenceId) }.jsonObject
-
-    fun reconcileAutomationExecution(occurrenceId: String): JsonObject? =
-        exec("reconcile_automation_execution") {
-            put("occurrence_id", occurrenceId); put("reconciled_at_ms", System.currentTimeMillis())
-        }.takeUnless { it == JsonNull }?.jsonObject
-
+    fun observeAutomationExecution(occurrenceId: String): JsonObject = exec("observe_automation_execution") { put("occurrence_id", occurrenceId) }.jsonObject
+    fun reconcileAutomationExecution(occurrenceId: String): JsonObject? = exec("reconcile_automation_execution") {
+        put("occurrence_id", occurrenceId); put("reconciled_at_ms", System.currentTimeMillis())
+    }.takeUnless { it == JsonNull }?.jsonObject
     fun observeAutomationWorker(lease: AndroidAutomationLease, detail: String) {
         exec("observe_automation_worker") {
-            put("lease", lease.toJson())
-            put("observation", buildJsonObject { put("kind", "disconnected"); put("detail", detail) })
+            put("lease", lease.toJson()); put("observation", buildJsonObject { put("kind", "disconnected"); put("detail", detail) })
             put("observed_at_ms", System.currentTimeMillis())
         }
     }
-
     fun acknowledgeAutomationNotification(occurrenceId: String, notificationId: String) {
-        val acknowledged = exec("ack_automation_notification") {
-            put("occurrence_id", occurrenceId); put("notification_id", notificationId)
-            put("delivered_at_ms", System.currentTimeMillis())
+        val ack = exec("ack_automation_notification") {
+            put("occurrence_id", occurrenceId); put("notification_id", notificationId); put("delivered_at_ms", System.currentTimeMillis())
         }
-        check(acknowledged.jsonPrimitive.content == "true") { "Automation notification receipt was not acknowledged" }
+        check(ack.jsonPrimitive.content == "true") { "Automation notification receipt was not acknowledged" }
     }
-
     fun loadAutomationRun(id: String): CanonicalAutomationRun? =
         execAutomationRun("load") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalAutomationRun()
 
     fun createConversation(id: String, title: String, createdAtMs: Long, updatedAtMs: Long, settingsJson: String?) {
         requireCreatedConversation(exec("create_conversation") {
             put("input", buildJsonObject {
-                put("id", id); put("title", title); put("settings_json", settingsJson)
-                put("created_at_ms", createdAtMs); put("updated_at_ms", updatedAtMs)
+                put("id", id); put("title", title); put("settings_json", settingsJson); put("created_at_ms", createdAtMs); put("updated_at_ms", updatedAtMs)
             })
         })
     }
 
     fun prepareRemoteSubmission(
         sourceHostId: String, clientId: String, conversationId: String, conversationTitle: String,
-        submissionId: String, userText: String, userContentJson: String?, createdAtMs: Long,
-        userMessageId: String = submissionId,
+        submissionId: String, userText: String, userContentJson: String?, createdAtMs: Long, userMessageId: String = submissionId,
     ): RemoteSubmissionIntent = decodeRemoteSubmissionIntent(exec("prepare_remote_submission") {
         put("input", buildJsonObject {
-            put("source_host_id", sourceHostId); put("client_id", clientId)
-            put("conversation_id", conversationId); put("conversation_title", conversationTitle)
-            put("submission_id", submissionId); put("user_message_id", userMessageId)
-            put("user_part_id", "$userMessageId:text"); put("user_text", userText)
-            put("user_content_json", userContentJson)
-            put("assistant_message_id", "$submissionId:assistant")
-            put("assistant_part_id", "$submissionId:assistant:text")
+            put("source_host_id", sourceHostId); put("client_id", clientId); put("conversation_id", conversationId)
+            put("conversation_title", conversationTitle); put("submission_id", submissionId); put("user_message_id", userMessageId)
+            put("user_part_id", "$userMessageId:text"); put("user_text", userText); put("user_content_json", userContentJson)
+            put("assistant_message_id", "$submissionId:assistant"); put("assistant_part_id", "$submissionId:assistant:text")
             put("context_checkpoint_id", JsonNull); put("created_at_ms", createdAtMs)
         })
     }.jsonObject)
 
     fun bindRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, request: JsonObject) =
-        decodeRemoteSubmissionIntent(exec("bind_remote_submission_request") {
-            put("identity", identity.wire()); put("request", request)
-        }.jsonObject)
-
+        decodeRemoteSubmissionIntent(exec("bind_remote_submission_request") { put("identity", identity.wire()); put("request", request) }.jsonObject)
     fun readRemoteSubmissionIntent(conversationId: String): RemoteSubmissionIntent? =
-        exec("read_remote_submission_intent") { put("conversation_id", conversationId) }
-            .takeUnless { it == JsonNull }?.jsonObject?.let(::decodeRemoteSubmissionIntent)
-
+        exec("read_remote_submission_intent") { put("conversation_id", conversationId) }.takeUnless { it == JsonNull }?.jsonObject?.let(::decodeRemoteSubmissionIntent)
     fun abandonPreparedRemoteSubmission(identity: RemoteSubmissionIdentity) =
         decodeRemoteSubmissionIntent(exec("abandon_prepared_remote_submission") { put("identity", identity.wire()) }.jsonObject)
-
     fun readRemoteSubmissionRequest(identity: RemoteSubmissionIdentity, digest: String): JsonObject =
         exec("read_remote_submission_request") { put("identity", identity.wire()); put("request_digest", digest) }.jsonObject
-
     fun acceptRemoteSubmissionReceipt(receipt: RemoteSubmissionReceipt) =
         decodeRemoteSubmissionIntent(exec("accept_remote_submission_receipt") { put("receipt", receipt.wire) }.jsonObject)
+    fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt) { exec("adopt_observed_remote_run") { put("receipt", receipt.wire) } }
 
-    fun adoptObservedRemoteRun(receipt: RemoteSubmissionReceipt) {
-        exec("adopt_observed_remote_run") { put("receipt", receipt.wire) }
-    }
-
-    fun loadConversation(id: String, lastOnly: Boolean = false): CanonicalConversation? =
-        exec("load_conversation") {
-            put("conversation_id", id)
-            if (lastOnly) {
-                put("window_only", true)
-                put("limit", 1)
-            }
-        }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
-
-    fun loadConversationHeader(id: String): CanonicalConversation? =
-        exec("load_conversation") {
-            put("conversation_id", id)
-            put("header_only", true)
-        }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
-
+    fun loadConversation(id: String, lastOnly: Boolean = false): CanonicalConversation? = exec("load_conversation") {
+        put("conversation_id", id); if (lastOnly) { put("window_only", true); put("limit", 1) }
+    }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
+    fun loadConversationHeader(id: String): CanonicalConversation? = exec("load_conversation") {
+        put("conversation_id", id); put("header_only", true)
+    }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
     fun loadConversationSettingsJson(id: String): String? =
-        exec("load_conversation_settings") { put("conversation_id", id) }
-            .takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
+        exec("load_conversation_settings") { put("conversation_id", id) }.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
 
     private fun <T> listDirectoryPages(command: String, arrayKeys: Array<String>, mapItem: (JsonObject) -> T): List<T> {
         val result = mutableListOf<T>()
         while (true) {
             val page = exec(command) {
                 put("query", buildJsonObject {
-                    put("project_root", JsonNull); put("non_empty", false)
-                    put("limit", 1024); put("offset", result.size); put("directory_only", true)
+                    put("project_root", JsonNull); put("non_empty", false); put("limit", 1024); put("offset", result.size); put("directory_only", true)
                 })
             }.extractJsonArray(*arrayKeys)
             result += page.map { mapItem(it.jsonObject) }
@@ -1308,32 +954,21 @@ class AndroidApplicationRuntime(
     fun listRootConversationHeaders(): List<CanonicalConversation> =
         listDirectoryPages("list_root_conversations", arrayOf("conversations", "sessions", "items", "records")) { r ->
             CanonicalConversation(
-                id = r.optStr("id") ?: r.reqStr("conversationId"),
-                title = r.optStr("title").orEmpty(),
-                createdAtMs = r.reqLong("created_at_ms"),
-                updatedAtMs = r.reqLong("updated_at_ms"),
-                settingsJson = r.optStr("settings_json"),
-                revision = r.optLong("revision") ?: 0L,
+                id = r.optStr("id") ?: r.reqStr("conversationId"), title = r.optStr("title").orEmpty(),
+                revision = r.optLong("revision") ?: 0L, createdAtMs = r.reqLong("created_at_ms"), updatedAtMs = r.reqLong("updated_at_ms"),
+                settingsJson = r.optStr("settings_json"), messages = emptyList(),
                 configurationRevision = r.optLong("configurationRevision", "configuration_revision"),
                 isPinned = r["isPinned"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false,
-                messages = emptyList(),
             )
         }
 
-    fun loadConversationProjectionV1(id: String): ConversationProjectionV1 =
-        loadConversationProjectionWindowV1(id).projection
-
+    fun loadConversationProjectionV1(id: String): ConversationProjectionV1 = loadConversationProjectionWindowV1(id).projection
     fun loadConversationProjectionWindowV1(
         id: String, beforeOrdinal: Long? = null, limit: Int? = null, contentByteLimit: Int? = null,
-    ): ConversationProjectionWindowV1 = ConversationProjectionV1Decoder.decodeWindow(
-        exec("load_conversation_projection_window_v1") {
-            put("window_only", true)
-            put("conversation_id", id)
-            beforeOrdinal?.let { put("before_ordinal", it) }
-            limit?.let { put("limit", it) }
-            contentByteLimit?.let { put("content_byte_limit", it) }
-        },
-    )
+    ): ConversationProjectionWindowV1 = ConversationProjectionV1Decoder.decodeWindow(exec("load_conversation_projection_window_v1") {
+        put("window_only", true); put("conversation_id", id)
+        beforeOrdinal?.let { put("before_ordinal", it) }; limit?.let { put("limit", it) }; contentByteLimit?.let { put("content_byte_limit", it) }
+    })
 
     fun listConversations(): List<CanonicalConversationSummary> =
         listDirectoryPages("list_conversations", arrayOf("sessions", "conversations", "items", "records")) { r ->
@@ -1343,54 +978,37 @@ class AndroidApplicationRuntime(
     fun renameConversation(id: String, title: String, updatedAtMs: Long) {
         exec("rename_conversation") { put("conversation_id", id); put("title", title); put("updated_at_ms", updatedAtMs) }
     }
-
     fun refreshFirstMessageTitle(id: String): Boolean = exec("rename_conversation") {
-        put("conversation_id", id)
-        put("title_source", "first_message")
-        put("updated_at_ms", System.currentTimeMillis())
+        put("conversation_id", id); put("title_source", "first_message"); put("updated_at_ms", System.currentTimeMillis())
     } != JsonNull
 
-    /** Only a first-message title can follow an edited first turn. Unknown existing titles belong to the user. */
     internal fun updateFirstMessageTitle(id: String, firstMessageId: String, title: String, verifiedHostHistory: Boolean = false): Boolean {
         val conversation = (if (verifiedHostHistory) loadConversationHeader(id) else loadConversation(id)) ?: return false
         val source = conversation.settingsJson?.let { json.parseToJsonElement(it).jsonObject.str("titleSource") }
-        val followsFirstMessage = when (source) {
-            "first_message", "automatic" -> true
-            null -> conversation.title.isBlank()
-            else -> false
-        }
-        if (!followsFirstMessage || title.isBlank() || title == conversation.title) return false
+        val follows = when (source) { "first_message", "automatic" -> true; null -> conversation.title.isBlank(); else -> false }
+        if (!follows || title.isBlank() || title == conversation.title) return false
         if (!verifiedHostHistory && conversation.messages.firstOrNull { it.role == "user" }?.id != firstMessageId) return false
         return try {
             mutate("rename_conversation", expectedRevision = conversation.revision) {
-                put("conversation_id", id); put("title", title)
-                put("title_source", "first_message"); put("updated_at_ms", System.currentTimeMillis())
+                put("conversation_id", id); put("title", title); put("title_source", "first_message"); put("updated_at_ms", System.currentTimeMillis())
             }.extractOkBoolean()
-        } catch (_: RevisionConflict) {
-            false
-        }
+        } catch (_: RevisionConflict) { false }
     }
 
-    fun prepareContextCompaction(id: String): JsonObject =
-        execDomain("context", "prepare_compaction") { put("conversation_id", id) }.jsonObject
-
+    fun prepareContextCompaction(id: String): JsonObject = execDomain("context", "prepare_compaction") { put("conversation_id", id) }.jsonObject
     fun replaceContextSummary(source: JsonObject, summary: String) {
-        check(execDomain("context", "replace_summary") {
-            put("source", source); put("summary", summary); put("committed_at_ms", System.currentTimeMillis())
-        }.extractOkBoolean())
+        check(execDomain("context", "replace_summary") { put("source", source); put("summary", summary); put("committed_at_ms", System.currentTimeMillis()) }.extractOkBoolean())
     }
 
     fun selectConversationExecution(id: String, expectedRevision: Long, selection: JsonObject): ConfigurationCommitResult =
         decodeConfigurationCommit(exec("select_conversation_execution") {
             put("input", buildJsonObject {
-                put("conversation_id", id); put("expected_revision", expectedRevision)
-                put("selection", selection); put("updated_at_ms", System.currentTimeMillis())
+                put("conversation_id", id); put("expected_revision", expectedRevision); put("selection", selection); put("updated_at_ms", System.currentTimeMillis())
             })
         })
 
     fun setConversationPermission(
-        id: String, expectedRevision: Long, expectedRunId: String?,
-        expectedSourceHostId: String?, profile: String,
+        id: String, expectedRevision: Long, expectedRunId: String?, expectedSourceHostId: String?, profile: String,
     ): ConfigurationCommitResult = decodeConfigurationCommit(exec("set_conversation_permission") {
         put("conversation_id", id); put("expected_revision", expectedRevision)
         put("expected_run_id", expectedRunId?.let(::JsonPrimitive) ?: JsonNull)
@@ -1401,89 +1019,60 @@ class AndroidApplicationRuntime(
     fun patchConversationConfiguration(id: String, expectedRevision: Long, patchJson: String): ConfigurationCommitResult =
         decodeConfigurationCommit(exec("patch_conversation_configuration") {
             put("input", buildJsonObject {
-                put("conversation_id", id); put("expected_revision", expectedRevision)
-                put("patch_json", patchJson); put("updated_at_ms", System.currentTimeMillis())
+                put("conversation_id", id); put("expected_revision", expectedRevision); put("patch_json", patchJson); put("updated_at_ms", System.currentTimeMillis())
             })
         })
 
-    private fun decodeConfigurationCommit(result: JsonElement): ConfigurationCommitResult {
-        val value = result.jsonObject
-        return when (value.reqStr("status")) {
-            "committed" -> ConfigurationCommitResult.Committed(value.getValue("snapshot").jsonObject)
-            "conflict" -> ConfigurationCommitResult.Conflict(value.reqLong("expected_revision"), value.reqLong("actual_revision"))
-            "not_found" -> ConfigurationCommitResult.NotFound(value.reqStr("conversation_id"))
+    private fun decodeConfigurationCommit(result: JsonElement): ConfigurationCommitResult = result.jsonObject.let { v ->
+        when (v.reqStr("status")) {
+            "committed" -> ConfigurationCommitResult.Committed(v.getValue("snapshot").jsonObject)
+            "conflict" -> ConfigurationCommitResult.Conflict(v.reqLong("expected_revision"), v.reqLong("actual_revision"))
+            "not_found" -> ConfigurationCommitResult.NotFound(v.reqStr("conversation_id"))
             else -> error("Invalid configuration commit result")
         }
     }
 
-    fun deleteConversation(id: String) {
-        exec("delete_conversation") { put("conversation_id", id) }
-    }
-
+    fun deleteConversation(id: String) { exec("delete_conversation") { put("conversation_id", id) } }
     fun v2TruncateConversation(conversationId: String, fromSeq: Long): JsonObject =
-        mutate("truncate_conversation", "v2-truncate:$conversationId:$fromSeq:${System.nanoTime()}") {
-            put("conversation_id", conversationId); put("from_seq", fromSeq)
-        }.jsonObject
-
-    fun v2CompactConversation(conversationId: String): JsonObject =
-        mutate("compact_conversation", "v2-compact:$conversationId:${System.nanoTime()}") {
-            put("conversation_id", conversationId)
-        }.jsonObject
-
-    fun v2BranchConversation(conversationId: String): JsonObject =
-        mutate("branch_conversation", "v2-branch:$conversationId:${System.nanoTime()}") {
-            put("conversation_id", conversationId)
-        }.jsonObject
+        v2ConvMutation("truncate_conversation", "v2-truncate:$conversationId:$fromSeq", conversationId) { put("from_seq", fromSeq) }
+    fun v2CompactConversation(conversationId: String): JsonObject = v2ConvMutation("compact_conversation", "v2-compact:$conversationId", conversationId)
+    fun v2BranchConversation(conversationId: String): JsonObject = v2ConvMutation("branch_conversation", "v2-branch:$conversationId", conversationId)
+    private inline fun v2ConvMutation(type: String, idPrefix: String, conversationId: String, extra: JsonObjectBuilder.() -> Unit = {}): JsonObject =
+        mutate(type, "$idPrefix:${System.nanoTime()}") { put("conversation_id", conversationId); extra() }.jsonObject
 
     override fun close() = rwLock.write {
-        if (handle != 0L) {
-            AgentCoreNative.nativeApplicationFree(handle)
-            handle = 0L
-        }
+        if (handle != 0L) { AgentCoreNative.nativeApplicationFree(handle); handle = 0L }
     }
 }
 
 private fun JsonObject.reqStr(key: String): String = getValue(key).jsonPrimitive.content
 private fun JsonObject.reqLong(key: String): Long = reqStr(key).toLong()
-private fun JsonObject.reqInt(key: String): Int = reqStr(key).toInt()
-private fun JsonObject.reqBool(key: String): Boolean = reqStr(key).toBoolean()
 private fun JsonObject.optStr(vararg keys: String): String? =
     keys.firstNotNullOfOrNull { this[it]?.takeUnless { v -> v == JsonNull }?.jsonPrimitive?.contentOrNull }
 private fun JsonObject.optLong(vararg keys: String): Long? = keys.firstNotNullOfOrNull { optStr(it)?.toLongOrNull() }
 
 internal fun JsonElement.extractJsonArray(vararg keys: String): JsonArray = when (this) {
     is JsonArray -> this
-    is JsonObject -> keys.firstNotNullOfOrNull { key -> this[key] as? JsonArray } ?: JsonArray(emptyList())
+    is JsonObject -> keys.firstNotNullOfOrNull { this[it] as? JsonArray } ?: JsonArray(emptyList())
     else -> JsonArray(emptyList())
 }
 
 internal fun JsonElement.extractOkBoolean(): Boolean = when (this) {
-    is JsonPrimitive -> this.content.toBoolean()
+    is JsonPrimitive -> content.toBoolean()
     is JsonObject -> (this["ok"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
     else -> false
 }
 
 data class CanonicalConversationMessage(
-    val id: String,
-    val role: String,
-    val text: String,
-    val metadataJson: String?,
-    val createdAtMs: Long,
-    val replyAttribution: com.nola.domain.model.ReplyAttribution? = null,
+    val id: String, val role: String, val text: String, val metadataJson: String?, val createdAtMs: Long,
+    val replyAttribution: ReplyAttribution? = null,
 )
 
 data class CanonicalConversation(
-    val id: String,
-    val title: String,
-    val revision: Long,
-    val createdAtMs: Long,
-    val updatedAtMs: Long,
-    val settingsJson: String?,
-    val messages: List<CanonicalConversationMessage>,
-    val configurationRevision: Long? = null,
-    val isPinned: Boolean = false,
-    val workspaceRoot: String? = null,
-    val lastUserMessageAtMs: Long? = null,
+    val id: String, val title: String, val revision: Long, val createdAtMs: Long, val updatedAtMs: Long,
+    val settingsJson: String?, val messages: List<CanonicalConversationMessage>,
+    val configurationRevision: Long? = null, val isPinned: Boolean = false,
+    val workspaceRoot: String? = null, val lastUserMessageAtMs: Long? = null,
 )
 
 sealed interface ConfigurationCommitResult {
@@ -1497,34 +1086,16 @@ sealed interface ConfigurationCommitResult {
     }
 }
 
-data class CanonicalConversationSummary(
-    val id: String,
-    val title: String,
-    val createdAtMs: Long,
-    val updatedAtMs: Long,
-)
-
-data class CanonicalProductSetting(
-    val key: String,
-    val valueJson: String,
-    val revision: Long,
-    val updatedAtMs: Long,
-)
+data class CanonicalConversationSummary(val id: String, val title: String, val createdAtMs: Long, val updatedAtMs: Long)
+data class CanonicalProductSetting(val key: String, val valueJson: String, val revision: Long, val updatedAtMs: Long)
 
 @Serializable
 data class CanonicalModelProfile(
-    val id: String,
-    @SerialName("display_name") val displayName: String,
-    val provider: String,
-    @SerialName("model_name") val modelName: String,
-    val runtime: String,
-    @SerialName("source_json") val sourceJson: String,
-    @SerialName("parameters_json") val parametersJson: String,
-    val selected: Boolean,
-    val enabled: Boolean,
-    val revision: Long,
-    @SerialName("created_at_ms") val createdAtMs: Long,
-    @SerialName("updated_at_ms") val updatedAtMs: Long,
+    val id: String, @SerialName("display_name") val displayName: String, val provider: String,
+    @SerialName("model_name") val modelName: String, val runtime: String,
+    @SerialName("source_json") val sourceJson: String, @SerialName("parameters_json") val parametersJson: String,
+    val selected: Boolean, val enabled: Boolean, val revision: Long,
+    @SerialName("created_at_ms") val createdAtMs: Long, @SerialName("updated_at_ms") val updatedAtMs: Long,
     @SerialName("deleted_at_ms") val deletedAtMs: Long? = null,
 )
 
@@ -1532,31 +1103,15 @@ private fun JsonObject.toCanonicalProductSetting() =
     CanonicalProductSetting(reqStr("key"), reqStr("value_json"), reqLong("revision"), reqLong("updated_at_ms"))
 
 data class CanonicalAutomationRun(
-    val id: String,
-    val definitionRevision: Long,
-    val automationId: String,
-    val occurrenceKey: String,
-    val trigger: String,
-    val status: String,
-    val attempt: Long,
-    val scheduledForMs: Long,
-    val nextRetryAtMs: Long?,
-    val resultJson: String?,
-    val errorJson: String?,
+    val id: String, val definitionRevision: Long, val automationId: String, val occurrenceKey: String,
+    val trigger: String, val status: String, val attempt: Long, val scheduledForMs: Long,
+    val nextRetryAtMs: Long?, val resultJson: String?, val errorJson: String?,
 )
 
 private fun JsonObject.toCanonicalAutomationRun() = CanonicalAutomationRun(
-    id = reqStr("id"),
-    definitionRevision = reqLong("definition_revision"),
-    automationId = reqStr("automation_id"),
-    occurrenceKey = reqStr("occurrence_key"),
-    trigger = reqStr("trigger"),
-    status = reqStr("status"),
-    attempt = reqLong("attempt"),
-    scheduledForMs = reqLong("scheduled_for_ms"),
-    nextRetryAtMs = optLong("next_retry_at_ms"),
-    resultJson = optStr("result_json"),
-    errorJson = optStr("error_json"),
+    reqStr("id"), reqLong("definition_revision"), reqStr("automation_id"), reqStr("occurrence_key"),
+    reqStr("trigger"), reqStr("status"), reqLong("attempt"), reqLong("scheduled_for_ms"),
+    optLong("next_retry_at_ms"), optStr("result_json"), optStr("error_json"),
 )
 
 private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
@@ -1573,17 +1128,13 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
         workspaceRoot = root.optStr("workspace_root", "workspaceRoot")?.trim()?.takeIf { it.isNotEmpty() },
         lastUserMessageAtMs = root.optLong("last_user_message_at_ms", "lastUserMessageAtMs"),
         settingsJson = root.optStr("settings_json", "settingsJson") ?: optStr("settings_json", "settingsJson"),
-        messages = rawMessages.map { messageValue ->
-            val message = messageValue.jsonObject
-            val textPart = message.arr("parts")?.mapNotNull { it as? JsonObject }?.firstOrNull { it.str("kind") == "text" }
-            val text = textPart?.str("content_text") ?: message.optStr("content").orEmpty()
+        messages = rawMessages.map { mv ->
+            val m = mv.jsonObject
+            val textPart = m.arr("parts")?.mapNotNull { it as? JsonObject }?.firstOrNull { it.str("kind") == "text" }
             CanonicalConversationMessage(
-                id = message.reqStr("id"),
-                role = message.reqStr("role"),
-                text = text,
-                metadataJson = textPart?.optStr("content_json"),
-                createdAtMs = message.optLong("created_at_ms", "createdAtMs") ?: 0L,
-                replyAttribution = com.nola.domain.model.ReplyAttribution.parseOptionalFromMessageJson(message),
+                m.reqStr("id"), m.reqStr("role"), textPart?.str("content_text") ?: m.optStr("content").orEmpty(),
+                textPart?.optStr("content_json"), m.optLong("created_at_ms", "createdAtMs") ?: 0L,
+                ReplyAttribution.parseOptionalFromMessageJson(m),
             )
         },
     )

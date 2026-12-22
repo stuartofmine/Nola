@@ -1,4 +1,4 @@
-import { ApiError } from './api.ts';
+import { ApiError, api as defaultApi } from './api.ts';
 
 export const channelKinds = ['telegram', 'feishu', 'lark', 'weixin', 'whatsapp', 'wechat_official', 'we_com'] as const;
 export const nativeImKinds = ['telegram', 'feishu', 'lark', 'weixin'] as const;
@@ -8,6 +8,25 @@ export type Channel = { connection_id: string; kind: string; display_name: strin
 export type ChannelDraft = Omit<Channel, 'state' | 'last_received_at' | 'has_webhook_secret'>;
 export type PairingCodeRecord = { code: string; sender_id: string; created_at_ms: number; expires_at_ms: number };
 export type ChannelAccessConfig = { allowed_users: string[]; open_dm: boolean; telegram_api_base?: string | null; feishu_app_id?: string | null; feishu_domain?: string | null; weixin_base_url?: string | null; weixin_account_id?: string | null };
+export type MessagingChannelConversation = {
+    session_id: string;
+    title: string;
+    chat_id: string;
+    sender: string;
+    workspace_root: string;
+    message_count: number;
+    last_message_preview: string;
+    created_at_ms: number;
+    updated_at_ms: number;
+};
+export type MessagingChannelMessage = {
+    seq: number;
+    direction: string;
+    sender: string;
+    chat_id: string;
+    text: string;
+    created_at_ms: number;
+};
 export class MessagingError extends Error { key: string; constructor(key: string) { super(key); this.key = key; } }
 function invalid(): never { throw new MessagingError('messaging.invalidResponse'); }
 function object(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : invalid(); }
@@ -92,3 +111,48 @@ export function callbackURL(settings: WorkerSettings | undefined, channel: Chann
 }
 // Provider failures can echo credentials or URLs. Never render their raw bodies.
 export function messagingErrorKey(error: unknown): string { return error instanceof MessagingError ? error.key : error instanceof ApiError && [401, 403].includes(error.status) ? 'messaging.authError' : 'messaging.requestError'; }
+
+export async function listMessagingChannelConversations(
+    channelId: string,
+    fetchApi: typeof defaultApi = defaultApi,
+): Promise<MessagingChannelConversation[]> {
+    const res = await fetchApi<{ conversations?: unknown[] }>(
+        `/api/messaging-channels/${encodeURIComponent(channelId)}/conversations`,
+    );
+    const rows = Array.isArray(res?.conversations) ? res.conversations : [];
+    return rows
+        .filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object' && !Array.isArray(row)))
+        .map(row => ({
+            session_id: typeof row.session_id === 'string' ? row.session_id : '',
+            title: typeof row.title === 'string' ? row.title : '',
+            chat_id: typeof row.chat_id === 'string' ? row.chat_id : '',
+            sender: typeof row.sender === 'string' ? row.sender : '',
+            workspace_root: typeof row.workspace_root === 'string' ? row.workspace_root : '',
+            message_count: typeof row.message_count === 'number' && Number.isFinite(row.message_count) ? row.message_count : 0,
+            last_message_preview: typeof row.last_message_preview === 'string' ? row.last_message_preview : '',
+            created_at_ms: typeof row.created_at_ms === 'number' && Number.isFinite(row.created_at_ms) ? row.created_at_ms : 0,
+            updated_at_ms: typeof row.updated_at_ms === 'number' && Number.isFinite(row.updated_at_ms) ? row.updated_at_ms : 0,
+        }))
+        .filter(item => item.session_id.length > 0);
+}
+
+export async function listMessagingChannelMessages(
+    channelId: string,
+    sessionId: string,
+    fetchApi: typeof defaultApi = defaultApi,
+): Promise<MessagingChannelMessage[]> {
+    const res = await fetchApi<{ messages?: unknown[] }>(
+        `/api/messaging-channels/${encodeURIComponent(channelId)}/conversations/${encodeURIComponent(sessionId)}/messages`,
+    );
+    const rows = Array.isArray(res?.messages) ? res.messages : [];
+    return rows
+        .filter((row): row is Record<string, unknown> => Boolean(row && typeof row === 'object' && !Array.isArray(row)))
+        .map((row, idx) => ({
+            seq: typeof row.seq === 'number' && Number.isFinite(row.seq) ? row.seq : idx + 1,
+            direction: typeof row.direction === 'string' ? row.direction : 'inbound',
+            sender: typeof row.sender === 'string' ? row.sender : '',
+            chat_id: typeof row.chat_id === 'string' ? row.chat_id : '',
+            text: typeof row.text === 'string' ? row.text : '',
+            created_at_ms: typeof row.created_at_ms === 'number' && Number.isFinite(row.created_at_ms) ? row.created_at_ms : 0,
+        }));
+}

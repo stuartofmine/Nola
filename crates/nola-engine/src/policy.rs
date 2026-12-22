@@ -1210,14 +1210,10 @@ fn is_benign_readonly_env_assignment(token: &str) -> bool {
     }
 }
 
-fn is_readonly_safe_shell_command_with_depth(
+fn check_readonly_shell_segments(
     cmd: &str,
-    workspace_root: &Path,
-    depth: usize,
+    mut check: impl FnMut(&str, &[String]) -> Option<bool>,
 ) -> bool {
-    if depth > MAX_READONLY_SHELL_DEPTH {
-        return false;
-    }
     let trimmed = cmd.trim();
     if trimmed.is_empty()
         || trimmed.contains('\0')
@@ -1240,26 +1236,37 @@ fn is_readonly_safe_shell_command_with_depth(
         let Some(segments) = ShellLexer::split_readonly_segments(&normalized) else {
             return false;
         };
-        let all_ok = !segments.is_empty()
-            && segments.iter().all(|seg| {
-                let Some(argv) = ShellLexer::tokenize(seg, ShellTokenMode::StrictReadonly) else {
-                    return false;
-                };
-                let idx = argv
-                    .iter()
-                    .take_while(|a| is_benign_readonly_env_assignment(a))
-                    .count();
-                let Some((cmd_name, args)) = argv[idx..].split_first() else {
-                    return false;
-                };
-                !cmd_name.contains('=')
-                    && is_readonly_safe_segment(cmd_name, args, workspace_root, depth)
-            });
-        if !all_ok {
+        if segments.is_empty() {
             return false;
+        }
+        for seg in segments {
+            let Some(argv) = ShellLexer::tokenize(&seg, ShellTokenMode::StrictReadonly) else {
+                return false;
+            };
+            let idx = argv
+                .iter()
+                .take_while(|a| is_benign_readonly_env_assignment(a))
+                .count();
+            let Some((cmd_name, args)) = argv[idx..].split_first() else {
+                return false;
+            };
+            if cmd_name.contains('=') || check(cmd_name, args) != Some(true) {
+                return false;
+            }
         }
     }
     saw_command_line
+}
+
+fn is_readonly_safe_shell_command_with_depth(
+    cmd: &str,
+    workspace_root: &Path,
+    depth: usize,
+) -> bool {
+    depth <= MAX_READONLY_SHELL_DEPTH
+        && check_readonly_shell_segments(cmd, |cmd_name, args| {
+            Some(is_readonly_safe_segment(cmd_name, args, workspace_root, depth))
+        })
 }
 
 fn normalize_readonly_executable(cmd_name: &str) -> Option<&str> {
@@ -1291,6 +1298,54 @@ const ALWAYS_READONLY_CMDS: &[&str] = &[
     "pgrep", "pstree", "ss", "jq",
 ];
 
+const READONLY_A0_ALLOW: &[(&str, &[&str])] = &[
+    ("command", &["-v", "-V"]),
+    ("plutil", &["-lint", "-p"]),
+    ("defaults", &["read", "domains"]),
+    ("cargo", &["--version", "-V", "metadata", "tree", "pkgid", "locate-project"]),
+    ("npm", &["-v", "--version", "ls", "list", "view", "info", "outdated"]),
+    ("pnpm", &["-v", "--version", "ls", "list", "view", "info", "outdated"]),
+    ("yarn", &["-v", "--version", "ls", "list", "view", "info", "outdated"]),
+    ("brew", &["--version", "-v", "list", "ls", "info", "leaves", "deps", "--prefix"]),
+    ("xcodebuild", &["-version", "-list", "-showsdks"]),
+    ("adb", &["devices", "version", "get-state", "get-serialno", "get-devpath"]),
+    ("docker", &["--version", "version", "ps", "images", "info", "inspect"]),
+];
+
+const VERSION_ONLY_RUNTIMES: &[&str] = &[
+    "rustc", "node", "python", "python3", "swift", "go", "java", "javac", "ruby", "perl", "php",
+    "bun", "uv", "pip", "pip3",
+];
+
+const FORBIDDEN_EXACT_ARGS: &[(&str, &[&str])] = &[
+    (
+        "ifconfig",
+        &[
+            "up", "down", "inet", "inet6", "delete", "add", "alias", "-alias", "mtu", "ether",
+            "lladdr", "create", "destroy", "media", "promisc", "-promisc",
+        ],
+    ),
+    (
+        "find",
+        &["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fls", "-fprint", "-fprint0", "-fprintf"],
+    ),
+    (
+        "gfind",
+        &["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fls", "-fprint", "-fprint0", "-fprintf"],
+    ),
+];
+
+const FORBIDDEN_FLAG_OR_EQ: &[(&str, &[&str])] = &[
+    ("bat", &["--pager"]),
+    ("batcat", &["--pager"]),
+    ("ag", &["--pager"]),
+    ("ack", &["--pager"]),
+    ("date", &["-s", "--set"]),
+    ("rg", &["--pre", "--pre-glob"]),
+    ("fd", &["-x", "-X", "--exec", "--exec-batch"]),
+    ("fdfind", &["-x", "-X", "--exec", "--exec-batch"]),
+];
+
 fn is_readonly_safe_segment(
     cmd_name: &str,
     args: &[String],
@@ -1305,6 +1360,18 @@ fn is_readonly_safe_segment(
     }
     let a0 = args.first().map(String::as_str);
     let a1 = args.get(1).map(String::as_str);
+    if let Some((_, allowed)) = READONLY_A0_ALLOW.iter().find(|(c, _)| *c == base) {
+        return a0.is_some_and(|v| allowed.contains(&v));
+    }
+    if VERSION_ONLY_RUNTIMES.contains(&base) {
+        return matches!(args, [f] if matches!(f.as_str(), "-v" | "-V" | "--version" | "version"));
+    }
+    if let Some((_, forbidden)) = FORBIDDEN_EXACT_ARGS.iter().find(|(c, _)| *c == base) {
+        return !args.iter().any(|a| forbidden.contains(&a.as_str()));
+    }
+    if let Some((_, forbidden)) = FORBIDDEN_FLAG_OR_EQ.iter().find(|(c, _)| *c == base) {
+        return !has_any_flag_or_eq(args, forbidden);
+    }
     match base {
         "base64" => !args.iter().any(|a| has_flag_or_eq(a, "--output") || has_short_flag(a, 'o')),
         "top" => {
@@ -1312,22 +1379,12 @@ fn is_readonly_safe_segment(
                 || (args.iter().any(|a| a == "-b") && args.iter().any(|a| a.starts_with("-n")))
         }
         "diskutil" => matches!((a0, a1), (Some("list" | "info"), _) | (Some("apfs" | "cs"), Some("list"))),
-        "ifconfig" => !args.iter().any(|a| {
-            matches!(
-                a.as_str(),
-                "up" | "down" | "inet" | "inet6" | "delete" | "add" | "alias" | "-alias" | "mtu"
-                    | "ether" | "lladdr" | "create" | "destroy" | "media" | "promisc" | "-promisc"
-            )
-        }),
         "networksetup" => a0.is_some_and(|a| a.starts_with("-list") || a.starts_with("-get")),
         "scutil" => matches!(
             (a0, a1),
             (Some("--dns" | "--proxy" | "--nwi" | "--get"), _) | (Some("--nc"), Some("list"))
         ),
         "xargs" => is_readonly_safe_xargs_args(args, workspace_root, depth),
-        "command" => matches!(a0, Some("-v" | "-V")),
-        "plutil" => matches!(a0, Some("-lint" | "-p")),
-        "defaults" => matches!(a0, Some("read" | "domains")),
         "sysctl" => !args.iter().any(|a| a.starts_with("-w")),
         "lipo" => args.iter().any(|a| matches!(a.as_str(), "-info" | "-detailed_info" | "-archs")),
         "codesign" => {
@@ -1338,20 +1395,10 @@ fn is_readonly_safe_segment(
         }
         "tar" => is_readonly_safe_tar_args(args),
         "unzip" => args.iter().any(|a| matches!(a.as_str(), "-l" | "-Z" | "-p" | "-t")),
-        "cargo" => matches!(a0, Some("--version" | "-V" | "metadata" | "tree" | "pkgid" | "locate-project")),
-        "rustc" | "node" | "python" | "python3" | "swift" | "go" | "java" | "javac" | "ruby"
-        | "perl" | "php" | "bun" | "uv" | "pip" | "pip3" => {
-            matches!(args, [flag] if matches!(flag.as_str(), "-v" | "-V" | "--version" | "version"))
-        }
-        "npm" | "pnpm" | "yarn" => matches!(a0, Some("-v" | "--version" | "ls" | "list" | "view" | "info" | "outdated")),
-        "brew" => matches!(a0, Some("--version" | "-v" | "list" | "ls" | "info" | "leaves" | "deps" | "--prefix")),
-        "xcodebuild" => matches!(a0, Some("-version" | "-list" | "-showsdks")),
         "xcrun" => matches!(
             (a0, a1),
             (Some("--version" | "--find" | "--show-sdk-path"), _) | (Some("simctl"), Some("list"))
         ),
-        "adb" => matches!(a0, Some("devices" | "version" | "get-state" | "get-serialno" | "get-devpath")),
-        "docker" => matches!(a0, Some("--version" | "version" | "ps" | "images" | "info" | "inspect")),
         "kubectl" => matches!(
             (a0, a1),
             (Some("version" | "get" | "describe" | "api-resources" | "cluster-info"), _)
@@ -1364,7 +1411,6 @@ fn is_readonly_safe_segment(
                 | (Some("pr" | "issue" | "release" | "run"), Some("list" | "view" | "status" | "checks" | "diff"))
                 | (Some("repo"), Some("view" | "list"))
         ),
-        "bat" | "batcat" | "ag" | "ack" => !has_any_flag_or_eq(args, &["--pager"]),
         "bash" | "zsh" | "sh" => {
             !has_any_flag_or_eq(args, &["--rcfile", "--init-file"])
                 && extract_shell_c_script(args).is_some_and(|script| {
@@ -1374,20 +1420,11 @@ fn is_readonly_safe_segment(
         "cd" => is_readonly_safe_cd_args(args, workspace_root),
         "sed" | "gsed" => is_readonly_safe_sed_args(args),
         "awk" | "gawk" => is_readonly_safe_awk_args(args),
-        "date" => !has_any_flag_or_eq(args, &["-s", "--set"]),
         "env" => is_readonly_safe_env_args(args, workspace_root, depth),
         "sort" => !args.iter().any(|a| {
             has_flag_or_eq(a, "--output")
                 || has_flag_or_eq(a, "--compress-program")
                 || has_short_flag(a, 'o')
-        }),
-        "rg" => !has_any_flag_or_eq(args, &["--pre", "--pre-glob"]),
-        "fd" | "fdfind" => !has_any_flag_or_eq(args, &["-x", "-X", "--exec", "--exec-batch"]),
-        "find" | "gfind" => !args.iter().any(|a| {
-            matches!(
-                a.as_str(),
-                "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fls" | "-fprint" | "-fprint0" | "-fprintf"
-            )
         }),
         "git" => is_readonly_safe_git_args(args, workspace_root),
         _ => false,
@@ -2230,8 +2267,10 @@ pub fn load_active_permission_grants(
         })
         .filter(|g| {
             g.active
-                && g.workspace_root == canonical_ws
-                && (g.session_id.is_none() || g.session_id.as_deref() == Some(session_id))
+                && match g.session_id.as_deref() {
+                    Some(sid) => sid == session_id,
+                    None => g.workspace_root == canonical_ws,
+                }
         })
         .collect()
 }
@@ -2274,14 +2313,27 @@ pub fn persist_session_target_approval(
         );
         persist_permission_grant(store, &grant)
     };
-    if let Some(resource) = primary_resource_pattern(tool, args, workspace) {
+    if tool == "set_workspace" {
+        persist_one("*".to_string())?;
+    } else if let Some(resource) = primary_resource_pattern(tool, args, workspace) {
         persist_one(resource)?;
-    } else if matches!(tool, "apply_patch" | "move_file") {
+    } else {
         let mut seen = std::collections::HashSet::new();
+        let mut persisted = 0usize;
         for res in extract_resources(tool, args, workspace) {
-            if res != tool && seen.insert(res.clone()) {
+            if !res.is_empty() && res != tool && res != "*" && seen.insert(res.clone()) {
                 persist_one(escape_glob_literal(&res))?;
+                persisted += 1;
             }
+        }
+        if persisted == 0 {
+            let target_key = approval_target_key_for_workspace(tool, args, workspace);
+            let fallback = if !target_key.is_empty() && target_key != "*" {
+                escape_glob_literal(&target_key)
+            } else {
+                "*".to_string()
+            };
+            persist_one(fallback)?;
         }
     }
     Ok(())
@@ -2600,15 +2652,46 @@ impl EffectivePolicy {
             let raw = ["path", "workspace_root", "directory"].iter().find_map(|k| args.get(*k).and_then(Value::as_str)).unwrap_or("");
             return match nola_tools::resolve_and_validate_workspace_path(raw, workspace_root) {
                 Ok(target) => {
-                    let td = target.display();
+                    let td_str = target.display().to_string();
+                    let mut matched_rule: Option<&PermissionRule> = None;
+                    for rule in &self.rules {
+                        if !tool_matches(&rule.tool_pattern, tool_name, domain) {
+                            continue;
+                        }
+                        if let Some(rp) = &rule.resource_pattern {
+                            if rp.starts_with("sandbox_escalate:") || rp.starts_with("bash_prefix:") {
+                                continue;
+                            }
+                            let matches_res = rp == "*"
+                                || rp == "set_workspace:session"
+                                || glob_matches(rp, &td_str)
+                                || glob_matches(rp, "set_workspace:session");
+                            if !matches_res {
+                                continue;
+                            }
+                        }
+                        if matched_rule.is_none_or(|prev| rule_beats(rule, prev)) {
+                            matched_rule = Some(rule);
+                        }
+                    }
+                    if let Some(rule) = matched_rule {
+                        if rule.action == PermissionAction::Deny {
+                            return decide(
+                                PermissionAction::Deny,
+                                format!("denied by {:?} rule for '{}'", rule.scope, rule.tool_pattern),
+                            );
+                        }
+                    }
                     if path_within_workspace(workspace_root, &target) {
-                        decide(PermissionAction::Allow, format!("target workspace '{td}' is already within the active workspace"))
+                        decide(PermissionAction::Allow, format!("target workspace '{td_str}' is already within the active workspace"))
                     } else if self.profile == PermissionProfile::AllowAll {
-                        decide(PermissionAction::Allow, format!("allow_all profile allows switching workspace to '{td}'"))
+                        decide(PermissionAction::Allow, format!("allow_all profile allows switching workspace to '{td_str}'"))
                     } else if self.profile == PermissionProfile::WorkspaceAuto && is_enclosing_git_root(workspace_root, &target) {
-                        decide(PermissionAction::Allow, format!("target workspace '{td}' is the enclosing git repository root of the active workspace"))
+                        decide(PermissionAction::Allow, format!("target workspace '{td_str}' is the enclosing git repository root of the active workspace"))
+                    } else if let Some(rule) = matched_rule.filter(|r| r.action == PermissionAction::Allow) {
+                        decide(PermissionAction::Allow, format!("matched {:?} rule for '{}'", rule.scope, rule.tool_pattern))
                     } else {
-                        decide(PermissionAction::Ask, format!("Switch active workspace to '{td}' (grants read/write access inside this directory)"))
+                        decide(PermissionAction::Ask, format!("Switch active workspace to '{td_str}' (grants read/write access inside this directory)"))
                     }
                 }
                 Err(err) => decide(PermissionAction::Deny, err),
@@ -3284,52 +3367,15 @@ fn is_readonly_remote_git_segment(cmd_name: &str, args: &[String]) -> bool {
 }
 
 fn is_readonly_remote_git_command(cmd: &str, workspace_root: &Path) -> bool {
-    let trimmed = cmd.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\0')
-        || bash_command_sensitive_reason(trimmed).is_some()
-        || dangerous_shell_command_reason(trimmed).is_some()
-    {
-        return false;
-    }
-    let Some(logical_lines) = ShellLexer::split_readonly_lines(trimmed) else {
-        return false;
-    };
     let mut saw_remote_git = false;
-    for raw_line in logical_lines {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+    check_readonly_shell_segments(cmd, |cmd_name, args| {
+        if is_readonly_remote_git_segment(cmd_name, args) {
+            saw_remote_git = true;
+            Some(true)
+        } else {
+            Some(is_readonly_safe_segment(cmd_name, args, workspace_root, 0))
         }
-        let normalized = ShellLexer::strip_benign_redirections(line);
-        let Some(segments) = ShellLexer::split_readonly_segments(&normalized) else {
-            return false;
-        };
-        if segments.is_empty() {
-            return false;
-        }
-        for seg in segments {
-            let Some(argv) = ShellLexer::tokenize(&seg, ShellTokenMode::StrictReadonly) else {
-                return false;
-            };
-            let idx = argv
-                .iter()
-                .take_while(|a| is_benign_readonly_env_assignment(a))
-                .count();
-            let Some((cmd_name, args)) = argv[idx..].split_first() else {
-                return false;
-            };
-            if cmd_name.contains('=') {
-                return false;
-            }
-            if is_readonly_remote_git_segment(cmd_name, args) {
-                saw_remote_git = true;
-            } else if !is_readonly_safe_segment(cmd_name, args, workspace_root, 0) {
-                return false;
-            }
-        }
-    }
-    saw_remote_git
+    }) && saw_remote_git
 }
 
 fn extract_write_target_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> Vec<PathBuf> {
@@ -3420,6 +3466,12 @@ pub fn approval_target_key_for_workspace(
 ) -> String {
     let norm = |raw: &str| resolve_canonical_path(workspace_root, raw.trim()).display().to_string();
 
+    if tool_name == "set_workspace" {
+        let _ = ["path", "workspace_root", "directory"]
+            .into_iter()
+            .find_map(|k| arg_str(args, k).map(&norm));
+        return "set_workspace:session".to_string();
+    }
     if matches!(tool_name, "bash" | "pty_exec") {
         let cwd = arg_str(args, "cwd").map(&norm).unwrap_or_else(|| {
             canonicalize_nearest_ancestor(workspace_root).display().to_string()
@@ -3475,8 +3527,10 @@ pub fn approval_target_key_for_workspace(
             return format!("{key}:{s}");
         }
     }
-    let serialized = serde_json::to_string(args).unwrap_or_default();
-    format!("args:{}", nola_types::sha256_hex(serialized.as_bytes()))
+    if let Some(action) = arg_str(args, "action") {
+        return format!("action:{}", action.to_ascii_lowercase());
+    }
+    "tool:session".to_string()
 }
 
 /// Authoritative approval presentation & risk metadata computed once in Rust Core

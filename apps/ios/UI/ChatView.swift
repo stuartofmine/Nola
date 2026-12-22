@@ -34,47 +34,31 @@ struct ChatErrorPresentation {
     private(set) var message: String?
 
     mutating func observe(_ state: ChatProcessingState, conversationID: UUID?) {
-        // A duplicate publication must not invalidate the visible close button.
         if case .error(let text) = state, self.conversationID == conversationID, message == text { return }
         self.conversationID = conversationID
-        if case .error(let message) = state {
-            occurrenceID = UUID()
-            self.message = message
-        } else {
-            occurrenceID = nil
-            message = nil
-        }
+        if case .error(let message) = state { occurrenceID = UUID(); self.message = message }
+        else { occurrenceID = nil; message = nil }
     }
 
     @discardableResult
     mutating func dismiss(occurrenceID: UUID, conversationID: UUID?) -> Bool {
         guard self.occurrenceID == occurrenceID, self.conversationID == conversationID else { return false }
-        self.occurrenceID = nil
-        message = nil
-        return true
+        self.occurrenceID = nil; message = nil; return true
     }
 
-    mutating func clear() {
-        occurrenceID = nil
-        message = nil
-    }
+    mutating func clear() { occurrenceID = nil; message = nil }
 }
 
 /// Submission owns its optimistic turn until the store publishes those IDs.
-/// A selection notification is not acknowledgement of persistence.
 enum ChatSubmissionPresentationPolicy {
     static func merging(persisted: [ChatMessage], submitted: [ChatMessage]) -> [ChatMessage] {
         let persistedIDs = Set(persisted.map(\.id))
         return persisted + submitted.filter { !persistedIDs.contains($0.id) }
     }
-
     static func activeAssistant(submitted: UUID?, persisted: [ChatMessage]) -> UUID? {
         submitted ?? persisted.last(where: \.isCanonicalLive)?.id
     }
-
-    static func pendingSubmission(
-        _ submitted: [ChatMessage]?, persisted: [ChatMessage], conversationExists: Bool = true
-    ) -> [ChatMessage]? {
+    static func pendingSubmission(_ submitted: [ChatMessage]?, persisted: [ChatMessage], conversationExists: Bool = true) -> [ChatMessage]? {
         guard conversationExists, let submitted else { return nil }
         let persistedIDs = Set(persisted.map(\.id))
         return submitted.allSatisfy { persistedIDs.contains($0.id) } ? nil : submitted
@@ -82,78 +66,51 @@ enum ChatSubmissionPresentationPolicy {
 }
 
 extension Publisher {
-    /// Only presentation snapshots are batched; canonical events stay lossless.
-    /// Fixed windows avoid starving the UI during a continuous stream.
     func coalescingChatFrames() -> AnyPublisher<Output, Failure> {
-        collect(.byTime(DispatchQueue.main, .milliseconds(16)))
-            .compactMap { $0.last }
-            .eraseToAnyPublisher()
+        collect(.byTime(DispatchQueue.main, .milliseconds(16))).compactMap(\.last).eraseToAnyPublisher()
     }
+}
+
+/// Lightweight O(1) identity for the message list so streaming token deltas never allocate `[UUID]`.
+private struct MessageListIdentity: Equatable {
+    let count: Int; let firstID: UUID?; let lastID: UUID?
+    init(_ messages: [ChatMessage]) { count = messages.count; firstID = messages.first?.id; lastID = messages.last?.id }
 }
 
 /// A failed refresh cannot revoke an already confirmed transcript or borrow another owner's history.
 struct ChatConversationLoadRecovery {
-    struct Failure {
-        let conversationID: UUID
-        let message: String
-    }
+    struct Failure { let conversationID: UUID; let message: String }
     private(set) var confirmedConversationID: UUID?
     private(set) var failure: Failure?
 
-    mutating func didLoad(_ conversationID: UUID) {
-        confirmedConversationID = conversationID
-        failure = nil
-    }
-
-    mutating func retire() {
-        confirmedConversationID = nil
-        failure = nil
-    }
-
-    mutating func didFail(_ conversationID: UUID, message: String,
-                         existing: [ChatMessage], submitted: [ChatMessage]) -> [ChatMessage] {
+    mutating func didLoad(_ conversationID: UUID) { confirmedConversationID = conversationID; failure = nil }
+    mutating func retire() { confirmedConversationID = nil; failure = nil }
+    mutating func didFail(_ conversationID: UUID, message: String, existing: [ChatMessage], submitted: [ChatMessage]) -> [ChatMessage] {
         failure = Failure(conversationID: conversationID, message: message)
-        guard confirmedConversationID == conversationID else {
-            confirmedConversationID = nil
-            return submitted
-        }
+        guard confirmedConversationID == conversationID else { confirmedConversationID = nil; return submitted }
         return existing
     }
 }
 
-// MARK: - Extracted Subviews (Keep ChatView.body & chatMainContent stack frames small in Debug builds)
+// MARK: - Extracted Subviews
 
 private struct ChatInspectorPreviewContent: View {
-    let url: URL
-    let onClose: () -> Void
-
+    let url: URL; let onClose: () -> Void
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 Divider()
-                ChatAttachmentQuickLook(url: url)
-                    .id(url)
-                    .background(DesignTokens.backgroundColor)
-                    .ignoresSafeArea(.container, edges: .bottom)
+                ChatAttachmentQuickLook(url: url).id(url).background(DesignTokens.backgroundColor).ignoresSafeArea(.container, edges: .bottom)
             }
-            .background(DesignTokens.backgroundColor)
-            .navigationTitle(url.lastPathComponent)
-            .navigationBarTitleDisplayMode(.inline)
+            .background(DesignTokens.backgroundColor).navigationTitle(url.lastPathComponent).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(L10n.close)
-                    .accessibilityIdentifier("chat.inspector.preview.close")
+                        Image(systemName: "xmark").font(.body.weight(.semibold)).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel(L10n.close).accessibilityIdentifier("chat.inspector.preview.close")
                 }
             }
-        }
-        .inspectorColumnWidth(min: 320, ideal: 380, max: 520)
+        }.inspectorColumnWidth(min: 320, ideal: 380, max: 520)
     }
 }
 
@@ -163,13 +120,9 @@ private struct ChatIMSearchSheetView: View {
     let onSelectMessage: (UUID) -> Void
     let onClose: () -> Void
 
-    private var trimmedQuery: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
+    private var trimmedQuery: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var matchingMessages: [ChatMessage] {
-        guard !trimmedQuery.isEmpty else { return [] }
-        return messages.filter { $0.content.localizedStandardContains(trimmedQuery) }
+        trimmedQuery.isEmpty ? [] : messages.filter { $0.content.localizedStandardContains(trimmedQuery) }
     }
 
     var body: some View {
@@ -178,141 +131,77 @@ private struct ChatIMSearchSheetView: View {
                 Group {
                     Text("chat.search.loaded.scope").font(.caption).foregroundStyle(.secondary)
                     if !trimmedQuery.isEmpty && matchingMessages.isEmpty {
-                        ContentUnavailableView.search(text: searchText)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                        ContentUnavailableView.search(text: searchText).listRowBackground(Color.clear).listRowSeparator(.hidden)
                     } else {
                         ForEach(matchingMessages) { message in
-                            Button {
-                                onSelectMessage(message.id)
-                            } label: {
-                                Text(verbatim: message.content)
-                                    .font(.body)
-                                    .foregroundStyle(DesignTokens.contentColor)
-                                    .lineLimit(4)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                            Button { onSelectMessage(message.id) } label: {
+                                Text(verbatim: message.content).font(.body).foregroundStyle(DesignTokens.contentColor)
+                                    .lineLimit(4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
                         }
                     }
-                }
-                .listRowBackground(DesignTokens.cardBackgroundColor)
-                .listRowSeparatorTint(DesignTokens.borderColor)
+                }.listRowBackground(DesignTokens.cardBackgroundColor).listRowSeparatorTint(DesignTokens.borderColor)
             }
-            .nolaGroupedSurface()
-            .searchable(text: $searchText, prompt: Text("chat.search.loaded.title"))
-            .navigationTitle(Text("chat.search.loaded.title"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.close, action: onClose)
-                }
-            }
-        }
-        .toggleStyle(NolaSwitchToggleStyle())
+            .nolaGroupedSurface().searchable(text: $searchText, prompt: Text("chat.search.loaded.title"))
+            .navigationTitle(Text("chat.search.loaded.title")).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close, action: onClose) } }
+        }.toggleStyle(NolaSwitchToggleStyle())
     }
 }
 
 private struct ChatRemoteRunRecoveryBannerView: View {
-    let remoteSubmissionPending: Bool
-    let remoteRunNeedsResume: Bool
+    let remoteSubmissionPending, remoteRunNeedsResume: Bool
     let remoteRunObservationError: String?
     let canCancelRejectedUIQueue: Bool
-    let onCancelPendingSubmission: () -> Void
-    let onResumeObservedRun: () -> Void
-    let onCancelRejectedUIQueue: () -> Void
-    let onRetryObservation: () -> Void
+    let onCancelPendingSubmission, onResumeObservedRun, onCancelRejectedUIQueue, onRetryObservation: () -> Void
 
     private var summaryText: String {
-        if remoteRunNeedsResume {
-            return NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run")
-        }
-        if let message = remoteRunObservationError, !message.isEmpty {
-            return message
-        }
-        return NSLocalizedString(
-            "chat.host.waiting_submission_confirmation",
-            value: "Waiting for the Host to confirm the original submission. You may cancel it without resending.",
-            comment: "Pending remote submission status explanation"
-        )
+        if remoteRunNeedsResume { return NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run") }
+        if let message = remoteRunObservationError, !message.isEmpty { return message }
+        return NSLocalizedString("chat.host.waiting_submission_confirmation", value: "Waiting for the Host to confirm the original submission. You may cancel it without resending.", comment: "Pending remote submission status explanation")
     }
 
     private func recoveryActionButton(_ key: String, value: String, comment: String, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(NSLocalizedString(key, value: value, comment: comment))
-                .font(.caption.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryColor)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+            Text(NSLocalizedString(key, value: value, comment: comment)).font(.caption.weight(.medium)).foregroundStyle(DesignTokens.primaryColor).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier(id)
     }
 
     var body: some View {
         HStack(spacing: 8) {
             let isErr = remoteRunObservationError != nil && !remoteRunNeedsResume
             Image(systemName: isErr ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(isErr ? DesignTokens.dangerColor : DesignTokens.warningColor)
-                .accessibilityHidden(true)
-            Text(summaryText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.caption).foregroundStyle(isErr ? DesignTokens.dangerColor : DesignTokens.warningColor).accessibilityHidden(true)
+            Text(summaryText).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
             if remoteSubmissionPending {
-                recoveryActionButton("chat.host.cancel_submission", value: "Cancel",
-                                     comment: "Cancel without sending a new request", id: "chat.host.cancel_submission", action: onCancelPendingSubmission)
+                recoveryActionButton("chat.host.cancel_submission", value: "Cancel", comment: "Cancel without sending a new request", id: "chat.host.cancel_submission", action: onCancelPendingSubmission)
             }
             if remoteRunNeedsResume {
-                recoveryActionButton("chat.host.resume_existing_run", value: "Resume",
-                                     comment: "Resume the exact interrupted Host Run", id: "chat.host.resume_existing_run", action: onResumeObservedRun)
+                recoveryActionButton("chat.host.resume_existing_run", value: "Resume", comment: "Resume the exact interrupted Host Run", id: "chat.host.resume_existing_run", action: onResumeObservedRun)
             } else if remoteRunObservationError != nil {
                 if canCancelRejectedUIQueue {
-                    recoveryActionButton("a2ui.queue.cancel_rejected", value: "Remove",
-                                         comment: "Cancel rejected UI queue action", id: "chat.ui.cancelRejectedQueue", action: onCancelRejectedUIQueue)
+                    recoveryActionButton("a2ui.queue.cancel_rejected", value: "Remove", comment: "Cancel rejected UI queue action", id: "chat.ui.cancelRejectedQueue", action: onCancelRejectedUIQueue)
                 }
-                recoveryActionButton("chat.host.retry_observation", value: "Retry",
-                                     comment: "Read the existing Host Run without new input", id: "chat.host.retry_observation", action: onRetryObservation)
+                recoveryActionButton("chat.host.retry_observation", value: "Retry", comment: "Read the existing Host Run without new input", id: "chat.host.retry_observation", action: onRetryObservation)
             }
-        }
-        .padding(.horizontal, DesignTokens.spacing_lg)
-        .padding(.vertical, 4)
+        }.padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
     }
 }
 
 struct ChatSubmissionErrorBanner: View {
     let message: String
     let onDismissPermissionError: (() -> Void)?
-
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(DesignTokens.dangerColor)
-                .accessibilityHidden(true)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.primary.opacity(0.78))
-                .fixedSize(horizontal: false, vertical: true)
+            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundStyle(DesignTokens.dangerColor).accessibilityHidden(true)
+            Text(message).font(.caption).foregroundStyle(.primary.opacity(0.78)).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let onDismissPermissionError {
                 Button(action: onDismissPermissionError) {
-                    Image(systemName: "xmark")
-                        .font(.caption)
-                        .foregroundStyle(.primary.opacity(0.78))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
+                    Image(systemName: "xmark").font(.caption).foregroundStyle(.primary.opacity(0.78)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
             }
-        }
-        .padding(.horizontal, DesignTokens.spacing_lg)
-        .padding(.vertical, 6)
-        .accessibilityIdentifier("chat.permission.submission_error")
+        }.padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 6).accessibilityIdentifier("chat.permission.submission_error")
     }
 }
 
@@ -326,62 +215,38 @@ private struct ChatStatusBannersView: View {
     var onReviewPendingPermission: (() -> Void)? = nil
     var onDismissPermissionError: (() -> Void)? = nil
     let hostPermissionSubmissionError: String?
-    let remoteSubmissionPending: Bool
-    let remoteRunNeedsResume: Bool
-    let remoteRunObservationError: String?
-    let errorBannerMessage: String?
+    let remoteSubmissionPending, remoteRunNeedsResume: Bool
+    let remoteRunObservationError, errorBannerMessage: String?
     let errorBannerOccurrenceID: UUID?
     let modelRecoveryNotice: String?
     let onRetryLoad: (UUID) -> Void
     let onOpenModelTab: () -> Void
     let onRenderErrorRecovery: (String, UUID) -> AnyView
-
-    private var hasInteractiveCard: Bool {
-        pendingV2UserQuestion != nil
-    }
-
-    private var hasVisibleBanner: Bool {
-        if let failure = loadFailure, failure.conversationID == currentConversationID { return true }
-        if let summary = v2CompactionSummary, !summary.isEmpty { return true }
-        if hasInteractiveCard { return true }
-        if pendingHostPermissionRequest != nil { return true }
-        if let message = hostPermissionSubmissionError,
-           !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil { return true }
-        if let message = errorBannerMessage,
-           errorBannerOccurrenceID != nil,
-           message != remoteRunObservationError { return true }
-        if chatManager.unknownEffectRecovery != nil
-            || chatManager.unknownEffectRecoveryError != nil
-            || chatManager.unknownEffectRecoveryChecking
-            || chatManager.unknownEffectPendingConversationID != nil { return true }
-        if let notice = modelRecoveryNotice,
-           !notice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
-        return false
-    }
-
     @State private var contentHeight: CGFloat? = nil
+
+    private var hasInteractiveCard: Bool { pendingV2UserQuestion != nil }
+    private var hasVisibleBanner: Bool {
+        (loadFailure?.conversationID == currentConversationID)
+            || !(v2CompactionSummary ?? "").isEmpty || hasInteractiveCard || pendingHostPermissionRequest != nil
+            || !(hostPermissionSubmissionError?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+            || remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil
+            || (errorBannerMessage != nil && errorBannerOccurrenceID != nil && errorBannerMessage != remoteRunObservationError)
+            || chatManager.unknownEffectRecovery != nil || chatManager.unknownEffectRecoveryError != nil
+            || chatManager.unknownEffectRecoveryChecking || chatManager.unknownEffectPendingConversationID != nil
+            || !(modelRecoveryNotice?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+    }
 
     var body: some View {
         if hasVisibleBanner {
             let maxAllowed: CGFloat = hasInteractiveCard ? 420 : 240
             ScrollView(.vertical) {
-                bannersContent
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { geometry in
-                        min(ceil(geometry.size.height), maxAllowed)
-                    } action: { clampedHeight in
-                        if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
-                            DispatchQueue.main.async {
-                                if abs((contentHeight ?? -1) - clampedHeight) > 0.5 {
-                                    contentHeight = clampedHeight
-                                }
-                            }
+                bannersContent.fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { min(ceil($0.size.height), maxAllowed) } action: { h in
+                        if abs((contentHeight ?? -1) - h) > 0.5 {
+                            DispatchQueue.main.async { if abs((contentHeight ?? -1) - h) > 0.5 { contentHeight = h } }
                         }
                     }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: min(contentHeight ?? maxAllowed, maxAllowed))
+            }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: min(contentHeight ?? maxAllowed, maxAllowed))
         } else {
             UnknownEffectRecoverySurface(manager: chatManager)
         }
@@ -398,32 +263,25 @@ private struct ChatStatusBannersView: View {
                     Spacer(minLength: 4)
                     Button(NSLocalizedString("chat.history.retry", comment: "Retry reading conversation")) { onRetryLoad(failure.conversationID) }
                         .font(.caption.weight(.medium)).foregroundStyle(DesignTokens.primaryColor).buttonStyle(.plain)
-                }
-                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 6)
-                .accessibilityIdentifier("chat.history.load_error")
+                }.padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 6).accessibilityIdentifier("chat.history.load_error")
             }
-
             if let summary = v2CompactionSummary, !summary.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "info.circle").foregroundStyle(.secondary)
                     Text(summary).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                     Button { chatManager.dismissV2CompactionSummary() } label: {
                         Image(systemName: "xmark").font(.caption).foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
+                    }.buttonStyle(.plain).accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
-                .accessibilityIdentifier("chat.v2.compactionBanner")
+                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4).accessibilityIdentifier("chat.v2.compactionBanner")
             }
-
             if let questionPrompt = pendingV2UserQuestion {
                 IOSV2UserQuestionCard(prompt: questionPrompt) { try await chatManager.respondToV2UserQuestion(requestID: $0, answer: $1) }
                     .id(questionPrompt.requestID).padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
             }
-
             if let pendingPermission = pendingHostPermissionRequest {
                 HStack(spacing: 10) {
                     Image(systemName: "hand.raised.fill").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.warningColor).accessibilityHidden(true)
@@ -437,21 +295,17 @@ private struct ChatStatusBannersView: View {
                         Button(action: onReviewPendingPermission) {
                             Text(NSLocalizedString("chat.permission.sticky_banner.review", value: "Review", comment: "Scroll to pending permission prompt"))
                                 .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor).padding(.horizontal, 10).frame(minHeight: 36)
-                        }
-                        .buttonStyle(.plain).accessibilityIdentifier("chat.permission.sticky_banner.review")
+                        }.buttonStyle(.plain).accessibilityIdentifier("chat.permission.sticky_banner.review")
                     }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(DesignTokens.warningColor.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(DesignTokens.warningColor.opacity(0.32), lineWidth: 1))
-                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
-                .accessibilityIdentifier("chat.permission.sticky_banner")
+                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4).accessibilityIdentifier("chat.permission.sticky_banner")
             }
-
             if let message = hostPermissionSubmissionError, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ChatSubmissionErrorBanner(message: message, onDismissPermissionError: onDismissPermissionError)
             }
-
             if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil {
                 ChatRemoteRunRecoveryBannerView(
                     remoteSubmissionPending: remoteSubmissionPending, remoteRunNeedsResume: remoteRunNeedsResume,
@@ -459,93 +313,51 @@ private struct ChatStatusBannersView: View {
                     onCancelPendingSubmission: { chatManager.cancelPendingRemoteSubmission() },
                     onResumeObservedRun: { chatManager.resumeObservedRemoteRun() },
                     onCancelRejectedUIQueue: { chatManager.cancelRejectedUIQueue() },
-                    onRetryObservation: { chatManager.retryRemoteRunObservation() }
-                )
+                    onRetryObservation: { chatManager.retryRemoteRunObservation() })
             }
-
-            if let message = errorBannerMessage,
-               let occurrenceID = errorBannerOccurrenceID,
-               message != remoteRunObservationError {
+            if let message = errorBannerMessage, let occurrenceID = errorBannerOccurrenceID, message != remoteRunObservationError {
                 onRenderErrorRecovery(message, occurrenceID)
             }
-
             UnknownEffectRecoverySurface(manager: chatManager)
-
             if let notice = modelRecoveryNotice, !notice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ChatModelConfigurationBannerView(message: notice, onConfigure: onOpenModelTab)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                ChatModelConfigurationBannerView(message: notice, onConfigure: onOpenModelTab).transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
     }
 }
 
 private struct ChatModelConfigurationBannerView: View {
-    let message: String
-    let onConfigure: () -> Void
-
+    let message: String; let onConfigure: () -> Void
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption)
-                .foregroundStyle(DesignTokens.warningColor)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(DesignTokens.warningColor)
+            Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onConfigure) {
                 Text(NSLocalizedString("chat.model.configuration.action", value: "Configure", comment: "Open model configuration action"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryColor)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("chat.model.configuration.action")
+                    .font(.caption.weight(.medium)).foregroundStyle(DesignTokens.primaryColor)
+            }.buttonStyle(.plain).accessibilityIdentifier("chat.model.configuration.action")
         }
-        .padding(.horizontal, DesignTokens.spacing_lg)
-        .padding(.vertical, 5)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.model.configuration.notice")
+        .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 5)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("chat.model.configuration.notice")
     }
 }
 
 // MARK: - Chat View
 
-nonisolated enum ChatHostConnectionPhase: Equatable {
-    case notApplicable
-    case unconfigured
-    case checking
-    case connected
-    case unavailable
-}
+nonisolated enum ChatHostConnectionPhase: Equatable { case notApplicable, unconfigured, checking, connected, unavailable }
 
-// A computed property or Group builds its children on the caller's stack.
-// Store only the builder here so SwiftUI evaluates each large subtree in its
-// own body update, after the parent's Debug layout temporaries have unwound.
 private struct ChatRenderSection<Content: View>: View {
     let content: () -> Content
-
     var body: some View { content() }
 }
 
-// Keep the asynchronous modifier outside the optional panel/progress tuple.
-// The device runtime resolves this metadata even when the panel is hidden.
 private struct ChatComposerMentions: View {
-    let panel: ExpertMentionPanel
-    let joining: Bool
-    let load: @MainActor () async -> Void
-
+    let panel: ExpertMentionPanel; let joining: Bool; let load: @MainActor () async -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             panel.padding(.bottom, 6)
-            if joining {
-                ProgressView("experts.mention.joining")
-                    .font(.footnote)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(.horizontal, DesignTokens.spacing_md)
-        .task { await load() }
+            if joining { ProgressView("experts.mention.joining").font(.footnote).frame(maxWidth: .infinity, alignment: .leading) }
+        }.padding(.horizontal, DesignTokens.spacing_md).task { await load() }
     }
 }
 
@@ -593,6 +405,8 @@ struct ChatView: View {
     @State private var messages: [ChatMessage] = []
     @State private var taskResultDestination: AppleTaskChildDestination?
     @State private var openingHistory: Task<Void, Never>?
+    @State private var showHydrationSpinner = false
+    @State private var hydrationSpinnerTask: Task<Void, Never>?
     @State private var conversationLoadRecovery = ChatConversationLoadRecovery()
     @State private var composerDrafts = ConversationComposerDraftStore(repository: FileConversationDraftRepository.application())
     private var inputText: String {
@@ -658,63 +472,45 @@ struct ChatView: View {
     }
 
     private enum ChatActiveSheet: Identifiable {
-        case localExpertManagement
-        case expertPicker
-        case mentionHistory(MentionHistory)
-        case inspector(IOSConversationInspectorPane)
-        case workTools(WorkToolsPresentation)
-        case imSearch
-        case context
-        case skills
-        case moreSettings
-        case access(UUID)
-        case hostWorkspacePicker(IOSHostWorkspacePickerSheet.Tab)
+        case localExpertManagement, expertPicker, imSearch, context, skills, moreSettings
+        case mentionHistory(MentionHistory), inspector(IOSConversationInspectorPane), workTools(WorkToolsPresentation)
+        case access(UUID), hostWorkspacePicker(IOSHostWorkspacePickerSheet.Tab)
 
         var id: String {
             switch self {
-            case .localExpertManagement: return "localExpertManagement"
-            case .expertPicker: return "expertPicker"
-            case .mentionHistory(let selection): return "mentionHistory:\(selection.id)"
-            case .inspector(let pane): return "inspector:\(pane.rawValue)"
-            case .workTools(let presentation): return "workTools:\(presentation.id.uuidString)"
-            case .imSearch: return "imSearch"
-            case .context: return "context"
-            case .skills: return "skills"
-            case .access(let owner): return "access:\(owner)"
-            case .moreSettings: return "moreSettings"
-            case .hostWorkspacePicker(let tab): return "hostWorkspacePicker:\(tab.rawValue)"
+            case .localExpertManagement: "localExpertManagement"
+            case .expertPicker: "expertPicker"
+            case .mentionHistory(let s): "mentionHistory:\(s.id)"
+            case .inspector(let p): "inspector:\(p.rawValue)"
+            case .workTools(let p): "workTools:\(p.id.uuidString)"
+            case .imSearch: "imSearch"; case .context: "context"; case .skills: "skills"
+            case .access(let owner): "access:\(owner)"; case .moreSettings: "moreSettings"
+            case .hostWorkspacePicker(let tab): "hostWorkspacePicker:\(tab.rawValue)"
             }
         }
     }
 
     private enum ChatActiveAlert: Identifiable {
-        case expertSourceNotice
-        case expertRejoin(IOSExpertMentionRejoinRequest)
-        case rename(id: UUID, baseline: String)
-        case noModelWarning
-        case blockedRun(UUID, String)
+        case expertSourceNotice, noModelWarning
+        case expertRejoin(IOSExpertMentionRejoinRequest), rename(id: UUID, baseline: String), blockedRun(UUID, String)
 
         var id: String {
             switch self {
-            case .expertSourceNotice: return "expertSourceNotice"
-            case .expertRejoin(let request): return "expertRejoin:\(request.agent.id):\(request.owner.uuidString)"
-            case .rename(let id, _): return "rename:\(id.uuidString)"
-            case .blockedRun(let owner, let run): return "blocked-\(owner)-\(run)"
-            case .noModelWarning: return "noModelWarning"
+            case .expertSourceNotice: "expertSourceNotice"
+            case .expertRejoin(let r): "expertRejoin:\(r.agent.id):\(r.owner.uuidString)"
+            case .rename(let id, _): "rename:\(id.uuidString)"
+            case .blockedRun(let owner, let run): "blocked-\(owner)-\(run)"
+            case .noModelWarning: "noModelWarning"
             }
         }
 
         var title: String {
             switch self {
-            case .expertSourceNotice:
-                return String(localized: "chat.experts.sourceUnavailable.title")
-            case .expertRejoin:
-                return String(localized: "experts.mention.rejoin_title")
-            case .rename:
-                return String(localized: "chat.conversations.rename", defaultValue: "Rename Conversation")
-            case .blockedRun: return String(localized: "chat.run.unresolved.title")
-            case .noModelWarning:
-                return L10n.modelNoAvailableTitle
+            case .expertSourceNotice: String(localized: "chat.experts.sourceUnavailable.title")
+            case .expertRejoin: String(localized: "experts.mention.rejoin_title")
+            case .rename: String(localized: "chat.conversations.rename", defaultValue: "Rename Conversation")
+            case .blockedRun: String(localized: "chat.run.unresolved.title")
+            case .noModelWarning: L10n.modelNoAvailableTitle
             }
         }
     }
@@ -964,43 +760,31 @@ struct ChatView: View {
     }
 
     private var currentModelTint: Color {
-        if selectedModel?.isLocal == true {
-            return DesignTokens.successColor
+        if selectedModel?.isLocal == true { return DesignTokens.successColor }
+        guard selectedModel?.isWebBackend == true else { return DesignTokens.primaryColor }
+        switch hostConnectionPhase {
+        case .connected: return DesignTokens.primaryColor
+        case .checking, .unconfigured: return DesignTokens.warningColor
+        case .unavailable: return Color(uiColor: .label)
+        case .notApplicable: return .secondary
         }
-        if selectedModel?.isWebBackend == true {
-            switch hostConnectionPhase {
-            case .connected: return DesignTokens.primaryColor
-            case .checking, .unconfigured: return DesignTokens.warningColor
-            case .unavailable: return Color(uiColor: .label)
-            case .notApplicable: return .secondary
-            }
-        }
-        return DesignTokens.primaryColor
     }
 
     private var effectiveModelRecoveryNotice: String? {
-        if let modelConfigurationNotice,
-           !modelConfigurationNotice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return modelConfigurationNotice
-        }
+        if let n = modelConfigurationNotice, !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return n }
         guard selectedModel?.isWebBackend == true, hostConnectionPhase == .unavailable else { return nil }
-        return tr(
-            "chat.host.connection.unavailable",
-            "Cannot connect to the host. Check that Nola is running on your Mac and both devices are on the same network.",
-            comment: "Host unavailable recovery notice"
-        )
+        return tr("chat.host.connection.unavailable",
+                  "Cannot connect to the host. Check that Nola is running on your Mac and both devices are on the same network.",
+                  comment: "Host unavailable recovery notice")
     }
 
     private var displayedPermissionRequest: HostAgentPermissionRequest? {
         if let pendingHostPermissionRequest,
-           HostPermissionPresentationPolicy.shouldPresent(
-               pendingConversationID: pendingHostPermissionConversationID,
-               currentConversationID: container.chatManager.currentConversationId
-           ) {
+           HostPermissionPresentationPolicy.shouldPresent(pendingConversationID: pendingHostPermissionConversationID,
+                                                          currentConversationID: container.chatManager.currentConversationId) {
             return pendingHostPermissionRequest
         }
-        guard let request = pendingLocalAgentPermissionRequest else { return nil }
-        return request.permissionCard
+        return pendingLocalAgentPermissionRequest?.permissionCard
     }
 
     private var availablePromptTemplates: [PromptTemplate] {
@@ -1008,73 +792,44 @@ struct ChatView: View {
         let langCode = Locale.current.language.languageCode?.identifier.lowercased() ?? "en"
         let scriptCode = Locale.current.language.script?.identifier
         let regionCode = Locale.current.region?.identifier.uppercased()
-        let preferredTag: String
-        if langCode == "zh" {
-            if scriptCode == "Hant" || (scriptCode == nil && ["TW", "HK", "MO"].contains(regionCode ?? "")) {
-                preferredTag = "zh-hant"
-            } else {
-                preferredTag = "zh-hans"
-            }
-        } else {
-            preferredTag = langCode
-        }
+        let preferredTag = langCode == "zh"
+            ? ((scriptCode == "Hant" || (scriptCode == nil && ["TW", "HK", "MO"].contains(regionCode ?? ""))) ? "zh-hant" : "zh-hans")
+            : langCode
         return service.templates.filter { tmpl in
             let lang = (tmpl.language ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if lang.isEmpty { return true }
-            if preferredTag.hasPrefix("zh-") {
-                return lang == preferredTag
-            }
-            return lang == preferredTag || lang.hasPrefix(preferredTag + "-")
+            return preferredTag.hasPrefix("zh-") ? (lang == preferredTag) : (lang == preferredTag || lang.hasPrefix(preferredTag + "-"))
         }
     }
 
     private var availableContextDataSources: [URLDataSource] {
-        (container.urlFetcher?.sources ?? [])
-            .sorted { lhs, rhs in
-                if lhs.enabled != rhs.enabled {
-                    return lhs.enabled && !rhs.enabled
-                }
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
+        (container.urlFetcher?.sources ?? []).sorted { lhs, rhs in
+            lhs.enabled != rhs.enabled ? (lhs.enabled && !rhs.enabled) : lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
     }
 
     private var currentModelSourceLabel: String {
-        if selectedModel?.isLocal == true {
-            return NSLocalizedString("chat.model.local", value: "Local model", comment: "Chat header local model badge")
-        }
-        if selectedModel?.isWebBackend == true {
-            return NSLocalizedString("chat.model.host", value: "Host", comment: "Chat header host model badge")
-        }
+        if selectedModel?.isLocal == true { return NSLocalizedString("chat.model.local", value: "Local model", comment: "Chat header local model badge") }
+        if selectedModel?.isWebBackend == true { return NSLocalizedString("chat.model.host", value: "Host", comment: "Chat header host model badge") }
         return NSLocalizedString("chat.model.cloud", value: "Cloud model", comment: "Chat header cloud model badge")
     }
 
     private var currentConversationSubtitle: String {
-        IOSConversationTitlePresentationPolicy.displayTitle(
-            currentConversationTitle,
-            conversationID: container.chatManager.currentConversationId?.uuidString,
-            fallback: L10n.chatConversationDefaultTitle
-        )
+        IOSConversationTitlePresentationPolicy.displayTitle(currentConversationTitle,
+            conversationID: container.chatManager.currentConversationId?.uuidString, fallback: L10n.chatConversationDefaultTitle)
     }
 
     private var currentModelConnectionLabel: String {
         guard let model = selectedModel else {
             return NSLocalizedString("chat.model.unconfigured", value: "Model not configured", comment: "Chat model unconfigured badge")
         }
-        if model.isLocal {
-            return model.name
-        }
         if model.isWebBackend {
             switch hostConnectionPhase {
-            case .checking:
-                return NSLocalizedString("chat.model.host_checking", value: "Connecting to host", comment: "Checking host badge")
-            case .unavailable:
-                return NSLocalizedString("chat.model.host_unavailable", value: "Host unavailable", comment: "Unavailable host badge")
-            case .unconfigured:
-                return NSLocalizedString("chat.model.host_unconfigured", value: "Host not connected", comment: "Unconfigured host badge")
-            case .connected, .notApplicable:
-                break
+            case .checking: return NSLocalizedString("chat.model.host_checking", value: "Connecting to host", comment: "Checking host badge")
+            case .unavailable: return NSLocalizedString("chat.model.host_unavailable", value: "Host unavailable", comment: "Unavailable host badge")
+            case .unconfigured: return NSLocalizedString("chat.model.host_unconfigured", value: "Host not connected", comment: "Unconfigured host badge")
+            case .connected, .notApplicable: break
             }
-            return model.name
         }
         return model.name
     }
@@ -1198,233 +953,100 @@ struct ChatView: View {
             .task(id: container.chatManager.currentConversationId) { await refreshContextUsage() }
     }
 
+    private func observeOnMain<P: Publisher>(_ publisher: P, _ handler: @escaping (P.Output) -> Void) where P.Failure == Never {
+        publisher.receive(on: DispatchQueue.main).sink(receiveValue: handler).store(in: &stateObservers)
+    }
+
     private func prepareChatPresentation() {
-        do {
-            availableModels = try container.applicationRuntime.listModelProfiles()
-                .compactMap(ModelSelectionManager.modelInfo(from:))
-        } catch {
-            availableModels = []
-            container.logger.log(.error, "ChatView", "Failed to refresh configured model catalog")
+        let runtime = container.applicationRuntime
+        Task { @MainActor in
+            do { availableModels = try await runtime.listModelProfilesAsync().compactMap(ModelSelectionManager.modelInfo(from:)) }
+            catch { availableModels = []; container.logger.log(.error, "ChatView", "Failed to refresh configured model catalog") }
         }
         refreshExpertSourceOwner()
         composerDrafts.select(container.chatManager.currentConversationId)
         loadHybridCapabilitySettings()
-        do {
-            autoCompactTriggerPercent = try IOSChatPreferences.load().autoCompactTriggerPercent
-        } catch {
-            attachmentImportMessage = error.localizedDescription
-        }
+        do { autoCompactTriggerPercent = try IOSChatPreferences.load().autoCompactTriggerPercent }
+        catch { attachmentImportMessage = error.localizedDescription }
         if container.chatManager.currentConversationId == nil { _ = restoreUnsentConfiguration() }
         else { selectedModel = container.chatManager.getCurrentModel() }
-
         if container.chatManager.currentConversationId == nil, let model = selectedModel {
             container.chatManager.selectModel(model, persistAsDefault: false)
         }
 
-        container.chatManager.$processingState
-            .map { state in (conversationID: container.chatManager.currentConversationId, state: state) }
-            .receive(on: DispatchQueue.main)
-            .sink { update in
-                guard update.conversationID == container.chatManager.currentConversationId,
-                      update.state == container.chatManager.processingState else { return }
-                processingState = update.state
-                errorPresentation.observe(update.state, conversationID: update.conversationID)
-            }
-            .store(in: &stateObservers)
+        guard let mgr = container.chatManager else { return }
+        observeOnMain(mgr.$processingState.map { (conversationID: mgr.currentConversationId, state: $0) }) { update in
+            guard update.conversationID == mgr.currentConversationId, update.state == mgr.processingState else { return }
+            processingState = update.state
+            errorPresentation.observe(update.state, conversationID: update.conversationID)
+        }
+        observeOnMain(Publishers.Merge3(mgr.$agentCoreSnapshot.map { _ in () },
+                                        mgr.$remotePermissionConfigurations.map { _ in () },
+                                        mgr.$permissionConfigurationOwner.map { _ in () })) { _ in
+            guard permissionChangeID == nil else { return }
+            permissionApplicationStatus = mgr.permissionConfigurationStatus(conversationID: mgr.currentConversationId)
+        }
+        observeOnMain(mgr.$committedAssistantProjection) { applyCommittedAssistantProjection($0) }
+        observeOnMain(mgr.$committedJournalPresentation) { update in
+            guard let update, mgr.ownsCommittedJournalPresentation(update), let id = mgr.currentConversationId else { return }
+            ChatMessageDraftReducer.applyJournalPresentation(update, in: &messages, conversationID: id.uuidString)
+        }
+        observeOnMain(mgr.$agentTaskProjection) { projection in
+            guard let id = mgr.currentConversationId, projection == mgr.agentTaskProjection else { return }
+            ChatMessageDraftReducer.applyTaskProjection(projection, in: &messages, conversationID: id.uuidString)
+        }
+        observeOnMain(mgr.$committedAssistantJournalContent) { content in
+            guard let content, let id = mgr.currentConversationId else { return }
+            ChatMessageDraftReducer.applyJournalContent(content, in: &messages, conversationID: id.uuidString)
+            ChatMessageDraftReducer.applyTaskProjection(mgr.agentTaskProjection, in: &messages, conversationID: id.uuidString)
+        }
+        observeOnMain(mgr.$selectedModelInfo) { modelInfo in
+            if mgr.currentConversationId != nil, let m = modelInfo { selectedModel = m }
+            refreshHostSkillsIfNeeded(for: modelInfo)
+        }
+        observeOnMain(mgr.$modelFallbackNotice.removeDuplicates()) { notice in
+            withAnimation(.easeOut(duration: 0.20)) { modelConfigurationNotice = notice }
+        }
+        observeOnMain(mgr.$pendingHostPermissionRequest) { pendingHostPermissionRequest = $0 }
+        observeOnMain(mgr.$pendingV2UserQuestions) { pendingV2UserQuestion = $0.first }
+        observeOnMain(mgr.$v2CompactionSummary) { v2CompactionSummary = $0 }
+        observeOnMain(mgr.$submittingHostPermissionRequestID) { submittingHostPermissionRequestID = $0 }
+        observeOnMain(mgr.$hostPermissionSubmissionError.map { (mgr.currentConversationId, $0) }) { update in
+            guard update.0 == mgr.currentConversationId, update.1 == mgr.hostPermissionSubmissionError else { return }
+            hostPermissionSubmissionError = update.1
+        }
+        observeOnMain(mgr.$remoteRunNeedsResume) { remoteRunNeedsResume = $0 }
+        mgr.$remoteSubmissionPending.receive(on: RunLoop.main).sink { remoteSubmissionPending = $0 }.store(in: &stateObservers)
+        observeOnMain(mgr.$remoteRunObservationError) { remoteRunObservationError = $0 }
+        observeOnMain(mgr.$pendingHostPermissionConversationId) { pendingHostPermissionConversationID = $0 }
+        observeOnMain(mgr.$localAgentPermissionRequest) { request in
+            guard mgr.localAgentPermissionRequest == request else { return }
+            pendingLocalAgentPermissionRequest = request
+            if request != nil { loadMessages(for: mgr.currentConversationId) }
+        }
+        observeOnMain(mgr.$localAgentScopedResourceRequest) { request in
+            guard mgr.localAgentScopedResourceRequest == request else { return }
+            pendingLocalScopedResourceRequest = request
+            pendingLocalScopedResourceOwner = request == nil ? nil : mgr.currentConversationId
+            if request != nil { schedulePendingScopedResourceImporterPresentation(delayMilliseconds: 0) }
+            else { deferredScopedResourceImporterTask?.cancel(); deferredScopedResourceImporterTask = nil }
+        }
+        enableRetrieval = mgr.enableRetrieval
+        observeOnMain(mgr.$enableRetrieval) { if enableRetrieval != $0 { enableRetrieval = $0 } }
 
-        container.chatManager.$agentCoreSnapshot
-            .receive(on: DispatchQueue.main)
-            .sink { _ in
-                guard permissionChangeID == nil else { return }
-                permissionApplicationStatus = container.chatManager.permissionConfigurationStatus(
-                    conversationID: container.chatManager.currentConversationId)
-            }
-            .store(in: &stateObservers)
-        container.chatManager.$remotePermissionConfigurations
-            .receive(on: DispatchQueue.main)
-            .sink { _ in
-                guard permissionChangeID == nil else { return }
-                permissionApplicationStatus = container.chatManager.permissionConfigurationStatus(
-                    conversationID: container.chatManager.currentConversationId)
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$permissionConfigurationOwner
-            .receive(on: DispatchQueue.main)
-            .sink { _ in
-                guard permissionChangeID == nil else { return }
-                permissionApplicationStatus = container.chatManager.permissionConfigurationStatus(
-                    conversationID: container.chatManager.currentConversationId)
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$committedAssistantProjection
-            .receive(on: DispatchQueue.main)
-            .sink { snapshot in
-                applyCommittedAssistantProjection(snapshot)
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$committedJournalPresentation
-            .receive(on: DispatchQueue.main)
-            .sink { update in
-                guard let update, container.chatManager.ownsCommittedJournalPresentation(update),
-                      let conversationID = container.chatManager.currentConversationId else { return }
-                ChatMessageDraftReducer.applyJournalPresentation(update, in: &messages,
-                    conversationID: conversationID.uuidString)
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$agentTaskProjection
-            .receive(on: DispatchQueue.main)
-            .sink { projection in
-                guard let conversationID = container.chatManager.currentConversationId,
-                      projection == container.chatManager.agentTaskProjection else { return }
-                ChatMessageDraftReducer.applyTaskProjection(projection, in: &messages,
-                    conversationID: conversationID.uuidString)
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$committedAssistantJournalContent
-            .receive(on: DispatchQueue.main)
-            .sink { content in
-                guard let content, let conversationID = container.chatManager.currentConversationId else { return }
-                ChatMessageDraftReducer.applyJournalContent(content, in: &messages,
-                    conversationID: conversationID.uuidString)
-                ChatMessageDraftReducer.applyTaskProjection(container.chatManager.agentTaskProjection,
-                    in: &messages, conversationID: conversationID.uuidString)
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$selectedModelInfo
-            .receive(on: DispatchQueue.main)
-            .sink { modelInfo in
-                if container.chatManager.currentConversationId != nil, let m = modelInfo {
-                    selectedModel = m
-                }
-                refreshHostSkillsIfNeeded(for: modelInfo)
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$modelFallbackNotice
-            .receive(on: DispatchQueue.main)
-            .removeDuplicates()
-            .sink { notice in
-                withAnimation(.easeOut(duration: 0.20)) {
-                    modelConfigurationNotice = notice
-                }
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$pendingHostPermissionRequest
-            .receive(on: DispatchQueue.main)
-            .sink { request in
-                pendingHostPermissionRequest = request
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$pendingV2UserQuestions
-            .receive(on: DispatchQueue.main)
-            .sink { prompts in
-                pendingV2UserQuestion = prompts.first
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$v2CompactionSummary
-            .receive(on: DispatchQueue.main)
-            .sink { summary in
-                v2CompactionSummary = summary
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$submittingHostPermissionRequestID
-            .receive(on: DispatchQueue.main)
-            .sink { submittingHostPermissionRequestID = $0 }
-            .store(in: &stateObservers)
-
-        container.chatManager.$hostPermissionSubmissionError
-            .map { (container.chatManager.currentConversationId, $0) }
-            .receive(on: DispatchQueue.main)
-            .sink { update in
-                guard update.0 == container.chatManager.currentConversationId,
-                      update.1 == container.chatManager.hostPermissionSubmissionError else { return }
-                hostPermissionSubmissionError = update.1
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$remoteRunNeedsResume
-            .receive(on: DispatchQueue.main)
-            .sink { remoteRunNeedsResume = $0 }
-            .store(in: &stateObservers)
-        container.chatManager.$remoteSubmissionPending
-            .receive(on: RunLoop.main)
-            .sink { remoteSubmissionPending = $0 }
-            .store(in: &stateObservers)
-        container.chatManager.$remoteRunObservationError
-            .receive(on: DispatchQueue.main)
-            .sink { remoteRunObservationError = $0 }
-            .store(in: &stateObservers)
-
-        container.chatManager.$pendingHostPermissionConversationId
-            .receive(on: DispatchQueue.main)
-            .sink { conversationID in
-                pendingHostPermissionConversationID = conversationID
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$localAgentPermissionRequest
-            .receive(on: DispatchQueue.main)
-            .sink { request in
-                guard container.chatManager.localAgentPermissionRequest == request else { return }
-                pendingLocalAgentPermissionRequest = request
-                // A question can arrive for a newly opened canonical
-                // assistant Message before its first journal delta.
-                // Read Core's current window so the inline card has
-                // the actual live owner, including queued UI actions.
-                if request != nil {
-                    loadMessages(for: container.chatManager.currentConversationId)
-                }
-            }
-            .store(in: &stateObservers)
-
-        container.chatManager.$localAgentScopedResourceRequest
-            .receive(on: DispatchQueue.main)
-            .sink { request in
-                guard container.chatManager.localAgentScopedResourceRequest == request else { return }
-                pendingLocalScopedResourceRequest = request
-                pendingLocalScopedResourceOwner = request == nil ? nil : container.chatManager.currentConversationId
-                if request != nil {
-                    schedulePendingScopedResourceImporterPresentation(delayMilliseconds: 0)
-                } else {
-                    deferredScopedResourceImporterTask?.cancel()
-                    deferredScopedResourceImporterTask = nil
-                }
-            }
-            .store(in: &stateObservers)
-
-        enableRetrieval = container.chatManager.enableRetrieval
-        container.chatManager.$enableRetrieval
-            .receive(on: DispatchQueue.main)
-            .sink { value in
-                if enableRetrieval != value {
-                    enableRetrieval = value
-                }
-            }
-            .store(in: &stateObservers)
-
-        convObserver = container.chatManager.$currentConversationId
+        convObserver = mgr.$currentConversationId
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { convId in
-                guard convId == container.chatManager.currentConversationId else { return }
-                hostPermissionSubmissionError = container.chatManager.hostPermissionSubmissionError
+                guard convId == mgr.currentConversationId else { return }
+                hostPermissionSubmissionError = mgr.hostPermissionSubmissionError
                 composerDrafts.select(convId)
                 activeResponseConversationID = convId.flatMap { responseAssistantIDs[$0] == nil ? nil : $0 }
                 activeAssistantMessageID = convId.flatMap { responseAssistantIDs[$0] }
                 let prepared = initialHistoryOwner
                 initialHistoryOwner = nil
-                if let prepared, prepared == convId, !container.chatManager.processingState.blocksInput {
-                    container.chatManager.refreshJournalPresentations(initialJournalHeads)
+                if let prepared, prepared == convId, !mgr.processingState.blocksInput {
+                    mgr.refreshJournalPresentations(initialJournalHeads)
                 } else {
                     openHistory(for: convId)
                 }
@@ -1432,7 +1054,6 @@ struct ChatView: View {
                 currentContextUsage = nil
                 loadConversationState(for: convId, opening: true)
             }
-
     }
 
     private var hasActiveModalPresentation: Bool {
@@ -1717,7 +1338,7 @@ struct ChatView: View {
                     } catch { expertSendError = error.localizedDescription }
                 }
             }
-            .onChange(of: messages.map(\.id)) { _, _ in
+            .onChange(of: MessageListIdentity(messages)) { _, _ in
                 guard expertSubmission?.conversationAssociation != nil || !expertSelection.isEmpty,
                       let id = container.chatManager.currentConversationId,
                       let store = container.conversationStore else { return }
@@ -1774,6 +1395,9 @@ struct ChatView: View {
                 convObserver?.cancel()
                 openingHistory?.cancel()
                 openingHistory = nil
+                hydrationSpinnerTask?.cancel()
+                hydrationSpinnerTask = nil
+                showHydrationSpinner = false
                 for observer in responseStateObservers.values { observer.cancel() }
                 responseStateObservers.removeAll()
                 hostSkillsFetchTask?.cancel()
@@ -2056,6 +1680,7 @@ struct ChatView: View {
                 isHydrating: container.chatManager.currentConversationId != nil
                     && conversationLoadRecovery.confirmedConversationID != container.chatManager.currentConversationId
                     && messages.isEmpty,
+                showsHydrationProgress: showHydrationSpinner,
                 activeAssistantMessageID: activeAssistantMessageID,
                 retrievalInProgress: container.chatManager.retrievalInProgress,
                 hasModels: !availableModels.isEmpty,
@@ -2962,7 +2587,7 @@ struct ChatView: View {
                 ExpertMentionPanel(candidates: ComposerCommand.candidates(inputText).map {
                     ExpertMentionCandidate(id: $0.rawValue, name: "/" + $0.rawValue, detail: $0.title)
                 }, highlightedID: highlightedCommandID ?? ComposerCommand.candidates(inputText).first?.rawValue,
-                error: nil, select: completeCommand, accessibilityTitle: "composer.command.help", identifierPrefix: "chat.command.", showsAvatar: false)
+                error: nil, select: { completeCommand($0) }, accessibilityTitle: "composer.command.help", identifierPrefix: "chat.command.", showsAvatar: false)
                 .padding(.horizontal, DesignTokens.spacing_md)
                 .padding(.bottom, 6)
             }
@@ -2995,14 +2620,8 @@ struct ChatView: View {
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: queuedMessages)
         .task(id: container.chatManager.currentConversationId) {
-            guard let conversationID = container.chatManager.currentConversationId else {
-                queuedMessages = []
-                return
-            }
-            let conversationKey = conversationID.uuidString.lowercased()
-            let loaded = await Task.detached(priority: .utility) {
-                (try? IOSApplicationRuntime.shared?.conversationRuntimeSnapshot(conversationID: conversationKey))?.queuedMessages ?? []
-            }.value
+            guard let conversationID = container.chatManager.currentConversationId else { queuedMessages = []; return }
+            let loaded = (try? await container.applicationRuntime.conversationRuntimeSnapshotAsync(conversationID: conversationID.uuidString.lowercased()))?.queuedMessages ?? []
             guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID else { return }
             queuedMessages = loaded
         }
@@ -3020,178 +2639,90 @@ struct ChatView: View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: "clock")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(verbatim: AppleQueueCopy.queuedHeader(count: queuedMessages.count))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                Image(systemName: "clock").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(verbatim: AppleQueueCopy.queuedHeader(count: queuedMessages.count)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
             ForEach(Array(queuedMessages.enumerated()), id: \.element.id) { index, item in
                 HStack(spacing: 8) {
-                    Text(verbatim: "\(index + 1)")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .background(Color.primary.opacity(0.06), in: Circle())
-
-                    Text(item.content)
-                        .font(.footnote)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Button {
-                        steerQueuedMessage(item)
-                    } label: {
+                    Text(verbatim: "\(index + 1)").font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18).background(Color.primary.opacity(0.06), in: Circle())
+                    Text(item.content).font(.footnote).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                    Button { steerQueuedMessage(item) } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: "bolt.fill")
-                                .font(.caption2.weight(.semibold))
-                            Text(verbatim: AppleQueueCopy.steerNow)
-                                .font(.caption.weight(.medium))
+                            Image(systemName: "bolt.fill").font(.caption2.weight(.semibold))
+                            Text(verbatim: AppleQueueCopy.steerNow).font(.caption.weight(.medium))
                         }
-                        .foregroundStyle(DesignTokens.primaryColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.18 : 0.11),
-                            in: Capsule()
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.queue.steer.\(item.id)")
-
-                    Button {
-                        removeQueuedMessage(item)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(AppleQueueCopy.queueRemove)
-                    .accessibilityIdentifier("chat.queue.remove.\(item.id)")
+                        .foregroundStyle(DesignTokens.primaryColor).padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.18 : 0.11), in: Capsule())
+                    }.buttonStyle(.plain).accessibilityIdentifier("chat.queue.steer.\(item.id)")
+                    Button { removeQueuedMessage(item) } label: {
+                        Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).frame(width: 24, height: 24)
+                    }.buttonStyle(.plain).accessibilityLabel(AppleQueueCopy.queueRemove).accessibilityIdentifier("chat.queue.remove.\(item.id)")
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(
-                    Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 12).padding(.vertical, 9)
         .glassSurface(in: shape, strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.75, interactive: false)
-        .padding(.horizontal, 12)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.composer.queued-tray")
+        .padding(.horizontal, 12).accessibilityElement(children: .contain).accessibilityIdentifier("chat.composer.queued-tray")
+    }
+
+    private func mutateQueue(
+        _ op: @escaping @Sendable (IOSApplicationRuntime, String) throws -> AppleConversationQueueResponse,
+        onComplete: @escaping @MainActor (AppleConversationQueueResponse?) -> Void = { _ in }
+    ) {
+        guard let conversationID = container.chatManager.currentConversationId else { return }
+        let key = conversationID.uuidString.lowercased()
+        let runtime = container.applicationRuntime
+        Task.detached(priority: .userInitiated) {
+            let response = try? op(runtime, key)
+            await MainActor.run {
+                if let response {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { queuedMessages = response.queuedMessages }
+                }
+                onComplete(response)
+            }
+        }
     }
 
     private func enqueueCurrentDraft() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let conversationID = container.chatManager.currentConversationId else { return }
-        let conversationKey = conversationID.uuidString.lowercased()
+        guard !trimmed.isEmpty, container.chatManager.currentConversationId != nil else { return }
         inputText = ""
-        Task.detached(priority: .userInitiated) {
-            let response = try? IOSApplicationRuntime.shared?.enqueueConversationMessage(
-                conversationID: conversationKey,
-                content: trimmed,
-                mode: "queue"
-            )
-            await MainActor.run {
-                guard let response else { return }
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    queuedMessages = response.queuedMessages
-                }
-            }
-        }
+        mutateQueue { try $0.enqueueConversationMessage(conversationID: $1, content: trimmed, mode: "queue") }
     }
 
     private func steerQueuedMessage(_ item: AppleQueuedMessageItem) {
-        guard let conversationID = container.chatManager.currentConversationId else { return }
-        let conversationKey = conversationID.uuidString.lowercased()
         let wasRunning = processingState.blocksInput
         NolaHaptics.selection()
-        Task.detached(priority: .userInitiated) {
-            let response = try? IOSApplicationRuntime.shared?.steerQueuedMessageNow(
-                conversationID: conversationKey,
-                itemID: item.id
-            )
-            await MainActor.run {
-                if let response {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        queuedMessages = response.queuedMessages
-                    }
+        mutateQueue({ try $0.steerQueuedMessageNow(conversationID: $1, itemID: item.id) }) { _ in
+            if wasRunning {
+                stopGeneration()
+                Task { @MainActor in
+                    for _ in 0..<40 where processingState.blocksInput { try? await Task.sleep(for: .milliseconds(50)) }
+                    if !processingState.blocksInput && !queuedMessages.isEmpty { drainNextQueuedMessage() }
                 }
-                if wasRunning {
-                    stopGeneration()
-                    Task { @MainActor in
-                        for _ in 0..<40 {
-                            if !processingState.blocksInput { break }
-                            try? await Task.sleep(for: .milliseconds(50))
-                        }
-                        if !processingState.blocksInput && !queuedMessages.isEmpty {
-                            drainNextQueuedMessage()
-                        }
-                    }
-                } else {
-                    drainNextQueuedMessage()
-                }
-            }
+            } else { drainNextQueuedMessage() }
         }
     }
 
     private func removeQueuedMessage(_ item: AppleQueuedMessageItem) {
-        guard let conversationID = container.chatManager.currentConversationId else { return }
-        let conversationKey = conversationID.uuidString.lowercased()
         let shouldRestore = inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        Task.detached(priority: .userInitiated) {
-            let response = try? IOSApplicationRuntime.shared?.removeQueuedMessage(
-                conversationID: conversationKey,
-                itemID: item.id
-            )
-            await MainActor.run {
-                if let response {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        queuedMessages = response.queuedMessages
-                    }
-                }
-                if shouldRestore {
-                    inputText = item.content
-                }
-            }
+        mutateQueue({ try $0.removeQueuedMessage(conversationID: $1, itemID: item.id) }) { _ in
+            if shouldRestore { inputText = item.content }
         }
     }
 
     private func drainNextQueuedMessage() {
-        guard !isDrainingQueue,
-              !queuedMessages.isEmpty,
-              let conversationID = container.chatManager.currentConversationId else { return }
-        let conversationKey = conversationID.uuidString.lowercased()
+        guard !isDrainingQueue, !queuedMessages.isEmpty, container.chatManager.currentConversationId != nil else { return }
         isDrainingQueue = true
-        Task.detached(priority: .userInitiated) {
-            let response = try? IOSApplicationRuntime.shared?.popNextQueuedMessage(conversationID: conversationKey)
-            await MainActor.run {
-                defer { isDrainingQueue = false }
-                guard let response else { return }
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    queuedMessages = response.queuedMessages
-                }
-                guard let nextItem = response.item,
-                      !nextItem.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return
-                }
-                inputText = nextItem.content
-                Task { @MainActor in
-                    await Task.yield()
-                    sendMessage()
-                }
-            }
+        mutateQueue({ try $0.popNextQueuedMessage(conversationID: $1) }) { response in
+            defer { isDrainingQueue = false }
+            guard let next = response?.item, !next.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            inputText = next.content
+            Task { @MainActor in await Task.yield(); sendMessage() }
         }
     }
 
@@ -3289,7 +2820,13 @@ struct ChatView: View {
     private var commandsVisible: Bool {
         composerFocused && dismissedCommand != inputText && ComposerCommand.query(inputText) != nil
     }
-    private func completeCommand(_ id: String) {
+    private func completeCommand(_ id: String, executeIfNoArg: Bool = true) {
+        let cmd = ComposerCommand(rawValue: id)
+        if executeIfNoArg, cmd?.acceptsArgument == false {
+            inputText = "/" + id
+            _ = executeComposerCommand()
+            return
+        }
         inputText = "/" + id + " "
         composerFocused = true
     }
@@ -3299,8 +2836,19 @@ struct ChatView: View {
         let candidates = ComposerCommand.candidates(inputText)
         guard !candidates.isEmpty else { return true }
         let index = candidates.firstIndex { $0.rawValue == highlightedCommandID } ?? 0
-        if key == "accept" { completeCommand(candidates[index].rawValue) }
-        else { highlightedCommandID = candidates[(index + (key == "up" ? -1 : 1) + candidates.count) % candidates.count].rawValue }
+        if key == "complete" {
+            completeCommand(candidates[index].rawValue, executeIfNoArg: false)
+        } else if key == "accept" {
+            if highlightedCommandID != nil {
+                completeCommand(candidates[index].rawValue, executeIfNoArg: true)
+            } else if let parsed = ComposerCommand.parse(inputText), parsed.command != nil {
+                _ = executeComposerCommand()
+            } else {
+                completeCommand(candidates[index].rawValue, executeIfNoArg: true)
+            }
+        } else {
+            highlightedCommandID = candidates[(index + (key == "up" ? -1 : 1) + candidates.count) % candidates.count].rawValue
+        }
         return true
     }
     private func executeComposerCommand() -> Bool {
@@ -3311,39 +2859,48 @@ struct ChatView: View {
         }
         if command.runsInCore(argument: parsed.argument) {
             let convID = container.chatManager.currentConversationId?.uuidString
+            let runtime = container.applicationRuntime
             inputText = ""
             commandError = nil
-            do {
-                let result = try container.applicationRuntime.executeSlashCommand(
-                    conversationID: convID,
-                    input: rawInput
-                )
-                if !result.ok || result.kind == "error" {
-                    commandError = result.output ?? ComposerCommand.invalidMessage
-                } else if result.kind == "prompt", let prompt = result.prompt, !prompt.isEmpty {
-                    inputText = prompt
-                    sendMessage()
-                } else if result.kind == "action" {
-                    if let out = result.output, !out.isEmpty {
+            Task { @MainActor in
+                do {
+                    let result = try await Task.detached(priority: .userInitiated) {
+                        try runtime.executeSlashCommand(
+                            conversationID: convID,
+                            input: rawInput
+                        )
+                    }.value
+                    if !result.ok || result.kind == "error" {
+                        commandError = result.output ?? ComposerCommand.invalidMessage
+                    } else if result.kind == "prompt", let prompt = result.prompt, !prompt.isEmpty {
+                        inputText = prompt
+                        sendMessage()
+                    } else if result.kind == "action" {
+                        if let out = result.output, !out.isEmpty {
+                            slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                        }
+                        if result.action == "new_conversation" {
+                            slashCommandOutput = nil
+                            _ = container.chatManager.startConversation()
+                        } else if result.action == "stop" {
+                            stopGeneration()
+                        } else if result.action == "steer_now" {
+                            stopGeneration()
+                            if let prompt = result.prompt, !prompt.isEmpty {
+                                inputText = prompt
+                                sendMessage()
+                            }
+                        }
+                    } else if let out = result.output, !out.isEmpty {
                         slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
                     }
-                    if result.action == "new_conversation" {
-                        slashCommandOutput = nil
-                        _ = container.chatManager.startConversation()
-                    } else if result.action == "stop" {
-                        stopGeneration()
-                    } else if result.action == "steer_now" {
-                        stopGeneration()
-                        if let prompt = result.prompt, !prompt.isEmpty {
-                            inputText = prompt
-                            sendMessage()
-                        }
+                    if result.stateChanged == true {
+                        loadConversationState(for: container.chatManager.currentConversationId, reloadEditor: true)
+                        refreshComposerReasoning()
                     }
-                } else if let out = result.output, !out.isEmpty {
-                    slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                } catch {
+                    commandError = error.localizedDescription
                 }
-            } catch {
-                commandError = error.localizedDescription
             }
             return true
         }
@@ -3353,6 +2910,7 @@ struct ChatView: View {
         }
         inputText = ""
         switch command {
+        case .command: inputText = "/"; composerFocused = true
         case .model: openModelTab()
         case .experts: openExpertPicker()
         case .resources: activeSheet = .inspector(.resources)
@@ -3364,7 +2922,6 @@ struct ChatView: View {
             activeSheet = .inspector(.goals)
         case .search: NotificationCenter.default.post(name: .nolaSearchConversations, object: parsed.argument)
         case .stop: stopGeneration()
-        case .help: inputText = "/"; composerFocused = true
         default: break
         }
         return true
@@ -4200,15 +3757,29 @@ struct ChatView: View {
     // depend on the updated message identities before returning.
     private func openHistory(for owner: UUID?) {
         openingHistory?.cancel()
+        hydrationSpinnerTask?.cancel()
+        hydrationSpinnerTask = nil
+        showHydrationSpinner = false
         guard let owner, container.conversationStore is LocalConversationStore else {
             loadMessages(for: owner)
             return
         }
         if conversationLoadRecovery.confirmedConversationID != owner {
-            messages = submittedTurns[owner] ?? []
             historyBeforeOrdinal = nil
             hasMoreHistory = false
-            currentConversationTitle = L10n.chatConversationDefaultTitle
+            if let pending = submittedTurns[owner], !pending.isEmpty {
+                messages = pending
+            } else {
+                hydrationSpinnerTask = Task { @MainActor in
+                    do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                    guard !Task.isCancelled,
+                          container.chatManager.currentConversationId == owner,
+                          conversationLoadRecovery.confirmedConversationID != owner else { return }
+                    messages = submittedTurns[owner] ?? []
+                    currentConversationTitle = L10n.chatConversationDefaultTitle
+                    showHydrationSpinner = true
+                }
+            }
         }
         let runtime = container.applicationRuntime
         openingHistory = Task { @MainActor in
@@ -4218,6 +3789,9 @@ struct ChatView: View {
             catch { result = .failure(error) }
             guard !Task.isCancelled, container.chatManager.currentConversationId == owner else { return }
             openingHistory = nil
+            hydrationSpinnerTask?.cancel()
+            hydrationSpinnerTask = nil
+            showHydrationSpinner = false
             loadMessages(for: owner, openedWindow: result)
         }
     }
@@ -4226,20 +3800,12 @@ struct ChatView: View {
         guard let owner = container.chatManager.currentConversationId,
               let cursor = historyBeforeOrdinal, let sequence = historySequence,
               let first = messages.first?.id, !processingState.blocksInput else { return false }
-        let runtime = container.applicationRuntime
-        let read = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            return try runtime.loadConversationProjectionWindowV1(
-                id: owner.uuidString, beforeOrdinal: cursor, limit: 80, contentByteLimit: 512_000)
-        }
-        let page = try await withTaskCancellationHandler(operation: { try await read.value }, onCancel: { read.cancel() })
+        let page = try await container.applicationRuntime.loadConversationProjectionWindowV1Async(
+            id: owner.uuidString, beforeOrdinal: cursor, limit: 80, contentByteLimit: 512_000)
         guard !Task.isCancelled, owner == container.chatManager.currentConversationId,
               historyBeforeOrdinal == cursor, historySequence == sequence,
               messages.first?.id == first, !processingState.blocksInput else { return false }
-        guard page.eventSequence == sequence else {
-            openHistory(for: owner)
-            return false
-        }
+        guard page.eventSequence == sequence else { openHistory(for: owner); return false }
         guard !page.hasMore || ChatCompactionSourceNavigator.canContinue(
             previousCursor: cursor, nextCursor: page.beforeOrdinal, hasMore: page.hasMore
         ) else { throw CocoaError(.fileReadCorruptFile) }
@@ -4255,6 +3821,9 @@ struct ChatView: View {
         guard convId == container.chatManager.currentConversationId else { return }
         openingHistory?.cancel()
         openingHistory = nil
+        hydrationSpinnerTask?.cancel()
+        hydrationSpinnerTask = nil
+        showHydrationSpinner = false
         container.logger.log(.debug, "ChatView", "Loading conversation presentation", metadata: [
             "conversationId": convId?.uuidString ?? "none",
             "visibleCount": String(messages.count),
@@ -4366,150 +3935,76 @@ struct ChatView: View {
     }
 
     @MainActor
-    private func loadCompactionSource(
-        _ request: IOSCompactionSourceRequest
-    ) async -> ChatCompactionSourceLookupResult {
+    private func loadCompactionSource(_ request: IOSCompactionSourceRequest) async -> ChatCompactionSourceLookupResult {
         guard let conversationID = container.chatManager.currentConversationId,
               request.conversationID == conversationID,
               let projectionStore = container.conversationStore as? ConversationProjectionStore,
-              ChatCompactionSourceNavigator.accepts(
-                request,
-                conversationID: conversationID,
-                messages: messages
-              )
+              ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages)
         else { return .failed }
-        if let target = ChatCompactionSourceNavigator.targetMessageID(
-            sourceItemIDs: request.sourceItemIDs,
-            messages: messages
-        ) {
+        if let target = ChatCompactionSourceNavigator.targetMessageID(sourceItemIDs: request.sourceItemIDs, messages: messages) {
             return .found(target)
         }
 
+        let isLocal = container.conversationStore is LocalConversationStore
+        let runtime = container.applicationRuntime
+        func fetchWindow(beforeOrdinal: Int64?) async throws -> IOSConversationProjectionWindowV1 {
+            if isLocal {
+                return try await runtime.loadConversationProjectionWindowV1Async(
+                    id: conversationID.uuidString, beforeOrdinal: beforeOrdinal, limit: 80, contentByteLimit: 512_000)
+            }
+            return try projectionStore.loadConversationProjectionWindow(
+                conversationId: conversationID, beforeOrdinal: beforeOrdinal, limit: 80, contentByteLimit: 512_000)
+        }
+
         let initialWindow: IOSConversationProjectionWindowV1
-        do {
-            initialWindow = try projectionStore.loadConversationProjectionWindow(
-                conversationId: conversationID,
-                beforeOrdinal: nil,
-                limit: 80,
-                contentByteLimit: 512_000
-            )
-        } catch {
-            container.logger.log(
-                .error,
-                "ChatView",
-                "Failed to establish compacted source history snapshot",
-                metadata: ["error": error.localizedDescription]
-            )
+        do { initialWindow = try await fetchWindow(beforeOrdinal: nil) }
+        catch {
+            container.logger.log(.error, "ChatView", "Failed to establish compacted source history snapshot", metadata: ["error": error.localizedDescription])
             return .failed
         }
         let initialMessages = IOSConversationProjectionPresenter.messages(from: initialWindow.projection)
-        guard !Task.isCancelled,
-              container.chatManager.currentConversationId == conversationID,
-              ChatCompactionSourceNavigator.accepts(
-                request,
-                conversationID: conversationID,
-                messages: messages
-              ) else { return .failed }
+        guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID,
+              ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages) else { return .failed }
 
         let expectedRevision = initialWindow.projection.revision
         let expectedEventSequence = initialWindow.eventSequence
-        var requestFoundInSnapshot = ChatCompactionSourceNavigator.accepts(
-            request,
-            conversationID: conversationID,
-            messages: initialMessages
-        )
-        var nextCursor = initialWindow.beforeOrdinal
-        var canLoadMore = initialWindow.hasMore
-        var stagedOlderPages: [[ChatMessage]] = []
-        var stagedJournalHeads: [IOSAssistantJournalCursor] = []
-        var stagedBeforeOrdinal = initialWindow.beforeOrdinal
-        var stagedHasMore = initialWindow.hasMore
+        var requestFoundInSnapshot = ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: initialMessages)
+        var nextCursor = initialWindow.beforeOrdinal, canLoadMore = initialWindow.hasMore
+        var stagedOlderPages: [[ChatMessage]] = [], stagedJournalHeads: [IOSAssistantJournalCursor] = []
+        var stagedBeforeOrdinal = initialWindow.beforeOrdinal, stagedHasMore = initialWindow.hasMore
+
+        func commitStaged() {
+            messages = ChatCompactionSourceNavigator.mergingFetchedOlderPages(stagedOlderPages, into: messages)
+            historySequence = expectedEventSequence; historyBeforeOrdinal = stagedBeforeOrdinal; hasMoreHistory = stagedHasMore
+            container.chatManager.refreshJournalPresentations(stagedJournalHeads)
+        }
+
         while canLoadMore, let cursor = nextCursor {
             guard container.chatManager.currentConversationId == conversationID,
-                  ChatCompactionSourceNavigator.accepts(
-                    request,
-                    conversationID: conversationID,
-                    messages: messages
-                  ) else {
-                return .failed
-            }
+                  ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages) else { return .failed }
             do {
-                let window = try projectionStore.loadConversationProjectionWindow(
-                    conversationId: conversationID,
-                    beforeOrdinal: cursor,
-                    limit: 80,
-                    contentByteLimit: 512_000
-                )
+                let window = try await fetchWindow(beforeOrdinal: cursor)
                 let older = IOSConversationProjectionPresenter.messages(from: window.projection)
-                guard !Task.isCancelled,
-                      container.chatManager.currentConversationId == conversationID,
-                      ChatCompactionSourceNavigator.belongsToSnapshot(
-                        window,
-                        revision: expectedRevision,
-                        eventSequence: expectedEventSequence
-                      ),
-                      ChatCompactionSourceNavigator.accepts(
-                        request,
-                        conversationID: conversationID,
-                        messages: messages
-                      ) else {
-                    return .failed
-                }
+                guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID,
+                      ChatCompactionSourceNavigator.belongsToSnapshot(window, revision: expectedRevision, eventSequence: expectedEventSequence),
+                      ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: messages) else { return .failed }
                 stagedOlderPages.append(older)
                 stagedJournalHeads.append(contentsOf: window.assistantJournalHeads)
-                requestFoundInSnapshot = requestFoundInSnapshot
-                    || ChatCompactionSourceNavigator.accepts(
-                        request,
-                        conversationID: conversationID,
-                        messages: older
-                    )
-                stagedBeforeOrdinal = window.beforeOrdinal
-                stagedHasMore = window.hasMore
-                if let target = ChatCompactionSourceNavigator.targetMessageID(
-                    sourceItemIDs: request.sourceItemIDs,
-                    messages: older
-                ) {
+                requestFoundInSnapshot = requestFoundInSnapshot || ChatCompactionSourceNavigator.accepts(request, conversationID: conversationID, messages: older)
+                stagedBeforeOrdinal = window.beforeOrdinal; stagedHasMore = window.hasMore
+                if let target = ChatCompactionSourceNavigator.targetMessageID(sourceItemIDs: request.sourceItemIDs, messages: older) {
                     guard requestFoundInSnapshot else { return .failed }
-                    messages = ChatCompactionSourceNavigator.mergingFetchedOlderPages(
-                        stagedOlderPages,
-                        into: messages
-                    )
-                    historySequence = expectedEventSequence
-                    historyBeforeOrdinal = stagedBeforeOrdinal
-                    hasMoreHistory = stagedHasMore
-                    container.chatManager.refreshJournalPresentations(stagedJournalHeads)
-                    return .found(target)
+                    commitStaged(); return .found(target)
                 }
-                guard ChatCompactionSourceNavigator.canContinue(
-                    previousCursor: cursor,
-                    nextCursor: window.beforeOrdinal,
-                    hasMore: window.hasMore
-                ) else {
+                guard ChatCompactionSourceNavigator.canContinue(previousCursor: cursor, nextCursor: window.beforeOrdinal, hasMore: window.hasMore) else {
                     guard requestFoundInSnapshot else { return .failed }
-                    messages = ChatCompactionSourceNavigator.mergingFetchedOlderPages(
-                        stagedOlderPages,
-                        into: messages
-                    )
-                    historySequence = expectedEventSequence
-                    historyBeforeOrdinal = stagedBeforeOrdinal
-                    hasMoreHistory = stagedHasMore
-                    container.chatManager.refreshJournalPresentations(stagedJournalHeads)
-                    return .exhausted
+                    commitStaged(); return .exhausted
                 }
-                canLoadMore = window.hasMore
-                nextCursor = window.beforeOrdinal
+                canLoadMore = window.hasMore; nextCursor = window.beforeOrdinal
                 await Task.yield()
             } catch {
-                guard !Task.isCancelled,
-                      container.chatManager.currentConversationId == conversationID else {
-                    return .failed
-                }
-                container.logger.log(
-                    .error,
-                    "ChatView",
-                    "Failed to load compacted source history",
-                    metadata: ["error": error.localizedDescription]
-                )
+                guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID else { return .failed }
+                container.logger.log(.error, "ChatView", "Failed to load compacted source history", metadata: ["error": error.localizedDescription])
                 return .failed
             }
         }
@@ -4529,18 +4024,21 @@ struct ChatView: View {
         let selected = convId.flatMap { container.chatManager.conversation(for: $0) }
         conversationResponseStyle = selected?.promptResponseStyle
         currentExecutionBackend = selected?.executionBackend ?? "nola"
-        if let convId,
-           let localSnap = try? container.applicationRuntime.conversationRuntimeSnapshot(conversationID: convId.uuidString) {
-            container.chatManager.recordRuntimeSnapshot(localSnap, for: convId)
-            let localModel = localSnap.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let localEffort = localSnap.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            selectedExternalModelID = localModel
-            selectedReasoningEffort = localEffort
-            currentHostModelOverride = localModel.isEmpty ? nil : localModel
-        } else {
-            selectedExternalModelID = ""
-            selectedReasoningEffort = ""
-            currentHostModelOverride = nil
+        selectedExternalModelID = ""
+        selectedReasoningEffort = ""
+        currentHostModelOverride = nil
+        if let convId {
+            let runtime = container.applicationRuntime
+            Task { @MainActor in
+                guard let localSnap = try? await runtime.conversationRuntimeSnapshotAsync(conversationID: convId.uuidString),
+                      !Task.isCancelled, container.chatManager.currentConversationId == convId else { return }
+                container.chatManager.recordRuntimeSnapshot(localSnap, for: convId)
+                let localModel = localSnap.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let localEffort = localSnap.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                selectedExternalModelID = localModel
+                selectedReasoningEffort = localEffort
+                currentHostModelOverride = localModel.isEmpty ? nil : localModel
+            }
         }
         permissionMode = selected?.permissionMode ?? container.chatManager.draftPermissionMode
         failedPermissionMode = nil
@@ -4556,15 +4054,11 @@ struct ChatView: View {
             currentUploadedDocuments = profile.uploadedDocuments
         }
         guard let conversation = selected else {
-            if convId != nil { selectedModel = nil }
-            else { _ = restoreUnsentConfiguration() }
+            if convId != nil { selectedModel = nil } else { _ = restoreUnsentConfiguration() }
             if reloadEditor || !isShowingContextSheet {
-                currentSessionMemory = ""
-                currentKnowledgePoints = ""
-                currentConversationWiki = ""
+                currentSessionMemory = ""; currentKnowledgePoints = ""; currentConversationWiki = ""
             }
-            currentPromptTemplateID = nil
-            currentContextUsage = nil
+            currentPromptTemplateID = nil; currentContextUsage = nil
             return
         }
         if reloadEditor || !isShowingContextSheet {
@@ -4585,14 +4079,13 @@ struct ChatView: View {
         guard !opening else { return }
         Task { @MainActor in
             let usage = await container.chatManager.contextUsage(for: convId)
-            guard !Task.isCancelled,
-                  container.chatManager.currentConversationId == convId else { return }
+            guard !Task.isCancelled, container.chatManager.currentConversationId == convId else { return }
             currentContextUsage = usage
-            if !isShowingContextSheet, let refreshedConversation = container.chatManager.conversation(for: convId) {
-                currentSessionMemory = refreshedConversation.sessionMemory
-                currentKnowledgePoints = refreshedConversation.knowledgePoints
-                currentConversationWiki = refreshedConversation.wiki
-                container.chatManager.updateCachedHostPinnedSHA256(for: convId, model: refreshedConversation.selectedModelInfo)
+            if !isShowingContextSheet, let refreshed = container.chatManager.conversation(for: convId) {
+                currentSessionMemory = refreshed.sessionMemory
+                currentKnowledgePoints = refreshed.knowledgePoints
+                currentConversationWiki = refreshed.wiki
+                container.chatManager.updateCachedHostPinnedSHA256(for: convId, model: refreshed.selectedModelInfo)
             }
             let refreshedProfile = container.chatManager.chatMemoryProfile()
             if !isShowingMoreSettingsSheet && !isShowingContextSheet {
@@ -4775,63 +4268,31 @@ struct ChatView: View {
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 currentHostUploadedSkills = settings.uploaded_skills
                     .filter { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    .map { hostSkill in
-                        let name = hostSkill.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? tr("chat.host_skill.default_name", "Host Skill", comment: "Fallback host skill name")
-                            : hostSkill.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let key = name.lowercased()
-                        let id = hostSkillIDsByName[key] ?? UUID()
-                        hostSkillIDsByName[key] = id
-                        return UserUploadedContextItem(
-                            id: id,
-                            name: name,
-                            content: hostSkill.content,
-                            description: "\(tr("chat.host_skill.description_prefix", "From Web host.", comment: "Prefix for host skill description")) \(hostSkill.description ?? "")".trimmingCharacters(in: .whitespacesAndNewlines),
-                            enabled: hostSkill.enabled ?? true,
-                            packageReference: hostSkill.packageReference
-                        )
+                    .map { s in
+                        let name = s.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? tr("chat.host_skill.default_name", "Host Skill", comment: "Fallback host skill name") : s.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let id = hostSkillIDsByName[name.lowercased()] ?? UUID(); hostSkillIDsByName[name.lowercased()] = id
+                        return UserUploadedContextItem(id: id, name: name, content: s.content,
+                            description: "\(tr("chat.host_skill.description_prefix", "From Web host.", comment: "Prefix for host skill description")) \(s.description ?? "")".trimmingCharacters(in: .whitespacesAndNewlines),
+                            enabled: s.enabled ?? true, packageReference: s.packageReference)
                     }
                 currentHostUploadedDocuments = settings.uploaded_documents
                     .filter { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                    .map { hostDocument in
-                        let name = hostDocument.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? tr("chat.host_document.default_name", "Host Document", comment: "Fallback host document name")
-                            : hostDocument.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let key = name.lowercased()
-                        let id = hostDocumentIDsByName[key] ?? UUID()
-                        hostDocumentIDsByName[key] = id
-                        return UserUploadedContextItem(
-                            id: id,
-                            name: name,
-                            content: hostDocument.content,
-                            description: "\(tr("chat.host_document.description_prefix", "From Web host.", comment: "Prefix for host document description")) \(hostDocument.description ?? hostDocument.kind ?? "")".trimmingCharacters(in: .whitespacesAndNewlines),
-                            enabled: hostDocument.enabled ?? true
-                        )
+                    .map { d in
+                        let name = d.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? tr("chat.host_document.default_name", "Host Document", comment: "Fallback host document name") : d.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let id = hostDocumentIDsByName[name.lowercased()] ?? UUID(); hostDocumentIDsByName[name.lowercased()] = id
+                        return UserUploadedContextItem(id: id, name: name, content: d.content,
+                            description: "\(tr("chat.host_document.description_prefix", "From Web host.", comment: "Prefix for host document description")) \(d.description ?? d.kind ?? "")".trimmingCharacters(in: .whitespacesAndNewlines),
+                            enabled: d.enabled ?? true)
                     }
-                currentHostMCPServers = settings.mcp_servers
-                    .map { hostServer in
-                        let endpoint = hostServer.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let name = hostServer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? tr("chat.host_mcp.default_name", "Host MCP Server", comment: "Fallback host MCP server name")
-                            : hostServer.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let key = hostServer.serverID.lowercased()
-                        let id = hostMCPServerIDsByIdentity[key] ?? UUID()
-                        hostMCPServerIDsByIdentity[key] = id
-                        return UserMCPServer(
-                            id: id,
-                            name: name,
-                            endpoint: endpoint,
-                            description: "\(tr("chat.host_mcp.description_prefix", "From Web host.", comment: "Prefix for host MCP server description")) \(hostServer.description ?? "")".trimmingCharacters(in: .whitespacesAndNewlines),
-                            enabled: hostServer.enabled ?? true,
-                            serverID: hostServer.serverID,
-                            availability: hostServer.availability,
-                            protocolVersion: hostServer.protocolVersion,
-                            tools: hostServer.tools,
-                            resources: hostServer.resources,
-                            resourceTemplates: hostServer.resourceTemplates,
-                            prompts: hostServer.prompts
-                        )
-                    }
+                currentHostMCPServers = settings.mcp_servers.map { srv in
+                    let name = srv.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? tr("chat.host_mcp.default_name", "Host MCP Server", comment: "Fallback host MCP server name") : srv.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let id = hostMCPServerIDsByIdentity[srv.serverID.lowercased()] ?? UUID(); hostMCPServerIDsByIdentity[srv.serverID.lowercased()] = id
+                    return UserMCPServer(id: id, name: name, endpoint: srv.endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+                        description: "\(tr("chat.host_mcp.description_prefix", "From Web host.", comment: "Prefix for host MCP server description")) \(srv.description ?? "")".trimmingCharacters(in: .whitespacesAndNewlines),
+                        enabled: srv.enabled ?? true, serverID: srv.serverID, availability: srv.availability,
+                        protocolVersion: srv.protocolVersion, tools: srv.tools, resources: srv.resources,
+                        resourceTemplates: srv.resourceTemplates, prompts: srv.prompts)
+                }
                 hostSkillsLastSuccessKey = requestKey
                 hostSkillsLastSuccessAt = Date()
                 hostSkillsLastFailureKey = nil
@@ -4855,20 +4316,18 @@ private struct IOSV2UserQuestionCard: View {
     @Environment(\.colorScheme) private var colorScheme
     let prompt: ChatManager.V2UserQuestionPrompt
     let onRespond: (String, String?) async throws -> Void
-    @State private var answerText: String = ""
+    @State private var answerText = ""
     @State private var isSubmitting = false
     @State private var submissionError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "questionmark.bubble.fill")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(DesignTokens.contentColor)
+                Image(systemName: "questionmark.bubble.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(DesignTokens.contentColor)
                     .frame(width: 28, height: 28)
                     .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DesignTokens.borderColor, lineWidth: 1))
-                Text(prompt.question)
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
+                Text(prompt.question).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 3)
             }
             if !prompt.options.isEmpty {
@@ -4880,13 +4339,11 @@ private struct IOSV2UserQuestionCard: View {
                                 Spacer(minLength: 8)
                                 Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
                             }
-                            .padding(.horizontal, 14).padding(.vertical, 12)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.horizontal, 14).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(DesignTokens.choiceFillColor))
                             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(DesignTokens.borderColor, lineWidth: 1))
                             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        .buttonStyle(.nolaTactileControl).disabled(isSubmitting)
+                        }.buttonStyle(.nolaTactileControl).disabled(isSubmitting)
                     }
                 }
             }
@@ -4896,20 +4353,16 @@ private struct IOSV2UserQuestionCard: View {
                 HStack(spacing: 10) {
                     Spacer(minLength: 0)
                     Button { submitAnswer(nil) } label: {
-                        Text(NSLocalizedString("chat.v2.question.skip", value: "Skip", comment: "Skip V2 user question"))
-                            .font(.subheadline.weight(.medium)).padding(.horizontal, 16)
-                    }
-                    .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12)).disabled(isSubmitting)
+                        Text(NSLocalizedString("chat.v2.question.skip", value: "Skip", comment: "Skip V2 user question")).font(.subheadline.weight(.medium)).padding(.horizontal, 16)
+                    }.buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12)).disabled(isSubmitting)
                     Button {
                         let trimmed = answerText.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
                         submitAnswer(trimmed, clearInput: true)
                     } label: {
-                        Text(NSLocalizedString("chat.v2.question.submit", value: "Submit", comment: "Submit V2 user question answer"))
-                            .font(.subheadline.weight(.semibold)).padding(.horizontal, 18)
-                    }
-                    .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
-                    .disabled(isSubmitting || answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Text(NSLocalizedString("chat.v2.question.submit", value: "Submit", comment: "Submit V2 user question answer")).font(.subheadline.weight(.semibold)).padding(.horizontal, 18)
+                    }.buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
+                        .disabled(isSubmitting || answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             if isSubmitting { ProgressView().controlSize(.small) }
@@ -4923,29 +4376,18 @@ private struct IOSV2UserQuestionCard: View {
 
     private func submitAnswer(_ answer: String?, clearInput: Bool = false) {
         guard !isSubmitting else { return }
-        isSubmitting = true
-        submissionError = nil
+        isSubmitting = true; submissionError = nil
         Task {
             defer { isSubmitting = false }
-            do {
-                try await onRespond(prompt.requestID, answer)
-                if clearInput {
-                    answerText = ""
-                }
-            } catch {
-                submissionError = error.localizedDescription
-            }
+            do { try await onRespond(prompt.requestID, answer); if clearInput { answerText = "" } }
+            catch { submissionError = error.localizedDescription }
         }
     }
 }
 
 private struct IOSConversationAccessSheet: View {
-    let owner: UUID
-    let runtime: IOSApplicationRuntime
-    let store: (any ConversationStore)?
-    let sources: [URLDataSource]
-    let disclosesToCloud: Bool
-    let remote: Bool
+    let owner: UUID; let runtime: IOSApplicationRuntime; let store: (any ConversationStore)?
+    let sources: [URLDataSource]; let disclosesToCloud, remote: Bool
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.scenePhase) private var scenePhase
@@ -4969,10 +4411,8 @@ private struct IOSConversationAccessSheet: View {
                                 get: { blocked.map { !$0.contains(group.rawValue) } ?? false },
                                 set: { allowed in
                                     do {
-                                        blocked = try IOSConversationAccess.policy(owner.uuidString, runtime: runtime,
-                                            change: (group, allowed)).blocked
-                                        try reloadSources()
-                                        failure = nil
+                                        blocked = try IOSConversationAccess.policy(owner.uuidString, runtime: runtime, change: (group, allowed)).blocked
+                                        try reloadSources(); failure = nil
                                     } catch { failure = error.localizedDescription }
                                 }))
                                 .disabled(blocked == nil)
@@ -4988,13 +4428,12 @@ private struct IOSConversationAccessSheet: View {
                             if permissionFailureSource == type, let failure {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(failure).foregroundStyle(.secondary)
-                                    Button(L10n.string("permission.go_to_settings")) { container.openAppSettings() }
-                                        .accessibilityIdentifier("chat.access.open_system_settings")
+                                    Button(L10n.string("permission.go_to_settings")) { container.openAppSettings() }.accessibilityIdentifier("chat.access.open_system_settings")
                                 }
                             }
-                            if systemSources?.allowed.contains(key) == true,
-                               let status = systemPermission[type], status != .authorized || (type == .health && !container.healthDataSourceEnabled) {
-                                if status == .denied || status == .insufficient || status == .restricted || (type == .health && container.healthDataSourceEnabled && HealthDataSource.hasCompletedAuthorizationRequest) {
+                            if systemSources?.allowed.contains(key) == true, let status = systemPermission[type],
+                               status != .authorized || (type == .health && !container.healthDataSourceEnabled) {
+                                if [.denied, .insufficient, .restricted].contains(status) || (type == .health && container.healthDataSourceEnabled && HealthDataSource.hasCompletedAuthorizationRequest) {
                                     Button(L10n.string("permission.go_to_settings")) { container.openAppSettings() }
                                 } else {
                                     Button(NSLocalizedString("data_sources.runtime.action.allow", value: "Allow access", comment: "Allow data source access action")) {
@@ -5005,24 +4444,19 @@ private struct IOSConversationAccessSheet: View {
                         }
                         ForEach(sources) { source in
                             let key = source.id.uuidString
-                            sourceToggle(source.name, key: key, allowed: selections[key]?.enabled == true)
-                                .disabled(selections[key]?.canSelect != true)
+                            sourceToggle(source.name, key: key, allowed: selections[key]?.enabled == true).disabled(selections[key]?.canSelect != true)
                         }
                     }.disabled(blocked == nil)
                 }
                 if permissionFailureSource == nil, let failure { Text(failure).foregroundStyle(.red) }
             }
-            .toggleStyle(IOSAccessRowToggleStyle())
-            .navigationTitle(Text("chat.access.title"))
-            .navigationBarTitleDisplayMode(.inline)
+            .toggleStyle(IOSAccessRowToggleStyle()).navigationTitle(Text("chat.access.title")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.close) { dismiss() } } }
-            .task(id: scenePhase) {
-                if scenePhase == .active, !remote { await refreshSystemPermissions() }
-            }
+            .task(id: scenePhase) { if scenePhase == .active, !remote { await refreshSystemPermissions() } }
             .task(id: owner) {
                 guard !remote else { return }
                 do {
-                    try reloadSources()
+                    try await reloadSourcesAsync()
                     blocked = try IOSConversationAccess.policy(owner.uuidString, runtime: runtime).blocked
                 } catch { failure = error.localizedDescription }
             }
@@ -5031,8 +4465,13 @@ private struct IOSConversationAccessSheet: View {
 
     private func reloadSources() throws {
         systemSources = try IOSConversationAccess.systemSources(owner.uuidString, runtime: runtime)
-        let resolved = try runtime.resolveDataSources(conversationID: owner.uuidString,
-            nowMs: Int64(Date().timeIntervalSince1970 * 1_000), disclosesToCloud: disclosesToCloud)
+        let resolved = try runtime.resolveDataSources(conversationID: owner.uuidString, nowMs: Int64(Date().timeIntervalSince1970 * 1_000), disclosesToCloud: disclosesToCloud)
+        selections = Dictionary(uniqueKeysWithValues: resolved.map { ($0.sourceID, $0) })
+    }
+
+    private func reloadSourcesAsync() async throws {
+        systemSources = try IOSConversationAccess.systemSources(owner.uuidString, runtime: runtime)
+        let resolved = try await runtime.resolveDataSourcesAsync(conversationID: owner.uuidString, nowMs: Int64(Date().timeIntervalSince1970 * 1_000), disclosesToCloud: disclosesToCloud)
         selections = Dictionary(uniqueKeysWithValues: resolved.map { ($0.sourceID, $0) })
     }
 
@@ -5052,14 +4491,10 @@ private struct IOSConversationAccessSheet: View {
                 await refreshSystemPermissions()
                 guard ready else {
                     failure = String(format: NSLocalizedString("data_source_detail.permission_alert.message_format", comment: ""), type.displayName)
-                    permissionFailureSource = type
-                    return
+                    permissionFailureSource = type; return
                 }
                 saveSelection(key, allowed: true)
-            } catch {
-                failure = error.localizedDescription
-                permissionFailureSource = type
-            }
+            } catch { failure = error.localizedDescription; permissionFailureSource = type }
         }
     }
 
@@ -5067,20 +4502,15 @@ private struct IOSConversationAccessSheet: View {
         do {
             guard let store = store as? LocalConversationStore else { throw IOSApplicationRuntimeError.invalidResponse }
             try store.setSourceSelection(owner: owner, source: key, allowed: allowed)
-            try reloadSources()
-            failure = nil
-            permissionFailureSource = nil
+            try reloadSources(); failure = nil; permissionFailureSource = nil
         } catch { failure = error.localizedDescription }
     }
 
     private func sourceToggle(_ name: String, key: String, allowed: Bool, systemType: DataSourceType? = nil) -> some View {
         Toggle(name, isOn: Binding(get: { allowed }, set: { value in
-            if value, let type = systemType,
-               systemPermission[type] != .authorized || (type == .health && !container.healthDataSourceEnabled) {
+            if value, let type = systemType, systemPermission[type] != .authorized || (type == .health && !container.healthDataSourceEnabled) {
                 requestSource(type, key: key)
-            } else {
-                saveSelection(key, allowed: value)
-            }
+            } else { saveSelection(key, allowed: value) }
         }))
         .disabled(systemType != nil && requestingSource != nil)
         .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
@@ -5090,48 +4520,27 @@ private struct IOSConversationAccessSheet: View {
 
 private struct IOSAccessRowToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Button {
-            configuration.isOn.toggle()
-        } label: {
+        Button { configuration.isOn.toggle() } label: {
             HStack {
-                configuration.label.foregroundStyle(.primary)
-                Spacer()
-                Toggle("", isOn: .constant(configuration.isOn))
-                    .labelsHidden().toggleStyle(.switch).tint(DesignTokens.switchTintColor)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityRepresentation {
-            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
-        }
+                configuration.label.foregroundStyle(.primary); Spacer()
+                Toggle("", isOn: .constant(configuration.isOn)).labelsHidden().toggleStyle(.switch)
+                    .tint(DesignTokens.switchTintColor).allowsHitTesting(false).accessibilityHidden(true)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
     }
 }
 
 struct IOSHostWorkspacePickerSheet: View {
-    enum Tab: Int, CaseIterable, Identifiable {
-        case workspace = 0
-        case models = 1
-        var id: Int { rawValue }
-    }
-
+    enum Tab: Int, CaseIterable, Identifiable { case workspace = 0, models = 1; var id: Int { rawValue } }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
-    let hostDisplayName: String
-    let isHostOnline: Bool
-    let baseURL: URL
-    let token: String
-    let pinnedCertificateSHA256: String?
-    let conversationId: String
-    let currentWorkspaceRoot: String?
-    let isScratchWorkspace: Bool
+    let hostDisplayName: String; let isHostOnline: Bool; let baseURL: URL; let token: String
+    let pinnedCertificateSHA256: String?; let conversationId: String
+    let currentWorkspaceRoot: String?; let isScratchWorkspace: Bool
     let hostModels: [WebAgentProvider.HostAgentSettings.HostModelProfile]
-    let defaultModelProfileID: String?
-    let defaultModelID: String?
-    let currentModelOverride: String?
+    let defaultModelProfileID, defaultModelID, currentModelOverride: String?
     let initialTab: Tab
     let onWorkspaceUpdated: (String, Bool) -> Void
     let onModelUpdated: ((WebAgentProvider.HostAgentSettings.HostModelProfile, String?) -> Void)?
@@ -5149,89 +4558,49 @@ struct IOSHostWorkspacePickerSheet: View {
     @State private var errorMessage: String?
 
     init(
-        hostDisplayName: String,
-        isHostOnline: Bool = true,
-        baseURL: URL,
-        token: String,
-        pinnedCertificateSHA256: String?,
-        conversationId: String,
-        currentWorkspaceRoot: String?,
-        isScratchWorkspace: Bool,
-        hostModels: [WebAgentProvider.HostAgentSettings.HostModelProfile],
-        defaultModelProfileID: String?,
-        defaultModelID: String?,
-        currentModelOverride: String? = nil,
-        initialTab: Tab = .workspace,
-        onWorkspaceUpdated: @escaping (String, Bool) -> Void,
+        hostDisplayName: String, isHostOnline: Bool = true, baseURL: URL, token: String,
+        pinnedCertificateSHA256: String?, conversationId: String, currentWorkspaceRoot: String?,
+        isScratchWorkspace: Bool, hostModels: [WebAgentProvider.HostAgentSettings.HostModelProfile],
+        defaultModelProfileID: String?, defaultModelID: String?, currentModelOverride: String? = nil,
+        initialTab: Tab = .workspace, onWorkspaceUpdated: @escaping (String, Bool) -> Void,
         onModelUpdated: ((WebAgentProvider.HostAgentSettings.HostModelProfile, String?) -> Void)? = nil
     ) {
-        self.hostDisplayName = hostDisplayName
-        self.isHostOnline = isHostOnline
-        self.baseURL = baseURL
-        self.token = token
-        self.pinnedCertificateSHA256 = pinnedCertificateSHA256
-        self.conversationId = conversationId
-        self.currentWorkspaceRoot = currentWorkspaceRoot
-        self.isScratchWorkspace = isScratchWorkspace
-        self.hostModels = hostModels
-        self.defaultModelProfileID = defaultModelProfileID
-        self.defaultModelID = defaultModelID
-        self.currentModelOverride = currentModelOverride
-        self.initialTab = initialTab
-        self.onWorkspaceUpdated = onWorkspaceUpdated
-        self.onModelUpdated = onModelUpdated
-        _selectedTab = State(initialValue: initialTab)
-        _activeWorkspacePath = State(initialValue: currentWorkspaceRoot)
-        _activeIsScratch = State(initialValue: isScratchWorkspace)
-        _activeModelOverride = State(initialValue: currentModelOverride)
+        self.hostDisplayName = hostDisplayName; self.isHostOnline = isHostOnline; self.baseURL = baseURL; self.token = token
+        self.pinnedCertificateSHA256 = pinnedCertificateSHA256; self.conversationId = conversationId
+        self.currentWorkspaceRoot = currentWorkspaceRoot; self.isScratchWorkspace = isScratchWorkspace
+        self.hostModels = hostModels; self.defaultModelProfileID = defaultModelProfileID; self.defaultModelID = defaultModelID
+        self.currentModelOverride = currentModelOverride; self.initialTab = initialTab
+        self.onWorkspaceUpdated = onWorkspaceUpdated; self.onModelUpdated = onModelUpdated
+        _selectedTab = State(initialValue: initialTab); _activeWorkspacePath = State(initialValue: currentWorkspaceRoot)
+        _activeIsScratch = State(initialValue: isScratchWorkspace); _activeModelOverride = State(initialValue: currentModelOverride)
     }
 
     private func isDefaultModel(_ profile: WebAgentProvider.HostAgentSettings.HostModelProfile) -> Bool {
-        if let defaultModelProfileID, !defaultModelProfileID.isEmpty, profile.id == defaultModelProfileID {
-            return true
-        }
-        if let defaultModelID, !defaultModelID.isEmpty, profile.modelName == defaultModelID {
-            return true
-        }
-        return false
+        (defaultModelProfileID.map { !$0.isEmpty && profile.id == $0 } ?? false)
+            || (defaultModelID.map { !$0.isEmpty && profile.modelName == $0 } ?? false)
     }
 
     private func isSelectedModel(_ profile: WebAgentProvider.HostAgentSettings.HostModelProfile) -> Bool {
-        if let activeModelOverride = activeModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !activeModelOverride.isEmpty {
-            return profile.id == activeModelOverride || profile.modelName == activeModelOverride
+        if let ov = activeModelOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
+            return profile.id == ov || profile.modelName == ov
         }
         return isDefaultModel(profile)
     }
 
     private func tabButton(_ tab: Tab, title: String) -> some View {
         let isSelected = selectedTab == tab
-        let primaryForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
-        let secondaryForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
-        return Button {
-            selectedTab = tab
-            errorMessage = nil
-        } label: {
+        let primaryFg = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+        let secondaryFg = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
+        return Button { selectedTab = tab; errorMessage = nil } label: {
             VStack(spacing: 8) {
-                Text(title)
-                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? primaryForeground : secondaryForeground)
-                    .lineLimit(1)
-                Rectangle()
-                    .fill(isSelected ? primaryForeground : Color.clear)
-                    .frame(height: 2)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                Text(title).font(.subheadline.weight(isSelected ? .semibold : .medium)).foregroundStyle(isSelected ? primaryFg : secondaryFg).lineLimit(1)
+                Rectangle().fill(isSelected ? primaryFg : Color.clear).frame(height: 2)
+            }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier(tab == .workspace ? "chat.host_sheet.tab.workspace" : "chat.host_sheet.tab.models")
     }
 
-    private var hairlineBottom: some View {
-        Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5)
-    }
+    private var hairlineBottom: some View { Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5) }
 
     var body: some View {
         NavigationStack {
@@ -5239,38 +4608,29 @@ struct IOSHostWorkspacePickerSheet: View {
                 HStack(spacing: 0) {
                     tabButton(.workspace, title: NSLocalizedString("chat.host_sheet.tab.directory", value: "Directory", comment: "Host sheet directory tab"))
                     tabButton(.models, title: NSLocalizedString("chat.host_sheet.tab.models", value: "Host Models", comment: "Host sheet models tab"))
-                }
-                .padding(.top, 8)
-                .overlay(alignment: .bottom) { hairlineBottom }
+                }.padding(.top, 8).overlay(alignment: .bottom) { hairlineBottom }
 
                 HStack(spacing: 6) {
                     Text(NSLocalizedString("chat.host_sheet.current_host_prefix", value: "Current Host:", comment: "Current host strip prefix")).foregroundStyle(.secondary)
                     Text(hostDisplayName).fontWeight(.semibold).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
                     Circle().fill(isHostOnline ? DesignTokens.successColor : Color.secondary).frame(width: 7, height: 7)
                     Spacer(minLength: 0)
-                }
-                .font(.caption).padding(.horizontal, 16).padding(.vertical, 10)
-                .overlay(alignment: .bottom) { hairlineBottom }
+                }.font(.caption).padding(.horizontal, 16).padding(.vertical, 10).overlay(alignment: .bottom) { hairlineBottom }
 
                 if let errorMessage, !errorMessage.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
                         Text(errorMessage).font(.footnote).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 10).background(Color.red.opacity(0.10))
+                    }.padding(.horizontal, 16).padding(.vertical, 10).background(Color.red.opacity(0.10))
                 }
 
                 if selectedTab == .workspace { workspaceTabContent } else { modelsTabContent }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } } }
-            .task(id: selectedTab) {
-                guard selectedTab == .workspace, listing == nil else { return }
-                await loadDirectories(path: nil)
-            }
-        }
-        .presentationDetents([.medium, .large])
+            .task(id: selectedTab) { if selectedTab == .workspace, listing == nil { await loadDirectories(path: nil) } }
+        }.presentationDetents([.medium, .large])
     }
 
     private var workspaceTabContent: some View {
@@ -5280,8 +4640,7 @@ struct IOSHostWorkspacePickerSheet: View {
                     HStack(alignment: .center, spacing: 10) {
                         Image(systemName: "folder").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
                         Text(activeWorkspacePath ?? listing?.default_workspace_dir ?? baseURL.absoluteString)
-                            .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                            .textSelection(.enabled).lineLimit(2).truncationMode(.middle)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.primary).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
                         Spacer(minLength: 4)
                         Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
                     }
@@ -5289,8 +4648,7 @@ struct IOSHostWorkspacePickerSheet: View {
                         HStack(spacing: 6) {
                             Text(NSLocalizedString("model.host.workspace.sandbox", value: "Sandbox", comment: "Sandbox workspace badge"))
                                 .font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.warningColor)
-                                .padding(.horizontal, 7).padding(.vertical, 2)
-                                .background(DesignTokens.warningColor.opacity(0.14), in: Capsule())
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(DesignTokens.warningColor.opacity(0.14), in: Capsule())
                             Text(NSLocalizedString("chat.host_workspace.sandbox_note", value: "Isolated scratch directory", comment: "Scratch workspace note"))
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
@@ -5299,18 +4657,16 @@ struct IOSHostWorkspacePickerSheet: View {
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).fill(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.14 : 0.08)))
                 .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)).listRowBackground(Color.clear)
 
                 Button { Task { await applyWorkspace("default") } } label: {
                     Label(NSLocalizedString("chat.host_workspace.reset_default", value: "Reset to default", comment: "Reset host workspace to default"),
                           systemImage: "arrow.counterclockwise").font(.subheadline)
-                }
-                .disabled(isUpdating).accessibilityIdentifier("chat.host_workspace.reset_default")
+                }.disabled(isUpdating).accessibilityIdentifier("chat.host_workspace.reset_default")
             }
 
             if let recent = listing?.recent_workspaces, !recent.isEmpty {
-                Section {
+                Section(NSLocalizedString("chat.host_workspace.recent_section", value: "Recent Directories", comment: "Recent host directories section")) {
                     ForEach(recent, id: \.self) { path in
                         let lastComp = URL(fileURLWithPath: path).lastPathComponent
                         Button { Task { await applyWorkspace(path) } } label: {
@@ -5321,15 +4677,10 @@ struct IOSHostWorkspacePickerSheet: View {
                                     Text(IOSPairedHostRoster.abbreviateWorkspacePath(path)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                 }
                                 Spacer(minLength: 4)
-                                if activeWorkspacePath == path {
-                                    Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
-                                }
+                                if activeWorkspacePath == path { Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor) }
                             }
-                        }
-                        .disabled(isUpdating)
+                        }.disabled(isUpdating)
                     }
-                } header: {
-                    Text(NSLocalizedString("chat.host_workspace.recent_section", value: "Recent Directories", comment: "Recent host directories section"))
                 }
             }
 
@@ -5337,57 +4688,28 @@ struct IOSHostWorkspacePickerSheet: View {
                 if let currentPath = listing?.path, !currentPath.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
-                            Image(systemName: "folder.fill")
-                                .font(.caption)
-                                .foregroundStyle(DesignTokens.primaryColor)
-                            Text(IOSPairedHostRoster.abbreviateWorkspacePath(currentPath))
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
+                            Image(systemName: "folder.fill").font(.caption).foregroundStyle(DesignTokens.primaryColor)
+                            Text(IOSPairedHostRoster.abbreviateWorkspacePath(currentPath)).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                         }
                         HStack(spacing: 10) {
-                            Button {
-                                Task { await loadDirectories(path: listing?.parent) }
-                            } label: {
-                                Label(
-                                    NSLocalizedString("chat.host_workspace.up", value: "Up", comment: "Go up one directory"),
-                                    systemImage: "arrow.up.left"
-                                )
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(isLoading || isUpdating)
-                            .accessibilityIdentifier("chat.host_workspace.up")
-
+                            Button { Task { await loadDirectories(path: listing?.parent) } } label: {
+                                Label(NSLocalizedString("chat.host_workspace.up", value: "Up", comment: "Go up one directory"), systemImage: "arrow.up.left")
+                                    .font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 6).background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
+                            }.buttonStyle(.borderless).disabled(isLoading || isUpdating).accessibilityIdentifier("chat.host_workspace.up")
                             Spacer(minLength: 4)
-
-                            Button {
-                                Task { await applyWorkspace(currentPath) }
-                            } label: {
+                            Button { Task { await applyWorkspace(currentPath) } } label: {
                                 Text(NSLocalizedString("chat.host_workspace.use_this", value: "Use this directory", comment: "Use current browsed directory"))
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DesignTokens.onActionColor)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(DesignTokens.primaryColor, in: Capsule(style: .continuous))
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(isUpdating)
-                            .accessibilityIdentifier("chat.host_workspace.use_this")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.onActionColor)
+                                    .padding(.horizontal, 12).padding(.vertical, 6).background(DesignTokens.primaryColor, in: Capsule(style: .continuous))
+                            }.buttonStyle(.borderless).disabled(isUpdating).accessibilityIdentifier("chat.host_workspace.use_this")
                         }
-                    }
-                    .padding(.vertical, 4)
+                    }.padding(.vertical, 4)
                 }
 
                 if isLoading {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(NSLocalizedString("chat.host_workspace.loading", value: "Loading directories…", comment: "Loading host directories"))
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text(NSLocalizedString("chat.host_workspace.loading", value: "Loading directories…", comment: "Loading host directories")).font(.caption).foregroundStyle(.secondary)
                     }
                 } else if let entries = listing?.entries, !entries.isEmpty {
                     ForEach(entries) { entry in
@@ -5397,25 +4719,16 @@ struct IOSHostWorkspacePickerSheet: View {
                                     Image(systemName: entry.is_root ? "externaldrive.fill" : "folder.fill").foregroundStyle(DesignTokens.primaryColor)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(entry.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
-                                        if entry.is_root {
-                                            Text(IOSPairedHostRoster.abbreviateWorkspacePath(entry.path)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                                        }
+                                        if entry.is_root { Text(IOSPairedHostRoster.abbreviateWorkspacePath(entry.path)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                                     }
                                     Spacer(minLength: 4)
                                     Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless).disabled(isLoading || isUpdating)
-
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.borderless).disabled(isLoading || isUpdating)
                             Button { Task { await applyWorkspace(entry.path) } } label: {
                                 Text(NSLocalizedString("chat.host_workspace.select", value: "Use", comment: "Select workspace directory"))
-                                    .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
-                            }
-                            .buttonStyle(.borderless).disabled(isUpdating)
+                                    .font(.caption.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 5).background(Color.primary.opacity(0.07), in: Capsule(style: .continuous))
+                            }.buttonStyle(.borderless).disabled(isUpdating)
                         }
                     }
                 } else {
@@ -5433,26 +4746,21 @@ struct IOSHostWorkspacePickerSheet: View {
                         Spacer()
                         Image(systemName: showCustomPathInput ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
                     }
-                }
-                .accessibilityIdentifier("chat.host_workspace.custom_path")
+                }.accessibilityIdentifier("chat.host_workspace.custom_path")
 
                 if showCustomPathInput {
                     HStack(spacing: 8) {
                         TextField(NSLocalizedString("chat.host_workspace.custom_path_placeholder", value: "/path/to/workspace", comment: "Custom workspace path placeholder"), text: $customPathDraft)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().font(.subheadline)
-                            .accessibilityIdentifier("chat.host_workspace.custom_path_field")
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().font(.subheadline).accessibilityIdentifier("chat.host_workspace.custom_path_field")
                         Button {
                             let trimmed = customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !trimmed.isEmpty else { return }
                             Task { await applyWorkspace(trimmed) }
                         } label: {
-                            Text(NSLocalizedString("chat.host_workspace.apply", value: "Apply", comment: "Apply custom workspace path"))
-                                .font(.subheadline.weight(.semibold))
-                                .padding(.horizontal, 14)
-                        }
-                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
-                        .disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityIdentifier("chat.host_workspace.custom_path_apply")
+                            Text(NSLocalizedString("chat.host_workspace.apply", value: "Apply", comment: "Apply custom workspace path")).font(.subheadline.weight(.semibold)).padding(.horizontal, 14)
+                        }.buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 10))
+                            .disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("chat.host_workspace.custom_path_apply")
                     }
                 }
             } header: {
@@ -5468,34 +4776,26 @@ struct IOSHostWorkspacePickerSheet: View {
         List {
             Section {
                 if hostModels.isEmpty {
-                    Text(NSLocalizedString("model.host.models.empty", value: "No models configured on this Host yet.", comment: "No host models configured"))
-                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(NSLocalizedString("model.host.models.empty", value: "No models configured on this Host yet.", comment: "No host models configured")).font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     ForEach(hostModels) { profile in
                         let selected = isSelectedModel(profile)
-                        let isSwitching = switchingModelID == profile.id
                         Button { Task { await applyModelOverride(profile) } } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(profile.displayName).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(.primary).lineLimit(1)
-                                    if let provider = profile.provider, !provider.isEmpty {
-                                        Text(provider).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                    }
+                                    if let provider = profile.provider, !provider.isEmpty { Text(provider).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                                 }
                                 Spacer(minLength: 4)
                                 if isDefaultModel(profile) {
                                     Text(NSLocalizedString("model.host.models.default_badge", value: "Default", comment: "Default host model badge"))
                                         .font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
-                                        .padding(.horizontal, 7).padding(.vertical, 2)
-                                        .background(DesignTokens.primaryColor.opacity(0.12), in: Capsule())
+                                        .padding(.horizontal, 7).padding(.vertical, 2).background(DesignTokens.primaryColor.opacity(0.12), in: Capsule())
                                 }
-                                if isSwitching { ProgressView().controlSize(.small) }
+                                if switchingModelID == profile.id { ProgressView().controlSize(.small) }
                                 else if selected { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor) }
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).disabled(switchingModelID != nil)
-                        .accessibilityIdentifier("chat.host_sheet.model.\(profile.id)")
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(switchingModelID != nil).accessibilityIdentifier("chat.host_sheet.model.\(profile.id)")
                     }
                 }
             } footer: {
@@ -5507,70 +4807,34 @@ struct IOSHostWorkspacePickerSheet: View {
 
     @MainActor
     private func loadDirectories(path: String?) async {
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
+        isLoading = true; errorMessage = nil; defer { isLoading = false }
         do {
-            let result = try await WebAgentProvider.fetchWorkspaceDirectories(
-                baseURL: baseURL,
-                token: token,
-                path: path,
-                pinnedCertificateSHA256: pinnedCertificateSHA256
-            )
+            let result = try await WebAgentProvider.fetchWorkspaceDirectories(baseURL: baseURL, token: token, path: path, pinnedCertificateSHA256: pinnedCertificateSHA256)
             guard !Task.isCancelled else { return }
             listing = result
-            if activeWorkspacePath == nil, let def = result.default_workspace_dir {
-                activeWorkspacePath = def
-                activeIsScratch = result.is_scratch_workspace
-            }
-        } catch {
-            guard !Task.isCancelled else { return }
-            errorMessage = error.localizedDescription
-        }
+            if activeWorkspacePath == nil, let def = result.default_workspace_dir { activeWorkspacePath = def; activeIsScratch = result.is_scratch_workspace }
+        } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
 
     @MainActor
     private func applyWorkspace(_ targetPath: String) async {
-        isUpdating = true
-        errorMessage = nil
-        defer { isUpdating = false }
+        isUpdating = true; errorMessage = nil; defer { isUpdating = false }
         do {
-            let updated = try await WebAgentProvider.updateConversationWorkspace(
-                baseURL: baseURL,
-                token: token,
-                conversationId: conversationId,
-                workspaceRoot: targetPath,
-                pinnedCertificateSHA256: pinnedCertificateSHA256
-            )
-            activeWorkspacePath = updated.workspaceRoot
-            activeIsScratch = updated.isScratch
-            onWorkspaceUpdated(updated.workspaceRoot, updated.isScratch)
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+            let updated = try await WebAgentProvider.updateConversationWorkspace(baseURL: baseURL, token: token, conversationId: conversationId, workspaceRoot: targetPath, pinnedCertificateSHA256: pinnedCertificateSHA256)
+            activeWorkspacePath = updated.workspaceRoot; activeIsScratch = updated.isScratch
+            onWorkspaceUpdated(updated.workspaceRoot, updated.isScratch); dismiss()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     @MainActor
     private func applyModelOverride(_ profile: WebAgentProvider.HostAgentSettings.HostModelProfile) async {
-        switchingModelID = profile.id
-        errorMessage = nil
-        defer { switchingModelID = nil }
+        switchingModelID = profile.id; errorMessage = nil; defer { switchingModelID = nil }
         let targetID = profile.id.isEmpty ? profile.modelName : profile.id
         do {
-            let resolved = try await WebAgentProvider.updateConversationModelOverride(
-                baseURL: baseURL,
-                token: token,
-                conversationId: conversationId,
-                modelOverride: targetID,
-                pinnedCertificateSHA256: pinnedCertificateSHA256
-            )
+            let resolved = try await WebAgentProvider.updateConversationModelOverride(baseURL: baseURL, token: token, conversationId: conversationId, modelOverride: targetID, pinnedCertificateSHA256: pinnedCertificateSHA256)
             activeModelOverride = resolved ?? targetID
-            onModelUpdated?(profile, activeModelOverride)
-            dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+            onModelUpdated?(profile, activeModelOverride); dismiss()
+        } catch { errorMessage = error.localizedDescription }
     }
 }
 
@@ -5581,142 +4845,83 @@ private struct IOSRuntimePickerSheetView: View {
     @Binding var selectedExternalModelID: String
     @Binding var selectedReasoningEffort: String
     let accentForBackend: (String) -> Color
-    let onSelectBackend: (String) -> Void
-    let onSelectModel: (String) -> Void
-    let onSelectReasoningEffort: (String) -> Void
+    let onSelectBackend, onSelectModel, onSelectReasoningEffort: (String) -> Void
     let onDismiss: () -> Void
 
-    private var activeBackend: WebAgentProvider.HostAgentSettings.ExecutionBackend? {
-        backends.first(where: { $0.id == currentExecutionBackend })
-    }
-
-    private var isExternal: Bool {
-        currentExecutionBackend != "nola"
-    }
-
-    private var activeModels: [WebAgentProvider.HostAgentSettings.ExecutionBackend.Model] {
-        activeBackend?.models ?? []
-    }
-
+    private var activeBackend: WebAgentProvider.HostAgentSettings.ExecutionBackend? { backends.first { $0.id == currentExecutionBackend } }
+    private var isExternal: Bool { currentExecutionBackend != "nola" }
+    private var activeModels: [WebAgentProvider.HostAgentSettings.ExecutionBackend.Model] { activeBackend?.models ?? [] }
     private var activeModel: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model? {
-        activeModels.first(where: { $0.id == selectedExternalModelID })
-            ?? activeModels.first(where: { $0.id == activeBackend?.default_model_id })
-            ?? activeModels.first
+        activeModels.first { $0.id == selectedExternalModelID } ?? activeModels.first { $0.id == activeBackend?.default_model_id } ?? activeModels.first
     }
+    private var primaryFg: Color { colorScheme == .dark ? .white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255) }
+    private var secondaryFg: Color { colorScheme == .dark ? .white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255) }
+    private var unselectedFill: Color { colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.05) }
 
     var body: some View {
-        let tone = accentForBackend(currentExecutionBackend)
-        let efforts = activeModel?.reasoning_efforts ?? []
+        let tone = accentForBackend(currentExecutionBackend), efforts = activeModel?.reasoning_efforts ?? []
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    engineSection
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(String(localized: "chat.execution_unit.choose")).font(.footnote.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
+                        ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { ForEach(backends, content: engineChip) } }
+                    }
                     if isExternal && !activeModels.isEmpty {
-                        modelSection(tone: tone)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(String(localized: "chat.host_workspace.models_section")).font(.footnote.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
+                            VStack(spacing: 6) { ForEach(activeModels) { modelRow($0, tone: tone) } }
+                        }
                     }
-                    if isExternal && !efforts.isEmpty {
-                        effortSection(efforts: efforts, tone: tone)
-                    }
-                }
-                .padding(16)
+                    if isExternal && !efforts.isEmpty { effortSection(efforts: efforts, tone: tone) }
+                }.padding(16)
             }
-            .background(DesignTokens.backgroundColor.ignoresSafeArea())
-            .presentationBackground(DesignTokens.backgroundColor)
-            .navigationTitle(String(localized: "chat.execution_unit.choose"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "common.done"), action: onDismiss)
-                }
-            }
-        }
-    }
-
-    private var engineSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "chat.execution_unit.choose"))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(DesignTokens.secondaryContentColor)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(backends) { backend in
-                        engineChip(backend)
-                    }
-                }
-            }
+            .background(DesignTokens.backgroundColor.ignoresSafeArea()).presentationBackground(DesignTokens.backgroundColor)
+            .navigationTitle(String(localized: "chat.execution_unit.choose")).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(String(localized: "common.done"), action: onDismiss) } }
         }
     }
 
     private func engineChip(_ backend: WebAgentProvider.HostAgentSettings.ExecutionBackend) -> some View {
-        let isSelected = backend.id == currentExecutionBackend
-        let isAvailable = backend.availabilityState == .available
-        let tone = accentForBackend(backend.id)
-        let primaryForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
-        let secondaryForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
+        let isSelected = backend.id == currentExecutionBackend, isAvailable = backend.availabilityState == .available, tone = accentForBackend(backend.id)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) { onSelectBackend(backend.id) }
         } label: {
             HStack(spacing: 6) {
-                Circle().fill(isAvailable ? tone : secondaryForeground.opacity(0.4)).frame(width: 6, height: 6)
-                Text(backend.display_name).font(.subheadline.weight(isSelected ? .semibold : .regular)).foregroundStyle(primaryForeground)
-                if let ver = backend.version, !ver.isEmpty, backend.id != "nola" {
-                    Text("v\(ver)").font(.caption2.monospaced()).foregroundStyle(secondaryForeground)
-                }
+                Circle().fill(isAvailable ? tone : secondaryFg.opacity(0.4)).frame(width: 6, height: 6)
+                Text(backend.display_name).font(.subheadline.weight(isSelected ? .semibold : .regular)).foregroundStyle(primaryFg)
+                if let ver = backend.version, !ver.isEmpty, backend.id != "nola" { Text("v\(ver)").font(.caption2.monospaced()).foregroundStyle(secondaryFg) }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(isSelected ? tone.opacity(0.14) : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)), in: Capsule())
+            .background(isSelected ? tone.opacity(0.14) : unselectedFill, in: Capsule())
             .overlay(Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1))
-        }
-        .buttonStyle(.plain).disabled(!isAvailable).opacity(isAvailable ? 1 : 0.45)
-    }
-
-    private func modelSection(tone: Color) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "chat.host_workspace.models_section"))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(DesignTokens.secondaryContentColor)
-            VStack(spacing: 6) { ForEach(activeModels) { modelRow($0, tone: tone) } }
-        }
+        }.buttonStyle(.plain).disabled(!isAvailable).opacity(isAvailable ? 1 : 0.45)
     }
 
     private func modelRow(_ m: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model, tone: Color) -> some View {
         let selected = selectedExternalModelID == m.id || (selectedExternalModelID.isEmpty && m.id == activeBackend?.default_model_id)
-        let primaryForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
-        let secondaryForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
-        let unselectedFill = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.04)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { selectedExternalModelID = m.id }
             onSelectModel(m.id)
         } label: {
             HStack {
-                Text(m.display_name)
-                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(primaryForeground)
+                Text(m.display_name).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(primaryFg)
                 Spacer()
-                if let ctx = m.context_window, ctx > 0 {
-                    Text("\(ctx / 1000)k")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(secondaryForeground)
-                }
+                if let ctx = m.context_window, ctx > 0 { Text("\(ctx / 1000)k").font(.caption.monospaced()).foregroundStyle(secondaryFg) }
                 if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(tone) }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(selected ? tone.opacity(0.14) : unselectedFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        }
-        .buttonStyle(.plain)
+            .background(selected ? tone.opacity(0.14) : (colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.04)), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }.buttonStyle(.plain)
     }
 
     private func effortSection(efforts: [String], tone: Color) -> some View {
         let defaultEff = activeBackend?.default_reasoning_effort ?? activeModel?.default_reasoning_effort
         let effectiveSelected = selectedReasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
-        let primaryForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
-        let unselectedFill = colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
         return VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "reasoning.effort.title", table: "Reasoning"))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(DesignTokens.secondaryContentColor)
+            Text(String(localized: "reasoning.effort.title", table: "Reasoning")).font(.footnote.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(efforts, id: \.self) { level in
@@ -5729,13 +4934,11 @@ private struct IOSRuntimePickerSheetView: View {
                             onSelectReasoningEffort(level)
                         } label: {
                             Text(ReasoningEffortPresentation.label(level))
-                                .font(.caption.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? tone : primaryForeground)
+                                .font(.caption.weight(isSelected ? .semibold : .regular)).foregroundStyle(isSelected ? tone : primaryFg)
                                 .padding(.horizontal, 12).padding(.vertical, 7)
                                 .background(isSelected ? tone.opacity(0.14) : unselectedFill, in: Capsule())
                                 .overlay(Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
+                        }.buttonStyle(.plain)
                     }
                 }
             }

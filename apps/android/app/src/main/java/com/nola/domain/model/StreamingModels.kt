@@ -113,6 +113,9 @@ fun ModelInput.providerMessages(): List<JsonObject> {
                 images.forEach { attachment ->
                     add(buildJsonObject {
                         put("type", "image_url")
+                        if (attachment.name.isNotBlank()) {
+                            put("name", attachment.name)
+                        }
                         putJsonObject("image_url") {
                             put("url", "data:${attachment.mimeType};base64,${attachment.base64Data}")
                         }

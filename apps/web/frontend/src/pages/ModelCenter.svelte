@@ -57,30 +57,22 @@
     let expandedExternalAgentIds = $state<Record<string, boolean>>({});
     let externalAgentDefaults = $state<Record<string, ExternalAgentDefault>>(readWebPreferences().externalAgentDefaults ?? {});
     let externalModelSearch = $state<Record<string, string>>({});
-    function toggleExternalAgentModels(agentId: string) {
-        expandedExternalAgentIds = {
-            ...expandedExternalAgentIds,
-            [agentId]: !expandedExternalAgentIds[agentId],
-        };
-    }
-    function selectExternalAgentEffort(agentId: string, level: string) {
-        const current = externalAgentDefaults[agentId] ?? {};
+    function updateExternalAgentDefault(agentId: string, patch: Partial<ExternalAgentDefault>) {
         const next: Record<string, ExternalAgentDefault> = {
             ...externalAgentDefaults,
-            [agentId]: { ...current, reasoningEffort: level },
+            [agentId]: { ...(externalAgentDefaults[agentId] ?? {}), ...patch },
         };
         externalAgentDefaults = next;
         writeWebPreferences({ externalAgentDefaults: next });
     }
-    function selectExternalAgentModel(agentId: string, modelId: string) {
-        const current = externalAgentDefaults[agentId] ?? {};
-        const next: Record<string, ExternalAgentDefault> = {
-            ...externalAgentDefaults,
-            [agentId]: { ...current, modelId },
-        };
-        externalAgentDefaults = next;
-        writeWebPreferences({ externalAgentDefaults: next });
-    }
+    const toggleExternalAgentModels = (agentId: string) => {
+        expandedExternalAgentIds = { ...expandedExternalAgentIds, [agentId]: !expandedExternalAgentIds[agentId] };
+    };
+    const routingSlots: ReadonlyArray<{ field: keyof SubagentRoutingConfig; labelKey: string; hintKey: string }> = [
+        { field: 'default_subagent_model', labelKey: 'models.defaultSubagentModel', hintKey: 'models.defaultSubagentModelHint' },
+        { field: 'fast_model', labelKey: 'models.fastModel', hintKey: 'models.fastModelHint' },
+        { field: 'strong_model', labelKey: 'models.strongModel', hintKey: 'models.strongModelHint' },
+    ];
     function filterExternalModels<T extends { id: string; display_name: string }>(models: T[], query: string): T[] {
         const q = query.trim().toLowerCase();
         if (!q) return models;
@@ -846,48 +838,18 @@
                 <div class="notice error" role="alert">{routingError}</div>
             {/if}
             <div class="subagent-routing-grid">
-                <label class="routing-field">
-                    <span class="routing-field-label">{t($locale, 'models.defaultSubagentModel')}</span>
-                    <select
-                        value={routingConfig.default_subagent_model}
-                        disabled={routingSaving}
-                        onchange={e => void updateRoutingSlot('default_subagent_model', e.currentTarget.value)}
-                    >
-                        <option value="">{t($locale, 'models.routingInheritAuto')}</option>
-                        {#each routingOptionsWithFallback(routingConfig.default_subagent_model) as opt (opt.value)}
-                            <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
-                        {/each}
-                    </select>
-                    <small class="muted">{t($locale, 'models.defaultSubagentModelHint')}</small>
-                </label>
-                <label class="routing-field">
-                    <span class="routing-field-label">{t($locale, 'models.fastModel')}</span>
-                    <select
-                        value={routingConfig.fast_model}
-                        disabled={routingSaving}
-                        onchange={e => void updateRoutingSlot('fast_model', e.currentTarget.value)}
-                    >
-                        <option value="">{t($locale, 'models.routingInheritAuto')}</option>
-                        {#each routingOptionsWithFallback(routingConfig.fast_model) as opt (opt.value)}
-                            <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
-                        {/each}
-                    </select>
-                    <small class="muted">{t($locale, 'models.fastModelHint')}</small>
-                </label>
-                <label class="routing-field">
-                    <span class="routing-field-label">{t($locale, 'models.strongModel')}</span>
-                    <select
-                        value={routingConfig.strong_model}
-                        disabled={routingSaving}
-                        onchange={e => void updateRoutingSlot('strong_model', e.currentTarget.value)}
-                    >
-                        <option value="">{t($locale, 'models.routingInheritAuto')}</option>
-                        {#each routingOptionsWithFallback(routingConfig.strong_model) as opt (opt.value)}
-                            <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
-                        {/each}
-                    </select>
-                    <small class="muted">{t($locale, 'models.strongModelHint')}</small>
-                </label>
+                {#each routingSlots as slot (slot.field)}
+                    <label class="routing-field">
+                        <span class="routing-field-label">{t($locale, slot.labelKey)}</span>
+                        <select value={routingConfig[slot.field]} disabled={routingSaving} onchange={e => void updateRoutingSlot(slot.field, e.currentTarget.value)}>
+                            <option value="">{t($locale, 'models.routingInheritAuto')}</option>
+                            {#each routingOptionsWithFallback(routingConfig[slot.field]) as opt (opt.value)}
+                                <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
+                            {/each}
+                        </select>
+                        <small class="muted">{t($locale, slot.hintKey)}</small>
+                    </label>
+                {/each}
             </div>
         </div>
     </details>
@@ -1148,7 +1110,7 @@
                                                     class="effort-chip"
                                                     aria-pressed={isEffortActive}
                                                     data-active={isEffortActive || undefined}
-                                                    onclick={() => selectExternalAgentEffort(item.id, level)}
+                                                    onclick={() => updateExternalAgentDefault(item.id, { reasoningEffort: level })}
                                                 >{level}</button>
                                             {/each}
                                         </div>
@@ -1191,7 +1153,7 @@
                                                         class="external-model-btn"
                                                         aria-pressed={isModelSelected}
                                                         data-selected={isModelSelected || undefined}
-                                                        onclick={() => selectExternalAgentModel(item.id, modelItem.id)}
+                                                        onclick={() => updateExternalAgentDefault(item.id, { modelId: modelItem.id })}
                                                     >
                                                         <div class="external-model-main">
                                                             <span class="external-model-title">
@@ -1257,96 +1219,25 @@
     .models-content { max-width: 1180px; padding: 0 24px 40px; gap: 20px; }
     .models-content.hosted-in-workspace { padding-top: 20px; }
     .models-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
-    .models-toolbar-actions,
-    .models-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
-    .models-toolbar > .tabs { border-radius: 10px; padding: 3px; gap: 2px; }
+    .models-toolbar-actions, .models-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
+    .models-toolbar > .tabs { border-radius: 10px; padding: 3px; gap: 2px; min-width: 0; }
     .models-toolbar > .tabs button { border-radius: 8px; min-height: 30px; padding-inline: 14px; font-size: 13px; }
-    .models-toolbar-actions :is(button, a.button),
-    .models-header-actions :is(button, a.button) { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
+    .models-toolbar-actions :is(button, a.button), .models-header-actions :is(button, a.button) { border-radius: 8px; min-height: 32px; padding: 0 13px; font-size: 13px; }
     #panel-api :global(.profile-settings) { margin-block: 0 20px; }
-    #panel-api :global(.empty-catalog-card) {
-        background: var(--surface);
-        border: 1px solid var(--hairline);
-        border-radius: 14px;
-        padding: 20px 22px;
-        text-align: start;
-        display: flex;
-        align-items: flex-start;
-        gap: 16px;
-    }
-    :global(:root[data-appearance='dark']) #panel-api :global(.empty-catalog-card) {
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) #panel-api :global(.empty-catalog-card) {
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
-        }
-    }
-    #panel-api :global(.empty-catalog) {
-        max-width: 58ch;
-        margin: 0;
-        font-size: 13px;
-        line-height: 1.55;
-        color: var(--muted);
-        text-align: start;
-    }
-    #panel-api :global(.integrations) {
-        border-top: 1px solid var(--hairline);
-        padding-top: 18px;
-        display: grid;
-        gap: 10px;
-    }
-    #panel-api :global(.integrations > h3) {
-        font-size: 13px;
-        font-weight: 600;
-        letter-spacing: 0.01em;
-        color: var(--muted);
-        margin: 0 0 4px;
-    }
-    #panel-api :global(.integrations details) {
-        border: 1px solid var(--hairline);
-        border-radius: 14px;
-        background: var(--surface);
-        padding: 2px 16px;
-        transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
-    }
-    :global(:root[data-appearance='dark']) #panel-api :global(.integrations details) {
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) #panel-api :global(.integrations details) {
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-        }
-    }
-    @media (hover: hover) {
-        #panel-api :global(.integrations details:not([open]):hover) {
-            background: var(--surface-elevated);
-            border-color: color-mix(in srgb, var(--content) 16%, transparent);
-        }
-        #panel-api :global(.integrations details:not([open]):hover > summary::after) {
-            transform: translateX(2px);
-            color: var(--content);
-        }
-    }
-    #panel-api :global(.integrations details > summary) {
-        padding: 12px 0;
-        min-height: 44px;
-        font-size: 0.9rem;
-        font-weight: 550;
-        color: var(--content);
-    }
-    #panel-api :global(.integrations details > summary::after) {
-        transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease;
-    }
-    #panel-api :global(.integrations details[open] > summary::after) {
-        transform: rotate(90deg);
-    }
+    #panel-api :global(.empty-catalog-card) { background: var(--surface); border: 1px solid var(--hairline); border-radius: 14px; padding: 20px 22px; text-align: start; display: flex; align-items: flex-start; gap: 16px; }
+    #panel-api :global(.empty-catalog) { max-width: 58ch; margin: 0; font-size: 13px; line-height: 1.55; color: var(--muted); text-align: start; }
+    #panel-api :global(.integrations) { border-top: 1px solid var(--hairline); padding-top: 18px; display: grid; gap: 10px; }
+    #panel-api :global(.integrations > h3) { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: var(--muted); margin: 0 0 4px; }
+    #panel-api :global(.integrations details) { border: 1px solid var(--hairline); border-radius: 14px; background: var(--surface); padding: 2px 16px; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
+    #panel-api :global(.integrations details > summary) { padding: 12px 0; min-height: 44px; font-size: 0.9rem; font-weight: 550; color: var(--content); }
+    #panel-api :global(.integrations details > summary::after) { transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease; }
+    #panel-api :global(.integrations details[open] > summary::after) { transform: rotate(90deg); }
     .installed-section { display: grid; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
     .active-downloads-strip { display: grid; gap: 10px; margin-bottom: 18px; }
-    .downloads-list { display: grid; gap: 10px; }
+    .downloads-list, .models { display: grid; gap: 10px; }
+    .models { gap: 12px; }
     .download-task-card { display: grid; gap: 8px; padding: 14px 18px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
-    .download-task-head,
-    .download-task-metrics { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .download-task-head, .download-task-metrics { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .download-task-metrics { font-size: .8125rem; }
     .download-task-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
     .download-task-title strong { font-size: .9375rem; }
@@ -1359,25 +1250,12 @@
     .status-pill { font-size: .75rem; padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--glass-track-bg); color: var(--muted); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .status-pill[data-running] { background: var(--attr-external-bg); border-color: var(--attr-external-border); color: var(--attr-external-accent); font-weight: 600; }
     .tabular { font-variant-numeric: tabular-nums; }
-    .models { display: grid; gap: 12px; }
-    .model-row {
-        display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; row-gap: 6px; padding: 16px 20px;
-        border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-bottom-color: var(--glass-border-bottom);
-        border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--glass-inset-highlight); min-width: 0;
-        transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring);
-    }
+    .model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; row-gap: 6px; padding: 16px 20px; border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-bottom-color: var(--glass-border-bottom); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--glass-inset-highlight); min-width: 0; transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring); }
     .model-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
     .model-row > .actions { align-self: center; align-items: center; max-width: 320px; }
-    .model-row .actions :is(button, a.button),
-    .download-task-actions button { border-radius: 8px; }
-    .model-row .actions button:not(.primary):not(.danger) {
-        border: 1px solid var(--border);
-        background: var(--control-bg);
-        border-radius: 8px;
-    }
-    .model-row .actions button:not(.primary):not(.danger):hover:not(:disabled) {
-        background: var(--control-hover-bg);
-    }
+    .model-row .actions :is(button, a.button), .download-task-actions button { border-radius: 8px; }
+    .model-row .actions button:not(.primary):not(.danger) { border: 1px solid var(--border); background: var(--control-bg); border-radius: 8px; }
+    .model-row .actions button:not(.primary):not(.danger):hover:not(:disabled) { background: var(--control-hover-bg); }
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
     .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
     .storage-card h2 { font-size: .875rem; }
@@ -1388,171 +1266,39 @@
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
     .default-model-picker { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 2px 10px; min-height: 32px; border: 1px solid var(--glass-rim); border-radius: 8px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
     .default-model-picker span { flex: none; max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
-    .models-toolbar > .tabs { min-width: 0; }
     .default-model-picker select { width: auto; text-overflow: ellipsis; min-width: 0; border: 0; background-color: transparent; padding: 2px 4px; padding-inline-end: 24px; min-height: 28px; font-weight: 500; max-width: 220px; }
-    .subagent-routing-card {
-        background: var(--surface);
-        border: 1px solid var(--hairline);
-        border-radius: 14px;
-        padding: 10px 16px;
-        gap: 0;
-        transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
-    }
-    :global(:root[data-appearance='dark']) .subagent-routing-card {
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .subagent-routing-card {
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-        }
-    }
-    @media (hover: hover) {
-        .subagent-routing-card:not([open]):hover {
-            background: var(--surface-elevated);
-            border-color: color-mix(in srgb, var(--content) 16%, transparent);
-        }
-        .subagent-routing-card:not([open]):hover .routing-chevron {
-            transform: translateX(2px);
-            color: var(--content);
-        }
-    }
-    .subagent-routing-summary {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        list-style: none;
-        padding-block: 4px;
-        min-height: 32px;
-        color: var(--content);
-        user-select: none;
-    }
+    .subagent-routing-card { background: var(--surface); border: 1px solid var(--hairline); border-radius: 14px; padding: 10px 16px; gap: 0; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
+    .subagent-routing-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; padding-block: 4px; min-height: 32px; color: var(--content); user-select: none; }
     .subagent-routing-summary::-webkit-details-marker { display: none; }
-    .subagent-routing-heading {
-        display: inline-flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-        min-width: 0;
-    }
-    .subagent-routing-heading strong {
-        font-size: .9rem;
-        font-weight: 550;
-        color: var(--content);
-    }
-    .routing-count-pill {
-        font-size: .75rem;
-        font-weight: 500;
-        padding: 1px 9px;
-        border-radius: 999px;
-        background: var(--accent-subtle);
-        border: 1px solid var(--hairline);
-        color: var(--muted);
-    }
-    .subagent-routing-status {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        flex: none;
-        font-size: .8125rem;
-    }
-    .routing-saved-pill {
-        font-size: .75rem;
-        font-weight: 500;
-        color: var(--success);
-    }
-    .routing-chevron {
-        display: inline-block;
-        font-size: 1rem;
-        line-height: 1;
-        color: var(--muted);
-        transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease;
-    }
+    .subagent-routing-heading { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+    .subagent-routing-heading strong { font-size: .9rem; font-weight: 550; color: var(--content); }
+    .routing-count-pill { font-size: .75rem; font-weight: 500; padding: 1px 9px; border-radius: 999px; background: var(--accent-subtle); border: 1px solid var(--hairline); color: var(--muted); }
+    .subagent-routing-status { display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: .8125rem; }
+    .routing-saved-pill { font-size: .75rem; font-weight: 500; color: var(--success); }
+    .routing-chevron { display: inline-block; font-size: 1rem; line-height: 1; color: var(--muted); transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease; }
     .subagent-routing-card[open] .routing-chevron { transform: rotate(90deg); }
-    .subagent-routing-body {
-        display: grid;
-        gap: 14px;
-        padding-top: 12px;
-        margin-top: 10px;
-        border-top: 1px solid var(--border);
-    }
-    .subagent-routing-subtitle {
-        margin: 0;
-        font-size: .84375rem;
-        line-height: 1.45;
-    }
-    .subagent-routing-grid {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 14px;
-    }
-    .routing-field {
-        display: grid;
-        align-content: start;
-        gap: 6px;
-        min-width: 0;
-    }
-    .routing-field-label {
-        font-size: .84375rem;
-        font-weight: 500;
-        color: var(--content);
-    }
-    .routing-field select {
-        width: 100%;
-        min-width: 0;
-        background-color: var(--input-bg);
-        border: 1px solid var(--border);
-        color: var(--content);
-    }
-    .routing-field small {
-        font-size: .78125rem;
-        line-height: 1.4;
-    }
+    .subagent-routing-body { display: grid; gap: 14px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--border); }
+    .subagent-routing-subtitle { margin: 0; font-size: .84375rem; line-height: 1.45; }
+    .subagent-routing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .routing-field { display: grid; align-content: start; gap: 6px; min-width: 0; }
+    .routing-field-label { font-size: .84375rem; font-weight: 500; color: var(--content); }
+    .routing-field select { width: 100%; min-width: 0; background-color: var(--input-bg); border: 1px solid var(--border); color: var(--content); }
+    .routing-field small { font-size: .78125rem; line-height: 1.4; }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: stretch; }
-    .external-agent-card {
-        --agent-tone: #0d9488;
-        display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box;
-        padding: 18px 20px; border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-radius: var(--radius-card);
-        background: radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent), transparent 58%), var(--surface);
-        box-shadow: var(--glass-inset-highlight);
-        animation: agentCardEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(var(--stagger, 0) * 45ms);
-        transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 220ms ease;
-    }
+    .external-agent-card { --agent-tone: #0d9488; display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; padding: 18px 20px; border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-radius: var(--radius-card); background: radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent), transparent 58%), var(--surface); box-shadow: var(--glass-inset-highlight); animation: agentCardEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(var(--stagger, 0) * 45ms); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 220ms ease; }
     .external-agent-card[data-agent='codex'] { --agent-tone: #0d9488; }
     .external-agent-card[data-agent='claude_code'] { --agent-tone: #c96442; }
     .external-agent-card[data-agent='antigravity'] { --agent-tone: #4f46e5; }
     .external-agent-card[data-agent='opencode'] { --agent-tone: #6366f1; }
-    :global(:root[data-appearance='dark']) .external-agent-card,
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
-    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .external-agent-card,
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
-        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
-    }
-    .external-agent-card:hover {
-        transform: translateY(-2px);
-        border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, var(--glass-rim));
-        box-shadow: var(--glass-inset-highlight), 0 10px 26px -16px color-mix(in srgb, var(--agent-tone, #0d9488) 38%, transparent);
-    }
+    .external-agent-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, var(--glass-rim)); box-shadow: var(--glass-inset-highlight), 0 10px 26px -16px color-mix(in srgb, var(--agent-tone, #0d9488) 38%, transparent); }
     .external-agent-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
-    .agent-monogram {
-        width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 1rem; flex: none;
-        background: color-mix(in srgb, var(--agent-tone, #0d9488) 14%, transparent); color: var(--agent-tone, #0d9488);
-        border: 1px solid color-mix(in srgb, var(--agent-tone, #0d9488) 22%, transparent);
-        transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
+    .agent-monogram { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 1rem; flex: none; background: color-mix(in srgb, var(--agent-tone, #0d9488) 14%, transparent); color: var(--agent-tone, #0d9488); border: 1px solid color-mix(in srgb, var(--agent-tone, #0d9488) 22%, transparent); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1); }
     .external-agent-card:hover .agent-monogram { transform: scale(1.04); }
     .external-agent-identity { display: grid; gap: 3px; min-width: 0; flex: 1; }
     .external-agent-title-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; min-width: 0; }
     .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .external-agent-identity .version-pill { flex: none; white-space: nowrap; font-size: .72rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
-    .external-agent-identity > span,
-    .external-agent-install code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-agent-identity > span, .external-agent-install code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .external-agent-identity > span { font-size: .8125rem; }
     .agent-status-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; }
     .live-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; animation: livePulse 2.4s ease-in-out infinite; }
@@ -1562,27 +1308,12 @@
     .quota-buckets { display: flex; flex-wrap: wrap; gap: 4px; }
     .bucket-pill { font-size: .7rem; padding: 1px 7px; border-radius: 999px; color: var(--muted); background: color-mix(in srgb, var(--border) 38%, transparent); }
     .external-agent-usage-bar { height: 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 65%, transparent); overflow: hidden; }
-    .external-agent-usage-bar > span {
-        display: block; height: 100%; border-radius: 999px;
-        background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone, #0d9488)), color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white));
-        transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-    .external-agent-install {
-        display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box;
-        padding: 7px 10px; border-radius: 10px; border: 1px dashed var(--border); background: color-mix(in srgb, var(--border) 28%, transparent);
-    }
+    .external-agent-usage-bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone, #0d9488)), color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white)); transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .external-agent-install { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; padding: 7px 10px; border-radius: 10px; border: 1px dashed var(--border); background: color-mix(in srgb, var(--border) 28%, transparent); }
     .external-agent-install code { flex: 1; min-width: 0; max-width: 100%; font-size: .75rem; }
     .copy-pill { flex: none; min-height: 26px; padding: 2px 10px; border-radius: 8px; font-size: .75rem; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
-    .copy-pill[data-copied] {
-        background: color-mix(in srgb, var(--attr-external-accent, var(--success)) 15%, transparent);
-        color: var(--attr-external-accent, var(--success));
-        border-color: color-mix(in srgb, var(--attr-external-accent, var(--success)) 35%, transparent);
-    }
-    .external-agent-footer {
-        margin-top: auto;
-        display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
-        padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-    }
+    .copy-pill[data-copied] { background: color-mix(in srgb, var(--attr-external-accent, var(--success)) 15%, transparent); color: var(--attr-external-accent, var(--success)); border-color: color-mix(in srgb, var(--attr-external-accent, var(--success)) 35%, transparent); }
+    .external-agent-footer { margin-top: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
     .external-agent-meta-pills { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; min-width: 0; }
     .external-agent-meta-pills .meta-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; color: var(--muted); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }
     .external-agent-meta-pills .primary-meta { color: var(--content); font-weight: 500; border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 28%, var(--glass-rim)); background: color-mix(in srgb, var(--agent-tone, #0d9488) 8%, transparent); }
@@ -1590,11 +1321,7 @@
     .effort-chip { border: 0; background: transparent; box-shadow: none; min-height: 22px; font-size: .6875rem; padding: 1px 7px; border-radius: 6px; color: var(--muted); cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
     .effort-chip:hover:not([data-active]) { background: color-mix(in srgb, var(--border) 45%, transparent); color: var(--content); }
     .effort-chip[data-active] { background: var(--surface-elevated); color: var(--agent-tone, #0d9488); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
-    .models-toggle-btn {
-        display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; min-height: 26px; font-size: .75rem;
-        color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer;
-        transition: background-color 180ms ease, color 180ms ease;
-    }
+    .models-toggle-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; min-height: 26px; font-size: .75rem; color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 8px; cursor: pointer; transition: background-color 180ms ease, color 180ms ease; }
     .models-toggle-btn:hover { background: color-mix(in srgb, var(--border) 40%, transparent); border-color: transparent; color: var(--content); }
     .toggle-chevron { display: inline-block; font-size: .95rem; line-height: 1; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
     .toggle-chevron[data-open] { transform: rotate(90deg); }
@@ -1616,27 +1343,27 @@
     .ctx-pill { font-size: .7rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); flex: none; }
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
     .external-models-count { margin: 6px 2px 0; font-size: .72rem; }
+    :global(:root[data-appearance='dark']) #panel-api :global(.empty-catalog-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
+    :global(:root[data-appearance='dark']) :is(#panel-api :global(.integrations details), .subagent-routing-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+    :global(:root[data-appearance='dark']) .external-agent-card, :global(:root[data-appearance='dark']) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) #panel-api :global(.empty-catalog-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
+        :global(:root:not([data-appearance='light'])) :is(#panel-api :global(.integrations details), .subagent-routing-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+        :global(:root:not([data-appearance='light'])) .external-agent-card, :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
+    }
+    @media (hover: hover) {
+        #panel-api :global(.integrations details:not([open]):hover), .subagent-routing-card:not([open]):hover { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 16%, transparent); }
+        #panel-api :global(.integrations details:not([open]):hover > summary::after), .subagent-routing-card:not([open]):hover .routing-chevron { transform: translateX(2px); color: var(--content); }
+    }
     @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
-    @media (max-width: 900px) {
-        .subagent-routing-grid { grid-template-columns: minmax(0, 1fr); }
-        .model-row { grid-template-columns: minmax(0, 1fr); }
-        .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }
-    }
-    @media (max-width: 760px) {
-        .models-header { padding: 14px 18px 18px; gap: 12px; }
-        .models-header h1 { font-size: 1.5rem; }
-        .models-content { padding: 0 18px 32px; }
-        .models-header-actions { width: 100%; }
-        .default-model-picker { flex: 1 1 246px; padding-inline: 10px; }
-        .default-model-picker select { flex: 1; max-width: none; min-height: 44px; }
-        .tabs button { padding-inline: 10px; }
-        .model-row { padding-block: 20px; }
-        dialog { padding: 20px 16px; }
-    }
-    @media (pointer: coarse), (max-width: 760px) {
-        .default-model-picker select,
-        .copy-pill,
-        .models-toggle-btn { min-height: 44px; }
-    }
+    @media (max-width: 900px) { .subagent-routing-grid, .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
+    @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .default-model-picker { flex: 1 1 246px; padding-inline: 10px; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .tabs button { padding-inline: 10px; } .model-row { padding-block: 20px; } dialog { padding: 20px 16px; } }
+    @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .copy-pill, .models-toggle-btn { min-height: 44px; } }
 </style>

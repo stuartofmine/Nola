@@ -1,21 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Unified Core-owned `AgentEngine` multi-step turn pump for FFI (Apple) and JNI (Android).
-//!
-//! Runs the authoritative `nola_engine::AgentEngine` (frozen system prefix, KV-stable
-//! tool catalog, parallel read-only tools, compaction + loop breaker, loop guard,
-//! reactive HTTP 400 vision downgrade, `EffectivePolicy`, `LiveJournalPublisher`, and
-//! SQLite session persistence) inside Rust Core on every platform.
-//!
-//! Platform clients stay ultra-thin and only service 3 optional host callbacks when needed:
-//! 1. `local_model_request` — ONLY for on-device inference (Apple MLX / Android llama.cpp).
-//!    Remote models run 100% natively inside Rust `nola-llm` with zero client round-trips.
-//! 2. `device_tool_request` — ONLY for OS-native device tools (Calendar, Reminders,
-//!    Contacts, Location, Clipboard, Photo Picker). `web_fetch`, `web_search`, `memory_*`,
-//!    `skill_*`, `tool_output`, `tool_search`, and planning tools run natively in Rust.
-//! 3. `approval_request` / `user_question` — native OS permission & question sheets.
 
-use crate::turn_attachments::{parse_media_array, TurnAttachments};
+use crate::core_llm_bridge::parse_tool_schema;
+use crate::daemon::live_journal::LiveJournalPublisher;
 use crate::json_args::JsonValueExt;
+use crate::turn_attachments::{parse_media_array, TurnAttachments};
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,12 +13,11 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use nola_engine::runtime::ApprovalResolution;
 use nola_engine::{
     register_planning_tools, AgentEngine, AgentEvent, AgentRunConfig, ApprovalCallback,
-    ForceToolSet, ModelCaller, PlanningState,
-    UserInputCallback,
+    ForceToolSet, ModelCaller, PlanningState, UserInputCallback,
 };
-use nola_engine::runtime::ApprovalResolution;
 use nola_llm::{CallParams, LlmError};
 use nola_modules::ModulesSuite;
 use nola_store::Store;
@@ -36,26 +25,15 @@ use nola_tools::{ToolContext, ToolHandler};
 use nola_types::{
     new_id, now_ms, tool_presentation_meta, CanonicalError, CapabilityDomain, FrozenSystemBlock,
     GenerationParams, HistoryMessage, HostCapabilities, MediaAttachment, ModelRouteConfig,
-    ModelStopReason, ModelStreamDelta, ModelToolCall,
-    NormalizedModelResponse, PermissionProfile, StructuredModelRequest, TokenUsage,
-    ToolExecutionResult, ToolSpec, ToolTier,
+    ModelStopReason, ModelStreamDelta, ModelToolCall, NormalizedModelResponse, PermissionProfile,
+    StructuredModelRequest, TokenUsage, ToolExecutionResult, ToolSpec, ToolTier,
 };
 use serde_json::{json, Value};
 
-use crate::core_llm_bridge::parse_tool_schema;
-use crate::daemon::live_journal::LiveJournalPublisher;
-
 /// Desktop-only built-in tools disabled automatically when `mobile_safe_builtins: true`.
 const DESKTOP_ONLY_BUILTIN_TOOLS: &[&str] = &[
-    "bash",
-    "pty_exec",
-    "browser",
-    "computer",
-    "lsp",
-    "lsp_diagnostics",
-    "git",
-    "code_exec",
-    "workspace_checkpoint",
+    "bash", "pty_exec", "browser", "computer", "lsp", "lsp_diagnostics",
+    "git", "code_exec", "workspace_checkpoint",
 ];
 
 /// Opaque handle for an active Core-owned `AgentEngine` turn pump.
@@ -82,51 +60,30 @@ impl CoreAgentTurnPump {
         crate::execution_backends::ensure_external_expert_runner_registered();
         let parsed = parse_turn_request(&store, req_json)?;
         let cancel = Arc::new(AtomicBool::new(false));
-        let pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>> =
-            Arc::new(Mutex::new(BTreeMap::new()));
+        let pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>> = Arc::new(Mutex::new(BTreeMap::new()));
         let next_req = Arc::new(AtomicU64::new(1));
         let (ev_tx, ev_rx) = mpsc::channel::<Value>();
 
-        let conversation_id = parsed.conversation_id.clone();
-        let run_id = parsed.run_id.clone();
-        let pump_store = store.clone();
-        let pump_workspace_root = workspace_root.clone();
+        let (conversation_id, run_id) = (parsed.conversation_id.clone(), parsed.run_id.clone());
+        let (pump_store, pump_ws) = (store.clone(), workspace_root.clone());
         let approval_prefix = format!("approval-{}-", new_id());
-        let worker_prefix = approval_prefix.clone();
-        let worker_cancel = Arc::clone(&cancel);
-        let worker_pending = Arc::clone(&pending);
-        let worker_name = format!(
-            "nola-agent-turn-{}",
-            &parsed.run_id[..parsed.run_id.len().min(8)]
-        );
+        let (worker_prefix, worker_cancel, worker_pending) =
+            (approval_prefix.clone(), Arc::clone(&cancel), Arc::clone(&pending));
+        let worker_name = format!("nola-agent-turn-{}", &parsed.run_id[..parsed.run_id.len().min(8)]);
 
         let worker = std::thread::Builder::new()
             .name(worker_name)
             .spawn(move || {
                 run_agent_turn_worker(
-                    store,
-                    suite,
-                    workspace_root,
-                    parsed,
-                    worker_cancel,
-                    worker_pending,
-                    next_req,
-                    worker_prefix,
-                    ev_tx,
+                    store, suite, workspace_root, parsed, worker_cancel,
+                    worker_pending, next_req, worker_prefix, ev_tx,
                 );
             })
             .map_err(|e| format!("failed to spawn Core agent turn worker: {e}"))?;
 
         Ok(Self {
-            rx: ev_rx,
-            store: pump_store,
-            workspace_root: pump_workspace_root,
-            conversation_id,
-            run_id,
-            approval_prefix,
-            cancel,
-            pending,
-            worker: Some(worker),
+            rx: ev_rx, store: pump_store, workspace_root: pump_ws, conversation_id, run_id,
+            approval_prefix, cancel, pending, worker: Some(worker),
         })
     }
 
@@ -135,7 +92,6 @@ impl CoreAgentTurnPump {
         let timeout = Duration::from_millis(u64::from(wait_ms).min(30_000));
         match self.rx.recv_timeout(timeout) {
             Ok(ev) => {
-                // An earlier session grant may already have released a queued sibling.
                 if ev["kind"] == "approval_request"
                     && crate::shared_conversation_runtime().interactions()
                         .peek_approval(&self.conversation_id, ev.str_or(&["request_id"], ""))
@@ -152,8 +108,7 @@ impl CoreAgentTurnPump {
 
     /// Deliver a client response (or streaming chunk) to a pending `request_id`.
     pub fn respond(&self, payload: &Value) -> Value {
-        let request_id = payload.str_non_empty(&["request_id"]);
-        let Some(req_id) = request_id else {
+        let Some(req_id) = payload.str_non_empty(&["request_id"]) else {
             return json!({"ok": false, "error": "missing request_id"});
         };
         if self.cancel.load(Ordering::Acquire)
@@ -166,69 +121,42 @@ impl CoreAgentTurnPump {
                 return json!({"ok": false, "error": "invalid_permission_decision"});
             };
             let interactions = crate::shared_conversation_runtime().interactions();
-            let pending_info = if matches!(
-                decision,
-                ApprovalResolution::AllowSession | ApprovalResolution::AllowAlways
-            ) {
-                interactions.peek_approval_with_reason(&self.conversation_id, req_id)
-            } else {
-                None
-            };
+            let pending_info = matches!(decision, ApprovalResolution::AllowSession | ApprovalResolution::AllowAlways)
+                .then(|| interactions.peek_approval_with_reason(&self.conversation_id, req_id))
+                .flatten();
             let resolved = interactions.resolve_approval(&self.conversation_id, req_id, decision);
             if resolved {
                 if let Some((tool_name, args, reason, true)) = pending_info {
                     crate::turn_context::persist_approval_grants(
-                        &self.store,
-                        &self.conversation_id,
-                        &self.workspace_root,
-                        &tool_name,
-                        &args,
-                        &reason,
-                        decision == ApprovalResolution::AllowAlways,
-                        true,
+                        &self.store, &self.conversation_id, &self.workspace_root,
+                        &tool_name, &args, &reason, decision == ApprovalResolution::AllowAlways, true,
                     );
                 }
             }
             return json!({"ok": resolved, "request_id": req_id});
         }
-        let sender = self
-            .pending
-            .lock()
-            .ok()
-            .and_then(|map| map.get(req_id).cloned());
-        let Some(tx) = sender else {
-            return json!({
-                "ok": false,
-                "error": format!("no pending host request for request_id '{req_id}'")
-            });
+        let Some(tx) = self.pending.lock().ok().and_then(|map| map.get(req_id).cloned()) else {
+            return json!({"ok": false, "error": format!("no pending host request for request_id '{req_id}'")});
         };
         match tx.send(payload.clone()) {
             Ok(()) => json!({"ok": true, "request_id": req_id}),
-            Err(_) => json!({
-                "ok": false,
-                "error": format!("host request '{req_id}' is no longer waiting")
-            }),
+            Err(_) => json!({"ok": false, "error": format!("host request '{req_id}' is no longer waiting")}),
         }
     }
 
     /// Cooperatively cancel the running turn and wake any blocked host callback.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-        crate::shared_conversation_runtime()
-            .interactions()
+        crate::shared_conversation_runtime().interactions()
             .cancel_conversation_for_run(&self.conversation_id, Some(&self.run_id), false);
-        if let Ok(mut map) = self.pending.lock() {
-            map.clear();
-        }
+        if let Ok(mut map) = self.pending.lock() { map.clear(); }
     }
 }
 
 impl Drop for CoreAgentTurnPump {
     fn drop(&mut self) {
         self.cancel();
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
-        }
+        if let Some(handle) = self.worker.take() { let _ = handle.join(); }
     }
 }
 
@@ -242,47 +170,32 @@ struct HostCallbackBridge {
 
 impl HostCallbackBridge {
     fn register(&self) -> (String, mpsc::Receiver<Value>) {
-        let seq = self.next_req.fetch_add(1, Ordering::AcqRel);
-        let req_id = format!("req-{seq}-{}", new_id());
+        let req_id = format!("req-{}-{}", self.next_req.fetch_add(1, Ordering::AcqRel), new_id());
         let (tx, rx) = mpsc::channel::<Value>();
-        if let Ok(mut map) = self.pending.lock() {
-            map.insert(req_id.clone(), tx);
-        }
+        if let Ok(mut map) = self.pending.lock() { map.insert(req_id.clone(), tx); }
         (req_id, rx)
     }
 
     fn unregister(&self, req_id: &str) {
-        if let Ok(mut map) = self.pending.lock() {
-            map.remove(req_id);
-        }
+        if let Ok(mut map) = self.pending.lock() { map.remove(req_id); }
     }
 
     fn request_once(&self, mut event: Value, timeout: Duration) -> Result<Value, String> {
-        if self.cancel.load(Ordering::Acquire) {
-            return Err("cancelled".into());
-        }
+        if self.cancel.load(Ordering::Acquire) { return Err("cancelled".into()); }
         let (req_id, rx) = self.register();
-        if let Some(obj) = event.as_object_mut() {
-            obj.insert("request_id".into(), Value::String(req_id.clone()));
-        }
+        if let Some(obj) = event.as_object_mut() { obj.insert("request_id".into(), Value::String(req_id.clone())); }
         if self.ev_tx.send(event).is_err() {
             self.unregister(&req_id);
             return Err("event receiver disconnected".into());
         }
         let deadline = Instant::now() + timeout;
         let result = loop {
-            if self.cancel.load(Ordering::Acquire) {
-                break Err("cancelled".into());
-            }
-            if Instant::now() >= deadline {
-                break Err("host callback timed out".into());
-            }
+            if self.cancel.load(Ordering::Acquire) { break Err("cancelled".into()); }
+            if Instant::now() >= deadline { break Err("host callback timed out".into()); }
             match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(val) => break Ok(val),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break Err("host callback cancelled or disconnected".into());
-                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err("host callback cancelled or disconnected".into()),
             }
         };
         self.unregister(&req_id);
@@ -290,88 +203,44 @@ impl HostCallbackBridge {
     }
 }
 
-/// `ModelCaller` that bridges on-device inference (Apple MLX / Android llama.cpp)
-/// through the bidirectional `local_model_request` host callback while keeping
-/// the full `AgentEngine` loop, compaction, tools, and persistence inside Rust Core.
+/// `ModelCaller` bridging on-device inference (Apple MLX / Android llama.cpp).
 struct LocalHostModelCaller {
     bridge: HostCallbackBridge,
     timeout: Duration,
 }
 
 impl ModelCaller for LocalHostModelCaller {
-    fn discloses_externally(&self, _route: &ModelRouteConfig) -> bool {
-        false
-    }
+    fn discloses_externally(&self, _route: &ModelRouteConfig) -> bool { false }
 
     fn call(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        stream: bool,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
+        &self, route: &ModelRouteConfig, req: &StructuredModelRequest,
+        stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let params = CallParams::default();
-        self.call_cancellable(route, req, &params, stream, on_delta)
+        self.call_cancellable(route, req, &CallParams::default(), stream, on_delta)
     }
 
     fn call_cancellable(
-        &self,
-        route: &ModelRouteConfig,
-        req: &StructuredModelRequest,
-        call_params: &CallParams,
-        stream: bool,
-        on_delta: &mut dyn FnMut(ModelStreamDelta),
+        &self, route: &ModelRouteConfig, req: &StructuredModelRequest,
+        call_params: &CallParams, stream: bool, on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
-        let is_cancelled = || {
-            self.bridge.cancel.load(Ordering::Acquire)
-                || call_params
-                    .cancel
-                    .as_ref()
-                    .is_some_and(|c| c.load(Ordering::Acquire))
-        };
-        if is_cancelled() {
-            return Err(LlmError::Cancelled);
-        }
+        let is_cancelled = || self.bridge.cancel.load(Ordering::Acquire)
+            || call_params.cancel.as_ref().is_some_and(|c| c.load(Ordering::Acquire));
+        if is_cancelled() { return Err(LlmError::Cancelled); }
 
         let (req_id, rx) = self.bridge.register();
-        let system_prompt = req
-            .frozen_system_prefix
-            .iter()
-            .map(|b| b.text.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let messages = serialize_structured_messages_for_local_host(req);
-        let tools: Vec<Value> = req
-            .prefix_stable_tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.parameters
-                    }
-                })
-            })
-            .collect();
-
+        let system_prompt = req.frozen_system_prefix.iter()
+            .map(|b| b.text.as_str()).filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+        let tools: Vec<Value> = req.prefix_stable_tools.iter().map(|t| json!({
+            "type": "function",
+            "function": {"name": t.name, "description": t.description, "parameters": t.parameters}
+        })).collect();
         let event = json!({
-            "kind": "local_model_request",
-            "request_id": req_id,
-            "model": route.model,
-            "stream": stream,
-            "system_prompt": system_prompt,
-            "messages": messages,
-            "tools": tools,
-            "max_output_tokens": req.max_output_tokens,
-            "temperature": route.temperature,
-            "top_p": route.top_p,
-            "top_k": call_params.generation.top_k,
-            "seed": call_params.generation.seed,
-            "stop": call_params.generation.stop,
-            "json_schema": req.json_schema,
+            "kind": "local_model_request", "request_id": req_id, "model": route.model, "stream": stream,
+            "system_prompt": system_prompt, "messages": serialize_structured_messages_for_local_host(req),
+            "tools": tools, "max_output_tokens": req.max_output_tokens,
+            "temperature": route.temperature, "top_p": route.top_p,
+            "top_k": call_params.generation.top_k, "seed": call_params.generation.seed,
+            "stop": call_params.generation.stop, "json_schema": req.json_schema,
         });
         if self.bridge.ev_tx.send(event).is_err() {
             self.bridge.unregister(&req_id);
@@ -379,109 +248,66 @@ impl ModelCaller for LocalHostModelCaller {
         }
 
         let deadline = Instant::now() + self.timeout;
-        let mut accumulated_text = String::new();
-        let mut accumulated_reasoning = String::new();
+        let (mut acc_text, mut acc_reasoning) = (String::new(), String::new());
         let mut tool_call_filter = nola_llm::adapter::InlineToolCallStreamFilter::new();
-        fn emit_segments(
-            on_delta: &mut dyn FnMut(ModelStreamDelta),
-            segments: Vec<nola_llm::adapter::InlineStreamSegment>,
-        ) {
-            for seg in segments {
+        let emit_segments = |on_delta: &mut dyn FnMut(ModelStreamDelta), segs: Vec<nola_llm::adapter::InlineStreamSegment>| {
+            for seg in segs {
                 match seg {
-                    nola_llm::adapter::InlineStreamSegment::Text(t) if !t.is_empty() => {
-                        on_delta(ModelStreamDelta::Text(t));
-                    }
-                    nola_llm::adapter::InlineStreamSegment::Reasoning(r) if !r.is_empty() => {
-                        on_delta(ModelStreamDelta::Reasoning(r));
-                    }
+                    nola_llm::adapter::InlineStreamSegment::Text(t) if !t.is_empty() => on_delta(ModelStreamDelta::Text(t)),
+                    nola_llm::adapter::InlineStreamSegment::Reasoning(r) if !r.is_empty() => on_delta(ModelStreamDelta::Reasoning(r)),
                     _ => {}
                 }
             }
-        }
+        };
 
         let outcome = loop {
-            if is_cancelled() {
-                break Err(LlmError::Cancelled);
-            }
-            if Instant::now() >= deadline {
-                break Err(LlmError::Http(
-                    "on-device local_model_request timed out".into(),
-                ));
-            }
+            if is_cancelled() { break Err(LlmError::Cancelled); }
+            if Instant::now() >= deadline { break Err(LlmError::Http("on-device local_model_request timed out".into())); }
             match rx.recv_timeout(Duration::from_millis(40)) {
-                Ok(msg) => {
-                    let kind = msg.str_or(&["kind"], "completed");
-                    match kind {
-                        "text_delta" => {
-                            if let Some(delta) = msg.str_any(&["delta"]).filter(|s| !s.is_empty()) {
-                                accumulated_text.push_str(delta);
-                                emit_segments(on_delta, tool_call_filter.push_segments(delta));
-                            }
-                        }
-                        "reasoning_delta" => {
-                            if let Some(delta) = msg.str_any(&["delta"]).filter(|s| !s.is_empty()) {
-                                accumulated_reasoning.push_str(delta);
-                                on_delta(ModelStreamDelta::Reasoning(delta.to_string()));
-                            }
-                        }
-                        "error" => {
-                            if msg.bool_any(&["cancelled"]).unwrap_or(false) {
-                                break Err(LlmError::Cancelled);
-                            }
-                            break Err(LlmError::Http(
-                                msg.str_or(&["error"], "local model failed").to_string(),
-                            ));
-                        }
-                        "completed" | _ => {
-                            let content = msg
-                                .str_any(&["content"])
-                                .map(ToString::to_string)
-                                .unwrap_or_else(|| accumulated_text.clone());
-                            let reasoning = msg
-                                .str_any(&["reasoning"])
-                                .filter(|s| !s.is_empty())
-                                .map(ToString::to_string)
-                                .or_else(|| {
-                                    (!accumulated_reasoning.is_empty())
-                                        .then(|| accumulated_reasoning.clone())
-                                });
-                            let tool_calls = parse_local_tool_calls(msg.get("tool_calls"));
-                            let stop_reason = match msg.str_or(&["stop_reason"], "") {
-                                "tool_calls" | "tool_use" => ModelStopReason::ToolCalls,
-                                "output_limit" | "max_tokens" | "length" => {
-                                    ModelStopReason::OutputLimit
-                                }
-                                "content_filter" => ModelStopReason::ContentFilter,
-                                _ if !tool_calls.is_empty() => ModelStopReason::ToolCalls,
-                                _ => ModelStopReason::Stop,
-                            };
-                            emit_segments(on_delta, tool_call_filter.finish_segments());
-                            let usage = parse_token_usage(msg.get("usage"));
-                            break Ok(nola_llm::adapter::finalize_response(
-                                msg.str_any(&["response_id"]).map(ToString::to_string),
-                                Some(route.model.clone()),
-                                content,
-                                reasoning,
-                                tool_calls,
-                                stop_reason,
-                                usage,
-                                None,
-                            ));
-                        }
+                Ok(msg) => match msg.str_or(&["kind"], "completed") {
+                    "text_delta" => if let Some(d) = msg.str_any(&["delta"]).filter(|s| !s.is_empty()) {
+                        acc_text.push_str(d);
+                        emit_segments(on_delta, tool_call_filter.push_segments(d));
+                    },
+                    "reasoning_delta" => if let Some(d) = msg.str_any(&["delta"]).filter(|s| !s.is_empty()) {
+                        acc_reasoning.push_str(d);
+                        on_delta(ModelStreamDelta::Reasoning(d.to_string()));
+                    },
+                    "error" => break if msg.bool_any(&["cancelled"]).unwrap_or(false) {
+                        Err(LlmError::Cancelled)
+                    } else {
+                        Err(LlmError::Http(msg.str_or(&["error"], "local model failed").to_string()))
+                    },
+                    _ => {
+                        let content = msg.str_any(&["content"]).map(ToString::to_string).unwrap_or_else(|| acc_text.clone());
+                        let reasoning = msg.str_any(&["reasoning"]).filter(|s| !s.is_empty()).map(ToString::to_string)
+                            .or_else(|| (!acc_reasoning.is_empty()).then(|| acc_reasoning.clone()));
+                        let tool_calls = parse_local_tool_calls(msg.get("tool_calls"));
+                        let stop_reason = match msg.str_or(&["stop_reason"], "") {
+                            "tool_calls" | "tool_use" => ModelStopReason::ToolCalls,
+                            "output_limit" | "max_tokens" | "length" => ModelStopReason::OutputLimit,
+                            "content_filter" => ModelStopReason::ContentFilter,
+                            _ if !tool_calls.is_empty() => ModelStopReason::ToolCalls,
+                            _ => ModelStopReason::Stop,
+                        };
+                        emit_segments(on_delta, tool_call_filter.finish_segments());
+                        break Ok(nola_llm::adapter::finalize_response(
+                            msg.str_any(&["response_id"]).map(ToString::to_string),
+                            Some(route.model.clone()), content, reasoning, tool_calls, stop_reason,
+                            parse_token_usage(msg.get("usage")), None,
+                        ));
                     }
-                }
+                },
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break Err(LlmError::Cancelled),
             }
         };
-
         self.bridge.unregister(&req_id);
         outcome
     }
 }
 
-/// Proxy `ToolHandler` for OS-native device tools (Calendar, Reminders, Location,
-/// Contacts, Clipboard, Photo Picker) executed by the mobile/desktop host shell.
+/// Proxy `ToolHandler` for OS-native device tools executed by the host shell.
 struct DeviceProxyToolHandler {
     spec: ToolSpec,
     bridge: HostCallbackBridge,
@@ -489,39 +315,26 @@ struct DeviceProxyToolHandler {
 }
 
 impl ToolHandler for DeviceProxyToolHandler {
-    fn spec(&self) -> ToolSpec {
-        self.spec.clone()
-    }
+    fn spec(&self) -> ToolSpec { self.spec.clone() }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let req_ev = json!({
-            "kind": "device_tool_request",
-            "tool_name": self.spec.schema.name,
-            "arguments": args,
-            "read_only": self.spec.read_only,
+            "kind": "device_tool_request", "tool_name": self.spec.schema.name,
+            "arguments": args, "read_only": self.spec.read_only,
         });
         match self.bridge.request_once(req_ev, self.timeout) {
             Ok(reply) => {
-                let is_error = reply.bool_any(&["is_error"])
-                    .unwrap_or(false);
                 let media = parse_media_array(reply.get("media"));
-                if is_error {
-                    let code = reply.str_any(&["error_code"])
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("device_tool_failed");
+                if reply.bool_any(&["is_error"]).unwrap_or(false) {
+                    let code = reply.str_non_empty(&["error_code"]).unwrap_or("device_tool_failed");
                     let msg = reply.str_or(&["error", "output"], "device tool execution failed");
                     return ToolExecutionResult::err_structured(code, msg, None).with_media(media);
                 }
                 match reply.get("output") {
-                    Some(Value::String(text)) => {
-                        ToolExecutionResult::ok_text(text.clone()).with_media(media)
-                    }
+                    Some(Value::String(text)) => ToolExecutionResult::ok_text(text.clone()).with_media(media),
                     Some(other) if !other.is_null() => {
-                        let summary = reply.str_any(&["summary"])
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| {
-                                serde_json::to_string(other).unwrap_or_else(|_| "{}".into())
-                            });
+                        let summary = reply.str_any(&["summary"]).map(ToString::to_string)
+                            .unwrap_or_else(|| serde_json::to_string(other).unwrap_or_else(|_| "{}".into()));
                         ToolExecutionResult::ok_structured(other.clone(), summary).with_media(media)
                     }
                     _ => ToolExecutionResult::ok_text("ok").with_media(media),
@@ -570,70 +383,34 @@ struct ParsedTurnRequest {
 }
 
 fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, String> {
-    let obj = req
-        .as_object()
-        .ok_or_else(|| "Core agent turn request must be a JSON object".to_string())?;
+    let obj = req.as_object().ok_or("Core agent turn request must be a JSON object")?;
     let media = parse_media_array(obj.get("media"));
-    let attachments = obj
-        .arr_any(&["attachments"])
-        .cloned()
-        .unwrap_or_default();
-    let prompt = obj
-        .str_any(&["prompt", "user_message"])
-        .map(ToString::to_string)
-        .unwrap_or_default();
+    let attachments = obj.arr_any(&["attachments"]).cloned().unwrap_or_default();
+    let prompt = obj.str_any(&["prompt", "user_message"]).map(ToString::to_string).unwrap_or_default();
     if prompt.trim().is_empty() && media.is_empty() && attachments.is_empty() {
-        return Err("missing non-empty 'prompt'".to_string());
+        return Err("missing non-empty 'prompt'".into());
     }
-
-    let conversation_id = obj.str_non_empty(&["conversation_id", "session_id"])
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
-    let run_id = obj.str_non_empty(&["run_id"])
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
-    let user_message_id = obj.str_non_empty(&["user_message_id"])
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("{run_id}:user"));
-    let assistant_message_id = obj.str_non_empty(&["assistant_message_id"])
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("{run_id}:assistant"));
-
-    let is_edited_resend = obj
-        .bool_any(&["is_edited_resend", "isEditedResend"])
-        .unwrap_or(false);
+    let conversation_id = obj.str_non_empty(&["conversation_id", "session_id"]).map(ToString::to_string).unwrap_or_else(new_id);
+    let run_id = obj.str_non_empty(&["run_id"]).map(ToString::to_string).unwrap_or_else(new_id);
+    let user_message_id = obj.str_non_empty(&["user_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:user"));
+    let assistant_message_id = obj.str_non_empty(&["assistant_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:assistant"));
+    let is_edited_resend = obj.bool_any(&["is_edited_resend", "isEditedResend"]).unwrap_or(false);
     let plan_mode = obj.bool_any(&["plan_mode", "planMode"]);
     let resume = obj.bool_any(&["resume"]).unwrap_or(!is_edited_resend);
 
     let mut frozen_system_blocks = Vec::new();
-    if let Some(sys) = obj.str_any(&["system_prompt"])
-        .filter(|s| !s.trim().is_empty())
-    {
-        frozen_system_blocks.push(FrozenSystemBlock {
-            id: "system_prompt".into(),
-            text: sys.to_string(),
-        });
+    if let Some(sys) = obj.str_non_empty(&["system_prompt"]) {
+        frozen_system_blocks.push(FrozenSystemBlock { id: "system_prompt".into(), text: sys.to_string() });
     }
-    if let Some(blocks) = obj.arr_any(&["system_blocks"]) {
-        for (idx, block) in blocks.iter().enumerate() {
-            if let Some(text) = block.str_any(&["text"])
-                .filter(|s| !s.trim().is_empty())
-            {
-                let id = block.str_any(&["id"])
-                    .filter(|s| !s.trim().is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("block_{idx}"));
-                if id == "nola.main-expert-selection" {
-                    let selection: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-                    let selected = selection.arr_any(&["selected_experts"]).map(Vec::as_slice).unwrap_or_default();
-                    frozen_system_blocks.extend(crate::turn_context::expert_blocks(store, selected.iter(), "", false)?);
-                    continue;
-                }
-                frozen_system_blocks.push(FrozenSystemBlock {
-                    id,
-                    text: text.to_string(),
-                });
-            }
+    for (idx, block) in obj.arr_any(&["system_blocks"]).into_iter().flatten().enumerate() {
+        let Some(text) = block.str_non_empty(&["text"]) else { continue };
+        let id = block.str_non_empty(&["id"]).map(ToString::to_string).unwrap_or_else(|| format!("block_{idx}"));
+        if id == "nola.main-expert-selection" {
+            let selection: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            let selected = selection.arr_any(&["selected_experts"]).map(Vec::as_slice).unwrap_or_default();
+            frozen_system_blocks.extend(crate::turn_context::expert_blocks(store, selected.iter(), "", false)?);
+        } else {
+            frozen_system_blocks.push(FrozenSystemBlock { id, text: text.to_string() });
         }
     }
     if frozen_system_blocks.is_empty() {
@@ -642,11 +419,8 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             text: "You are Nola, a helpful, concise, and accurate AI assistant.".into(),
         });
     }
-    let supports_visual_diagrams = obj.bool_any(&["supports_visual_diagrams"]).unwrap_or(true);
-    if supports_visual_diagrams
-        && !frozen_system_blocks
-            .iter()
-            .any(|b| b.text.contains("Visual diagrams (priority:"))
+    if obj.bool_any(&["supports_visual_diagrams"]).unwrap_or(true)
+        && !frozen_system_blocks.iter().any(|b| b.text.contains("Visual diagrams (priority:"))
     {
         frozen_system_blocks.push(FrozenSystemBlock {
             id: "nola_visual_guidance".into(),
@@ -656,186 +430,94 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
 
     let (is_local_host_model, route) = parse_route_config(store, obj.get("route"))?;
     let generation = crate::core_llm_bridge::parse_generation(obj)?;
+    let device_tools = obj.arr_any(&["device_tools"]).into_iter().flatten().filter_map(|raw| {
+        let schema = parse_tool_schema(raw)?;
+        let read_only = raw.bool_any(&["read_only"]).unwrap_or(false);
+        let tier = match raw.str_any(&["tier"]) {
+            Some("deferred") => ToolTier::Deferred,
+            Some("interactive_only") => ToolTier::InteractiveOnly,
+            _ => ToolTier::Core,
+        };
+        let domain = match raw.str_any(&["domain"]) {
+            Some("files_read") => CapabilityDomain::FilesRead,
+            Some("files_write") => CapabilityDomain::FilesWrite,
+            Some("network") => CapabilityDomain::Network,
+            Some("memory") => CapabilityDomain::Memory,
+            Some("interactive_ui") => CapabilityDomain::InteractiveUi,
+            _ if read_only => CapabilityDomain::System,
+            _ => CapabilityDomain::Process,
+        };
+        Some(ToolSpec { schema, tier, domain, read_only })
+    }).collect();
 
-    let mut device_tools = Vec::new();
-    if let Some(tools) = obj.arr_any(&["device_tools"]) {
-        for raw in tools {
-            if let Some(schema) = parse_tool_schema(raw) {
-                let read_only = raw.bool_any(&["read_only"])
-                    .unwrap_or(false);
-                let tier = match raw.str_any(&["tier"]) {
-                    Some("deferred") => ToolTier::Deferred,
-                    Some("interactive_only") => ToolTier::InteractiveOnly,
-                    _ => ToolTier::Core,
-                };
-                let domain = match raw.str_any(&["domain"]) {
-                    Some("files_read") => CapabilityDomain::FilesRead,
-                    Some("files_write") => CapabilityDomain::FilesWrite,
-                    Some("network") => CapabilityDomain::Network,
-                    Some("memory") => CapabilityDomain::Memory,
-                    Some("interactive_ui") => CapabilityDomain::InteractiveUi,
-                    _ if read_only => CapabilityDomain::System,
-                    _ => CapabilityDomain::Process,
-                };
-                device_tools.push(ToolSpec {
-                    schema,
-                    tier,
-                    domain,
-                    read_only,
-                });
-            }
-        }
-    }
-
-    let disable_builtin_tools: Vec<String> = obj.arr_any(&["disable_builtin_tools"])
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::trim))
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let mobile_safe_builtins = obj.bool_any(&["mobile_safe_builtins"])
-        .unwrap_or(false);
-
+    let disable_builtin_tools = obj.arr_any(&["disable_builtin_tools"]).into_iter().flatten()
+        .filter_map(|v| v.as_str().map(str::trim)).filter(|s| !s.is_empty()).map(ToString::to_string).collect();
     let cfg = crate::config::load_active_config(store);
-    let mut explicit_permission_override = None;
+    let mut explicit_perm = None;
     for key in ["permission_profile", "permissionProfile"] {
         if let Some(raw) = obj.get(key) {
-            let profile = PermissionProfile::parse_strict(
-                raw.as_str().ok_or("permission profile must be a string")?,
-            )?;
-            if explicit_permission_override.is_some_and(|p| p != profile) {
-                return Err("conflicting permission profiles".into());
-            }
-            explicit_permission_override = Some(profile);
+            let p = PermissionProfile::parse_strict(raw.as_str().ok_or("permission profile must be a string")?)?;
+            if explicit_perm.is_some_and(|prev| prev != p) { return Err("conflicting permission profiles".into()); }
+            explicit_perm = Some(p);
         }
     }
-    let explicit_auto_recall = obj.bool_any(&["auto_recall_memory"]);
     let turn_policy = crate::turn_context::resolve_turn_policy(
-        store,
-        &cfg,
-        Some(&conversation_id),
-        explicit_auto_recall,
-        explicit_permission_override,
+        store, &cfg, Some(&conversation_id), obj.bool_any(&["auto_recall_memory"]), explicit_perm,
     );
-    let permission_profile = turn_policy.effective_permission_profile;
-
-    let max_steps = obj.u64_any(&["max_steps"])
-        .map(|n| n as usize)
-        .unwrap_or(24);
-    let stream = obj.bool_any(&["stream"]).unwrap_or(true);
-    let timeout_secs = obj.u64_any(&["timeout_secs"])
-        .unwrap_or(180)
-        .clamp(10, 900);
-    let auto_recall_memory = turn_policy.auto_recall_memory;
-    let publish_live_journal = obj.bool_any(&["publish_live_journal"])
-        .unwrap_or(true);
-    let supports_a2ui = obj
-        .bool_any(&["supports_a2ui", "supportsA2ui"])
-        .unwrap_or(true);
-    let persist_user_message = obj.bool_any(&["persist_user_message"])
-        .unwrap_or(publish_live_journal);
-    let enable_approval_callback = obj.bool_any(&["enable_approval_callback"])
-        .unwrap_or(true);
-    let enable_user_input_callback = obj.bool_any(&["enable_user_input_callback"])
-        .unwrap_or(true);
-    let req_network_allowed = obj.bool_any(&["network_allowed"]).unwrap_or(true);
-    let network_allowed = turn_policy.network_allowed && req_network_allowed;
-    let json_schema = obj.get("json_schema").cloned().filter(|v| !v.is_null());
-    let execution_backend = obj
-        .str_non_empty(&["execution_backend", "executionBackend"])
-        .map(ToString::to_string);
-    let expert_id = obj
-        .str_non_empty(&["expert_id", "expertId"])
-        .map(ToString::to_string);
-    let expert_name = obj
-        .str_non_empty(&["expert_name", "expertName"])
-        .map(ToString::to_string);
+    let publish_live_journal = obj.bool_any(&["publish_live_journal"]).unwrap_or(true);
 
     Ok(ParsedTurnRequest {
-        conversation_id,
-        run_id,
-        user_message_id,
-        assistant_message_id,
-        persist_user_message,
+        conversation_id, run_id, user_message_id, assistant_message_id,
+        persist_user_message: obj.bool_any(&["persist_user_message"]).unwrap_or(publish_live_journal),
         attachment_caption: obj.str_any(&["user_content_json"]).and_then(|raw| {
             let meta = serde_json::from_str::<Value>(raw).ok()?;
             let payload = meta["nola.attachments"].as_str().filter(|s| !s.is_empty())?;
             let caption = meta.str_any(&["displayText", "nola.displayMessage"])?;
             Some((caption.to_owned(), payload.to_owned()))
         }),
-        attachments,
-        is_edited_resend,
-        plan_mode,
-        resume,
-        prompt,
-        media,
-        frozen_system_blocks,
-        is_local_host_model,
-        route,
-        generation,
-        device_tools,
-        disable_builtin_tools,
-        mobile_safe_builtins,
-        permission_profile,
+        attachments, is_edited_resend, plan_mode, resume, prompt, media, frozen_system_blocks,
+        is_local_host_model, route, generation, device_tools, disable_builtin_tools,
+        mobile_safe_builtins: obj.bool_any(&["mobile_safe_builtins"]).unwrap_or(false),
+        permission_profile: turn_policy.effective_permission_profile,
+        auto_recall_memory: turn_policy.auto_recall_memory,
+        network_allowed: turn_policy.network_allowed && obj.bool_any(&["network_allowed"]).unwrap_or(true),
         turn_policy,
-        max_steps,
-        stream,
-        timeout_secs,
-        auto_recall_memory,
+        max_steps: obj.u64_any(&["max_steps"]).map(|n| n as usize).unwrap_or(24),
+        stream: obj.bool_any(&["stream"]).unwrap_or(true),
+        timeout_secs: obj.u64_any(&["timeout_secs"]).unwrap_or(180).clamp(10, 900),
         publish_live_journal,
-        supports_a2ui,
-        enable_approval_callback,
-        enable_user_input_callback,
-        network_allowed,
-        json_schema,
-        execution_backend,
-        expert_id,
-        expert_name,
+        supports_a2ui: obj.bool_any(&["supports_a2ui", "supportsA2ui"]).unwrap_or(true),
+        enable_approval_callback: obj.bool_any(&["enable_approval_callback"]).unwrap_or(true),
+        enable_user_input_callback: obj.bool_any(&["enable_user_input_callback"]).unwrap_or(true),
+        json_schema: obj.get("json_schema").cloned().filter(|v| !v.is_null()),
+        execution_backend: obj.str_non_empty(&["execution_backend", "executionBackend"]).map(ToString::to_string),
+        expert_id: obj.str_non_empty(&["expert_id", "expertId"]).map(ToString::to_string),
+        expert_name: obj.str_non_empty(&["expert_name", "expertName"]).map(ToString::to_string),
     })
 }
 
-fn parse_route_config(
-    store: &Store,
-    raw_route: Option<&Value>,
-) -> Result<(bool, ModelRouteConfig), String> {
-    let Some(obj) = raw_route.and_then(|v| v.as_object()) else {
+fn parse_route_config(store: &Store, raw_route: Option<&Value>) -> Result<(bool, ModelRouteConfig), String> {
+    let Some(obj) = raw_route.and_then(Value::as_object) else {
         let active_cfg = crate::config::load_active_config(store);
         let mut route = crate::config::resolve_model_route(&active_cfg)
             .map_err(|e| format!("no route supplied and active config route unavailable: {e}"))?;
         crate::config::ensure_fresh_route_credentials(store, &mut route);
         return Ok((false, route));
     };
-
-    let mode = obj.str_any(&["mode"])
-        .map(str::trim)
-        .unwrap_or("");
-    let endpoint = obj.str_any(&["endpoint", "base_url"])
-        .map(str::trim)
-        .unwrap_or("");
+    let mode = obj.str_any(&["mode"]).map(str::trim).unwrap_or("");
+    let endpoint = obj.str_any(&["endpoint", "base_url"]).map(str::trim).unwrap_or("");
     let is_local_host = mode.eq_ignore_ascii_case("local_host")
         || mode.eq_ignore_ascii_case("local")
         || (mode.is_empty() && endpoint.is_empty());
-
-    let model = obj.str_non_empty(&["model"])
-        .unwrap_or(if is_local_host { "local-device" } else { "" })
-        .to_string();
-    if model.is_empty() {
-        return Err("missing non-empty 'route.model'".into());
-    }
+    let model = obj.str_non_empty(&["model"]).unwrap_or(if is_local_host { "local-device" } else { "" }).to_string();
+    if model.is_empty() { return Err("missing non-empty 'route.model'".into()); }
     if crate::model_control::chatgpt_plan::is_plan_reference(endpoint)
         || crate::model_control::chatgpt_plan::is_plan_reference(&model)
     {
         let source = if crate::model_control::chatgpt_plan::is_plan_reference(endpoint) {
             endpoint.to_string()
         } else {
-            model
-                .split_once('/')
-                .map(|(prefix, _)| prefix.to_string())
-                .unwrap_or_default()
+            model.split_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
         };
         let mut route = crate::model_control::chatgpt_plan::route(store, &source, &model)
             .map_err(|e| format!("chatgpt_plan route unavailable: {e}"))?;
@@ -845,21 +527,15 @@ fn parse_route_config(
     if !is_local_host && endpoint.is_empty() {
         return Err("missing non-empty 'route.endpoint' for remote route".into());
     }
-
     let mut route = crate::core_llm_bridge::native_route(
-        obj,
-        if is_local_host { "" } else { endpoint },
-        &model,
+        obj, if is_local_host { "" } else { endpoint }, &model,
         if is_local_host { "local_host" } else { "core_agent_turn" },
     )?;
     route.prompt_cache_key.get_or_insert_with(|| {
-        let id = obj.str_non_empty(&["connection_id"])
-            .unwrap_or(if is_local_host { "local_host" } else { "core" });
+        let id = obj.str_non_empty(&["connection_id"]).unwrap_or(if is_local_host { "local_host" } else { "core" });
         format!("nola-v2-{id}")
     });
-    if !is_local_host {
-        crate::config::ensure_fresh_route_credentials(store, &mut route);
-    }
+    if !is_local_host { crate::config::ensure_fresh_route_credentials(store, &mut route); }
     Ok((is_local_host, route))
 }
 
@@ -875,29 +551,17 @@ fn run_agent_turn_worker(
     approval_prefix: String,
     ev_tx: mpsc::Sender<Value>,
 ) {
-    let bridge = HostCallbackBridge {
-        ev_tx: ev_tx.clone(),
-        pending,
-        next_req,
-        cancel: Arc::clone(&cancel),
-    };
-
+    let bridge = HostCallbackBridge { ev_tx: ev_tx.clone(), pending, next_req, cancel: Arc::clone(&cancel) };
     let caller: Arc<dyn ModelCaller> = if req.is_local_host_model {
-        Arc::new(LocalHostModelCaller {
-            bridge: bridge.clone(),
-            timeout: Duration::from_secs(req.timeout_secs),
-        })
+        Arc::new(LocalHostModelCaller { bridge: bridge.clone(), timeout: Duration::from_secs(req.timeout_secs) })
     } else {
         match crate::config::http_model_caller(req.timeout_secs) {
             Ok(http_caller) => Arc::new(http_caller.with_generation(req.generation.clone())),
             Err(e) => {
                 let canon = CanonicalError::from(&e);
                 let _ = ev_tx.send(json!({
-                    "kind": "turn_failed",
-                    "error": e.user_friendly_message(),
-                    "canonical_error": canon,
-                    "error_detail": canon,
-                    "cancelled": false,
+                    "kind": "turn_failed", "error": e.user_friendly_message(),
+                    "canonical_error": canon, "error_detail": canon, "cancelled": false,
                 }));
                 return;
             }
@@ -907,148 +571,84 @@ fn run_agent_turn_worker(
     let mut reg = suite.tool_registry();
     let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
     crate::orchestrator::tools::register_orchestration_tools(&mut reg, store.clone());
+    reg.register(Arc::new(crate::image_gen_tool::ImageGenerationTool::new(Arc::new(store.clone()))));
 
     let planning_state = Arc::new(PlanningState::default());
     register_planning_tools(store.clone(), &planning_state, &mut reg);
-
     if req.enable_user_input_callback {
         let bridge_ui = bridge.clone();
         let cb: UserInputCallback = Arc::new(move |question: &str, options: &[String]| {
-            let ev = json!({
-                "kind": "user_question",
-                "question": question,
-                "options": options,
-            });
-            match bridge_ui.request_once(ev, Duration::from_secs(300)) {
-                Ok(reply) => {
-                    if reply.bool_any(&["cancelled"])
-                        .unwrap_or(false)
-                    {
-                        return None;
-                    }
-                    reply.str_any(&["answer", "response"])
-                        .map(ToString::to_string)
-                }
-                Err(_) => None,
-            }
+            let reply = bridge_ui.request_once(
+                json!({"kind": "user_question", "question": question, "options": options}),
+                Duration::from_secs(300),
+            ).ok()?;
+            (!reply.bool_any(&["cancelled"]).unwrap_or(false))
+                .then(|| reply.str_any(&["answer", "response"]).map(ToString::to_string))
+                .flatten()
         });
         planning_state.set_user_input_callback_for_session(&req.conversation_id, Some(cb));
     }
-
     if req.mobile_safe_builtins {
-        for name in DESKTOP_ONLY_BUILTIN_TOOLS {
-            reg.unregister(name);
-        }
+        for name in DESKTOP_ONLY_BUILTIN_TOOLS { reg.unregister(name); }
     }
-    for name in &req.disable_builtin_tools {
-        reg.unregister(name);
-    }
-
+    for name in &req.disable_builtin_tools { reg.unregister(name); }
     for spec in &req.device_tools {
         reg.register(Arc::new(DeviceProxyToolHandler {
-            spec: spec.clone(),
-            bridge: bridge.clone(),
-            timeout: Duration::from_secs(req.timeout_secs),
+            spec: spec.clone(), bridge: bridge.clone(), timeout: Duration::from_secs(req.timeout_secs),
         }));
     }
-
     let control = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
     nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &control.active_toolset_ids);
 
-    let approval_cb: Option<ApprovalCallback> = if req.enable_approval_callback {
-        let owner = req.conversation_id.clone();
-        let run = req.run_id.clone();
-        let events = ev_tx.clone();
-        Some(crate::turn_context::build_hub_approval_callback(
-            store.clone(),
-            crate::shared_conversation_runtime().interactions(),
-            req.conversation_id.clone(),
-            Some(req.run_id.clone()),
-            workspace_root.clone(),
-            false,
-            approval_prefix,
-            Duration::from_secs(300),
-            Arc::clone(&cancel),
-            None,
-            move |p| {
-                let event = json!({
-                    "kind": "approval_request", "request_id": p.request_id,
-                    "conversation_id": owner, "run_id": run, "tool": p.tool_name,
-                    "arguments": p.review_args, "reason": nola_llm::PrivacyRedactor::redact_text(p.reason),
-                    "allow_session_grant": p.meta.allow_session_grant,
-                    "risk_level": p.meta.risk_level, "target_preview": p.meta.target_preview,
-                    "expires_at_ms": p.expires_at_ms,
-                });
-                events.send(event).is_ok()
-            },
+    let approval_cb: Option<ApprovalCallback> = req.enable_approval_callback.then(|| {
+        let (owner, run, events) = (req.conversation_id.clone(), req.run_id.clone(), ev_tx.clone());
+        crate::turn_context::build_hub_approval_callback(
+            store.clone(), crate::shared_conversation_runtime().interactions(),
+            req.conversation_id.clone(), Some(req.run_id.clone()), workspace_root.clone(),
+            false, approval_prefix, Duration::from_secs(300), Arc::clone(&cancel), None,
+            move |p| events.send(json!({
+                "kind": "approval_request", "request_id": p.request_id,
+                "conversation_id": owner, "run_id": run, "tool": p.tool_name,
+                "arguments": p.review_args, "reason": nola_llm::PrivacyRedactor::redact_text(p.reason),
+                "allow_session_grant": p.meta.allow_session_grant, "risk_level": p.meta.risk_level,
+                "target_preview": p.meta.target_preview, "expires_at_ms": p.expires_at_ms,
+            })).is_ok(),
             |_, _, _, _| {},
-        ))
-    } else {
-        None
-    };
+        )
+    });
 
-    let effective_plan_mode = req
-        .plan_mode
-        .unwrap_or_else(|| nola_engine::is_plan_mode(&store, &req.conversation_id));
-    if let Some(explicit_plan_mode) = req.plan_mode {
-        let key = format!("plan_mode:{}", req.conversation_id);
-        if store.get_kv(&key).ok().flatten().is_some()
-            && nola_engine::is_plan_mode(&store, &req.conversation_id) != explicit_plan_mode
+    let effective_plan_mode = req.plan_mode.unwrap_or_else(|| nola_engine::is_plan_mode(&store, &req.conversation_id));
+    if let Some(explicit) = req.plan_mode {
+        if store.get_kv(&format!("plan_mode:{}", req.conversation_id)).ok().flatten().is_some()
+            && nola_engine::is_plan_mode(&store, &req.conversation_id) != explicit
         {
-            let _ = nola_engine::set_plan_mode(&store, &req.conversation_id, explicit_plan_mode);
+            let _ = nola_engine::set_plan_mode(&store, &req.conversation_id, explicit);
         }
     }
-
     let user_home = suite.user_home.clone().or_else(|| {
-        std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
+        std::env::var_os("HOME").filter(|v| !v.is_empty())
             .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
             .map(PathBuf::from)
             .or_else(|| {
-                let drive = std::env::var("HOMEDRIVE").ok()?;
-                let path = std::env::var("HOMEPATH").ok()?;
-                let combined = format!("{drive}{path}");
+                let combined = format!("{}{}", std::env::var("HOMEDRIVE").ok()?, std::env::var("HOMEPATH").ok()?);
                 (!combined.trim().is_empty()).then(|| PathBuf::from(combined))
             })
     });
     let mut policy = crate::turn_context::hydrate_effective_policy(
-        &store,
-        &workspace_root,
-        user_home.as_deref(),
-        &req.turn_policy,
-        req.network_allowed,
-        effective_plan_mode,
+        &store, &workspace_root, user_home.as_deref(), &req.turn_policy, req.network_allowed, effective_plan_mode,
     );
-    if policy.profile != req.permission_profile {
-        policy.profile = req.permission_profile;
-    }
-
-    let hooks = crate::web_api::load_configured_hooks(
-        &store,
-        &workspace_root,
-        user_home.as_deref(),
-        policy.workspace_trusted,
-    );
+    policy.profile = req.permission_profile;
+    let hooks = crate::web_api::load_configured_hooks(&store, &workspace_root, user_home.as_deref(), policy.workspace_trusted);
 
     let run_cfg = AgentRunConfig {
-        session_id: Some(req.conversation_id.clone()),
-        resume: req.resume,
-        route: req.route.clone(),
+        session_id: Some(req.conversation_id.clone()), resume: req.resume, route: req.route.clone(),
         frozen_system_blocks: req.frozen_system_blocks.clone(),
         host_capabilities: HostCapabilities {
-            interactive_user_input: req.enable_user_input_callback,
-            network_allowed: req.network_allowed,
+            interactive_user_input: req.enable_user_input_callback, network_allowed: req.network_allowed,
         },
-        policy,
-        hooks,
-        approval: approval_cb,
-        max_steps: req.max_steps,
-        force_tool_set: ForceToolSet::default(),
-        stream: req.stream,
-        json_schema: req.json_schema.clone(),
-        cancel: Arc::clone(&cancel),
-        auto_recall_memory: req.auto_recall_memory,
-        inbox: None,
+        policy, hooks, approval: approval_cb, max_steps: req.max_steps,
+        force_tool_set: ForceToolSet::default(), stream: req.stream, json_schema: req.json_schema.clone(),
+        cancel: Arc::clone(&cancel), auto_recall_memory: req.auto_recall_memory, inbox: None,
     };
 
     let mut ctx = ToolContext::new(&workspace_root)
@@ -1067,13 +667,10 @@ fn run_agent_turn_worker(
     };
     let admission = crate::runtime_state::conversation_commit_guard();
     if !runtime.try_reserve_turn(&req.conversation_id, Arc::clone(&cancel)) {
-        emit_turn_failed(
-            CanonicalError::from_code("conversation_busy", "Conversation already has an active turn"),
-            false,
-        );
+        emit_turn_failed(CanonicalError::from_code("conversation_busy", "Conversation already has an active turn"), false);
         return;
     }
-    // A durable owner requires a platform where we can establish process death.
+
     let checkpoint = cfg!(unix) && req.publish_live_journal && req.persist_user_message;
     let checkpoint_key = format!("embedded_turn:{}", req.conversation_id);
     struct EmbeddedTurnSlotGuard {
@@ -1090,67 +687,47 @@ fn run_agent_turn_worker(
             if let Some(ref key) = self.checkpoint_key {
                 let _ = self.store.with_write_tx(|tx| {
                     if let Some(owner) = tx.get_kv(key)? {
-                        if owner["run_id"] == self.run_id
-                            && owner["assistant_message_id"] == self.assistant_message_id
-                        {
+                        if owner["run_id"] == self.run_id && owner["assistant_message_id"] == self.assistant_message_id {
                             tx.delete_kv(key)?;
                         }
                     }
                     Ok(())
                 });
             }
-            self.runtime
-                .release_turn_slot(&self.conversation_id, &self.cancel_flag);
+            self.runtime.release_turn_slot(&self.conversation_id, &self.cancel_flag);
         }
     }
     let mut turn_guard = EmbeddedTurnSlotGuard {
-        runtime: Arc::clone(&runtime),
-        store: store.clone(),
-        conversation_id: req.conversation_id.clone(),
-        cancel_flag: Arc::clone(&cancel),
-        checkpoint_key: checkpoint.then(|| checkpoint_key.clone()),
-        run_id: req.run_id.clone(),
-        assistant_message_id: req.assistant_message_id.clone(),
+        runtime: Arc::clone(&runtime), store: store.clone(), conversation_id: req.conversation_id.clone(),
+        cancel_flag: Arc::clone(&cancel), checkpoint_key: checkpoint.then(|| checkpoint_key.clone()),
+        run_id: req.run_id.clone(), assistant_message_id: req.assistant_message_id.clone(),
     };
-    let mut control_state =
-        crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
+
+    let mut control_state = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
     control_state.plan_mode = effective_plan_mode;
-    // Durably persist the user message in SQLite so load_conversation / projection_v1
-    // immediately reflects the submitted turn across reloads and switches.
     if req.persist_user_message {
         let created_at_ms = now_ms();
-        // Keep the original model context for subsequent turns. Only the
-        // presentation projection uses the caption and native file references.
         let mut event = json!({
-            "id": req.user_message_id,
-            "role": "user",
-            "content": req.prompt,
-            "created_at_ms": created_at_ms,
+            "id": req.user_message_id, "role": "user", "content": req.prompt, "created_at_ms": created_at_ms,
         });
         if let Some((caption, payload)) = &req.attachment_caption {
             event["display_text"] = json!(caption);
             event["attachment_payload"] = json!(payload);
         }
-        if !req.attachments.is_empty() {
-            event["attachments"] = json!(req.attachments);
-        }
-        if req.is_edited_resend {
-            event["is_edited_resend"] = json!(true);
-        }
-        let admitted = store.with_write_tx(|tx| {
+        if !req.attachments.is_empty() { event["attachments"] = json!(req.attachments); }
+        if req.is_edited_resend { event["is_edited_resend"] = json!(true); }
+        if let Err(error) = store.with_write_tx(|tx| {
             if tx.get_kv(&format!("conversation_tombstone:{}", req.conversation_id))?.is_some() {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
             }
             if tx.get_session(&req.conversation_id)?.is_none() {
-                let title = nola_engine::conversation_title::message_title(&event).unwrap_or_default();
                 tx.upsert_session(&nola_types::Session {
                     id: req.conversation_id.clone(),
-                    title,
+                    title: nola_engine::conversation_title::message_title(&event).unwrap_or_default(),
                     workspace_root: workspace_root.display().to_string(),
                     model_connection: Some(req.route.connection_id.clone()),
                     model_id: Some(req.route.model.clone()),
-                    created_at_ms,
-                    updated_at_ms: created_at_ms,
+                    created_at_ms, updated_at_ms: created_at_ms,
                 })?;
             }
             let user = tx.append_event(&req.conversation_id, "user_message", event, 50_000)?;
@@ -1168,139 +745,84 @@ fn run_agent_turn_worker(
                 }))?;
             }
             Ok(())
-        });
-        if let Err(error) = admitted {
+        }) {
             emit_turn_failed(CanonicalError::from(&error), false);
             return;
         }
         let _ = ev_tx.send(json!({
-            "kind": "user_message_committed",
-            "conversation_id": req.conversation_id,
-            "message_id": req.user_message_id,
+            "kind": "user_message_committed", "conversation_id": req.conversation_id, "message_id": req.user_message_id,
         }));
     }
 
     runtime.set_control_state(&req.conversation_id, control_state);
-    runtime.begin_turn(
-        &req.conversation_id,
-        req.run_id.clone(),
-        req.route.model.clone(),
-        Arc::clone(&cancel),
-    );
-
+    runtime.begin_turn(&req.conversation_id, req.run_id.clone(), req.route.model.clone(), Arc::clone(&cancel));
     drop(admission);
-    let mut journal = if req.publish_live_journal {
-        let run_state = json!({
-            "conversation_id": req.conversation_id,
-            "run_id": req.run_id,
+
+    let mut journal = req.publish_live_journal.then(|| LiveJournalPublisher::new(
+        json!({
+            "conversation_id": req.conversation_id, "run_id": req.run_id,
             "assistant_message_id": req.assistant_message_id,
-            "status": "running",
-            "journal_seq": 0,
-            "started_at_ms": now_ms(),
-        });
-        Some(LiveJournalPublisher::new(
-            run_state,
-            "core_embedded".into(),
-            1,
-            Some(workspace_root.clone()),
-        ))
-    } else {
-        None
-    };
+            "status": "running", "journal_seq": 0, "started_at_ms": now_ms(),
+        }),
+        "core_embedded".into(), 1, Some(workspace_root.clone()),
+    ));
 
     let input = TurnAttachments::prepare(req.media, &req.attachments, req.route.capabilities.native_pdf_input, true);
     let effective_prompt = input.render(&req.prompt, reg.get("read_file").map(|_| &mut ctx));
-    let effective_media = input.media;
-
     let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller);
     let run_id_ref = req.run_id.clone();
 
     let ui_owner = nola_modules::a2ui::UiSurfaceOwner {
-        authority_id: ui_authority_id,
-        conversation_id: req.conversation_id.clone(),
-        participant_id: "assistant".into(),
-        context_id: "conversation".into(),
-        originating_run_id: req.run_id.clone(),
-        message_id: req.assistant_message_id.clone(),
-        part_id: String::new(),
+        authority_id: ui_authority_id, conversation_id: req.conversation_id.clone(),
+        participant_id: "assistant".into(), context_id: "conversation".into(),
+        originating_run_id: req.run_id.clone(), message_id: req.assistant_message_id.clone(), part_id: String::new(),
     };
     let ui_surface_prefix = format!(
         "ui_{}",
-        req.run_id
-            .trim_start_matches("run-")
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .take(12)
-            .collect::<String>()
+        req.run_id.trim_start_matches("run-").chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()
     );
     let mut ui_compiler = req.supports_a2ui.then(|| {
-        nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(
-            ui_surface_prefix.clone(),
-        )
+        nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone())
     });
     let mut visible_text_acc = String::new();
     let mut committed_visible_text_len: usize = 0;
 
-    let emit_streaming_ui_output =
-        |out: nola_modules::intelligent_ui::StreamingUiOutput,
-         visible_text_acc: &mut String,
-         journal: &mut Option<LiveJournalPublisher>| {
-            if !out.visible_text_delta.is_empty() {
-                visible_text_acc.push_str(&out.visible_text_delta);
-                let filtered = AgentEvent::TextDelta {
-                    delta: out.visible_text_delta,
-                };
-                runtime.apply_event(&req.conversation_id, &filtered);
-                if let Some(j) = journal.as_mut() {
-                    for frame in j.on_agent_event(&store, &filtered) {
-                        let _ = ev_tx.send(json!({
-                            "kind": "journal_committed",
-                            "frame": frame,
-                        }));
-                    }
+    let emit_streaming_ui_output = |out: nola_modules::intelligent_ui::StreamingUiOutput,
+                                    visible_text_acc: &mut String,
+                                    journal: &mut Option<LiveJournalPublisher>| {
+        if !out.visible_text_delta.is_empty() {
+            visible_text_acc.push_str(&out.visible_text_delta);
+            let filtered = AgentEvent::TextDelta { delta: out.visible_text_delta };
+            runtime.apply_event(&req.conversation_id, &filtered);
+            if let Some(j) = journal.as_mut() {
+                for frame in j.on_agent_event(&store, &filtered) {
+                    let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
                 }
-                let _ = ev_tx.send(normalize_agent_event(&filtered, &run_id_ref));
             }
-            for update in out.updates {
-                let result = if update.is_delete {
-                    nola_modules::a2ui::delete_ui_surface(
-                        &store,
-                        &req.conversation_id,
-                        &update.surface_id,
-                    )
-                } else {
-                    nola_modules::a2ui::render_ui_surface_for_owner(
-                        &store,
-                        ui_owner.clone(),
-                        &update.spec,
-                    )
-                };
-                if let Ok(Some(snapshot)) = result {
-                    if let Ok(val) = serde_json::to_value(&snapshot) {
-                        runtime.record_ui_surface(&req.conversation_id, val.clone());
-                        if let Some(j) = journal.as_mut() {
-                            for frame in j.publish_ui_surface(&store, &snapshot) {
-                                let _ = ev_tx.send(json!({
-                                    "kind": "journal_committed",
-                                    "frame": frame,
-                                }));
-                            }
+            let _ = ev_tx.send(normalize_agent_event(&filtered, &run_id_ref));
+        }
+        for update in out.updates {
+            let result = if update.is_delete {
+                nola_modules::a2ui::delete_ui_surface(&store, &req.conversation_id, &update.surface_id)
+            } else {
+                nola_modules::a2ui::render_ui_surface_for_owner(&store, ui_owner.clone(), &update.spec)
+            };
+            if let Ok(Some(snapshot)) = result {
+                if let Ok(val) = serde_json::to_value(&snapshot) {
+                    runtime.record_ui_surface(&req.conversation_id, val.clone());
+                    if let Some(j) = journal.as_mut() {
+                        for frame in j.publish_ui_surface(&store, &snapshot) {
+                            let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
                         }
-                        let _ = ev_tx.send(json!({
-                            "kind": "ui_surface",
-                            "snapshot": val,
-                        }));
                     }
+                    let _ = ev_tx.send(json!({"kind": "ui_surface", "snapshot": val}));
                 }
             }
-        };
+        }
+    };
 
     let result = engine.run_identified(
-        &ctx,
-        &effective_prompt,
-        effective_media,
-        run_cfg,
-        Some(&run_id_ref),
+        &ctx, &effective_prompt, input.media, run_cfg, Some(&run_id_ref),
         |mut agent_ev| {
             if runtime.active_run_id(&req.conversation_id).as_deref() != Some(&run_id_ref) {
                 cancel.store(true, Ordering::Release);
@@ -1309,108 +831,83 @@ fn run_agent_turn_worker(
             if let Some(compiler) = ui_compiler.as_mut() {
                 match &agent_ev {
                     AgentEvent::StreamReset => {
-                        *compiler =
-                            nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(
-                                ui_surface_prefix.clone(),
-                            );
-                        visible_text_acc
-                            .truncate(committed_visible_text_len.min(visible_text_acc.len()));
+                        *compiler = nola_modules::intelligent_ui::StreamingUiCompiler::with_surface_prefix(ui_surface_prefix.clone());
+                        visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
                     }
                     AgentEvent::TextDelta { delta } => {
-                        let out = compiler.push_delta(delta);
-                        emit_streaming_ui_output(out, &mut visible_text_acc, &mut journal);
+                        emit_streaming_ui_output(compiler.push_delta(delta), &mut visible_text_acc, &mut journal);
                         return;
                     }
                     AgentEvent::ToolStarted { .. } => {
-                        let tail = compiler.finish();
-                        emit_streaming_ui_output(tail, &mut visible_text_acc, &mut journal);
+                        emit_streaming_ui_output(compiler.finish(), &mut visible_text_acc, &mut journal);
                         committed_visible_text_len = visible_text_acc.len();
                     }
                     AgentEvent::TurnCompleted { final_text, .. } => {
-                        if visible_text_acc.is_empty()
-                            && compiler.surface_count() == 0
-                            && compiler.active_surface_id().is_none()
-                            && !final_text.is_empty()
+                        if visible_text_acc.is_empty() && compiler.surface_count() == 0
+                            && compiler.active_surface_id().is_none() && !final_text.is_empty()
                         {
-                            let pushed = compiler.push_delta(final_text);
-                            emit_streaming_ui_output(pushed, &mut visible_text_acc, &mut journal);
+                            emit_streaming_ui_output(compiler.push_delta(final_text), &mut visible_text_acc, &mut journal);
                         }
-                        let tail = compiler.finish();
-                        emit_streaming_ui_output(tail, &mut visible_text_acc, &mut journal);
+                        emit_streaming_ui_output(compiler.finish(), &mut visible_text_acc, &mut journal);
                     }
                     _ => {}
                 }
                 if let AgentEvent::TurnCompleted { final_text, .. } = &mut agent_ev {
                     if compiler.surface_count() > 0 || !visible_text_acc.is_empty() {
-                        *final_text = visible_text_acc.clone();
+                        final_text.clone_from(&visible_text_acc);
                     }
                 }
-            } else if let AgentEvent::TextDelta { delta } = &agent_ev {
-                visible_text_acc.push_str(delta);
-            } else if let AgentEvent::StreamReset = &agent_ev {
-                visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len()));
-            } else if let AgentEvent::ToolStarted { .. } = &agent_ev {
-                committed_visible_text_len = visible_text_acc.len();
+            } else {
+                match &agent_ev {
+                    AgentEvent::TextDelta { delta } => visible_text_acc.push_str(delta),
+                    AgentEvent::StreamReset => visible_text_acc.truncate(committed_visible_text_len.min(visible_text_acc.len())),
+                    AgentEvent::ToolStarted { .. } => committed_visible_text_len = visible_text_acc.len(),
+                    _ => {}
+                }
             }
-
             runtime.apply_event(&req.conversation_id, &agent_ev);
             if let Some(j) = journal.as_mut() {
                 for frame in j.on_agent_event(&store, &agent_ev) {
-                    let _ = ev_tx.send(json!({
-                        "kind": "journal_committed",
-                        "frame": frame,
-                    }));
+                    let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
                 }
             }
-            let normalized = normalize_agent_event(&agent_ev, &run_id_ref);
-            let _ = ev_tx.send(normalized);
+            let _ = ev_tx.send(normalize_agent_event(&agent_ev, &run_id_ref));
         },
     );
 
     if let Some(compiler) = ui_compiler.as_mut() {
-        let tail = compiler.finish();
-        emit_streaming_ui_output(tail, &mut visible_text_acc, &mut journal);
+        emit_streaming_ui_output(compiler.finish(), &mut visible_text_acc, &mut journal);
     }
-
     planning_state.clear_session(&req.conversation_id);
 
-    // Consume the runtime's finalized output exactly once. Its reset boundary
-    // preserves completed steps and discards partial provider attempts.
     let _commit = crate::runtime_state::conversation_commit_guard();
+    let emit_cancelled = || {
+        let _ = ev_tx.send(json!({
+            "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
+            "error": "cancelled", "cancelled": true
+        }));
+    };
     if runtime.active_run_id(&req.conversation_id).as_deref() != Some(&req.run_id) {
-        let _ = ev_tx.send(json!({"kind":"turn_failed","session_id":req.conversation_id,
-            "run_id":req.run_id,"error":"cancelled","cancelled":true}));
+        emit_cancelled();
         return;
     }
     let cancelled = cancel.load(Ordering::Acquire)
         || matches!(&result, Ok(res) if res.cancelled)
         || matches!(&result, Err(nola_engine::AgentError::Cancelled));
-    let compiled_inline_ui = ui_compiler
-        .as_ref()
-        .is_some_and(|c| c.surface_count() > 0);
+    let compiled_inline_ui = ui_compiler.as_ref().is_some_and(|c| c.surface_count() > 0);
     let artifact = match &result {
         Ok(res) => {
-            let clean_final_text = if req.supports_a2ui && (compiled_inline_ui || !visible_text_acc.is_empty()) {
+            let clean = if req.supports_a2ui && (compiled_inline_ui || !visible_text_acc.is_empty()) {
                 visible_text_acc.as_str()
             } else {
                 res.final_text.as_str()
             };
-            runtime.finish_turn_ok(
-                &req.conversation_id, clean_final_text, res.usage.clone(), cancelled,
-            )
+            runtime.finish_turn_ok(&req.conversation_id, clean, res.usage.clone(), cancelled)
         }
-        Err(_) if cancelled => runtime.finish_turn_ok(
-            &req.conversation_id, "", Default::default(), true,
-        ),
-        Err(err) => runtime.finish_turn_error_canonical(
-            &req.conversation_id, CanonicalError::from(err),
-        ),
+        Err(_) if cancelled => runtime.finish_turn_ok(&req.conversation_id, "", Default::default(), true),
+        Err(err) => runtime.finish_turn_error_canonical(&req.conversation_id, CanonicalError::from(err)),
     };
-    let Some(artifact) = artifact else {
-        let _ = ev_tx.send(json!({"kind":"turn_failed","session_id":req.conversation_id,
-            "run_id":req.run_id,"error":"cancelled","cancelled":true}));
-        return;
-    };
+    let Some(artifact) = artifact else { emit_cancelled(); return };
     let status = if cancelled {
         "cancelled"
     } else if result.is_err() {
@@ -1424,29 +921,16 @@ fn run_agent_turn_worker(
         let tools: Vec<_> = artifact.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect();
         let model_id = (!req.route.model.trim().is_empty()).then_some(req.route.model.as_str());
         let mut event = json!({
-            "id": req.assistant_message_id,
-            "run_id": req.run_id,
-            "role": "assistant",
-            "content": artifact.text,
-            "reasoning": artifact.reasoning,
-            "toolCalls": tools,
-            "uiSurfaces": artifact.ui_surfaces,
-            "status": status,
-            "cancelled": cancelled,
-            "usage": artifact.usage,
-            "created_at_ms": now_ms(),
+            "id": req.assistant_message_id, "run_id": req.run_id, "role": "assistant",
+            "content": artifact.text, "reasoning": artifact.reasoning, "toolCalls": tools,
+            "uiSurfaces": artifact.ui_surfaces, "status": status, "cancelled": cancelled,
+            "usage": artifact.usage, "created_at_ms": now_ms(),
         });
         crate::turn_context::apply_reply_attribution_fields(
-            &mut event,
-            model_id,
-            true,
-            req.execution_backend.as_deref(),
-            req.expert_id.as_deref(),
-            req.expert_name.as_deref(),
+            &mut event, model_id, true, req.execution_backend.as_deref(),
+            req.expert_id.as_deref(), req.expert_name.as_deref(),
         );
-        if let Err(error) = &result {
-            event["error"] = json!(error.user_friendly_message());
-        }
+        if let Err(error) = &result { event["error"] = json!(error.user_friendly_message()); }
         if let Err(error) = store.with_write_tx(|tx| {
             if tx.get_kv(&format!("conversation_tombstone:{}", req.conversation_id))?.is_some() {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
@@ -1467,9 +951,7 @@ fn run_agent_turn_worker(
         turn_guard.checkpoint_key = None;
     }
     if let Some(j) = journal.as_mut() {
-        for frame in j.finish_and_seal(
-            &store, status, &artifact.text, &artifact.reasoning, status == "failed",
-        ) {
+        for frame in j.finish_and_seal(&store, status, &artifact.text, &artifact.reasoning, status == "failed") {
             let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
         }
     }
@@ -1504,13 +986,11 @@ fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
         AgentEvent::ReasoningDelta { delta } => json!({"kind": "reasoning_delta", "delta": delta}),
         AgentEvent::StreamReset => json!({"kind": "stream_reset"}),
         AgentEvent::ToolStarted { call_id, name, arguments } => json!({
-            "kind": "tool_started", "call_id": call_id, "name": name, "arguments": arguments,
-            "meta": tool_meta(name),
+            "kind": "tool_started", "call_id": call_id, "name": name, "arguments": arguments, "meta": tool_meta(name),
         }),
         AgentEvent::ToolFinished { call_id, name, is_error, summary, effects, full_output_ref } => json!({
             "kind": "tool_finished", "call_id": call_id, "name": name, "is_error": is_error,
-            "summary": summary, "effects": effects, "full_output_ref": full_output_ref,
-            "meta": tool_meta(name),
+            "summary": summary, "effects": effects, "full_output_ref": full_output_ref, "meta": tool_meta(name),
         }),
         AgentEvent::Compacted { tokens_before, tokens_after, micro_tools, summary_messages } => json!({
             "kind": "compacted", "tokens_before": tokens_before, "tokens_after": tokens_after,
@@ -1526,165 +1006,91 @@ fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
 
 fn serialize_structured_messages_for_local_host(req: &StructuredModelRequest) -> Vec<Value> {
     let mut messages = Vec::new();
-    let system_text = req
-        .frozen_system_prefix
-        .iter()
-        .map(|b| b.text.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    if !system_text.is_empty() {
-        messages.push(json!({"role": "system", "content": system_text}));
-    }
+    let system_text = req.frozen_system_prefix.iter()
+        .map(|b| b.text.as_str()).filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+    if !system_text.is_empty() { messages.push(json!({"role": "system", "content": system_text})); }
     for msg in &req.history {
         match msg {
-            HistoryMessage::User { content, media } => {
-                if media.is_empty() {
-                    messages.push(json!({"role": "user", "content": content}));
-                } else {
-                    let mut parts = Vec::new();
-                    if !content.is_empty() {
-                        parts.push(json!({"type": "text", "text": content}));
-                    }
-                    for att in media {
-                        parts.push(json!({
-                            "type": "image_url",
-                            "image_url": {
-                                "url": format!("data:{};base64,{}", att.mime_type, att.bytes_base64)
-                            }
-                        }));
-                    }
-                    messages.push(json!({"role": "user", "content": parts}));
-                }
+            HistoryMessage::User { content, media } if media.is_empty() => {
+                messages.push(json!({"role": "user", "content": content}));
             }
-            HistoryMessage::Assistant {
-                content,
-                reasoning,
-                tool_calls,
-                ..
-            } => {
-                let mut m = json!({"role": "assistant", "content": content});
-                if let Some(r) = reasoning {
-                    m["reasoning"] = Value::String(r.clone());
+            HistoryMessage::User { content, media } => {
+                let mut parts = Vec::new();
+                if !content.is_empty() { parts.push(json!({"type": "text", "text": content})); }
+                for att in media {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {"url": format!("data:{};base64,{}", att.mime_type, att.bytes_base64)}
+                    }));
                 }
+                messages.push(json!({"role": "user", "content": parts}));
+            }
+            HistoryMessage::Assistant { content, reasoning, tool_calls, .. } => {
+                let mut m = json!({"role": "assistant", "content": content});
+                if let Some(r) = reasoning { m["reasoning"] = Value::String(r.clone()); }
                 if !tool_calls.is_empty() {
-                    let tcs: Vec<Value> = tool_calls
-                        .iter()
-                        .map(|tc| {
-                            json!({
-                                "id": tc.call_id,
-                                "type": "function",
-                                "function": {
-                                    "name": tc.name,
-                                    "arguments": serde_json::to_string(&tc.arguments)
-                                        .unwrap_or_else(|_| "{}".into()),
-                                }
-                            })
-                        })
-                        .collect();
-                    m["tool_calls"] = Value::Array(tcs);
+                    m["tool_calls"] = Value::Array(tool_calls.iter().map(|tc| json!({
+                        "id": tc.call_id, "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": serde_json::to_string(&tc.arguments).unwrap_or_else(|_| "{}".into()),
+                        }
+                    })).collect());
                 }
                 messages.push(m);
             }
-            HistoryMessage::Tool {
-                call_id,
-                tool_name,
-                payload,
-                ..
-            } => {
+            HistoryMessage::Tool { call_id, tool_name, payload, .. } => {
                 messages.push(json!({
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "name": tool_name,
-                    "content": payload.to_model_string(),
+                    "role": "tool", "tool_call_id": call_id, "name": tool_name, "content": payload.to_model_string(),
                 }));
             }
         }
     }
-    if !req.ephemeral_tail_reminders.is_empty() {
-        let reminder_text = req
-            .ephemeral_tail_reminders
-            .iter()
-            .map(|r| r.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !reminder_text.trim().is_empty() {
-            messages.push(json!({"role": "user", "content": reminder_text}));
-        }
+    let reminder_text = req.ephemeral_tail_reminders.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n");
+    if !reminder_text.trim().is_empty() {
+        messages.push(json!({"role": "user", "content": reminder_text}));
     }
     messages
 }
 
 fn parse_local_tool_calls(raw: Option<&Value>) -> Vec<ModelToolCall> {
-    let Some(arr) = raw.and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .enumerate()
-        .filter_map(|(idx, tc)| {
-            let func = tc.get("function").and_then(|v| v.as_object());
-            let name = func
-                .and_then(|f| f.get("name"))
-                .or_else(|| tc.get("name"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            let call_id = tc.str_non_empty(&["call_id", "id"])
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("local_call_{idx}"));
-            let raw_args = func
-                .and_then(|f| f.get("arguments"))
-                .or_else(|| tc.get("arguments"));
-            let arguments = match raw_args {
-                Some(Value::String(s)) => {
-                    serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({}))
-                }
-                Some(v @ Value::Object(_)) => v.clone(),
-                _ => json!({}),
-            };
-            Some(ModelToolCall {
-                call_id,
-                name,
-                arguments,
-            })
-        })
-        .collect()
+    raw.and_then(Value::as_array).into_iter().flatten().enumerate().filter_map(|(idx, tc)| {
+        let func = tc.get("function").and_then(Value::as_object);
+        let name = func.and_then(|f| f.get("name")).or_else(|| tc.get("name"))
+            .and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?.to_string();
+        let call_id = tc.str_non_empty(&["call_id", "id"]).map(ToString::to_string)
+            .unwrap_or_else(|| format!("local_call_{idx}"));
+        let arguments = match func.and_then(|f| f.get("arguments")).or_else(|| tc.get("arguments")) {
+            Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
+            Some(v @ Value::Object(_)) => v.clone(),
+            _ => json!({}),
+        };
+        Some(ModelToolCall { call_id, name, arguments })
+    }).collect()
 }
 
 fn parse_token_usage(raw: Option<&Value>) -> TokenUsage {
-    let Some(obj) = raw.and_then(|v| v.as_object()) else {
-        return TokenUsage::default();
-    };
-    let input_tokens = obj.u64_any(&["input_tokens", "prompt_tokens"])
-        .unwrap_or(0);
-    let output_tokens = obj.u64_any(&["output_tokens", "completion_tokens"])
-        .unwrap_or(0);
-    let cache_read_tokens = obj.u64_any(&["cache_read_tokens"])
-        .unwrap_or(0);
-    let cache_write_tokens = obj.u64_any(&["cache_write_tokens"])
-        .unwrap_or(0);
-    let reasoning_tokens = obj.u64_any(&["reasoning_tokens"])
-        .unwrap_or(0);
+    let Some(obj) = raw.and_then(Value::as_object) else { return TokenUsage::default() };
+    let input_tokens = obj.u64_any(&["input_tokens", "prompt_tokens"]).unwrap_or(0);
+    let output_tokens = obj.u64_any(&["output_tokens", "completion_tokens"]).unwrap_or(0);
     TokenUsage {
-        input_tokens,
-        output_tokens,
-        cache_read_tokens,
-        cache_write_tokens,
-        reasoning_tokens,
+        input_tokens, output_tokens,
+        cache_read_tokens: obj.u64_any(&["cache_read_tokens"]).unwrap_or(0),
+        cache_write_tokens: obj.u64_any(&["cache_write_tokens"]).unwrap_or(0),
+        reasoning_tokens: obj.u64_any(&["reasoning_tokens"]).unwrap_or(0),
         usage_reported: input_tokens > 0 || output_tokens > 0,
     }
 }
 
 fn parse_approval_reply(reply: &Value) -> Option<ApprovalResolution> {
     let approved = match reply.get("approved") {
-        Some(value) => Some(value.as_bool()?),
+        Some(v) => Some(v.as_bool()?),
         None => None,
     };
     let decision = match reply.get("decision") {
         None if approved? => ApprovalResolution::AllowOnce,
         None => ApprovalResolution::Deny,
-        Some(value) => match value.as_str()?.trim().to_ascii_lowercase().as_str() {
+        Some(v) => match v.as_str()?.trim().to_ascii_lowercase().as_str() {
             "allow_once" | "allow" | "approve" | "approved" | "yes" | "true" => ApprovalResolution::AllowOnce,
             "allow_conversation" | "allow_session" => ApprovalResolution::AllowSession,
             "allow_always" => ApprovalResolution::AllowAlways,
@@ -1692,5 +1098,5 @@ fn parse_approval_reply(reply: &Value) -> Option<ApprovalResolution> {
             _ => return None,
         },
     };
-    approved.is_none_or(|value| value == decision.is_allowed()).then_some(decision)
+    approved.is_none_or(|v| v == decision.is_allowed()).then_some(decision)
 }

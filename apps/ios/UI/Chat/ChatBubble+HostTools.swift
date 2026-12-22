@@ -13,19 +13,10 @@ struct HostToolEventsView: View {
     let onPermissionDecision: (String, HostAgentPermissionDecision) -> Void
     @State private var expanded: Bool
 
-    init(
-        events: [HostAgentToolEvent],
-        activities: [AgentTraceActivity],
-        canonicalTools: [IOSConversationProjectionV1.ToolPart] = [],
-        pendingPermissionRequest: HostAgentPermissionRequest?,
-        onPermissionDecision: @escaping (String, HostAgentPermissionDecision) -> Void,
-        expandedByDefault: Bool
-    ) {
-        self.events = events
-        self.activities = activities
-        self.canonicalTools = canonicalTools
-        self.pendingPermissionRequest = pendingPermissionRequest
-        self.onPermissionDecision = onPermissionDecision
+    init(events: [HostAgentToolEvent], activities: [AgentTraceActivity], canonicalTools: [IOSConversationProjectionV1.ToolPart] = [],
+         pendingPermissionRequest: HostAgentPermissionRequest?, onPermissionDecision: @escaping (String, HostAgentPermissionDecision) -> Void, expandedByDefault: Bool) {
+        self.events = events; self.activities = activities; self.canonicalTools = canonicalTools
+        self.pendingPermissionRequest = pendingPermissionRequest; self.onPermissionDecision = onPermissionDecision
         _expanded = State(initialValue: expandedByDefault)
     }
 
@@ -35,38 +26,18 @@ struct HostToolEventsView: View {
 
     private var activityStatus: String {
         let permissionRequired = events.filter { $0.status == .permissionRequired }.count
-        let running = events.filter { event in
-            event.status == .running && canonicalTools.first(where: { $0.toolCallID == event.id }).map { $0.state == .running } != false
-        }.count
+        let running = events.filter { e in e.status == .running && canonicalTools.first(where: { $0.toolCallID == e.id }).map { $0.state == .running } != false }.count
         let failed = events.filter { $0.status == .failed }.count
         let cancelled = events.filter { $0.status == .cancelled }.count
-        if permissionRequired > 0 {
-            return NSLocalizedString(
-                "chat.host_tool.status.permission_required",
-                value: "Confirmation required",
-                comment: "Tool permission confirmation status"
-            )
-        }
-        if visibleCanonicalTools.contains(where: { $0.state == .waitingForInput }) {
-            return NSLocalizedString("chat.host_tool.status.waiting_input", value: "Input required", comment: "Tool waits for user input")
-        }
-        if running > 0 {
-            return String(format: NSLocalizedString("chat.tool_activity.running_format", value: "%d running", comment: "Running tool count"), running)
-        }
-        if visibleCanonicalTools.contains(where: { $0.state == .pending }) {
-            return NSLocalizedString("chat.host_tool.status.pending", value: "Pending", comment: "Tool is queued")
-        }
-        if failed > 0 {
-            return String(format: NSLocalizedString("chat.tool_activity.failed_format", value: "%d failed", comment: "Failed tool count"), failed)
-        }
-        if cancelled > 0 {
-            return String(format: NSLocalizedString("chat.tool_activity.cancelled_format", value: "%d cancelled", comment: "Cancelled tool count"), cancelled)
-        }
+        if permissionRequired > 0 { return NSLocalizedString("chat.host_tool.status.permission_required", value: "Confirmation required", comment: "") }
+        if visibleCanonicalTools.contains(where: { $0.state == .waitingForInput }) { return NSLocalizedString("chat.host_tool.status.waiting_input", value: "Input required", comment: "") }
+        if running > 0 { return String(format: NSLocalizedString("chat.tool_activity.running_format", value: "%d running", comment: ""), running) }
+        if visibleCanonicalTools.contains(where: { $0.state == .pending }) { return NSLocalizedString("chat.host_tool.status.pending", value: "Pending", comment: "") }
+        if failed > 0 { return String(format: NSLocalizedString("chat.tool_activity.failed_format", value: "%d failed", comment: ""), failed) }
+        if cancelled > 0 { return String(format: NSLocalizedString("chat.tool_activity.cancelled_format", value: "%d cancelled", comment: ""), cancelled) }
         let sealed = visibleCanonicalTools.filter { $0.state == .sealed }.count
-        if sealed == events.count && sealed > 0 {
-            return NSLocalizedString("chat.host_tool.status.sealed", value: "Sealed", comment: "Activity is sealed, not necessarily successful")
-        }
-        return String(format: NSLocalizedString("chat.tool_activity.completed_format", value: "%d completed", comment: "Completed tool count"), events.count - sealed)
+        if sealed == events.count && sealed > 0 { return NSLocalizedString("chat.host_tool.status.sealed", value: "Sealed", comment: "") }
+        return String(format: NSLocalizedString("chat.tool_activity.completed_format", value: "%d completed", comment: ""), events.count - sealed)
     }
 
     private var activityTint: Color {
@@ -81,122 +52,30 @@ struct HostToolEventsView: View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(events) { event in
-                    HostToolEventCard(
-                        event: event,
-                        activity: activities.first(where: { $0.spanId == event.id }),
-                        canonicalTool: canonicalTools.first { $0.toolCallID == event.id }
-                    )
-                    .nolaDisclosureTransition()
+                    HostToolEventCard(event: event, activity: activities.first(where: { $0.spanId == event.id }),
+                                      canonicalTool: canonicalTools.first { $0.toolCallID == event.id }).nolaDisclosureTransition()
                 }
             }
         } label: {
             HStack(spacing: 8) {
-                    Image(systemName: "wrench.and.screwdriver")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DesignTokens.primaryColor)
-                    Text(NSLocalizedString("chat.tool_activity", value: "Tool activity", comment: "Tool activity group title"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 0)
-                    Text(activityStatus)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(activityTint)
+                Image(systemName: "wrench.and.screwdriver").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
+                Text(NSLocalizedString("chat.tool_activity", value: "Tool activity", comment: "")).font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Text(activityStatus).font(.caption2.weight(.semibold)).foregroundStyle(activityTint)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 6)
-            .accessibilityValue(activityStatus)
-            .accessibilityIdentifier("chat.assistant.tools.toggle")
+            .padding(.horizontal, 4).padding(.vertical, 6)
+            .accessibilityValue(activityStatus).accessibilityIdentifier("chat.assistant.tools.toggle")
         }
-        .disclosureGroupStyle(NolaRowDisclosureStyle())
-        .animation(DesignTokens.disclosureAnimation, value: expanded)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.assistant.tools")
-
-        // A current challenge stays actionable even when the tool group is
-        // collapsed. Historical tool metadata is never approval authority.
-        if let pendingPermissionRequest {
-            HostPermissionDecisionCard(request: pendingPermissionRequest, onPermissionDecision: onPermissionDecision)
-        }
+        .disclosureGroupStyle(NolaRowDisclosureStyle()).animation(DesignTokens.disclosureAnimation, value: expanded)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("chat.assistant.tools")
+        if let pendingPermissionRequest { HostPermissionDecisionCard(request: pendingPermissionRequest, onPermissionDecision: onPermissionDecision) }
     }
 }
 
 private struct HostToolScreenshotView: View {
-    @Environment(\.iosHostScreenshotPinnedSHA256) private var boundPinnedSHA256
     let screenshotURL: URL
-    @State private var imageData: Data?
-    @State private var loadFailed = false
-
     var body: some View {
-        Link(destination: screenshotURL) {
-            content
-                .frame(maxHeight: 220)
-                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-        }
-        .task(id: screenshotURL) {
-            await loadImageIfNeeded()
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if let imageData, let image = UIImage(data: imageData) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-        } else if loadFailed {
-            Label(NSLocalizedString("chat.host_tool.open_screenshot", value: "打开截图", comment: "Open screenshot label"), systemImage: "photo")
-                .font(.caption)
-        } else {
-            HStack(spacing: 8) {
-                ProgressView().scaleEffect(0.65)
-                Text(NSLocalizedString("chat.host_tool.loading_screenshot", value: "加载截图…", comment: "Loading screenshot text"))
-            }
-            .font(.caption)
-        }
-    }
-
-    @MainActor
-    private func loadImageIfNeeded() async {
-        guard imageData == nil else { return }
-        let url = screenshotURL
-        let boundPin = boundPinnedSHA256
-        do {
-            let resolved: (pin: String?, token: String?) = await Task.detached(priority: .userInitiated) {
-                guard let scheme = url.scheme?.lowercased(),
-                      let host = url.host?.lowercased() else {
-                    return (boundPin, nil)
-                }
-                let matched = ModelSelectionManager.getAvailableModels().first(where: { model in
-                    guard model.isWebBackend,
-                          let base = model.baseURL.flatMap(URL.init(string:)) else { return false }
-                    return base.scheme?.lowercased() == scheme
-                        && base.host?.lowercased() == host
-                        && base.port == url.port
-                })
-                let pin = boundPin ?? matched?.tlsCertificateSHA256
-                var token = matched?.resolvedAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if token?.isEmpty != false {
-                    var originComponents = URLComponents()
-                    originComponents.scheme = scheme
-                    originComponents.host = host
-                    originComponents.port = url.port
-                    if let originURL = originComponents.url,
-                       ModelSelectionManager.pairedWebHostIdentity(for: originURL) != nil {
-                        token = ModelSelectionManager.webHostToken(for: originURL.absoluteString)?
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                }
-                return (pin, token?.isEmpty == false ? token : nil)
-            }.value
-            imageData = try await WebAgentProvider.fetchHostResource(
-                from: url,
-                token: resolved.token,
-                pinnedCertificateSHA256: resolved.pin
-            )
-            loadFailed = false
-        } catch {
-            loadFailed = true
-        }
+        ChatResolvedImageView(uri: screenshotURL.absoluteString, altText: NSLocalizedString("chat.host_tool.screenshot", value: "Screenshot", comment: ""), maxHeight: 220)
     }
 }
 
@@ -416,165 +295,96 @@ struct HostToolEventCard: View {
         DisclosureGroup(isExpanded: readingExpansion ?? $expanded) {
             VStack(alignment: .leading, spacing: 8) {
                 if !event.containsSensitiveData {
-                    let resultTitle = String(localized: "chat.host_tool.result")
-                    let inputTitle = String(localized: "chat.host_tool.args")
-                    let fallback = (canonicalTool?.localizedResultSummary ?? canonicalTool?.summary).map { HostAgentToolEvent.redactSensitiveContent($0) } ?? event.redactedDisplay
+                    let resultTitle = String(localized: "chat.host_tool.result"), inputTitle = String(localized: "chat.host_tool.args")
+                    let fallback = (canonicalTool?.localizedResultSummary ?? canonicalTool?.summary).map(HostAgentToolEvent.redactSensitiveContent) ?? event.redactedDisplay
                     let output = details.result.isEmpty ? fallback : details.result
-                    AppleToolPayload(outputTitle: resultTitle, inputTitle: inputTitle,
-                                     hasOutput: !output.isEmpty, hasInput: !details.arguments.isEmpty) {
-                        toolTextBlock(title: resultTitle, text: output,
-                                      identifier: "chat.assistant.tool.result.\(event.id)", embedded: true, failed: event.status == .failed)
+                    AppleToolPayload(outputTitle: resultTitle, inputTitle: inputTitle, hasOutput: !output.isEmpty, hasInput: !details.arguments.isEmpty) {
+                        toolTextBlock(title: resultTitle, text: output, identifier: "chat.assistant.tool.result.\(event.id)", embedded: true, failed: event.status == .failed)
                     } input: {
-                        toolTextBlock(title: inputTitle, text: details.arguments,
-                                      identifier: "chat.assistant.tool.arguments.\(event.id)", embedded: true)
+                        toolTextBlock(title: inputTitle, text: details.arguments, identifier: "chat.assistant.tool.arguments.\(event.id)", embedded: true)
                     }
                 }
                 if let tool = canonicalTool, !event.containsSensitiveData {
                     ForEach(Array(tool.artifacts.enumerated()), id: \.offset) { _, artifact in
                         VStack(alignment: .leading, spacing: 4) {
-                            ChatArtifactImagePreview(uri: artifact.uri, mimeType: artifact.mimeType)
+                            ChatArtifactImagePreview(uri: artifact.uri, mimeType: artifact.mimeType, artifactID: artifact.name, altText: artifact.name)
                             Text(artifact.name).font(.caption2.weight(.semibold))
-                            Text([artifact.operation, artifact.mimeType].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption2).foregroundStyle(.secondary)
-                            // Descriptors are not authority to open a host path.
+                            Text([artifact.operation, artifact.mimeType].compactMap { $0 }.joined(separator: " · ")).font(.caption2).foregroundStyle(.secondary)
                             Text(artifact.uri).font(.caption2.monospaced()).textSelection(.enabled)
                         }
                     }
                 }
                 if event.containsSensitiveData {
-                    Label(NSLocalizedString("chat.host_tool.sensitive_result_hidden", value: "结果可能包含账号、OAuth、Token 或 Secret，敏感内容和截图已在 iOS 端隐藏。", comment: "Sensitive result hidden warning"), systemImage: "lock.shield")
-                        .font(.caption2)
-                        .foregroundColor(DesignTokens.warningColor)
+                    Label(NSLocalizedString("chat.host_tool.sensitive_result_hidden", value: "结果可能包含账号、OAuth、Token 或 Secret，敏感内容和截图已在 iOS 端隐藏。", comment: ""), systemImage: "lock.shield")
+                        .font(.caption2).foregroundColor(DesignTokens.warningColor)
                 } else if let screenshotURL = AppleInlineReferenceStyle.safeWebURL(event.screenshotURL) {
                     if event.isComputerTool {
-                        Label(NSLocalizedString("chat.host_tool.computer_screenshot_hint", value: "这是宿主机桌面的截图，不是当前 iPhone 屏幕。", comment: "Computer-use screenshot hint"), systemImage: "display")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+                        Label(NSLocalizedString("chat.host_tool.computer_screenshot_hint", value: "这是宿主机桌面的截图，不是当前 iPhone 屏幕。", comment: ""), systemImage: "display")
+                            .font(.caption2).foregroundColor(.secondary)
                     }
                     HostToolScreenshotView(screenshotURL: screenshotURL)
                 }
-
                 let screenshotWarning = event.redactedScreenshotWarning.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !screenshotWarning.isEmpty {
-                    Label(
-                        String(format: NSLocalizedString("chat.host_tool.screenshot_warning", value: "截图保存提示：%@", comment: "Screenshot warning"), screenshotWarning),
-                        systemImage: "exclamationmark.triangle"
-                    )
-                    .font(.caption2)
-                    .foregroundColor(DesignTokens.warningColor)
+                    Label(String(format: NSLocalizedString("chat.host_tool.screenshot_warning", value: "截图保存提示：%@", comment: ""), screenshotWarning), systemImage: "exclamationmark.triangle")
+                        .font(.caption2).foregroundColor(DesignTokens.warningColor)
                 }
-
                 if !event.containsSensitiveData, let finalURL = AppleInlineReferenceStyle.safeWebURL(event.finalURL) {
-                    Link(destination: finalURL) {
-                        Label(finalURL.absoluteString, systemImage: "link")
-                            .font(.caption)
-                            .lineLimit(2)
-                    }
+                    Link(destination: finalURL) { Label(finalURL.absoluteString, systemImage: "link").font(.caption).lineLimit(2) }
                 }
-
                 if !event.containsSensitiveData, let downloadURL = AppleInlineReferenceStyle.safeWebURL(event.downloadURL) {
-                    Link(destination: downloadURL) {
-                        Label(downloadLabel, systemImage: "arrow.down.circle")
-                            .font(.caption)
-                            .lineLimit(2)
-                    }
+                    Link(destination: downloadURL) { Label(downloadLabel, systemImage: "arrow.down.circle").font(.caption).lineLimit(2) }
                 }
-
                 if !event.containsSensitiveData, !details.resources.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(NSLocalizedString("chat.host_tool.files", value: "Files", comment: "Files affected by a tool call"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.secondary)
+                        Text(NSLocalizedString("chat.host_tool.files", value: "Files", comment: "")).font(.caption2.weight(.semibold)).foregroundColor(.secondary)
                         ForEach(details.resources) { resource in
                             HStack(alignment: .top, spacing: 7) {
-                                Image(systemName: resource.iconName)
-                                    .font(.caption2)
-                                    .foregroundStyle(tint)
-                                    .frame(width: 14)
+                                Image(systemName: resource.iconName).font(.caption2).foregroundStyle(tint).frame(width: 14)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(resource.displayName)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    Text(resource.operationLabel)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    Text(resource.uri)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .textSelection(.enabled)
+                                    Text(resource.displayName).font(.caption2.weight(.semibold)).foregroundStyle(.primary)
+                                    Text(resource.operationLabel).font(.caption2).foregroundStyle(.secondary)
+                                    Text(resource.uri).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
                             }
                         }
                     }
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
-                            .fill(DesignTokens.rowFillColor)
-                    )
+                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous).fill(DesignTokens.rowFillColor))
                     .accessibilityIdentifier("chat.assistant.tool.resources.\(event.id)")
                 } else if !event.containsSensitiveData, !fileOperationSummary.isEmpty,
                           fileOperationSummary != summary || event.status == .failed || fileOperationSummary.count > 40 || fileOperationSummary.contains("\n") {
-                    toolTextBlock(
-                        title: NSLocalizedString("chat.host_tool.files", value: "Files", comment: "Files affected by a tool call"),
-                        text: fileOperationSummary,
-                        identifier: "chat.assistant.tool.resources.\(event.id)"
-                    )
+                    toolTextBlock(title: NSLocalizedString("chat.host_tool.files", value: "Files", comment: ""), text: fileOperationSummary, identifier: "chat.assistant.tool.resources.\(event.id)")
                 }
-
                 if canonicalTool != nil && !event.containsSensitiveData {
-                    DisclosureGroup(isExpanded: technicalReadingExpansion ?? $technicalExpanded) {
-                        canonicalDetails
-                    } label: {
-                        Text(NSLocalizedString("scheduled.run_detail.technical.title", value: "Technical details", comment: "Technical details"))
-                            .font(.caption).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("chat.assistant.tool.technical.\(event.id)")
-                    }
-                    .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, isPlain: true))
+                    DisclosureGroup(isExpanded: technicalReadingExpansion ?? $technicalExpanded) { canonicalDetails } label: {
+                        Text(NSLocalizedString("scheduled.run_detail.technical.title", value: "Technical details", comment: ""))
+                            .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("chat.assistant.tool.technical.\(event.id)")
+                    }.disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, isPlain: true))
                 }
             }
-            .padding(.horizontal, DesignTokens.spacing_sm)
-            .padding(.leading, 18 + 9)
+            .padding(.horizontal, DesignTokens.spacing_sm).padding(.leading, 18 + 9)
         } label: {
             HStack(alignment: .top, spacing: 9) {
                 if event.status == .running && (canonicalTool == nil || canonicalTool?.state == .running) {
-                    ProgressView()
-                        .scaleEffect(0.62)
-                        .tint(DesignTokens.infoColor)
-                        .frame(width: 18, height: 18)
+                    ProgressView().scaleEffect(0.62).tint(DesignTokens.infoColor).frame(width: 18, height: 18)
                 } else {
-                    Image(systemName: semanticStatusIconName)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(tint)
-                        .frame(width: 18, height: 18)
+                    Image(systemName: semanticStatusIconName).font(.system(size: 14, weight: .semibold)).foregroundColor(tint).frame(width: 18, height: 18)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(displayName)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
+                        Text(displayName).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                         Spacer(minLength: 6)
-                        Text(shortStatusBadgeText)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(tint)
-                            .fixedSize(horizontal: true, vertical: false)
+                        Text(shortStatusBadgeText).font(.caption2.weight(.semibold)).foregroundColor(tint).fixedSize(horizontal: true, vertical: false)
                     }
                     if !event.containsSensitiveData && event.status == .failed && !failureReason.isEmpty {
-                        Text(failureReason)
-                            .font(.caption)
-                            .foregroundColor(DesignTokens.dangerColor)
-                            .lineLimit(2)
+                        Text(failureReason).font(.caption).foregroundColor(DesignTokens.dangerColor).lineLimit(2)
                     } else if !event.containsSensitiveData && !summary.isEmpty && summary != displayName {
-                        Text(summary)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(2)
+                        Text(summary).font(.caption).foregroundColor(.secondary).lineLimit(2)
                     }
                 }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("chat.assistant.tool.\(event.id)")
+            .accessibilityElement(children: .combine).accessibilityIdentifier("chat.assistant.tool.\(event.id)")
         }
         .disclosureGroupStyle(NolaRowDisclosureStyle(isReasoning: true, isPlain: true))
         .onChange(of: event.id) { _, _ in readerSelection = nil }
@@ -583,46 +393,23 @@ struct HostToolEventCard: View {
         }
     }
 
-    private func toolTextBlock(
-        title: String,
-        text: String,
-        identifier: String,
-        embedded: Bool = false,
-        failed: Bool = false
-    ) -> some View {
+    private func toolTextBlock(title: String, text: String, identifier: String, embedded: Bool = false, failed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            if !embedded {
-                Text(title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            }
+            if !embedded { Text(title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary) }
             if ChatToolTextPresentation.needsReader(text) {
                 Button(NSLocalizedString("chat.tool_reader.open", comment: "Open text reader")) {
                     if let readingSelection { readingSelection.wrappedValue = HostToolTextSnapshot(title: title, text: text) }
                     else { readerSelection = HostToolTextSnapshot(title: title, text: text) }
-                }
-                .font(.caption)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier(identifier + ".reader")
+                }.font(.caption).frame(minHeight: 44).accessibilityIdentifier(identifier + ".reader")
             }
-            let content = Text(verbatim: preview(text))
-                .font(.caption.monospaced())
+            let content = Text(verbatim: preview(text)).font(.caption.monospaced())
                 .foregroundStyle(failed ? DesignTokens.dangerColor : DesignTokens.contentColor)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            ViewThatFits(in: .vertical) {
-                content
-                ScrollView { content }
-            }
-            .frame(maxHeight: 180, alignment: .topLeading)
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            ViewThatFits(in: .vertical) { content; ScrollView { content } }.frame(maxHeight: 180, alignment: .topLeading)
         }
-        .padding(embedded ? 0 : 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
-                .fill(embedded ? Color.clear : DesignTokens.rowFillColor)
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(identifier)
+        .padding(embedded ? 0 : 8).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous).fill(embedded ? Color.clear : DesignTokens.rowFillColor))
+        .accessibilityElement(children: .contain).accessibilityIdentifier(identifier)
     }
 
     private func preview(_ text: String) -> String {
@@ -729,29 +516,16 @@ struct ChatToolDetailProjection: Equatable {
         let uri: String
         let operation: AgentTraceResourceOperation
         let displayName: String
-
         var id: String { "\(operation.rawValue):\(uri)" }
-
         var iconName: String {
             switch operation {
-            case .unknown: return "questionmark.circle"
-            case .read: return "doc.text.magnifyingglass"
-            case .create: return "doc.badge.plus"
-            case .update: return "pencil"
-            case .delete: return "trash"
-            case .execute: return "terminal"
-            case .open: return "arrow.up.right.square"
-            case .search: return "magnifyingglass"
+            case .unknown: "questionmark.circle"; case .read: "doc.text.magnifyingglass"
+            case .create: "doc.badge.plus"; case .update: "pencil"; case .delete: "trash"
+            case .execute: "terminal"; case .open: "arrow.up.right.square"; case .search: "magnifyingglass"
             }
         }
-
         var operationLabel: String {
-            let key = "chat.host_tool.resource.operation.\(operation.rawValue)"
-            return NSLocalizedString(
-                key,
-                value: operation.rawValue.capitalized,
-                comment: "Operation performed on a tool resource"
-            )
+            NSLocalizedString("chat.host_tool.resource.operation.\(operation.rawValue)", value: operation.rawValue.capitalized, comment: "Operation performed on a tool resource")
         }
     }
 
@@ -759,62 +533,36 @@ struct ChatToolDetailProjection: Equatable {
     let resources: [Resource]
     let result: String
 
-    init(event: HostAgentToolEvent, activity: AgentTraceActivity?,
-         canonicalTool: IOSConversationProjectionV1.ToolPart? = nil) {
+    init(event: HostAgentToolEvent, activity: AgentTraceActivity?, canonicalTool: IOSConversationProjectionV1.ToolPart? = nil) {
         if let canonicalTool {
             arguments = HostAgentToolEvent.redactSensitiveContent(canonicalTool.input.displayText)
-            result = HostAgentToolEvent.redactSensitiveContent(
-                canonicalTool.output?.displayText ?? canonicalTool.localizedResultSummary ?? canonicalTool.outputPreview ?? ""
-            )
-            resources = canonicalTool.affectedResources.map { resource in
-                Resource(uri: resource.uri,
-                    operation: AgentTraceResourceOperation(rawValue: resource.operation) ?? .unknown,
-                    displayName: URL(string: resource.uri)?.lastPathComponent.nonEmpty ?? resource.uri)
+            result = HostAgentToolEvent.redactSensitiveContent(canonicalTool.output?.displayText ?? canonicalTool.localizedResultSummary ?? canonicalTool.outputPreview ?? "")
+            resources = canonicalTool.affectedResources.map {
+                Resource(uri: $0.uri, operation: AgentTraceResourceOperation(rawValue: $0.operation) ?? .unknown, displayName: URL(string: $0.uri)?.lastPathComponent.nonEmpty ?? $0.uri)
             }
             return
         }
-        arguments = Self.displayText(activity?.arguments)
-            .nonEmpty ?? event.redactedArgsPreview
-        resources = (activity?.resources ?? []).map { resource in
-            Resource(
-                uri: resource.uri,
-                operation: resource.operation,
-                displayName: resource.displayName?.nonEmpty
-                    ?? URL(string: resource.uri)?.lastPathComponent.nonEmpty
-                    ?? resource.uri
-            )
+        arguments = Self.displayText(activity?.arguments).nonEmpty ?? event.redactedArgsPreview
+        resources = (activity?.resources ?? []).map {
+            Resource(uri: $0.uri, operation: $0.operation, displayName: $0.displayName?.nonEmpty ?? URL(string: $0.uri)?.lastPathComponent.nonEmpty ?? $0.uri)
         }
-        result = Self.displayText(activity?.result)
-            .nonEmpty ?? event.redactedText
+        result = Self.displayText(activity?.result).nonEmpty ?? event.redactedText
     }
 
     private static func displayText(_ value: AgentCoreJSONValue?) -> String {
         guard let value else { return "" }
         switch value {
-        case .string(let text):
-            return text
-        case .number(let number):
-            return String(number)
-        case .signedInteger(let number):
-            return String(number)
-        case .unsignedInteger(let number):
-            return String(number)
-        case .bool(let bool):
-            return bool ? "true" : "false"
-        case .array(let values):
-            return values.map { displayText($0) }.joined(separator: "\n")
+        case .string(let text): return text
+        case .number(let n): return String(n)
+        case .signedInteger(let n): return String(n)
+        case .unsignedInteger(let n): return String(n)
+        case .bool(let b): return b ? "true" : "false"
+        case .array(let values): return values.map { displayText($0) }.joined(separator: "\n")
         case .object(let values):
-            if case .string(let preview)? = values["args_preview"] {
-                return preview
-            }
-            if case .string(let text)? = values["text"] {
-                return text
-            }
-            return values.keys.sorted().map { key in
-                "\(key): \(displayText(values[key]))"
-            }.joined(separator: "\n")
-        case .null:
-            return ""
+            if case .string(let preview)? = values["args_preview"] { return preview }
+            if case .string(let text)? = values["text"] { return text }
+            return values.keys.sorted().map { "\($0): \(displayText(values[$0]))" }.joined(separator: "\n")
+        case .null: return ""
         }
     }
 }
@@ -828,149 +576,452 @@ private extension String {
 
 enum ChatTaskStallPresentation {
     enum Kind: Equatable {
-        case warning
-        case timeout
-
-        var iconName: String {
-            switch self {
-            case .warning: "exclamationmark.triangle.fill"
-            case .timeout: "clock.badge.exclamationmark"
-            }
-        }
-
-        var tint: Color {
-            switch self {
-            case .warning: DesignTokens.warningColor
-            case .timeout: DesignTokens.dangerColor
-            }
-        }
-
+        case warning, timeout
+        var iconName: String { self == .warning ? "exclamationmark.triangle.fill" : "clock.badge.exclamationmark" }
+        var tint: Color { self == .warning ? DesignTokens.warningColor : DesignTokens.dangerColor }
         func displayMessage(statusMessage: String?) -> String {
-            if let message = statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                return message
-            }
-            switch self {
-            case .warning:
-                return NSLocalizedString(
-                    "chat.task.stall_warning",
-                    value: "Subagent appears stalled — no recent progress.",
-                    comment: "Fallback subagent stall warning"
-                )
-            case .timeout:
-                return NSLocalizedString(
-                    "chat.task.stall_timeout",
-                    value: "Subagent timed out due to inactivity.",
-                    comment: "Fallback subagent stall timeout"
-                )
-            }
+            if let message = statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty { return message }
+            return self == .warning
+                ? NSLocalizedString("chat.task.stall_warning", value: "Subagent appears stalled — no recent progress.", comment: "Fallback subagent stall warning")
+                : NSLocalizedString("chat.task.stall_timeout", value: "Subagent timed out due to inactivity.", comment: "Fallback subagent stall timeout")
         }
     }
-
-    static func kind(for task: AgentCoreTaskHandle) -> Kind? {
-        if task.isStallTimeout { return .timeout }
-        if task.isStallWarning { return .warning }
-        return nil
-    }
-
+    static func kind(for task: AgentCoreTaskHandle) -> Kind? { task.isStallTimeout ? .timeout : (task.isStallWarning ? .warning : nil) }
     static func kind(forStep step: String?) -> Kind? {
-        guard let normalized = step?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
-        switch normalized {
-        case "stall_warning": return .warning
-        case "stall_timeout": return .timeout
-        default: return nil
+        switch step?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "stall_warning": .warning; case "stall_timeout": .timeout; default: nil
         }
     }
 }
 
 enum ChatToolTimestampFormatter {
     private static let clockFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm:ss"
-        return formatter
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm:ss"; return f
     }()
-
     static func format(startedAtMs: UInt64, finishedAtMs: UInt64?, timeZone: TimeZone = .current) -> String {
-        let formatter = clockFormatter.copy() as? DateFormatter ?? clockFormatter
-        formatter.timeZone = timeZone
-        let startDate = Date(timeIntervalSince1970: TimeInterval(startedAtMs) / 1_000.0)
-        let startText = formatter.string(from: startDate)
+        let f = clockFormatter.copy() as? DateFormatter ?? clockFormatter
+        f.timeZone = timeZone
+        let startText = f.string(from: Date(timeIntervalSince1970: TimeInterval(startedAtMs) / 1_000.0))
         guard let finishedAtMs else { return startText }
-        let endDate = Date(timeIntervalSince1970: TimeInterval(finishedAtMs) / 1_000.0)
-        let endText = formatter.string(from: endDate)
+        let endText = f.string(from: Date(timeIntervalSince1970: TimeInterval(finishedAtMs) / 1_000.0))
         let elapsedMs = finishedAtMs >= startedAtMs ? (finishedAtMs - startedAtMs) : 0
         let durationText: String
-        if elapsedMs < 1_000 {
-            durationText = "\(elapsedMs) ms"
-        } else if elapsedMs < 60_000 {
-            durationText = String(format: "%.1fs", Double(elapsedMs) / 1_000.0)
-        } else {
-            durationText = Duration.seconds(Double(elapsedMs) / 1_000.0)
-                .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
-        }
+        if elapsedMs < 1_000 { durationText = "\(elapsedMs) ms" }
+        else if elapsedMs < 60_000 { durationText = String(format: "%.1fs", Double(elapsedMs) / 1_000.0) }
+        else { durationText = Duration.seconds(Double(elapsedMs) / 1_000.0).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)) }
         return "\(startText) → \(endText) (\(durationText))"
     }
 }
 
-struct ChatArtifactImagePreview: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let uri: String
-    let mimeType: String?
+struct ChatRemoteHostImageContext: Equatable, Sendable {
+    let baseURL: URL?
+    let token: String?
+    let pinnedCertificateSHA256: String?
+    let conversationID: String?
+}
 
-    private var isImageMime: Bool {
-        mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("image/") == true
+@MainActor
+final class ChatResolvedImageCache {
+    static let shared = ChatResolvedImageCache()
+
+    private let cache: NSCache<NSString, UIImage> = {
+        let storage = NSCache<NSString, UIImage>()
+        storage.countLimit = 96
+        storage.totalCostLimit = 64 * 1024 * 1024
+        return storage
+    }()
+
+    func image(forKey key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
     }
 
-    private var localFilePath: String? {
-        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let url = URL(string: trimmed), url.isFileURL {
+    func store(_ image: UIImage, forKey key: String) {
+        let pixelCost: Int
+        if let cgImage = image.cgImage {
+            pixelCost = max(1, cgImage.bytesPerRow * cgImage.height)
+        } else {
+            let scale = max(1, image.scale)
+            pixelCost = max(1, Int(image.size.width * scale * image.size.height * scale * 4))
+        }
+        cache.setObject(image, forKey: key as NSString, cost: pixelCost)
+    }
+}
+
+private struct ChatResolvedHostCredentials: Sendable {
+    let baseURL: URL?
+    let token: String?
+    let pinnedCertificateSHA256: String?
+}
+
+struct ChatResolvedImageView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.iosChatImageRemoteHostContext) private var hostContext
+    @Environment(\.iosHostScreenshotPinnedSHA256) private var boundPinnedSHA256
+
+    let uri: String
+    var altText: String? = nil
+    var conversationID: String? = nil
+    var artifactID: String? = nil
+    var remoteHostBaseURL: URL? = nil
+    var remoteHostToken: String? = nil
+    var remoteHostPinnedCert: String? = nil
+    var maxWidth: CGFloat? = nil
+    var maxHeight: CGFloat = 260
+    var cornerRadius: CGFloat = DesignTokens.radius_md
+
+    @State private var loadedImage: UIImage?
+    @State private var isLoading = false
+    @State private var loadFailed = false
+    @State private var reloadToken = 0
+    @State private var showLightbox = false
+
+    private var trimmedURI: String { uri.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var effectiveConversationID: String? { conversationID?.nonEmpty ?? hostContext?.conversationID?.nonEmpty }
+    private var effectiveBaseURL: URL? { remoteHostBaseURL ?? hostContext?.baseURL }
+    private var effectiveToken: String? { remoteHostToken?.nonEmpty ?? hostContext?.token?.nonEmpty }
+    private var effectivePinnedCert: String? { remoteHostPinnedCert?.nonEmpty ?? hostContext?.pinnedCertificateSHA256?.nonEmpty ?? boundPinnedSHA256?.nonEmpty }
+    private var cacheKey: String { "\(trimmedURI)|conv=\(effectiveConversationID ?? "")|art=\(artifactID ?? "")|host=\(effectiveBaseURL?.absoluteString ?? "")" }
+    private var taskKey: String { "\(cacheKey)|r=\(reloadToken)" }
+
+    var body: some View {
+        Group {
+            if let image = loadedImage ?? ChatResolvedImageCache.shared.image(forKey: cacheKey) {
+                Button { showLightbox = true } label: {
+                    Image(uiImage: image).resizable().scaledToFit().frame(maxWidth: maxWidth, maxHeight: maxHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                        .overlay { RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(altText?.nonEmpty ?? NSLocalizedString("chat.image.preview", value: "Image", comment: ""))
+                .accessibilityHint(NSLocalizedString("chat.image.tap_to_zoom", value: "Double tap to view full screen", comment: ""))
+                .fullScreenCover(isPresented: $showLightbox) { ChatImageLightboxSheet(image: image, title: altText?.nonEmpty) }
+            } else if loadFailed {
+                HStack(spacing: 8) {
+                    Image(systemName: "photo").font(.caption).foregroundStyle(.secondary)
+                    Text(altText?.nonEmpty ?? NSLocalizedString("chat.image.load_failed", value: "Unable to load image", comment: "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Button { reloadToken += 1 } label: { Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor) }
+                        .buttonStyle(.plain).accessibilityLabel(NSLocalizedString("common.retry", value: "Retry", comment: ""))
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75) }
+            } else if isLoading {
+                HStack(spacing: 8) {
+                    ProgressView().scaleEffect(0.75)
+                    Text(NSLocalizedString("chat.image.loading", value: "Loading image…", comment: "")).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
+        .task(id: taskKey) { await loadImageIfNeeded() }
+    }
+
+    @MainActor
+    private func loadImageIfNeeded() async {
+        let raw = trimmedURI
+        guard !raw.isEmpty else { loadFailed = true; isLoading = false; return }
+        let key = cacheKey
+        if let cached = ChatResolvedImageCache.shared.image(forKey: key) { loadedImage = cached; loadFailed = false; isLoading = false; return }
+        isLoading = true; loadFailed = false
+        do {
+            if let image = try await Self.fetchImage(rawURI: raw, conversationID: effectiveConversationID, artifactID: artifactID?.nonEmpty,
+                                                     explicitBaseURL: effectiveBaseURL, explicitToken: effectiveToken, explicitPin: effectivePinnedCert) {
+                guard !Task.isCancelled else { return }
+                ChatResolvedImageCache.shared.store(image, forKey: key)
+                loadedImage = image; loadFailed = false; isLoading = false
+            } else {
+                guard !Task.isCancelled else { return }
+                loadFailed = true; isLoading = false
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadFailed = true; isLoading = false
+        }
+    }
+
+    private static func fetchImage(
+        rawURI: String,
+        conversationID: String?,
+        artifactID: String?,
+        explicitBaseURL: URL?,
+        explicitToken: String?,
+        explicitPin: String?
+    ) async throws -> UIImage? {
+        // 1. Local mode: file:// or absolute local path existing on disk.
+        if let localPath = existingLocalFilePath(for: rawURI) {
+            return await Task.detached(priority: .userInitiated) {
+                UIImage(contentsOfFile: localPath)
+            }.value
+        }
+
+        // 2. Relative /api/... path on Remote Host.
+        if rawURI.hasPrefix("/api/") {
+            guard let host = await resolveRemoteHost(matchingURL: nil, explicitBaseURL: explicitBaseURL, explicitToken: explicitToken, explicitPin: explicitPin),
+                  let baseURL = host.baseURL, let resolvedURL = URL(string: rawURI, relativeTo: baseURL)?.absoluteURL else { return nil }
+            let data = try await WebAgentProvider.fetchHostResource(from: resolvedURL, token: host.token, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
+            return UIImage(data: data)
+        }
+
+        // 3. Host-local file:// or /... artifact path in Remote Host mode.
+        if rawURI.hasPrefix("file://") || rawURI.hasPrefix("/") {
+            guard let convID = conversationID?.nonEmpty,
+                  let host = await resolveRemoteHost(matchingURL: nil, explicitBaseURL: explicitBaseURL, explicitToken: explicitToken, explicitPin: explicitPin),
+                  let baseURL = host.baseURL else { return nil }
+            let filename: String? = (URL(string: rawURI).flatMap { $0.isFileURL ? $0.lastPathComponent.nonEmpty : nil }) ?? (rawURI as NSString).lastPathComponent.nonEmpty
+            var candidates: [String] = []
+            if let artID = artifactID?.nonEmpty { candidates.append(artID) }
+            if let filename, !candidates.contains(filename) { candidates.append(filename) }
+            guard !candidates.isEmpty else { return nil }
+            var lastError: Error?
+            for candidate in candidates {
+                let artifactURL = baseURL.appendingPathComponent("api").appendingPathComponent("chat").appendingPathComponent("conversations").appendingPathComponent(convID).appendingPathComponent("artifacts").appendingPathComponent(candidate)
+                do {
+                    let data = try await WebAgentProvider.fetchHostResource(from: artifactURL, token: host.token, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
+                    if let image = UIImage(data: data) { return image }
+                } catch { lastError = error }
+            }
+            if let lastError { throw lastError }
+            return nil
+        }
+
+        // 4. Absolute http(s) URL: authenticated host resource if it matches a paired/active host,
+        // otherwise public https:// via URLSession.shared.
+        guard let url = URL(string: rawURI),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            return nil
+        }
+
+        let hostMatch = await resolveRemoteHostIfMatched(
+            url: url,
+            explicitBaseURL: explicitBaseURL,
+            explicitToken: explicitToken,
+            explicitPin: explicitPin
+        )
+        if let hostMatch {
+            let data = try await WebAgentProvider.fetchHostResource(
+                from: url,
+                token: hostMatch.token,
+                pinnedCertificateSHA256: hostMatch.pinnedCertificateSHA256
+            )
+            return UIImage(data: data)
+        }
+
+        guard scheme == "https" else { return nil }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            return nil
+        }
+        return UIImage(data: data)
+    }
+
+    private static func existingLocalFilePath(for rawURI: String) -> String? {
+        if let url = URL(string: rawURI), url.isFileURL {
             return FileManager.default.fileExists(atPath: url.path) ? url.path : nil
         }
-        if trimmed.hasPrefix("/") {
-            return FileManager.default.fileExists(atPath: trimmed) ? trimmed : nil
+        if rawURI.hasPrefix("/") {
+            return FileManager.default.fileExists(atPath: rawURI) ? rawURI : nil
         }
         return nil
     }
 
-    private var remoteImageURL: URL? {
-        let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        return AppleInlineReferenceStyle.safeWebURL(trimmed)
+    private static func originsMatch(_ lhs: URL, _ rhs: URL) -> Bool {
+        lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
+            && lhs.host?.lowercased() == rhs.host?.lowercased()
+            && lhs.port == rhs.port
+    }
+
+    private static func originURL(for url: URL) -> URL? {
+        guard let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased() else { return nil }
+        var components = URLComponents()
+        components.scheme = scheme
+        components.host = host
+        components.port = url.port
+        return components.url
+    }
+
+    private static func resolveRemoteHost(
+        matchingURL: URL?, explicitBaseURL: URL?, explicitToken: String?, explicitPin: String?, requireMatch: Bool = false
+    ) async -> ChatResolvedHostCredentials? {
+        await Task.detached(priority: .userInitiated) {
+            let webModels = ModelSelectionManager.getAvailableModels().filter(\.isWebBackend)
+            let findMatching: (URL) -> ModelInfo? = { target in
+                webModels.first { $0.baseURL.flatMap(URL.init(string:)).map { originsMatch($0, target) } == true }
+            }
+            let matchedModel: ModelInfo?
+            if let matchingURL { matchedModel = findMatching(matchingURL) }
+            else if let explicitBaseURL { matchedModel = findMatching(explicitBaseURL) ?? webModels.first }
+            else { matchedModel = webModels.first }
+
+            if requireMatch, let matchingURL {
+                let matchesExplicit = explicitBaseURL.map { originsMatch($0, matchingURL) } ?? false
+                let origin = originURL(for: matchingURL)
+                let isPairedOrigin = origin.map { ModelSelectionManager.pairedWebHostIdentity(for: $0) != nil } ?? false
+                guard matchedModel != nil || matchesExplicit || isPairedOrigin else { return nil }
+                var token = explicitToken ?? matchedModel?.resolvedAPIKey?.nonEmpty
+                if token == nil, let origin { token = ModelSelectionManager.webHostToken(for: origin.absoluteString)?.nonEmpty }
+                return ChatResolvedHostCredentials(baseURL: explicitBaseURL ?? origin, token: token, pinnedCertificateSHA256: explicitPin ?? matchedModel?.tlsCertificateSHA256)
+            }
+            let resolvedBase = explicitBaseURL ?? matchedModel?.baseURL.flatMap(URL.init(string:))
+            var resolvedToken = explicitToken ?? matchedModel?.resolvedAPIKey?.nonEmpty
+            if resolvedToken == nil, let base = resolvedBase {
+                if let direct = ModelSelectionManager.webHostToken(for: base.absoluteString)?.nonEmpty { resolvedToken = direct }
+                else if let origin = originURL(for: base), ModelSelectionManager.pairedWebHostIdentity(for: origin) != nil {
+                    resolvedToken = ModelSelectionManager.webHostToken(for: origin.absoluteString)?.nonEmpty
+                }
+            }
+            return ChatResolvedHostCredentials(baseURL: resolvedBase, token: resolvedToken, pinnedCertificateSHA256: explicitPin ?? matchedModel?.tlsCertificateSHA256)
+        }.value
+    }
+
+    private static func resolveRemoteHostIfMatched(
+        url: URL, explicitBaseURL: URL?, explicitToken: String?, explicitPin: String?
+    ) async -> ChatResolvedHostCredentials? {
+        await resolveRemoteHost(matchingURL: url, explicitBaseURL: explicitBaseURL, explicitToken: explicitToken, explicitPin: explicitPin, requireMatch: true)
+    }
+}
+
+struct ChatImageLightboxSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let image: UIImage
+    var title: String? = nil
+
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var showShareSheet = false
+    @State private var saveToastMessage: String?
+    @State private var saveToastIsError = false
+    @State private var toastTask: Task<Void, Never>?
+    @State private var activePhotoSaver: ChatPhotoAlbumSaver?
+
+    private func resetZoom(to target: CGFloat = 1.0) {
+        scale = target; lastScale = target; offset = .zero; lastOffset = .zero
+    }
+
+    private func circleButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.body.weight(.semibold)).foregroundStyle(.white)
+                .frame(width: 40, height: 40).background(.ultraThinMaterial, in: Circle())
+        }.accessibilityLabel(label)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            GeometryReader { geometry in
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .scaleEffect(scale).offset(offset)
+                    .gesture(magnificationGesture)
+                    .simultaneousGesture(panGesture, including: scale > 1.01 ? .all : .none)
+                    .onTapGesture(count: 2) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { resetZoom(to: scale > 1.05 ? 1.0 : 2.5) }
+                    }
+            }
+            VStack {
+                HStack(spacing: 12) {
+                    circleButton(icon: "xmark", label: L10n.close) { dismiss() }
+                    if let title = title?.nonEmpty {
+                        Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.92)).lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    circleButton(icon: "square.and.arrow.down", label: NSLocalizedString("chat.image.save_to_photos", value: "Save to Photos", comment: "Save image to Photos")) { saveToPhotos() }
+                    circleButton(icon: "square.and.arrow.up", label: NSLocalizedString("chat.image.share", value: "Share", comment: "Share image")) { showShareSheet = true }
+                }.padding(.horizontal, 16).padding(.top, 12)
+                Spacer()
+                if let toast = saveToastMessage {
+                    Label(toast, systemImage: saveToastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.footnote.weight(.semibold)).foregroundStyle(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(saveToastIsError ? Color.red.opacity(0.85) : Color.black.opacity(0.75), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+                        .padding(.bottom, 28).transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+        }
+        .statusBarHidden(true)
+        .sheet(isPresented: $showShareSheet) { ChatImageShareSheet(image: image) }
+        .onDisappear { toastTask?.cancel() }
+    }
+
+    private var magnificationGesture: some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                let next = min(max(lastScale * value, 1.0), 5.0)
+                scale = next
+                if next <= 1.01 { offset = .zero; lastOffset = .zero }
+            }
+            .onEnded { _ in
+                if scale < 1.05 { withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) { resetZoom() } }
+                else { lastScale = scale }
+            }
+    }
+
+    private var panGesture: some Gesture {
+        DragGesture()
+            .onChanged { offset = CGSize(width: lastOffset.width + $0.translation.width, height: lastOffset.height + $0.translation.height) }
+            .onEnded { _ in lastOffset = offset }
+    }
+
+    private func saveToPhotos() {
+        let saver = ChatPhotoAlbumSaver { error in
+            activePhotoSaver = nil
+            if let error {
+                NolaHaptics.warning()
+                presentToast(String(format: NSLocalizedString("chat.image.save_failed_format", value: "Failed to save photo: %@", comment: "Failed to save image to Photos"), error.localizedDescription), isError: true)
+            } else {
+                NolaHaptics.success()
+                presentToast(NSLocalizedString("chat.image.saved_to_photos", value: "Saved to Photos", comment: "Image saved to Photos toast"), isError: false)
+            }
+        }
+        activePhotoSaver = saver; saver.save(image)
+    }
+
+    private func presentToast(_ message: String, isError: Bool) {
+        toastTask?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) { saveToastIsError = isError; saveToastMessage = message }
+        toastTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
+            withAnimation(.easeIn(duration: 0.2)) { saveToastMessage = nil }
+        }
+    }
+}
+
+private final class ChatPhotoAlbumSaver: NSObject {
+    private let onComplete: @MainActor (Error?) -> Void
+    init(onComplete: @escaping @MainActor (Error?) -> Void) { self.onComplete = onComplete }
+    func save(_ image: UIImage) { UIImageWriteToSavedPhotosAlbum(image, self, #selector(handleSaveCompletion(_:didFinishSavingWithError:contextInfo:)), nil) }
+    @objc private func handleSaveCompletion(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeMutableRawPointer?) {
+        Task { @MainActor in onComplete(error) }
+    }
+}
+
+private struct ChatImageShareSheet: UIViewControllerRepresentable {
+    let image: UIImage
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [image], applicationActivities: nil) }
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+struct ChatArtifactImagePreview: View {
+    let uri: String
+    let mimeType: String?
+    var conversationID: String? = nil
+    var artifactID: String? = nil
+    var altText: String? = nil
+
+    private var isImageMime: Bool {
+        if let mime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !mime.isEmpty { return mime.hasPrefix("image/") }
+        let pathExt = (uri.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased().split(separator: "?").first.map(String.init) ?? ""
+        return ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff"].contains(pathExt)
     }
 
     var body: some View {
         if isImageMime {
-            if let localPath = localFilePath, let uiImage = UIImage(contentsOfFile: localPath) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 280, maxHeight: 190)
-                    .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                            .strokeBorder(
-                                Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10),
-                                lineWidth: 0.75
-                            )
-                    }
-            } else if let remoteURL = remoteImageURL {
-                AsyncImage(url: remoteURL) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxWidth: 280, maxHeight: 190)
-                            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                                    .strokeBorder(
-                                        Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10),
-                                        lineWidth: 0.75
-                                    )
-                            }
-                    }
-                }
-            }
+            ChatResolvedImageView(uri: uri, altText: altText, conversationID: conversationID, artifactID: artifactID, maxWidth: 280, maxHeight: 190)
         }
     }
 }

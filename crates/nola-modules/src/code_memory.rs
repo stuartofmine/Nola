@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native Rust Tree-sitter AST Code-Memory Engine backed by SQLite
 //! (`code_files`, `code_symbols`, `code_symbols_fts`, `code_edges`).
-//!
-//! Uses real Tree-sitter grammars (`tree-sitter-rust`, `tree-sitter-typescript`,
-//! `tree-sitter-javascript`, `tree-sitter-python`, `tree-sitter-swift`,
-//! `tree-sitter-kotlin-ng`, plus `arborium` grammars for Go/Java/C/C++/C#/Ruby/
-//! PHP/Dart/Bash/Lua/SQL/HTML/CSS/Svelte/Vue/etc.) on desktop/CLI targets, with a
-//! lightweight regex fallback on mobile targets or unknown extensions.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
@@ -28,8 +22,11 @@ use crate::ModulesSuite;
 pub const KIND_CODE_MEMORY_INDEX: &str = "code_memory_index";
 
 const MAX_INDEXED_FILES: usize = 5_000;
-const MAX_INDEXED_FILE_BYTES: u64 = 1024 * 1024; // 1 MiB per source file
+const MAX_INDEXED_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_SNIPPET_CONTEXT_LINES: usize = 120;
+const MAX_WALK_DEPTH: usize = 32;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+const MAX_AST_NODES_PER_FILE: usize = 250_000;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &[
     "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "svelte", "vue", "py", "kt", "kts", "swift",
@@ -42,10 +39,6 @@ const SKIP_DIR_NAMES: &[&str] = &[
     ".git", "target", "node_modules", "build", "dist", "DerivedData", ".build", ".swiftpm",
     ".gradle", ".next", ".svelte-kit", ".cache", ".venv", "venv", "Pods", "vendor", "__pycache__",
 ];
-
-const MAX_WALK_DEPTH: usize = 32;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-const MAX_AST_NODES_PER_FILE: usize = 250_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeSymbol {
@@ -82,22 +75,14 @@ pub struct IndexStats {
 }
 
 fn canonical_workspace_key(workspace_root: &Path) -> String {
-    workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+    workspace_root.canonicalize().unwrap_or_else(|_| workspace_root.to_path_buf()).to_string_lossy().into_owned()
 }
 
 fn detect_language_from_path(path: &Path) -> Option<&'static str> {
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        let lower = name.to_ascii_lowercase();
-        if lower == "dockerfile" || lower.starts_with("dockerfile.") {
-            return Some("dockerfile");
-        }
+    if let Some(lower) = path.file_name().and_then(|n| n.to_str()).map(str::to_ascii_lowercase) {
+        if lower == "dockerfile" || lower.starts_with("dockerfile.") { return Some("dockerfile"); }
     }
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "rs" => Some("rust"),
         "ts" => Some("typescript"),
         "tsx" => Some("tsx"),
@@ -135,77 +120,41 @@ fn detect_language_from_path(path: &Path) -> Option<&'static str> {
 }
 
 fn is_supported_source_file(path: &Path) -> bool {
-    if detect_language_from_path(path).is_some() {
-        return true;
-    }
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            let lower = e.to_ascii_lowercase();
-            SUPPORTED_EXTENSIONS.contains(&lower.as_str())
-        })
-        .unwrap_or(false)
+    detect_language_from_path(path).is_some()
+        || path.extension().and_then(|e| e.to_str())
+            .is_some_and(|e| SUPPORTED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
 fn has_skipped_component(rel_path: &Path) -> bool {
-    rel_path.components().any(|c| {
-        matches!(c, Component::Normal(name) if name
-            .to_str()
-            .is_some_and(|s| SKIP_DIR_NAMES.contains(&s)))
-    })
+    rel_path.components().any(|c| matches!(c, Component::Normal(n) if n.to_str().is_some_and(|s| SKIP_DIR_NAMES.contains(&s))))
 }
 
 fn normalize_rel_path(workspace_root: &Path, abs_path: &Path) -> String {
-    let rel = abs_path.strip_prefix(workspace_root).unwrap_or(abs_path);
-    rel.to_string_lossy().replace('\\', "/")
+    abs_path.strip_prefix(workspace_root).unwrap_or(abs_path).to_string_lossy().replace('\\', "/")
 }
 
 fn walk_source_files(workspace_root: &Path) -> Vec<(String, PathBuf)> {
     let mut files = Vec::new();
     let mut builder = WalkBuilder::new(workspace_root);
     builder
-        .hidden(false)
-        .follow_links(false)
-        .max_depth(Some(MAX_WALK_DEPTH))
-        .git_ignore(true)
-        .git_global(false)
-        .git_exclude(true)
-        .ignore(true)
-        .parents(false)
+        .hidden(false).follow_links(false).max_depth(Some(MAX_WALK_DEPTH))
+        .git_ignore(true).git_global(false).git_exclude(true).ignore(true).parents(false)
         .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            if entry.path_is_symlink() {
-                return false;
-            }
-            if let Some(name) = entry.file_name().to_str() {
-                if SKIP_DIR_NAMES.contains(&name) {
-                    return false;
-                }
-            }
-            true
+            entry.depth() == 0
+                || (!entry.path_is_symlink()
+                    && entry.file_name().to_str().is_none_or(|n| !SKIP_DIR_NAMES.contains(&n)))
         });
 
     for entry in builder.build().flatten() {
-        if files.len() >= MAX_INDEXED_FILES {
-            break;
-        }
-        if entry.path_is_symlink() {
-            continue;
-        }
+        if files.len() >= MAX_INDEXED_FILES { break; }
+        if entry.path_is_symlink() { continue; }
         let path = entry.path();
-        let Ok(sym_meta) = fs::symlink_metadata(path) else {
-            continue;
-        };
-        if !sym_meta.is_file() || !is_supported_source_file(path) {
+        if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) || !is_supported_source_file(path) {
             continue;
         }
-        let rel = path.strip_prefix(workspace_root).unwrap_or(path);
-        if has_skipped_component(rel) {
-            continue;
+        if !has_skipped_component(path.strip_prefix(workspace_root).unwrap_or(path)) {
+            files.push((normalize_rel_path(workspace_root, path), path.to_path_buf()));
         }
-        files.push((normalize_rel_path(workspace_root, path), path.to_path_buf()));
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     files
@@ -217,7 +166,6 @@ struct ParsedFileData {
     edges: Vec<CodeEdgeRow>,
 }
 
-// --- Tree-sitter AST Extractor (Desktop / CLI) ---
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod ts_ast {
     use super::*;
@@ -243,160 +191,92 @@ mod ts_ast {
     }
 
     pub(super) fn extract_ast(
-        ws_key: &str,
-        rel_path: &str,
-        language: &'static str,
-        source: &[u8],
+        ws_key: &str, rel_path: &str, language: &'static str, source: &[u8],
     ) -> Option<ParsedFileData> {
         let tree = PARSERS.with(|cache| {
             let mut parsers = cache.borrow_mut();
             if !parsers.contains_key(language) {
-                let lang = grammar_for(language)?;
                 let mut parser = Parser::new();
-                parser.set_language(&lang).ok()?;
+                parser.set_language(&grammar_for(language)?).ok()?;
                 parsers.insert(language, parser);
             }
             parsers.get_mut(language)?.parse(source, None)
         })?;
 
-        let mut symbols = Vec::new();
-        let mut edges = Vec::new();
+        let (mut symbols, mut edges) = (Vec::new(), Vec::new());
         let mut seen_edges: HashSet<(String, String, i64, &'static str)> = HashSet::new();
-        let mut scope_stack: Vec<(String, bool)> = Vec::new(); // (name, is_type_container)
-
-        visit_node(
-            tree.root_node(),
-            ws_key,
-            rel_path,
-            language,
-            source,
-            &mut scope_stack,
-            &mut symbols,
-            &mut edges,
-            &mut seen_edges,
-        );
-
-        Some(ParsedFileData {
-            language: language.to_string(),
-            symbols,
-            edges,
-        })
+        let mut scope_stack: Vec<(String, bool)> = Vec::new();
+        visit_node(tree.root_node(), ws_key, rel_path, language, source, &mut scope_stack, &mut symbols, &mut edges, &mut seen_edges);
+        Some(ParsedFileData { language: language.to_string(), symbols, edges })
     }
 
-    enum VisitAction<'a> {
-        Enter(Node<'a>),
-        ExitScope,
-    }
+    enum VisitAction<'a> { Enter(Node<'a>), ExitScope }
 
     #[allow(clippy::too_many_arguments)]
     fn visit_node(
-        root: Node<'_>,
-        ws_key: &str,
-        rel_path: &str,
-        language: &str,
-        source: &[u8],
-        scope_stack: &mut Vec<(String, bool)>,
-        symbols: &mut Vec<CodeSymbolRow>,
-        edges: &mut Vec<CodeEdgeRow>,
-        seen_edges: &mut HashSet<(String, String, i64, &'static str)>,
+        root: Node<'_>, ws_key: &str, rel_path: &str, language: &str, source: &[u8],
+        scope_stack: &mut Vec<(String, bool)>, symbols: &mut Vec<CodeSymbolRow>,
+        edges: &mut Vec<CodeEdgeRow>, seen_edges: &mut HashSet<(String, String, i64, &'static str)>,
     ) {
-        let mut stack: Vec<VisitAction<'_>> = Vec::with_capacity(256);
-        let mut children_buf: Vec<Node<'_>> = Vec::new();
-        stack.push(VisitAction::Enter(root));
-        let mut visited_nodes: usize = 0;
+        let mut stack = vec![VisitAction::Enter(root)];
+        let mut children_buf = Vec::new();
+        let mut visited = 0usize;
 
         while let Some(action) = stack.pop() {
             match action {
-                VisitAction::ExitScope => {
-                    scope_stack.pop();
-                }
+                VisitAction::ExitScope => { scope_stack.pop(); }
                 VisitAction::Enter(node) => {
-                    visited_nodes += 1;
-                    if visited_nodes > MAX_AST_NODES_PER_FILE {
-                        break;
-                    }
-
-                    collect_references(
-                        node,
-                        ws_key,
-                        rel_path,
-                        source,
-                        scope_stack,
-                        edges,
-                        seen_edges,
-                    );
+                    visited += 1;
+                    if visited > MAX_AST_NODES_PER_FILE { break; }
+                    collect_references(node, ws_key, rel_path, source, scope_stack, edges, seen_edges);
 
                     let mut pushed_scope = false;
                     let in_type = scope_stack.iter().any(|(_, is_t)| *is_t);
 
-                    // Rust `impl Foo` / `impl Trait for Foo` pushes `Foo` as type scope
                     if node.kind() == "impl_item" {
-                        if let Some(type_node) = node.child_by_field_name("type") {
-                            if let Some(type_name) = declared_type_name(type_node, source) {
-                                scope_stack.push((type_name, true));
-                                pushed_scope = true;
-                            }
+                        if let Some(type_name) = node.child_by_field_name("type").and_then(|t| declared_type_name(t, source)) {
+                            scope_stack.push((type_name, true));
+                            pushed_scope = true;
                         }
                     }
 
-                    let push_sym = |symbols: &mut Vec<CodeSymbolRow>,
-                                    name: &str,
-                                    kind: &str,
-                                    sig: String,
-                                    qualified: String,
-                                    include_idx: bool| {
-                        let start_line = (node.start_position().row + 1) as i64;
-                        let end_line = (node.end_position().row + 1) as i64;
+                    let push_sym = |symbols: &mut Vec<CodeSymbolRow>, name: &str, kind: &str, sig: String, qualified: String, include_idx: bool| {
+                        let (start_line, end_line) = ((node.start_position().row + 1) as i64, (node.end_position().row + 1) as i64);
                         let id_input = if include_idx {
                             format!("{ws_key}:{rel_path}:{qualified}:{start_line}:{}", symbols.len())
                         } else {
                             format!("{ws_key}:{rel_path}:{qualified}:{start_line}")
                         };
                         symbols.push(CodeSymbolRow {
-                            id: sha256_hex(id_input.as_bytes()),
-                            workspace_root: ws_key.to_string(),
-                            rel_path: rel_path.to_string(),
-                            name: name.to_string(),
-                            qualified_name: qualified,
-                            kind: kind.to_string(),
-                            language: language.to_string(),
-                            start_line,
-                            end_line,
-                            signature: sig,
+                            id: sha256_hex(id_input.as_bytes()), workspace_root: ws_key.to_string(),
+                            rel_path: rel_path.to_string(), name: name.to_string(), qualified_name: qualified,
+                            kind: kind.to_string(), language: language.to_string(), start_line, end_line, signature: sig,
                         });
                     };
 
-                    // JS/TS named arrow functions: `const foo = (...) => ...`
-                    if node.kind() == "variable_declarator" {
-                        if let Some(val) = node.child_by_field_name("value") {
-                            if matches!(val.kind(), "arrow_function" | "function_expression") {
-                                if let Some(name) = node
-                                    .child_by_field_name("name")
-                                    .and_then(|n| n.utf8_text(source).ok())
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    let kind = if in_type { "method" } else { "function" };
-                                    let qualified = build_qualified_name(rel_path, scope_stack, name);
-                                    push_sym(symbols, name, kind, first_line(node, source), qualified, false);
-                                    scope_stack.push((name.to_string(), false));
-                                    pushed_scope = true;
-                                }
-                            }
+                    if node.kind() == "variable_declarator"
+                        && node.child_by_field_name("value").is_some_and(|v| matches!(v.kind(), "arrow_function" | "function_expression"))
+                    {
+                        if let Some(name) = node.child_by_field_name("name")
+                            .and_then(|n| n.utf8_text(source).ok()).map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            let kind = if in_type { "method" } else { "function" };
+                            push_sym(symbols, name, kind, first_line(node, source), build_qualified_name(rel_path, scope_stack, name), false);
+                            scope_stack.push((name.to_string(), false));
+                            pushed_scope = true;
                         }
                     }
 
                     if let Some(raw_kind) = node_symbol_kind(node, language) {
                         if let Some(name) = declaration_name_node(node)
-                            .and_then(|n| n.utf8_text(source).ok())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
+                            .and_then(|n| n.utf8_text(source).ok()).map(str::trim).filter(|s| !s.is_empty())
                         {
                             let refined = refine_swift_kind(node, source, raw_kind);
-                            let effective_kind = if refined == "function" && in_type { "method" } else { refined };
-                            let qualified = build_qualified_name(rel_path, scope_stack, name);
-                            let sig = callable_or_first_line(node, source, effective_kind);
-                            push_sym(symbols, name, effective_kind, sig, qualified, true);
+                            let eff_kind = if refined == "function" && in_type { "method" } else { refined };
+                            push_sym(
+                                symbols, name, eff_kind, callable_or_first_line(node, source, eff_kind),
+                                build_qualified_name(rel_path, scope_stack, name), true,
+                            );
                             if is_container_kind(node.kind()) && !pushed_scope {
                                 scope_stack.push((name.to_string(), is_type_container(node.kind())));
                                 pushed_scope = true;
@@ -404,27 +284,18 @@ mod ts_ast {
                         }
                     }
 
-                    if pushed_scope {
-                        stack.push(VisitAction::ExitScope);
-                    }
-
+                    if pushed_scope { stack.push(VisitAction::ExitScope); }
                     children_buf.clear();
                     let mut cursor = node.walk();
                     children_buf.extend(node.named_children(&mut cursor));
-                    for child in children_buf.drain(..).rev() {
-                        stack.push(VisitAction::Enter(child));
-                    }
+                    for child in children_buf.drain(..).rev() { stack.push(VisitAction::Enter(child)); }
                 }
             }
         }
         scope_stack.clear();
     }
 
-    fn build_qualified_name(
-        rel_path: &str,
-        scope_stack: &[(String, bool)],
-        name: &str,
-    ) -> String {
+    fn build_qualified_name(rel_path: &str, scope_stack: &[(String, bool)], name: &str) -> String {
         if scope_stack.is_empty() {
             format!("{rel_path}::{name}")
         } else {
@@ -435,40 +306,20 @@ mod ts_ast {
 
     fn node_symbol_kind(node: Node<'_>, language: &str) -> Option<&'static str> {
         match node.kind() {
-            "function_item"
-            | "function_signature_item"
-            | "function_definition"
-            | "function_declaration"
-            | "function_signature"
-            | "local_function"
-            | "function" => {
-                if node
-                    .parent()
-                    .is_some_and(|p| p.kind() == "method_signature")
-                {
-                    None
-                } else {
-                    Some("function")
-                }
+            "function_item" | "function_signature_item" | "function_definition"
+            | "function_declaration" | "function_signature" | "local_function" | "function" => {
+                (!node.parent().is_some_and(|p| p.kind() == "method_signature")).then_some("function")
             }
-            "method_definition"
-            | "method_declaration"
-            | "method"
-            | "method_signature"
-            | "abstract_method_signature"
-            | "protocol_function_declaration" => Some("method"),
+            "method_definition" | "method_declaration" | "method" | "method_signature"
+            | "abstract_method_signature" | "protocol_function_declaration" => Some("method"),
             "struct_item" | "struct_specifier" => Some("struct"),
             "enum_item" | "enum_declaration" | "enum_specifier" => Some("enum"),
             "trait_item" => Some("trait"),
             "interface_declaration" | "protocol_declaration" => Some("interface"),
             "type_item" | "type_alias_declaration" | "typealias_declaration" => Some("type"),
             "type_declaration" if language == "go" => Some("type"),
-            "class_definition"
-            | "class_declaration"
-            | "class_specifier"
-            | "class"
-            | "abstract_class_declaration"
-            | "object_declaration" => Some("class"),
+            "class_definition" | "class_declaration" | "class_specifier" | "class"
+            | "abstract_class_declaration" | "object_declaration" => Some("class"),
             "mod_item" | "module" | "namespace_definition" => Some("module"),
             "const_item" | "static_item" => Some("constant"),
             "macro_definition" => Some("macro"),
@@ -477,10 +328,7 @@ mod ts_ast {
     }
 
     fn refine_swift_kind<'a>(node: Node<'_>, source: &[u8], fallback: &'a str) -> &'a str {
-        let Some(decl_kind) = node.child_by_field_name("declaration_kind") else {
-            return fallback;
-        };
-        match decl_kind.utf8_text(source).ok().map(str::trim) {
+        match node.child_by_field_name("declaration_kind").and_then(|n| n.utf8_text(source).ok()).map(str::trim) {
             Some("struct") => "struct",
             Some("enum") => "enum",
             Some("protocol") => "interface",
@@ -489,92 +337,49 @@ mod ts_ast {
     }
 
     fn declaration_name_node(node: Node<'_>) -> Option<Node<'_>> {
-        if let Some(name) = node
-            .child_by_field_name("name")
-            .or_else(|| node.child_by_field_name("function"))
-        {
+        if let Some(name) = node.child_by_field_name("name").or_else(|| node.child_by_field_name("function")) {
             return find_identifier(name).or(Some(name));
         }
-        if let Some(declarator) = node.child_by_field_name("declarator") {
-            if let Some(name) = find_identifier(declarator) {
-                return Some(name);
-            }
+        if let Some(name) = node.child_by_field_name("declarator").and_then(find_identifier) {
+            return Some(name);
         }
         let mut cursor = node.walk();
-        let found = node.named_children(&mut cursor).find(|child| {
-            matches!(
-                child.kind(),
-                "identifier"
-                    | "field_identifier"
-                    | "type_identifier"
-                    | "simple_identifier"
-                    | "property_identifier"
-                    | "name"
-                    | "constant"
-                    | "type_spec"
-            )
-        });
+        let found = node.named_children(&mut cursor).find(|c| matches!(
+            c.kind(),
+            "identifier" | "field_identifier" | "type_identifier" | "simple_identifier"
+                | "property_identifier" | "name" | "constant" | "type_spec"
+        ));
         found.and_then(|n| find_identifier(n).or(Some(n)))
     }
 
-    fn find_descendant<'a, T>(
-        root: Node<'a>,
-        mut check: impl FnMut(Node<'a>) -> Option<T>,
-    ) -> Option<T> {
-        let mut stack = vec![root];
-        let mut children_buf = Vec::new();
-        let mut steps = 0usize;
+    fn find_descendant<'a, T>(root: Node<'a>, mut check: impl FnMut(Node<'a>) -> Option<T>) -> Option<T> {
+        let (mut stack, mut buf, mut steps) = (vec![root], Vec::new(), 0usize);
         while let Some(node) = stack.pop() {
             steps += 1;
-            if steps > 10_000 {
-                break;
-            }
-            if let Some(found) = check(node) {
-                return Some(found);
-            }
-            children_buf.clear();
+            if steps > 10_000 { break; }
+            if let Some(found) = check(node) { return Some(found); }
+            buf.clear();
             let mut cursor = node.walk();
-            children_buf.extend(node.named_children(&mut cursor));
-            for child in children_buf.drain(..).rev() {
-                stack.push(child);
-            }
+            buf.extend(node.named_children(&mut cursor));
+            for child in buf.drain(..).rev() { stack.push(child); }
         }
         None
     }
 
     fn find_identifier(root: Node<'_>) -> Option<Node<'_>> {
-        find_descendant(root, |node| {
-            matches!(
-                node.kind(),
-                "identifier" | "field_identifier" | "type_identifier" | "simple_identifier"
-                    | "property_identifier" | "name" | "constant"
-            )
-            .then_some(node)
-        })
+        find_descendant(root, |n| matches!(
+            n.kind(),
+            "identifier" | "field_identifier" | "type_identifier" | "simple_identifier"
+                | "property_identifier" | "name" | "constant"
+        ).then_some(n))
     }
 
     fn declared_type_name(root: Node<'_>, source: &[u8]) -> Option<String> {
-        find_descendant(root, |node| {
-            matches!(node.kind(), "type_identifier" | "identifier" | "simple_identifier")
-                .then(|| {
-                    node.utf8_text(source)
-                        .ok()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                })
+        find_descendant(root, |n| {
+            matches!(n.kind(), "type_identifier" | "identifier" | "simple_identifier")
+                .then(|| n.utf8_text(source).ok().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
                 .flatten()
         })
-    }
-
-    fn is_container_kind(kind: &str) -> bool {
-        is_type_container(kind)
-            || matches!(
-                kind,
-                "mod_item" | "module" | "namespace_definition" | "function_item"
-                    | "function_definition" | "function_declaration" | "method_definition"
-                    | "method_declaration" | "method"
-            )
     }
 
     fn is_type_container(kind: &str) -> bool {
@@ -587,100 +392,62 @@ mod ts_ast {
         )
     }
 
+    fn is_container_kind(kind: &str) -> bool {
+        is_type_container(kind) || matches!(
+            kind,
+            "mod_item" | "module" | "namespace_definition" | "function_item" | "function_definition"
+                | "function_declaration" | "method_definition" | "method_declaration" | "method"
+        )
+    }
+
     fn callable_or_first_line(node: Node<'_>, source: &[u8], kind: &str) -> String {
         if matches!(kind, "function" | "method") {
-            let end = node
-                .child_by_field_name("body")
-                .map(|b| b.start_byte())
-                .unwrap_or_else(|| node.end_byte());
+            let end = node.child_by_field_name("body").map_or_else(|| node.end_byte(), |b| b.start_byte());
             let sig: String = String::from_utf8_lossy(&source[node.start_byte()..end])
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(200)
-                .collect();
-            if !sig.is_empty() {
-                return sig;
-            }
+                .split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+            if !sig.is_empty() { return sig; }
         }
         first_line(node, source)
     }
 
     fn first_line(node: Node<'_>, source: &[u8]) -> String {
-        let slice = &source[node.start_byte()..node.end_byte()];
-        String::from_utf8_lossy(slice)
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .chars()
-            .take(200)
-            .collect()
+        String::from_utf8_lossy(&source[node.start_byte()..node.end_byte()])
+            .lines().next().unwrap_or_default().trim().chars().take(200).collect()
     }
 
     fn terminal_identifier(value: &str) -> Option<String> {
-        value
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        value.split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .rfind(|p| !p.is_empty())
             .filter(|s| s.len() > 1 && !s.chars().all(|c| c.is_ascii_digit()))
             .map(ToOwned::to_owned)
     }
 
     fn collect_references(
-        node: Node<'_>,
-        ws_key: &str,
-        rel_path: &str,
-        source: &[u8],
-        scope_stack: &[(String, bool)],
-        edges: &mut Vec<CodeEdgeRow>,
+        node: Node<'_>, ws_key: &str, rel_path: &str, source: &[u8],
+        scope_stack: &[(String, bool)], edges: &mut Vec<CodeEdgeRow>,
         seen_edges: &mut HashSet<(String, String, i64, &'static str)>,
     ) {
-        let from_symbol = scope_stack
-            .last()
-            .map(|(s, _)| s.clone())
-            .unwrap_or_else(|| rel_path.to_string());
-
+        let from_symbol = scope_stack.last().map(|(s, _)| s.clone()).unwrap_or_else(|| rel_path.to_string());
         let mut push_edge = |from_symbol: String, to_symbol: String, line: i64, kind: &'static str| {
             if seen_edges.insert((from_symbol.clone(), to_symbol.clone(), line, kind)) {
                 edges.push(CodeEdgeRow {
-                    workspace_root: ws_key.to_string(),
-                    from_symbol,
-                    to_symbol,
-                    rel_path: rel_path.to_string(),
-                    line,
-                    edge_kind: kind.to_string(),
+                    workspace_root: ws_key.to_string(), from_symbol, to_symbol,
+                    rel_path: rel_path.to_string(), line, edge_kind: kind.to_string(),
                 });
             }
         };
 
-        if matches!(
-            node.kind(),
-            "call" | "call_expression" | "function_call" | "method_invocation" | "invocation_expression"
-        ) {
-            let target = ["function", "callee", "name", "target"]
-                .iter()
-                .find_map(|f| node.child_by_field_name(f))
-                .or_else(|| {
-                    let mut c = node.walk();
-                    let found = node.named_children(&mut c).next();
-                    found
-                });
-            if let Some(to_symbol) = target
-                .and_then(|t| t.utf8_text(source).ok())
-                .and_then(terminal_identifier)
-                .filter(|to| to != &from_symbol)
+        if matches!(node.kind(), "call" | "call_expression" | "function_call" | "method_invocation" | "invocation_expression") {
+            let target = ["function", "callee", "name", "target"].iter().find_map(|f| node.child_by_field_name(f))
+                .or_else(|| { let mut c = node.walk(); let found = node.named_children(&mut c).next(); found });
+            if let Some(to_symbol) = target.and_then(|t| t.utf8_text(source).ok())
+                .and_then(terminal_identifier).filter(|to| to != &from_symbol)
             {
                 push_edge(from_symbol, to_symbol, (node.start_position().row + 1) as i64, "calls");
             }
             return;
         }
-
-        if matches!(
-            node.kind(),
-            "use_declaration" | "import_statement" | "import_from_statement"
-                | "import_header" | "import_declaration" | "using_directive"
-        ) {
+        if matches!(node.kind(), "use_declaration" | "import_statement" | "import_from_statement" | "import_header" | "import_declaration" | "using_directive") {
             let mut stack = vec![node];
             while let Some(cur) = stack.pop() {
                 let mut cursor = cur.walk();
@@ -701,7 +468,6 @@ mod ts_ast {
     }
 }
 
-// --- Regex Fallback Extractor (Mobile or unknown grammars) ---
 struct SymbolMatchers {
     rust: Vec<(&'static str, Regex)>,
     ts_js: Vec<(&'static str, Regex)>,
@@ -768,13 +534,7 @@ fn matchers() -> &'static SymbolMatchers {
     })
 }
 
-fn extract_regex_fallback(
-    ws_key: &str,
-    rel_path: &str,
-    ext: &str,
-    language: &str,
-    content: &str,
-) -> ParsedFileData {
+fn extract_regex_fallback(ws_key: &str, rel_path: &str, ext: &str, language: &str, content: &str) -> ParsedFileData {
     let m = matchers();
     let rules: &[(&str, Regex)] = match ext {
         "rs" => &m.rust,
@@ -786,162 +546,86 @@ fn extract_regex_fallback(
         "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" => &m.c_cpp,
         _ => &[],
     };
-
     let mut symbols = Vec::new();
     for (idx, line) in content.lines().enumerate() {
         let trimmed = line.trim();
         let is_rust_attr = ext == "rs" && (trimmed.starts_with("#[") || trimmed.starts_with("#!["));
-        if trimmed.is_empty()
-            || trimmed.starts_with("//")
-            || trimmed.starts_with("/*")
-            || trimmed.starts_with('*')
-            || (trimmed.starts_with('#') && !is_rust_attr)
+        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*")
+            || trimmed.starts_with('*') || (trimmed.starts_with('#') && !is_rust_attr)
         {
             continue;
         }
         for (kind, re) in rules {
-            if let Some(caps) = re.captures(line) {
-                if let Some(name_match) = caps.get(1) {
-                    let name = name_match.as_str();
-                    if matches!(name, "if" | "for" | "while" | "switch" | "catch" | "return") {
-                        break;
-                    }
-                    let start_line = (idx + 1) as i64;
-                    let qualified_name = format!("{rel_path}::{name}");
-                    let id = sha256_hex(
-                        format!("{ws_key}:{rel_path}:{qualified_name}:{start_line}").as_bytes(),
-                    );
-                    let signature: String = trimmed.chars().take(200).collect();
-                    symbols.push(CodeSymbolRow {
-                        id,
-                        workspace_root: ws_key.to_string(),
-                        rel_path: rel_path.to_string(),
-                        name: name.to_string(),
-                        qualified_name,
-                        kind: (*kind).to_string(),
-                        language: language.to_string(),
-                        start_line,
-                        end_line: start_line,
-                        signature,
-                    });
-                    break;
-                }
-            }
+            let Some(name) = re.captures(line).and_then(|c| c.get(1)).map(|m| m.as_str()) else { continue };
+            if matches!(name, "if" | "for" | "while" | "switch" | "catch" | "return") { break; }
+            let start_line = (idx + 1) as i64;
+            let qualified_name = format!("{rel_path}::{name}");
+            symbols.push(CodeSymbolRow {
+                id: sha256_hex(format!("{ws_key}:{rel_path}:{qualified_name}:{start_line}").as_bytes()),
+                workspace_root: ws_key.to_string(), rel_path: rel_path.to_string(),
+                name: name.to_string(), qualified_name, kind: (*kind).to_string(),
+                language: language.to_string(), start_line, end_line: start_line,
+                signature: trimmed.chars().take(200).collect(),
+            });
+            break;
         }
     }
-    ParsedFileData {
-        language: language.to_string(),
-        symbols,
-        edges: Vec::new(),
-    }
+    ParsedFileData { language: language.to_string(), symbols, edges: Vec::new() }
 }
 
-fn parse_source_file(
-    ws_key: &str,
-    rel_path: &str,
-    abs_path: &Path,
-    content: &str,
-) -> ParsedFileData {
-    let ext = abs_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+fn parse_source_file(ws_key: &str, rel_path: &str, abs_path: &Path, content: &str) -> ParsedFileData {
+    let ext = abs_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let detected = detect_language_from_path(abs_path);
-
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if let Some(lang) = detected {
         if let Some(parsed) = ts_ast::extract_ast(ws_key, rel_path, lang, content.as_bytes()) {
-            // For Svelte/Vue templates where embedded <script> blocks need fallback symbols if AST yields none
             if !parsed.symbols.is_empty() || !matches!(lang, "svelte" | "vue") {
                 return parsed;
             }
         }
     }
-
-    let lang_label = detected.unwrap_or(if ext.is_empty() { "unknown" } else { ext.as_str() });
-    extract_regex_fallback(ws_key, rel_path, &ext, lang_label, content)
+    extract_regex_fallback(ws_key, rel_path, &ext, detected.unwrap_or(if ext.is_empty() { "unknown" } else { &ext }), content)
 }
 
-/// Index or incrementally update workspace source symbols & call/import edges in SQLite
-/// (`code_files`, `code_symbols`, `code_symbols_fts`, `code_edges`), skipping unchanged files
-/// by SHA-256 content hash and pruning deleted files.
-pub fn index_workspace(
-    store: &Store,
-    workspace_root: &Path,
-    force_full: bool,
-) -> Result<IndexStats, String> {
+/// Index or incrementally update workspace source symbols & call/import edges in SQLite.
+pub fn index_workspace(store: &Store, workspace_root: &Path, force_full: bool) -> Result<IndexStats, String> {
     let start = Instant::now();
     if !workspace_root.exists() {
-        return Err(format!(
-            "workspace root '{}' does not exist",
-            workspace_root.display()
-        ));
+        return Err(format!("workspace root '{}' does not exist", workspace_root.display()));
     }
-
     let ws_key = canonical_workspace_key(workspace_root);
     let existing_hashes = if force_full {
         std::collections::HashMap::new()
     } else {
-        store
-            .get_code_file_hashes(&ws_key)
-            .map_err(|e| e.to_string())?
+        store.get_code_file_hashes(&ws_key).map_err(|e| e.to_string())?
     };
-
     let walked = walk_source_files(workspace_root);
     let mut existing_rel_paths = HashSet::with_capacity(walked.len());
-    let mut files_indexed = 0usize;
-    let mut files_reused = 0usize;
-    let ts_now = now_ms();
+    let (mut files_indexed, mut files_reused, ts_now) = (0usize, 0usize, now_ms());
 
     for (rel_path, abs_path) in walked {
-        let Ok(meta) = fs::metadata(&abs_path) else {
-            continue;
-        };
-        if meta.len() > MAX_INDEXED_FILE_BYTES {
-            continue;
-        }
-        let Ok(raw_bytes) = fs::read(&abs_path) else {
-            continue;
-        };
-        let Ok(content) = String::from_utf8(raw_bytes) else {
-            continue;
-        };
+        if !fs::metadata(&abs_path).is_ok_and(|m| m.len() <= MAX_INDEXED_FILE_BYTES) { continue; }
+        let Ok(content) = fs::read(&abs_path).and_then(|b| String::from_utf8(b).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))) else { continue };
         let sha = sha256_hex(content.as_bytes());
         existing_rel_paths.insert(rel_path.clone());
-
         if !force_full && existing_hashes.get(&rel_path).is_some_and(|h| h == &sha) {
             files_reused += 1;
             continue;
         }
-
         let parsed = parse_source_file(&ws_key, &rel_path, &abs_path, &content);
         let file_row = CodeFileRow {
-            workspace_root: ws_key.clone(),
-            rel_path: rel_path.clone(),
-            sha256: sha,
-            language: parsed.language,
-            line_count: content.lines().count() as i64,
-            updated_at_ms: ts_now,
+            workspace_root: ws_key.clone(), rel_path, sha256: sha, language: parsed.language,
+            line_count: content.lines().count() as i64, updated_at_ms: ts_now,
         };
-        store
-            .replace_code_file_index(&file_row, &parsed.symbols, &parsed.edges)
-            .map_err(|e| e.to_string())?;
+        store.replace_code_file_index(&file_row, &parsed.symbols, &parsed.edges).map_err(|e| e.to_string())?;
         files_indexed += 1;
     }
-
-    store
-        .prune_missing_code_files(&ws_key, &existing_rel_paths)
-        .map_err(|e| e.to_string())?;
-
-    let stats = store
-        .code_index_stats(&ws_key)
-        .map_err(|e| e.to_string())?;
+    store.prune_missing_code_files(&ws_key, &existing_rel_paths).map_err(|e| e.to_string())?;
+    let stats = store.code_index_stats(&ws_key).map_err(|e| e.to_string())?;
 
     Ok(IndexStats {
         workspace_root: workspace_root.display().to_string(),
-        files_indexed,
-        files_reused,
+        files_indexed, files_reused,
         total_files: stats.file_count.max(0) as usize,
         total_symbols: stats.symbol_count.max(0) as usize,
         duration_ms: start.elapsed().as_millis() as u64,
@@ -950,10 +634,7 @@ pub fn index_workspace(
 
 fn ensure_indexed(store: &Store, workspace_root: &Path) -> Result<String, String> {
     let ws_key = canonical_workspace_key(workspace_root);
-    let stats = store
-        .code_index_stats(&ws_key)
-        .map_err(|e| e.to_string())?;
-    if stats.file_count == 0 {
+    if store.code_index_stats(&ws_key).map_err(|e| e.to_string())?.file_count == 0 {
         index_workspace(store, workspace_root, false)?;
     }
     Ok(ws_key)
@@ -961,144 +642,69 @@ fn ensure_indexed(store: &Store, workspace_root: &Path) -> Result<String, String
 
 /// Search indexed symbols via SQLite FTS5 (`code_symbols_fts`) with ranking and optional filters.
 pub fn search_symbols(
-    store: &Store,
-    workspace_root: &Path,
-    query: &str,
-    kind: Option<&str>,
-    path_filter: Option<&str>,
-    limit: usize,
+    store: &Store, workspace_root: &Path, query: &str, kind: Option<&str>, path_filter: Option<&str>, limit: usize,
 ) -> Result<Vec<Value>, String> {
     let ws_key = ensure_indexed(store, workspace_root)?;
     let q_trimmed = query.trim();
     let q_lower = q_trimmed.to_ascii_lowercase();
-    let kind_norm = kind
-        .map(|k| k.trim().to_ascii_lowercase())
-        .filter(|k| !k.is_empty());
-    let path_lower = path_filter
-        .map(|p| p.trim().to_ascii_lowercase())
-        .filter(|p| !p.is_empty());
+    let kind_norm = kind.map(|k| k.trim().to_ascii_lowercase()).filter(|k| !k.is_empty());
+    let path_lower = path_filter.map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty());
     let cap = limit.clamp(1, 200);
-    let fetch_cap = if path_lower.is_some() {
-        (cap * 5).min(1_000)
-    } else {
-        (cap * 2).min(400)
-    };
+    let fetch_cap = if path_lower.is_some() { (cap * 5).min(1_000) } else { (cap * 2).min(400) };
 
-    let rows = store
+    let mut scored: Vec<(u32, CodeSymbolRow)> = store
         .search_code_symbols(&ws_key, q_trimmed, kind_norm.as_deref(), fetch_cap)
-        .map_err(|e| e.to_string())?;
-
-    let mut scored: Vec<(u32, CodeSymbolRow)> = Vec::new();
-    for sym in rows {
-        if let Some(ref pf) = path_lower {
-            if !sym.rel_path.to_ascii_lowercase().contains(pf) {
-                continue;
-            }
-        }
-        let score = if q_lower.is_empty() {
-            10
-        } else {
-            let name_l = sym.name.to_ascii_lowercase();
-            let qname_l = sym.qualified_name.to_ascii_lowercase();
-            let sig_l = sym.signature.to_ascii_lowercase();
-            if name_l == q_lower {
-                100
-            } else if name_l.starts_with(&q_lower) {
-                80
-            } else if name_l.contains(&q_lower) {
-                60
-            } else if qname_l.contains(&q_lower) {
-                45
-            } else if sig_l.contains(&q_lower) {
-                35
-            } else {
-                20
-            }
-        };
-        scored.push((score, sym));
-    }
-
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.rel_path.cmp(&b.1.rel_path))
-            .then_with(|| a.1.start_line.cmp(&b.1.start_line))
-    });
-
-    Ok(scored
+        .map_err(|e| e.to_string())?
         .into_iter()
-        .take(cap)
-        .map(|(score, sym)| {
-            json!({
-                "name": sym.name,
-                "qualified_name": sym.qualified_name,
-                "kind": sym.kind,
-                "language": sym.language,
-                "file": sym.rel_path,
-                "line": sym.start_line,
-                "end_line": sym.end_line,
-                "signature": sym.signature,
-                "score": score
-            })
+        .filter(|sym| path_lower.as_ref().is_none_or(|pf| sym.rel_path.to_ascii_lowercase().contains(pf)))
+        .map(|sym| {
+            let score = if q_lower.is_empty() {
+                10
+            } else {
+                let name_l = sym.name.to_ascii_lowercase();
+                if name_l == q_lower { 100 }
+                else if name_l.starts_with(&q_lower) { 80 }
+                else if name_l.contains(&q_lower) { 60 }
+                else if sym.qualified_name.to_ascii_lowercase().contains(&q_lower) { 45 }
+                else if sym.signature.to_ascii_lowercase().contains(&q_lower) { 35 }
+                else { 20 }
+            };
+            (score, sym)
         })
-        .collect())
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.rel_path.cmp(&b.1.rel_path)).then_with(|| a.1.start_line.cmp(&b.1.start_line)));
+
+    Ok(scored.into_iter().take(cap).map(|(score, s)| json!({
+        "name": s.name, "qualified_name": s.qualified_name, "kind": s.kind,
+        "language": s.language, "file": s.rel_path, "line": s.start_line,
+        "end_line": s.end_line, "signature": s.signature, "score": score
+    })).collect())
 }
 
 /// Bounded fast literal or regex text search across workspace source files.
 pub fn search_text(
-    workspace_root: &Path,
-    query: &str,
-    is_regex: bool,
-    path_filter: Option<&str>,
-    limit: usize,
+    workspace_root: &Path, query: &str, is_regex: bool, path_filter: Option<&str>, limit: usize,
 ) -> Result<Vec<Value>, String> {
     let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Err("query must not be empty".into());
-    }
-    let compiled = if is_regex {
-        Some(Regex::new(trimmed).map_err(|e| format!("invalid regex: {e}"))?)
-    } else {
-        None
-    };
-    let path_lower = path_filter.map(|p| p.trim().to_ascii_lowercase());
-    let cap = limit.clamp(1, 200);
-    let files = walk_source_files(workspace_root);
+    if trimmed.is_empty() { return Err("query must not be empty".into()); }
+    let compiled = is_regex.then(|| Regex::new(trimmed).map_err(|e| format!("invalid regex: {e}"))).transpose()?;
+    let path_lower = path_filter.map(|p| p.trim().to_ascii_lowercase()).filter(|p| !p.is_empty());
+    let (cap, needle_lower) = (limit.clamp(1, 200), trimmed.to_ascii_lowercase());
     let mut hits = Vec::new();
-    let needle_lower = trimmed.to_ascii_lowercase();
 
-    for (rel_path, abs_path) in files {
-        if hits.len() >= cap {
-            break;
-        }
-        if let Some(ref pf) = path_lower {
-            if !pf.is_empty() && !rel_path.to_ascii_lowercase().contains(pf) {
-                continue;
-            }
-        }
-        let Ok(meta) = fs::metadata(&abs_path) else {
-            continue;
-        };
-        if meta.len() > MAX_INDEXED_FILE_BYTES {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(&abs_path) else {
-            continue;
-        };
+    for (rel_path, abs_path) in walk_source_files(workspace_root) {
+        if hits.len() >= cap { break; }
+        if path_lower.as_ref().is_some_and(|pf| !rel_path.to_ascii_lowercase().contains(pf)) { continue; }
+        if !fs::metadata(&abs_path).is_ok_and(|m| m.len() <= MAX_INDEXED_FILE_BYTES) { continue; }
+        let Ok(content) = fs::read_to_string(&abs_path) else { continue };
         for (idx, line) in content.lines().enumerate() {
             let matched = match &compiled {
                 Some(re) => re.is_match(line),
                 None => line.to_ascii_lowercase().contains(&needle_lower),
             };
             if matched {
-                let snippet: String = line.chars().take(240).collect();
-                hits.push(json!({
-                    "file": rel_path,
-                    "line": idx + 1,
-                    "snippet": snippet
-                }));
-                if hits.len() >= cap {
-                    break;
-                }
+                hits.push(json!({"file": rel_path, "line": idx + 1, "snippet": line.chars().take(240).collect::<String>()}));
+                if hits.len() >= cap { break; }
             }
         }
     }
@@ -1107,158 +713,91 @@ pub fn search_text(
 
 /// Read the exact source snippet around a symbol's file and line range.
 pub fn read_symbol_snippet(
-    store: &Store,
-    workspace_root: &Path,
-    name: Option<&str>,
-    file: Option<&str>,
-    line: Option<usize>,
-    context_lines: usize,
+    store: &Store, workspace_root: &Path, name: Option<&str>, file: Option<&str>,
+    line: Option<usize>, context_lines: usize,
 ) -> Result<Value, String> {
-    let mut resolved_file = file
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let mut resolved_file = file.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let mut resolved_line = line;
-    let mut resolved_symbol: Option<Value> = None;
+    let mut resolved_symbol = None;
 
     if resolved_file.is_none() || resolved_line.is_none() {
-        let Some(sym_name) = name.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Err("provide either 'name' or both 'file' and 'line'".into());
-        };
-        let matches = search_symbols(
-            store,
-            workspace_root,
-            sym_name,
-            None,
-            resolved_file.as_deref(),
-            5,
-        )?;
-        let Some(best) = matches.into_iter().next() else {
-            return Err(format!("symbol '{sym_name}' not found in workspace index"));
-        };
-        resolved_file = best
-            .get("file")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-        resolved_line = best
-            .get("line")
-            .and_then(|v| v.as_u64())
-            .map(|n| n as usize);
+        let sym_name = name.map(str::trim).filter(|s| !s.is_empty())
+            .ok_or("provide either 'name' or both 'file' and 'line'")?;
+        let best = search_symbols(store, workspace_root, sym_name, None, resolved_file.as_deref(), 5)?
+            .into_iter().next()
+            .ok_or_else(|| format!("symbol '{sym_name}' not found in workspace index"))?;
+        resolved_file = best["file"].as_str().map(ToString::to_string);
+        resolved_line = best["line"].as_u64().map(|n| n as usize);
         resolved_symbol = Some(best);
     }
 
-    let rel_file = resolved_file.ok_or_else(|| "missing file path".to_string())?;
+    let rel_file = resolved_file.ok_or("missing file path")?;
     let target_line = resolved_line.unwrap_or(1).max(1);
     let abs_path = workspace_root.join(&rel_file);
     if !path_within_workspace(workspace_root, &abs_path) {
         return Err(format!("path '{rel_file}' escapes workspace root"));
     }
-    let content = fs::read_to_string(&abs_path)
-        .map_err(|e| format!("failed to read '{rel_file}': {e}"))?;
+    let content = fs::read_to_string(&abs_path).map_err(|e| format!("failed to read '{rel_file}': {e}"))?;
     let all_lines: Vec<&str> = content.lines().collect();
     if all_lines.is_empty() {
         return Ok(json!({
-            "file": rel_file,
-            "start_line": 1,
-            "end_line": 0,
-            "target_line": target_line,
-            "symbol": resolved_symbol,
-            "snippet": ""
+            "file": rel_file, "start_line": 1, "end_line": 0, "target_line": target_line,
+            "symbol": resolved_symbol, "snippet": ""
         }));
     }
-
     let ctx = context_lines.clamp(1, MAX_SNIPPET_CONTEXT_LINES);
     let start_line = target_line.saturating_sub(ctx / 3).max(1);
     let end_line = (target_line + ctx).min(all_lines.len());
     let mut snippet = String::new();
     for line_no in start_line..=end_line {
-        let text = all_lines.get(line_no - 1).copied().unwrap_or("");
-        snippet.push_str(&format!("{line_no:>5} | {text}\n"));
+        snippet.push_str(&format!("{line_no:>5} | {}\n", all_lines.get(line_no - 1).copied().unwrap_or("")));
     }
-
     Ok(json!({
-        "file": rel_file,
-        "start_line": start_line,
-        "end_line": end_line,
-        "target_line": target_line,
-        "symbol": resolved_symbol,
-        "snippet": snippet
+        "file": rel_file, "start_line": start_line, "end_line": end_line,
+        "target_line": target_line, "symbol": resolved_symbol, "snippet": snippet
     }))
 }
 
 /// Traverse callers and/or callees in the SQLite `code_edges` call graph (`depth: 1..=4`).
 pub fn trace_symbol(
-    store: &Store,
-    workspace_root: &Path,
-    symbol: &str,
-    direction: &str,
-    depth: usize,
-    limit: usize,
+    store: &Store, workspace_root: &Path, symbol: &str, direction: &str, depth: usize, limit: usize,
 ) -> Result<Value, String> {
     let trimmed = symbol.trim();
-    if trimmed.is_empty() {
-        return Err("symbol must not be empty".into());
-    }
+    if trimmed.is_empty() { return Err("symbol must not be empty".into()); }
     let dir = match direction.trim().to_ascii_lowercase().as_str() {
         "callers" => "callers",
         "callees" => "callees",
         "both" | "" => "both",
-        other => {
-            return Err(format!(
-                "invalid direction '{other}' (expected 'callers', 'callees', or 'both')"
-            ));
-        }
+        other => return Err(format!("invalid direction '{other}' (expected 'callers', 'callees', or 'both')")),
     };
-    let max_depth = depth.clamp(1, 4);
-    let edge_cap = limit.clamp(1, 200);
+    let (max_depth, edge_cap) = (depth.clamp(1, 4), limit.clamp(1, 200));
     let ws_key = ensure_indexed(store, workspace_root)?;
 
-    // Resolve seed symbol name(s) via index if user passed a qualified name
-    let mut seed_names = BTreeSet::new();
-    seed_names.insert(trimmed.to_string());
-    if let Some(short) = trimmed.rsplit("::").next() {
-        if !short.is_empty() {
-            seed_names.insert(short.to_string());
-        }
+    let mut seed_names = BTreeSet::from([trimmed.to_string()]);
+    if let Some(short) = trimmed.rsplit("::").next().filter(|s| !s.is_empty()) {
+        seed_names.insert(short.to_string());
     }
 
     let traverse = |is_callers: bool| -> Result<Vec<Value>, String> {
-        let mut out = Vec::new();
-        let mut seen_edges: HashSet<(String, String, String, i64)> = HashSet::new();
+        let (mut out, mut seen_edges) = (Vec::new(), HashSet::new());
         let mut queue: VecDeque<(String, usize)> = seed_names.iter().map(|s| (s.clone(), 0)).collect();
         let mut visited: HashSet<String> = seed_names.iter().cloned().collect();
         while let Some((cur, d)) = queue.pop_front() {
-            if d >= max_depth || out.len() >= edge_cap {
-                break;
-            }
+            if d >= max_depth || out.len() >= edge_cap { break; }
             let batch = if is_callers {
                 store.list_code_edges_to(&ws_key, &cur, edge_cap)
             } else {
                 store.list_code_edges_from(&ws_key, &cur, edge_cap)
-            }
-            .map_err(|e| e.to_string())?;
+            }.map_err(|e| e.to_string())?;
             for edge in batch {
-                if out.len() >= edge_cap {
-                    break;
-                }
-                let dedup_key = (
-                    edge.from_symbol.clone(),
-                    edge.to_symbol.clone(),
-                    edge.rel_path.clone(),
-                    edge.line,
-                );
-                if seen_edges.insert(dedup_key) {
+                if out.len() >= edge_cap { break; }
+                if seen_edges.insert((edge.from_symbol.clone(), edge.to_symbol.clone(), edge.rel_path.clone(), edge.line)) {
                     let next = if is_callers { edge.from_symbol.clone() } else { edge.to_symbol.clone() };
                     out.push(json!({
-                        "depth": d + 1,
-                        "from": edge.from_symbol,
-                        "to": edge.to_symbol,
-                        "file": edge.rel_path,
-                        "line": edge.line,
-                        "kind": edge.edge_kind
+                        "depth": d + 1, "from": edge.from_symbol, "to": edge.to_symbol,
+                        "file": edge.rel_path, "line": edge.line, "kind": edge.edge_kind
                     }));
-                    if d + 1 < max_depth && visited.insert(next.clone()) {
-                        queue.push_back((next, d + 1));
-                    }
+                    if d + 1 < max_depth && visited.insert(next.clone()) { queue.push_back((next, d + 1)); }
                 }
             }
         }
@@ -1267,41 +806,23 @@ pub fn trace_symbol(
 
     let callers = if matches!(dir, "callers" | "both") { traverse(true)? } else { Vec::new() };
     let callees = if matches!(dir, "callees" | "both") { traverse(false)? } else { Vec::new() };
-
     Ok(json!({
-        "symbol": trimmed,
-        "direction": dir,
-        "depth": max_depth,
-        "caller_count": callers.len(),
-        "callee_count": callees.len(),
-        "callers": callers,
-        "callees": callees
+        "symbol": trimmed, "direction": dir, "depth": max_depth,
+        "caller_count": callers.len(), "callee_count": callees.len(),
+        "callers": callers, "callees": callees
     }))
 }
 
 fn module_dir_of(rel_path: &str) -> String {
-    match rel_path.rsplit_once('/') {
-        Some((dir, _)) if !dir.is_empty() => dir.to_string(),
-        _ => ".".to_string(),
-    }
+    rel_path.rsplit_once('/').filter(|(d, _)| !d.is_empty()).map_or_else(|| ".".into(), |(d, _)| d.to_string())
 }
 
 /// Produce a directory/module/language symbol & cross-file dependency architecture overview.
-pub fn codebase_architecture(
-    store: &Store,
-    workspace_root: &Path,
-    max_modules: usize,
-) -> Result<Value, String> {
+pub fn codebase_architecture(store: &Store, workspace_root: &Path, max_modules: usize) -> Result<Value, String> {
     let ws_key = ensure_indexed(store, workspace_root)?;
-    let stats = store
-        .code_index_stats(&ws_key)
-        .map_err(|e| e.to_string())?;
-    let file_hashes = store
-        .get_code_file_hashes(&ws_key)
-        .map_err(|e| e.to_string())?;
-    let symbols = store
-        .search_code_symbols(&ws_key, "", None, 20_000)
-        .map_err(|e| e.to_string())?;
+    let stats = store.code_index_stats(&ws_key).map_err(|e| e.to_string())?;
+    let file_hashes = store.get_code_file_hashes(&ws_key).map_err(|e| e.to_string())?;
+    let symbols = store.search_code_symbols(&ws_key, "", None, 20_000).map_err(|e| e.to_string())?;
 
     let mut dir_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut dir_symbols: BTreeMap<String, usize> = BTreeMap::new();
@@ -1310,166 +831,81 @@ pub fn codebase_architecture(
     let mut sym_to_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for rel_path in file_hashes.keys() {
-        let dir = module_dir_of(rel_path);
-        dir_files.entry(dir).or_default().insert(rel_path.clone());
+        dir_files.entry(module_dir_of(rel_path)).or_default().insert(rel_path.clone());
     }
     for sym in &symbols {
         let dir = module_dir_of(&sym.rel_path);
-        dir_files
-            .entry(dir.clone())
-            .or_default()
-            .insert(sym.rel_path.clone());
+        dir_files.entry(dir.clone()).or_default().insert(sym.rel_path.clone());
         *dir_symbols.entry(dir.clone()).or_insert(0) += 1;
-        dir_languages
-            .entry(dir.clone())
-            .or_default()
-            .insert(sym.language.clone());
-        *dir_kinds
-            .entry(dir)
-            .or_default()
-            .entry(sym.kind.clone())
-            .or_insert(0) += 1;
-        sym_to_files
-            .entry(sym.name.clone())
-            .or_default()
-            .insert(sym.rel_path.clone());
+        dir_languages.entry(dir.clone()).or_default().insert(sym.language.clone());
+        *dir_kinds.entry(dir).or_default().entry(sym.kind.clone()).or_insert(0) += 1;
+        sym_to_files.entry(sym.name.clone()).or_default().insert(sym.rel_path.clone());
     }
 
-    // Compute cross-file dependencies from indexed edges (bounded)
     let mut cross_file_deps: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut record_from = |from_sym: &str, origin_override: Option<&str>| {
-        if let Ok(edges) = store.list_code_edges_from(&ws_key, from_sym, 50) {
-            for edge in edges {
-                let src_file = origin_override.unwrap_or(&edge.rel_path);
-                if let Some(target_files) = sym_to_files.get(&edge.to_symbol) {
-                    for tf in target_files {
-                        if tf != src_file {
-                            *cross_file_deps.entry((src_file.to_string(), tf.clone())).or_insert(0) += 1;
-                        }
-                    }
-                }
+        for edge in store.list_code_edges_from(&ws_key, from_sym, 50).unwrap_or_default() {
+            let src_file = origin_override.unwrap_or(&edge.rel_path);
+            for tf in sym_to_files.get(&edge.to_symbol).into_iter().flatten() {
+                if tf != src_file { *cross_file_deps.entry((src_file.to_string(), tf.clone())).or_insert(0) += 1; }
             }
         }
     };
-    let mut checked_sources: HashSet<String> = HashSet::new();
+    let mut checked = HashSet::new();
     for sym in symbols.iter().take(500) {
-        if checked_sources.insert(sym.name.clone()) {
-            record_from(&sym.name, None);
-        }
+        if checked.insert(sym.name.clone()) { record_from(&sym.name, None); }
     }
-    for rel_path in file_hashes.keys().take(500) {
-        record_from(rel_path, Some(rel_path));
-    }
+    for rel_path in file_hashes.keys().take(500) { record_from(rel_path, Some(rel_path)); }
 
-    let mut modules: Vec<Value> = dir_files
-        .into_iter()
-        .map(|(dir, files)| {
-            let sym_count = dir_symbols.get(&dir).copied().unwrap_or(0);
-            let langs: Vec<String> = dir_languages
-                .remove(&dir)
-                .map(|s| s.into_iter().collect())
-                .unwrap_or_default();
-            let kinds = dir_kinds.remove(&dir).unwrap_or_default();
-            json!({
-                "module": dir,
-                "file_count": files.len(),
-                "symbol_count": sym_count,
-                "languages": langs,
-                "kinds": kinds
-            })
-        })
-        .collect();
-    modules.sort_by(|a, b| {
-        b["symbol_count"]
-            .as_u64()
-            .cmp(&a["symbol_count"].as_u64())
-            .then_with(|| a["module"].as_str().cmp(&b["module"].as_str()))
-    });
+    let mut modules: Vec<Value> = dir_files.into_iter().map(|(dir, files)| json!({
+        "module": dir, "file_count": files.len(),
+        "symbol_count": dir_symbols.get(&dir).copied().unwrap_or(0),
+        "languages": dir_languages.remove(&dir).map(|s| s.into_iter().collect::<Vec<_>>()).unwrap_or_default(),
+        "kinds": dir_kinds.remove(&dir).unwrap_or_default()
+    })).collect();
+    modules.sort_by(|a, b| b["symbol_count"].as_u64().cmp(&a["symbol_count"].as_u64()).then_with(|| a["module"].as_str().cmp(&b["module"].as_str())));
     modules.truncate(max_modules.clamp(1, 200));
 
-    let mut dependencies: Vec<Value> = cross_file_deps
-        .into_iter()
-        .map(|((from_file, to_file), count)| {
-            json!({
-                "from_file": from_file,
-                "to_file": to_file,
-                "reference_count": count
-            })
-        })
+    let mut dependencies: Vec<Value> = cross_file_deps.into_iter()
+        .map(|((from_file, to_file), count)| json!({"from_file": from_file, "to_file": to_file, "reference_count": count}))
         .collect();
-    dependencies.sort_by(|a, b| {
-        b["reference_count"]
-            .as_u64()
-            .cmp(&a["reference_count"].as_u64())
-    });
+    dependencies.sort_by(|a, b| b["reference_count"].as_u64().cmp(&a["reference_count"].as_u64()));
     dependencies.truncate(100);
 
     Ok(json!({
         "workspace_root": workspace_root.display().to_string(),
-        "total_files": stats.file_count,
-        "total_symbols": stats.symbol_count,
-        "total_edges": stats.edge_count,
-        "modules": modules,
-        "cross_file_dependencies": dependencies
+        "total_files": stats.file_count, "total_symbols": stats.symbol_count,
+        "total_edges": stats.edge_count, "modules": modules, "cross_file_dependencies": dependencies
     }))
 }
 
 /// Report indexed files, symbols, edges, and language breakdown via `code_index_stats`.
 pub fn codebase_coverage(store: &Store, workspace_root: &Path) -> Result<Value, String> {
     let ws_key = ensure_indexed(store, workspace_root)?;
-    let stats = store
-        .code_index_stats(&ws_key)
-        .map_err(|e| e.to_string())?;
-    let file_hashes = store
-        .get_code_file_hashes(&ws_key)
-        .map_err(|e| e.to_string())?;
-    let symbols = store
-        .search_code_symbols(&ws_key, "", None, 50_000)
-        .map_err(|e| e.to_string())?;
+    let stats = store.code_index_stats(&ws_key).map_err(|e| e.to_string())?;
+    let file_hashes = store.get_code_file_hashes(&ws_key).map_err(|e| e.to_string())?;
+    let symbols = store.search_code_symbols(&ws_key, "", None, 50_000).map_err(|e| e.to_string())?;
 
-    let mut files_by_lang: BTreeMap<String, usize> = BTreeMap::new();
-    let mut syms_by_lang: BTreeMap<String, usize> = BTreeMap::new();
-    let mut syms_by_kind: BTreeMap<String, usize> = BTreeMap::new();
-
+    let (mut files_by_lang, mut syms_by_lang, mut syms_by_kind) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     for rel_path in file_hashes.keys() {
-        let lang = detect_language_from_path(Path::new(rel_path)).unwrap_or("unknown");
-        *files_by_lang.entry(lang.to_string()).or_insert(0) += 1;
+        *files_by_lang.entry(detect_language_from_path(Path::new(rel_path)).unwrap_or("unknown").to_string()).or_insert(0usize) += 1;
     }
     for sym in &symbols {
-        *syms_by_lang.entry(sym.language.clone()).or_insert(0) += 1;
-        *syms_by_kind.entry(sym.kind.clone()).or_insert(0) += 1;
+        *syms_by_lang.entry(sym.language.clone()).or_insert(0usize) += 1;
+        *syms_by_kind.entry(sym.kind.clone()).or_insert(0usize) += 1;
     }
-
-    let ast_engine = if cfg!(not(any(target_os = "android", target_os = "ios"))) {
-        "tree-sitter"
-    } else {
-        "regex-fallback"
-    };
-
     Ok(json!({
         "workspace_root": workspace_root.display().to_string(),
-        "ast_engine": ast_engine,
-        "indexed_files": stats.file_count,
-        "indexed_symbols": stats.symbol_count,
-        "indexed_edges": stats.edge_count,
-        "last_updated_at_ms": stats.last_updated_at_ms,
-        "files_by_language": files_by_lang,
-        "symbols_by_language": syms_by_lang,
-        "symbols_by_kind": syms_by_kind
+        "ast_engine": if cfg!(not(any(target_os = "android", target_os = "ios"))) { "tree-sitter" } else { "regex-fallback" },
+        "indexed_files": stats.file_count, "indexed_symbols": stats.symbol_count,
+        "indexed_edges": stats.edge_count, "last_updated_at_ms": stats.last_updated_at_ms,
+        "files_by_language": files_by_lang, "symbols_by_language": syms_by_lang, "symbols_by_kind": syms_by_kind
     }))
 }
 
-fn resolve_workspace_root<'a>(
-    ctx: &'a ToolContext,
-    fallback: &'a Option<PathBuf>,
-) -> &'a Path {
-    if ctx.workspace_root.exists() {
-        &ctx.workspace_root
-    } else if let Some(ref fb) = fallback {
-        fb.as_path()
-    } else {
-        &ctx.workspace_root
-    }
+fn resolve_workspace_root<'a>(ctx: &'a ToolContext, fallback: &'a Option<PathBuf>) -> &'a Path {
+    if ctx.workspace_root.exists() { &ctx.workspace_root }
+    else { fallback.as_deref().unwrap_or(&ctx.workspace_root) }
 }
 
 /// Register all 7 Deferred Code-Memory tools directly from an `Arc<Store>`.
@@ -1479,45 +915,18 @@ pub fn register_code_memory_tools(registry: &mut ToolRegistry, store: Arc<Store>
 
 /// Register all 7 Deferred Code-Memory tools on `ToolRegistry` using a `ModulesSuite`.
 pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
-    register_code_memory_tools_internal(
-        registry,
-        Arc::new(suite.store.clone()),
-        Some(suite.workspace_root.clone()),
-    );
+    register_code_memory_tools_internal(registry, Arc::new(suite.store.clone()), Some(suite.workspace_root.clone()));
 }
 
-fn register_code_memory_tools_internal(
-    registry: &mut ToolRegistry,
-    store: Arc<Store>,
-    fallback_workspace: Option<PathBuf>,
-) {
-    for kind in [
-        CodeMemoryToolKind::Index,
-        CodeMemoryToolKind::Search,
-        CodeMemoryToolKind::TextSearch,
-        CodeMemoryToolKind::ReadSymbol,
-        CodeMemoryToolKind::Trace,
-        CodeMemoryToolKind::Architecture,
-        CodeMemoryToolKind::Coverage,
-    ] {
-        registry.register(Arc::new(CodeMemoryTool {
-            kind,
-            store: Arc::clone(&store),
-            fallback_workspace: fallback_workspace.clone(),
-        }));
+fn register_code_memory_tools_internal(registry: &mut ToolRegistry, store: Arc<Store>, fallback_workspace: Option<PathBuf>) {
+    use CodeMemoryToolKind::*;
+    for kind in [Index, Search, TextSearch, ReadSymbol, Trace, Architecture, Coverage] {
+        registry.register(Arc::new(CodeMemoryTool { kind, store: Arc::clone(&store), fallback_workspace: fallback_workspace.clone() }));
     }
 }
 
 #[derive(Clone, Copy)]
-enum CodeMemoryToolKind {
-    Index,
-    Search,
-    TextSearch,
-    ReadSymbol,
-    Trace,
-    Architecture,
-    Coverage,
-}
+enum CodeMemoryToolKind { Index, Search, TextSearch, ReadSymbol, Trace, Architecture, Coverage }
 
 struct CodeMemoryTool {
     kind: CodeMemoryToolKind,
@@ -1527,191 +936,120 @@ struct CodeMemoryTool {
 
 impl ToolHandler for CodeMemoryTool {
     fn spec(&self) -> ToolSpec {
+        use CodeMemoryToolKind::*;
         let (name, desc, params, read_only) = match self.kind {
-            CodeMemoryToolKind::Index => (
-                "codebase_index",
-                "Index or incrementally update workspace source symbols & call graph into SQLite Code-Memory using Tree-sitter AST.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "force_full": { "type": "boolean", "description": "Re-parse all files ignoring cached SHA-256 hashes (default false)" }
-                    }
-                }),
-                false,
-            ),
-            CodeMemoryToolKind::Search => (
-                "codebase_search",
-                "Search indexed workspace AST symbols via FTS5 by name, kind, or path with ranked matches.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string", "description": "Symbol name or substring" },
-                        "kind": { "type": "string", "description": "Optional symbol kind (function, method, struct, class, enum, trait, interface, type, module, constant)" },
-                        "path": { "type": "string", "description": "Optional relative path substring filter" },
-                        "limit": { "type": "integer", "description": "Maximum matches (default 20)" }
-                    },
-                    "required": ["query"]
-                }),
-                true,
-            ),
-            CodeMemoryToolKind::TextSearch => (
-                "codebase_text_search",
-                "Fast bounded literal or regex text search across indexed workspace source files.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "regex": { "type": "boolean", "description": "Treat query as regex (default false)" },
-                        "path": { "type": "string", "description": "Optional relative path substring filter" },
-                        "limit": { "type": "integer", "description": "Maximum matches (default 30)" }
-                    },
-                    "required": ["query"]
-                }),
-                true,
-            ),
-            CodeMemoryToolKind::ReadSymbol => (
-                "codebase_read_symbol",
-                "Read the exact source snippet around a symbol's file and line range.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string", "description": "Symbol name to resolve in the index" },
-                        "file": { "type": "string", "description": "Optional relative file path" },
-                        "line": { "type": "integer", "description": "Optional 1-based line number" },
-                        "context_lines": { "type": "integer", "description": "Lines of snippet context (default 30)" }
-                    }
-                }),
-                true,
-            ),
-            CodeMemoryToolKind::Trace => (
-                "codebase_trace",
-                "Trace callers and/or callees of a symbol across the indexed AST call graph.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "symbol": { "type": "string", "description": "Symbol name to trace" },
-                        "direction": { "type": "string", "enum": ["callers", "callees", "both"], "description": "Traversal direction (default 'both')" },
-                        "depth": { "type": "integer", "description": "Traversal depth 1..=4 (default 2)" },
-                        "limit": { "type": "integer", "description": "Max edges per direction (default 50)" }
-                    },
-                    "required": ["symbol"]
-                }),
-                true,
-            ),
-            CodeMemoryToolKind::Architecture => (
-                "codebase_architecture",
-                "Summarize directory/module symbol distribution, languages, and cross-file dependencies.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "max_modules": { "type": "integer", "description": "Maximum modules to return (default 50)" }
-                    }
-                }),
-                true,
-            ),
-            CodeMemoryToolKind::Coverage => (
-                "codebase_coverage",
-                "Report indexed file, symbol, edge counts and language breakdown from SQLite Code-Memory.",
-                json!({ "type": "object", "properties": {} }),
-                true,
-            ),
+            Index => ("codebase_index", "Index or incrementally update workspace source symbols & call graph into SQLite Code-Memory using Tree-sitter AST.", json!({
+                "type": "object",
+                "properties": {"force_full": {"type": "boolean", "description": "Re-parse all files ignoring cached SHA-256 hashes (default false)"}}
+            }), false),
+            Search => ("codebase_search", "Search indexed workspace AST symbols via FTS5 by name, kind, or path with ranked matches.", json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Symbol name or substring"},
+                    "kind": {"type": "string", "description": "Optional symbol kind (function, method, struct, class, enum, trait, interface, type, module, constant)"},
+                    "path": {"type": "string", "description": "Optional relative path substring filter"},
+                    "limit": {"type": "integer", "description": "Maximum matches (default 20)"}
+                },
+                "required": ["query"]
+            }), true),
+            TextSearch => ("codebase_text_search", "Fast bounded literal or regex text search across indexed workspace source files.", json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "regex": {"type": "boolean", "description": "Treat query as regex (default false)"},
+                    "path": {"type": "string", "description": "Optional relative path substring filter"},
+                    "limit": {"type": "integer", "description": "Maximum matches (default 30)"}
+                },
+                "required": ["query"]
+            }), true),
+            ReadSymbol => ("codebase_read_symbol", "Read the exact source snippet around a symbol's file and line range.", json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Symbol name to resolve in the index"},
+                    "file": {"type": "string", "description": "Optional relative file path"},
+                    "line": {"type": "integer", "description": "Optional 1-based line number"},
+                    "context_lines": {"type": "integer", "description": "Lines of snippet context (default 30)"}
+                }
+            }), true),
+            Trace => ("codebase_trace", "Trace callers and/or callees of a symbol across the indexed AST call graph.", json!({
+                "type": "object",
+                "properties": {
+                    "symbol": {"type": "string", "description": "Symbol name to trace"},
+                    "direction": {"type": "string", "enum": ["callers", "callees", "both"], "description": "Traversal direction (default 'both')"},
+                    "depth": {"type": "integer", "description": "Traversal depth 1..=4 (default 2)"},
+                    "limit": {"type": "integer", "description": "Max edges per direction (default 50)"}
+                },
+                "required": ["symbol"]
+            }), true),
+            Architecture => ("codebase_architecture", "Summarize directory/module symbol distribution, languages, and cross-file dependencies.", json!({
+                "type": "object",
+                "properties": {"max_modules": {"type": "integer", "description": "Maximum modules to return (default 50)"}}
+            }), true),
+            Coverage => ("codebase_coverage", "Report indexed file, symbol, edge counts and language breakdown from SQLite Code-Memory.", json!({
+                "type": "object", "properties": {}
+            }), true),
         };
         deferred_spec(name, desc, params, CapabilityDomain::Memory, read_only)
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+        use CodeMemoryToolKind::*;
         let a = Args(&args);
         let root = resolve_workspace_root(ctx, &self.fallback_workspace);
         match self.kind {
-            CodeMemoryToolKind::Index => match index_workspace(&self.store, root, a.bool("force_full", false)) {
-                Ok(stats) => ok_val(
-                    &stats,
-                    format!(
-                        "Indexed {} files ({} symbols, {} reused) in {}ms",
-                        stats.total_files, stats.total_symbols, stats.files_reused, stats.duration_ms
-                    ),
-                ),
+            Index => match index_workspace(&self.store, root, a.bool("force_full", false)) {
+                Ok(s) => ok_val(&s, format!("Indexed {} files ({} symbols, {} reused) in {}ms", s.total_files, s.total_symbols, s.files_reused, s.duration_ms)),
                 Err(e) => err_tool("codebase_index_error", e),
             },
-            CodeMemoryToolKind::Search => {
+            Search => {
                 let query = a.str_or("query", "");
                 match search_symbols(&self.store, root, query, a.str("kind"), a.str("path"), a.usize("limit", 20)) {
                     Ok(matches) => {
-                        let count = matches.len();
                         let files: BTreeSet<&str> = matches.iter().filter_map(|m| m["file"].as_str()).collect();
-                        ok_json(
-                            json!({"query": query, "count": count, "files_matched": files.len(), "matches": matches}),
-                            format!("Found {count} symbol match(es) for '{query}'"),
-                        )
+                        let count = matches.len();
+                        ok_json(json!({"query": query, "count": count, "files_matched": files.len(), "matches": matches}), format!("Found {count} symbol match(es) for '{query}'"))
                     }
                     Err(e) => err_tool("codebase_search_error", e),
                 }
             }
-            CodeMemoryToolKind::TextSearch => {
-                let query = a.str_or("query", "");
-                let is_regex = a.bool("regex", false);
+            TextSearch => {
+                let (query, is_regex) = (a.str_or("query", ""), a.bool("regex", false));
                 match search_text(root, query, is_regex, a.str("path"), a.usize("limit", 30)) {
                     Ok(matches) => {
                         let count = matches.len();
-                        ok_json(
-                            json!({"query": query, "regex": is_regex, "count": count, "matches": matches}),
-                            format!("Found {count} text match(es) for '{query}'"),
-                        )
+                        ok_json(json!({"query": query, "regex": is_regex, "count": count, "matches": matches}), format!("Found {count} text match(es) for '{query}'"))
                     }
                     Err(e) => err_tool("codebase_text_search_error", e),
                 }
             }
-            CodeMemoryToolKind::ReadSymbol => match read_symbol_snippet(
-                &self.store,
-                root,
-                a.str("name"),
-                a.str("file"),
-                a.u64("line").map(|n| n as usize),
-                a.usize("context_lines", 30),
-            ) {
+            ReadSymbol => match read_symbol_snippet(&self.store, root, a.str("name"), a.str("file"), a.u64("line").map(|n| n as usize), a.usize("context_lines", 30)) {
                 Ok(data) => {
-                    let target_file = data["file"].as_str().unwrap_or("").to_string();
-                    let target_line = data["target_line"].as_u64().unwrap_or(1);
-                    ok_json(data, format!("Read symbol snippet at {target_file}:{target_line}"))
+                    let msg = format!("Read symbol snippet at {}:{}", data["file"].as_str().unwrap_or(""), data["target_line"].as_u64().unwrap_or(1));
+                    ok_json(data, msg)
                 }
                 Err(e) => err_tool("codebase_read_symbol_error", e),
             },
-            CodeMemoryToolKind::Trace => {
-                let symbol = a.str_or("symbol", "");
-                let direction = a.str_or("direction", "both");
-                let depth = a.usize("depth", 2);
-                match trace_symbol(&self.store, root, symbol, direction, depth, a.usize("limit", 50)) {
+            Trace => {
+                let (symbol, dir, depth) = (a.str_or("symbol", ""), a.str_or("direction", "both"), a.usize("depth", 2));
+                match trace_symbol(&self.store, root, symbol, dir, depth, a.usize("limit", 50)) {
                     Ok(data) => {
-                        let callers = data["caller_count"].as_u64().unwrap_or(0);
-                        let callees = data["callee_count"].as_u64().unwrap_or(0);
-                        ok_json(
-                            data,
-                            format!(
-                                "Traced '{symbol}' ({direction}, depth {}): {callers} caller(s), {callees} callee(s)",
-                                depth.clamp(1, 4)
-                            ),
-                        )
+                        let msg = format!("Traced '{symbol}' ({dir}, depth {}): {} caller(s), {} callee(s)", depth.clamp(1, 4), data["caller_count"].as_u64().unwrap_or(0), data["callee_count"].as_u64().unwrap_or(0));
+                        ok_json(data, msg)
                     }
                     Err(e) => err_tool("codebase_trace_error", e),
                 }
             }
-            CodeMemoryToolKind::Architecture => match codebase_architecture(&self.store, root, a.usize("max_modules", 50)) {
+            Architecture => match codebase_architecture(&self.store, root, a.usize("max_modules", 50)) {
                 Ok(data) => {
-                    let mods = data["modules"].as_array().map_or(0, Vec::len);
-                    let deps = data["cross_file_dependencies"].as_array().map_or(0, Vec::len);
-                    ok_json(data, format!("Architecture summary: {mods} module(s), {deps} cross-file dep(s)"))
+                    let msg = format!("Architecture summary: {} module(s), {} cross-file dep(s)", data["modules"].as_array().map_or(0, Vec::len), data["cross_file_dependencies"].as_array().map_or(0, Vec::len));
+                    ok_json(data, msg)
                 }
                 Err(e) => err_tool("codebase_architecture_error", e),
             },
-            CodeMemoryToolKind::Coverage => match codebase_coverage(&self.store, root) {
+            Coverage => match codebase_coverage(&self.store, root) {
                 Ok(data) => {
-                    let files = data["indexed_files"].as_u64().unwrap_or(0);
-                    let syms = data["indexed_symbols"].as_u64().unwrap_or(0);
-                    let edges = data["indexed_edges"].as_u64().unwrap_or(0);
-                    ok_json(
-                        data,
-                        format!("Code-Memory coverage: {files} file(s), {syms} symbol(s), {edges} edge(s)"),
-                    )
+                    let msg = format!("Code-Memory coverage: {} file(s), {} symbol(s), {} edge(s)", data["indexed_files"].as_u64().unwrap_or(0), data["indexed_symbols"].as_u64().unwrap_or(0), data["indexed_edges"].as_u64().unwrap_or(0));
+                    ok_json(data, msg)
                 }
                 Err(e) => err_tool("codebase_coverage_error", e),
             },

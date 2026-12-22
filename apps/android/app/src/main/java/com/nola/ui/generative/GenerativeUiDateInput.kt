@@ -21,6 +21,8 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
+private val GEN_UI_TIME_HH_MM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
 internal fun parseIsoDateBoundMillis(
     raw: String?,
     isMax: Boolean,
@@ -93,7 +95,7 @@ internal fun GenerativeUiDateInput(
                 fun pickTime(selectedDate: LocalDate?) {
                     show(TimePickerDialog(context, { _, hour, minute ->
                         val selectedTime = LocalTime.of(hour, minute)
-                        if (selectedDate == null) write(selectedTime.format(DateTimeFormatter.ofPattern("HH:mm")))
+                        if (selectedDate == null) write(selectedTime.format(GEN_UI_TIME_HH_MM_FMT))
                         else write(selectedDate.atTime(selectedTime).atZone(ZoneId.systemDefault()).toInstant().toString())
                     }, time.hour, time.minute, android.text.format.DateFormat.is24HourFormat(context)))
                 }

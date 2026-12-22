@@ -6,11 +6,24 @@ import AppKit
 import Combine
 import SwiftUI
 
+private func autoText(_ key: String.LocalizationValue) -> String {
+    String(localized: key, table: "AutomationCenter")
+}
+
+private func setBinding<T: Hashable>(_ set: Binding<Set<T>>, member: T, onChange: (() -> Void)? = nil) -> Binding<Bool> {
+    Binding(
+        get: { set.wrappedValue.contains(member) },
+        set: { enabled in
+            onChange?()
+            if enabled { set.wrappedValue.insert(member) } else { set.wrappedValue.remove(member) }
+        }
+    )
+}
+
 final class MacAutomationCenterNavigationState: ObservableObject {
     @Published var showsRunHistory = false
     @Published var searchText = ""
     @Published var selectedFilter: MacAutomationFilter = .all
-
     func showRunHistory() { showsRunHistory = true }
     func showAutomations() { showsRunHistory = false }
 }
@@ -47,86 +60,48 @@ struct MacAutomationCenterView: View {
     var body: some View {
         VStack(spacing: 0) {
             if navigation.showsRunHistory {
-                MacActivityCenterView(
-                    navigationAction: navigation.showAutomations,
-                    automationOnly: true
-                )
+                MacActivityCenterView(navigationAction: navigation.showAutomations, automationOnly: true)
             } else {
                 VStack(spacing: 0) {
-                    MacPageHeader(
-                        LocalizedStringKey(String(localized: "Automations", table: "AutomationCenter")),
-                        symbol: "clock.arrow.circlepath",
-                        navigationAction: navigationAction
-                    ) {
-                        Text(String(localized: "Recurring work, explicit workspaces, and visible run history", table: "AutomationCenter"))
+                    MacPageHeader(LocalizedStringKey(autoText("Automations")), symbol: "clock.arrow.circlepath", navigationAction: navigationAction) {
+                        Text(autoText("Recurring work, explicit workspaces, and visible run history"))
                     } actions: {
                         ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) {
-                                runHistoryButton(compact: false)
-                                if !store.automations.isEmpty {
-                                    newAutomationButton(compact: false)
-                                }
-                            }
-
-                            HStack(spacing: 6) {
-                                runHistoryButton(compact: true)
-                                if !store.automations.isEmpty {
-                                    newAutomationButton(compact: true)
-                                }
-                            }
+                            HStack(spacing: 8) { runHistoryButton(compact: false); if !store.automations.isEmpty { newAutomationButton(compact: false) } }
+                            HStack(spacing: 6) { runHistoryButton(compact: true); if !store.automations.isEmpty { newAutomationButton(compact: true) } }
                         }
                     }
-
                     if let errorMessage = store.errorMessage {
-                        MacInlineNotice(
-                            title: String(localized: "Automation Error", table: "AutomationCenter"),
-                            message: errorMessage,
-                            kind: .failure,
-                            dismiss: { store.errorMessage = nil }
-                        )
-                        .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
-                        .padding(.vertical, MacDesignTokens.Spacing.sm)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        MacInlineNotice(title: autoText("Automation Error"), message: errorMessage, kind: .failure, dismiss: { store.errorMessage = nil })
+                            .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, MacDesignTokens.Spacing.sm)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
-
                     if store.automations.isEmpty {
                         automationEmptyState
                     } else {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 16) {
                                 MacAutomationFilterBar(
-                                    searchText: $navigation.searchText,
-                                    selectedFilter: $navigation.selectedFilter,
-                                    totalCount: store.automations.count,
-                                    enabledCount: store.automations.filter(\.isEnabled).count,
-                                    runningCount: store.runningAutomationIDs.count,
-                                    visibleCount: visibleAutomations.count
+                                    searchText: $navigation.searchText, selectedFilter: $navigation.selectedFilter,
+                                    totalCount: store.automations.count, enabledCount: store.automations.filter(\.isEnabled).count,
+                                    runningCount: store.runningAutomationIDs.count, visibleCount: visibleAutomations.count
                                 )
-
                                 if visibleAutomations.isEmpty {
                                     MacEmptyState(
-                                        LocalizedStringKey(String(localized: "No Matching Automations", table: "AutomationCenter")),
-                                        description: LocalizedStringKey(String(localized: "Try another name, prompt, workspace, or status filter.", table: "AutomationCenter")),
+                                        LocalizedStringKey(autoText("No Matching Automations")),
+                                        description: LocalizedStringKey(autoText("Try another name, prompt, workspace, or status filter.")),
                                         symbol: "line.3.horizontal.decrease.circle"
                                     ) {
-                                        Button(String(localized: "Reset Filters", table: "AutomationCenter")) {
-                                            searchText = ""
-                                            navigation.selectedFilter = .all
-                                        }
-                                        .buttonStyle(MacActionButtonStyle())
+                                        Button(autoText("Reset Filters")) { searchText = ""; navigation.selectedFilter = .all }
+                                            .buttonStyle(MacActionButtonStyle())
                                     }
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 28)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 28)
                                 } else {
-                                    ForEach(visibleAutomations) { automation in
-                                        automationRow(automation)
-                                    }
+                                    ForEach(visibleAutomations) { automationRow($0) }
                                 }
                             }
-                            .padding(.horizontal, MacDesignTokens.Spacing.xxl)
-                            .padding(.vertical, MacDesignTokens.Spacing.xl)
-                            .frame(maxWidth: MacDesignTokens.Layout.contentWidth)
-                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, MacDesignTokens.Spacing.xxl).padding(.vertical, MacDesignTokens.Spacing.xl)
+                            .frame(maxWidth: MacDesignTokens.Layout.contentWidth).frame(maxWidth: .infinity)
                         }
                     }
                 }
@@ -136,10 +111,7 @@ struct MacAutomationCenterView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(MacPageBackground())
         .sheet(isPresented: $presentsEditor, onDismiss: {
-            if let pending = pendingAuthorizationAutomation {
-                pendingAuthorizationAutomation = nil
-                authorizingAutomation = pending
-            }
+            if let pending = pendingAuthorizationAutomation { pendingAuthorizationAutomation = nil; authorizingAutomation = pending }
         }) {
             MacAutomationEditor(automation: editingAutomation, saveError: store.errorMessage) { automation in
                 let saved = await store.upsertAsync(automation)
@@ -150,48 +122,30 @@ struct MacAutomationCenterView: View {
                     presentsEditor = false
                 }
                 return saved
-            } cancel: {
-                store.errorMessage = nil
-                presentsEditor = false
-            }
+            } cancel: { store.errorMessage = nil; presentsEditor = false }
         }
         .sheet(item: $authorizingAutomation) { automation in
-            MacAutomationAuthorizationSheet(
-                automation: automation,
-                saveError: store.errorMessage
-            ) { authorized in
+            MacAutomationAuthorizationSheet(automation: automation, saveError: store.errorMessage) { authorized in
                 let saved = await store.upsertAsync(authorized)
-                if saved {
-                    authorizingAutomation = nil
-                }
+                if saved { authorizingAutomation = nil }
                 return saved
-            } cancel: {
-                store.errorMessage = nil
-                authorizingAutomation = nil
-            }
+            } cancel: { store.errorMessage = nil; authorizingAutomation = nil }
         }
         .confirmationDialog(
-            String(localized: "Delete Automation?", table: "AutomationCenter"),
-            isPresented: Binding(
-                get: { pendingDeletion != nil },
-                set: { if !$0 { pendingDeletion = nil } }
-            ),
+            autoText("Delete Automation?"),
+            isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
             titleVisibility: .visible
         ) {
-            Button(String(localized: "Delete", table: "AutomationCenter"), role: .destructive) {
-                if let target = pendingDeletion {
-                    Task { await store.deleteAsync(target) }
-                }
+            Button(autoText("Delete"), role: .destructive) {
+                if let target = pendingDeletion { Task { await store.deleteAsync(target) } }
                 pendingDeletion = nil
             }
-            Button(String(localized: "Cancel", table: "AutomationCenter"), role: .cancel) { pendingDeletion = nil }
+            Button(autoText("Cancel"), role: .cancel) { pendingDeletion = nil }
         } message: {
-            Text(String(localized: "This removes the schedule and its future runs. Existing run history is kept.", table: "AutomationCenter"))
+            Text(autoText("This removes the schedule and its future runs. Existing run history is kept."))
         }
         .task {
-            if store.errorMessage != nil {
-                store.reloadFromStore()
-            }
+            if store.errorMessage != nil { store.reloadFromStore() }
             await MacPlatformDataService.shared.refresh()
             await MacWebSourceStore.shared.refreshDueSources()
         }
@@ -207,14 +161,10 @@ struct MacAutomationCenterView: View {
                 || automation.workspacePath.localizedCaseInsensitiveContains(query)
             let matchesFilter: Bool
             switch selectedFilter {
-            case .all:
-                matchesFilter = true
-            case .enabled:
-                matchesFilter = automation.isEnabled
-            case .paused:
-                matchesFilter = !automation.isEnabled
-            case .running:
-                matchesFilter = store.runningAutomationIDs.contains(automation.id)
+            case .all: matchesFilter = true
+            case .enabled: matchesFilter = automation.isEnabled
+            case .paused: matchesFilter = !automation.isEnabled
+            case .running: matchesFilter = store.runningAutomationIDs.contains(automation.id)
             }
             return matchesQuery && matchesFilter
         }
@@ -222,245 +172,125 @@ struct MacAutomationCenterView: View {
 
     private var automationEmptyState: some View {
         MacEmptyState(
-            LocalizedStringKey(String(localized: "No Automations", table: "AutomationCenter")),
-            description: LocalizedStringKey(String(localized: "Schedule a prompt to run daily or weekly in a selected workspace.", table: "AutomationCenter")),
+            LocalizedStringKey(autoText("No Automations")),
+            description: LocalizedStringKey(autoText("Schedule a prompt to run daily or weekly in a selected workspace.")),
             symbol: "clock.badge.checkmark"
         ) {
-            Button {
-                editingAutomation = nil
-                store.errorMessage = nil
-                presentsEditor = true
-            } label: {
-                Label(String(localized: "New Automation", table: "AutomationCenter"), systemImage: "plus")
+            Button { editingAutomation = nil; store.errorMessage = nil; presentsEditor = true } label: {
+                Label(autoText("New Automation"), systemImage: "plus")
             }
             .buttonStyle(.nolaProminent)
         }
     }
 
     private func runHistoryButton(compact: Bool) -> some View {
-        Button(action: navigation.showRunHistory) {
-            if compact {
-                Image(systemName: "clock.arrow.circlepath")
-                    .accessibilityLabel(String(localized: "Run History", table: "AutomationCenter"))
-            } else {
-                Label(String(localized: "Run History", table: "AutomationCenter"), systemImage: "clock.arrow.circlepath")
-            }
-        }
-        .help(String(localized: "Run History", table: "AutomationCenter"))
+        let label = autoText("Run History")
+        return Button(action: navigation.showRunHistory) {
+            if compact { Image(systemName: "clock.arrow.circlepath").accessibilityLabel(label) }
+            else { Label(label, systemImage: "clock.arrow.circlepath") }
+        }.help(label)
     }
 
     private func newAutomationButton(compact: Bool) -> some View {
-        Button {
-            editingAutomation = nil
-            store.errorMessage = nil
-            presentsEditor = true
-        } label: {
-            if compact {
-                Image(systemName: "plus")
-                    .accessibilityLabel(String(localized: "New Automation", table: "AutomationCenter"))
-            } else {
-                Label(String(localized: "New Automation", table: "AutomationCenter"), systemImage: "plus")
-            }
-        }
-        .buttonStyle(.nolaProminent)
-        .help(String(localized: "New Automation", table: "AutomationCenter"))
+        let label = autoText("New Automation")
+        return Button { editingAutomation = nil; store.errorMessage = nil; presentsEditor = true } label: {
+            if compact { Image(systemName: "plus").accessibilityLabel(label) }
+            else { Label(label, systemImage: "plus") }
+        }.buttonStyle(.nolaProminent).help(label)
     }
 
     private func automationRow(_ automation: MacAutomation) -> some View {
-        let latestRun = activityStore.entries.first {
-            $0.kind == .automation && $0.automationIdentity?.definitionID == automation.id
-        }
+        let latestRun = activityStore.entries.first { $0.kind == .automation && $0.automationIdentity?.definitionID == automation.id }
         let isRunning = store.runningAutomationIDs.contains(automation.id)
         let runningDetail = store.runningAutomationDetails[automation.id]
+        let idleRunState = automationRunState(
+            automation, latestStatusTitle: latestRun?.status.title,
+            latestRunCompleted: latestRun?.status.isSuccessful == true, latestFinishedAt: latestRun?.finishedAt,
+            isRunning: false, runningDetail: nil
+        )
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
-                MacIconTile(
-                    symbol: frequencySymbol(for: automation.frequency),
-                    tint: automation.isEnabled ? MacDesignColor.brand : Color.secondary
-                )
-
+                MacIconTile(symbol: frequencySymbol(for: automation.frequency), tint: automation.isEnabled ? MacDesignColor.brand : .secondary)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(automation.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(2)
+                    Text(automation.name).font(.system(size: 14, weight: .semibold)).lineLimit(2)
                     Label(automation.scheduleDescription, systemImage: "calendar.badge.clock")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(automation.isEnabled ? MacDesignColor.brand : Color.secondary)
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(automation.isEnabled ? MacDesignColor.brand : .secondary)
                 }
-
                 Spacer(minLength: 12)
-
                 HStack(spacing: 8) {
                     if automation.needsAuthorization {
-                        Text(String(localized: "Pending approval", table: "AutomationCenter"))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(MacDesignColor.warning)
+                        Text(autoText("Pending approval")).font(.system(size: 11, weight: .semibold)).foregroundStyle(MacDesignColor.warning)
                     } else {
-                        Text(
-                            automation.isEnabled
-                                ? String(localized: "Enabled", table: "AutomationCenter")
-                                : String(localized: "Paused", table: "AutomationCenter")
-                        )
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(automation.isEnabled ? MacDesignColor.success : Color.secondary)
+                        Text(automation.isEnabled ? autoText("Enabled") : autoText("Paused"))
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(automation.isEnabled ? MacDesignColor.success : .secondary)
                     }
-
-                    Toggle(
-                        String(localized: "Enabled", table: "AutomationCenter"),
-                        isOn: Binding(
-                            get: { automation.isEnabled && !automation.needsAuthorization },
-                            set: { enabled in
-                                if enabled && automation.needsAuthorization {
-                                    store.errorMessage = nil
-                                    authorizingAutomation = automation
-                                } else {
-                                    Task { await store.setEnabledAsync(enabled, for: automation) }
-                                }
-                            }
-                        )
-                    )
-                    .toggleStyle(.macSwitchControl)
-                    .accessibilityLabel(String(localized: "Enabled", table: "AutomationCenter"))
+                    Toggle(autoText("Enabled"), isOn: Binding(
+                        get: { automation.isEnabled && !automation.needsAuthorization },
+                        set: { enabled in
+                            if enabled && automation.needsAuthorization { store.errorMessage = nil; authorizingAutomation = automation }
+                            else { Task { await store.setEnabledAsync(enabled, for: automation) } }
+                        }
+                    ))
+                    .toggleStyle(.macSwitchControl).accessibilityLabel(autoText("Enabled"))
                 }
                 .fixedSize()
             }
-
-            Text(automation.prompt)
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-                .lineSpacing(2)
-                .lineLimit(2)
+            Text(automation.prompt).font(.system(size: 14)).foregroundStyle(.secondary).lineSpacing(2).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-
             automationMetadata(automation)
-
             if isRunning {
                 MacAutomationLiveRunStatus(detail: runningDetail)
-                HStack {
-                    Spacer()
-                    automationManagementActions(automation, isRunning: true)
-                }
+                HStack { Spacer(); automationManagementActions(automation, isRunning: true) }
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        automationRunState(
-                            automation,
-                            latestStatusTitle: latestRun?.status.title,
-                            latestRunCompleted: latestRun?.status.isSuccessful == true,
-                            latestFinishedAt: latestRun?.finishedAt,
-                            isRunning: false,
-                            runningDetail: nil
-                        )
-                        Spacer(minLength: 8)
-                        automationManagementActions(automation, isRunning: false)
-                        if automation.needsAuthorization {
-                            authorizeButton(automation)
-                        } else {
-                            runNowButton(automation, isRunning: false)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 9) {
-                        automationRunState(
-                            automation,
-                            latestStatusTitle: latestRun?.status.title,
-                            latestRunCompleted: latestRun?.status.isSuccessful == true,
-                            latestFinishedAt: latestRun?.finishedAt,
-                            isRunning: false,
-                            runningDetail: nil
-                        )
-                        HStack {
-                            Spacer()
-                            automationManagementActions(automation, isRunning: false)
-                            if automation.needsAuthorization {
-                                authorizeButton(automation)
-                            } else {
-                                runNowButton(automation, isRunning: false)
-                            }
-                        }
-                    }
+                    HStack(spacing: 12) { idleRunState; Spacer(minLength: 8); idleActionButtons(automation) }
+                    VStack(alignment: .leading, spacing: 9) { idleRunState; HStack { Spacer(); idleActionButtons(automation) } }
                 }
             }
         }
-        .padding(16)
-        .macPanel()
-        .accessibilityIdentifier("mac.automation.card.\(automation.id.uuidString)")
+        .padding(16).macPanel().accessibilityIdentifier("mac.automation.card.\(automation.id.uuidString)")
+    }
+
+    @ViewBuilder
+    private func idleActionButtons(_ automation: MacAutomation) -> some View {
+        automationManagementActions(automation, isRunning: false)
+        if automation.needsAuthorization { authorizeButton(automation) } else { runNowButton(automation, isRunning: false) }
     }
 
     private func frequencySymbol(for frequency: MacAutomation.Frequency) -> String {
         switch frequency {
-        case .hourly, .every30m, .every15m, .every5m:
-            return "clock.arrow.circlepath"
-        case .daily, .weekdays:
-            return "sun.max"
-        case .customCron:
-            return "terminal"
-        case .manual:
-            return "bolt.horizontal.circle"
-        case .weekly, .monthly:
-            return "calendar.badge.clock"
+        case .hourly, .every30m, .every15m, .every5m: return "clock.arrow.circlepath"
+        case .daily, .weekdays: return "sun.max"
+        case .customCron: return "terminal"
+        case .manual: return "bolt.horizontal.circle"
+        case .weekly, .monthly: return "calendar.badge.clock"
         }
     }
 
     private func metadataLabel(_ title: String, symbol: String) -> some View {
-        Label(title, systemImage: symbol)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+        Label(title, systemImage: symbol).lineLimit(1).padding(.horizontal, 8).padding(.vertical, 5)
             .background(Color.primary.opacity(0.035), in: Capsule())
+    }
+
+    @ViewBuilder
+    private func metadataItems(_ automation: MacAutomation) -> some View {
+        if let format = automation.format, format != .agent { metadataLabel(format.title, symbol: format.symbol) }
+        if let skillID = automation.skillID { metadataLabel(skillID.localizedTitle, symbol: "sparkles") }
+        if let dependencies = automation.dataDependencyDescription { metadataLabel(dependencies, symbol: "square.stack.3d.up") }
+        if automation.effectiveRunWhenDataChanges { metadataLabel(autoText("On data change"), symbol: "bolt.fill") }
+        if let channel = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !channel.isEmpty {
+            metadataLabel(channel, symbol: "bell.badge")
+        }
+        ForEach(approvedCapabilityDomains(for: automation)) { metadataLabel($0.title, symbol: $0.symbol) }
+        metadataLabel(automation.workspacePath, symbol: "folder").truncationMode(.middle).help(automation.workspacePath)
     }
 
     private func automationMetadata(_ automation: MacAutomation) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
-                if let format = automation.format, format != .agent {
-                    metadataLabel(format.title, symbol: format.symbol)
-                }
-                if let skillID = automation.skillID {
-                    metadataLabel(skillID.localizedTitle, symbol: "sparkles")
-                }
-                if let dependencies = automation.dataDependencyDescription {
-                    metadataLabel(dependencies, symbol: "square.stack.3d.up")
-                }
-                if automation.effectiveRunWhenDataChanges {
-                    metadataLabel(String(localized: "On data change", table: "AutomationCenter"), symbol: "bolt.fill")
-                }
-                if let channel = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !channel.isEmpty {
-                    metadataLabel(channel, symbol: "bell.badge")
-                }
-                ForEach(approvedCapabilityDomains(for: automation)) { capability in
-                    metadataLabel(capability.title, symbol: capability.symbol)
-                }
-                metadataLabel(automation.workspacePath, symbol: "folder")
-                    .truncationMode(.middle)
-                    .help(automation.workspacePath)
-            }
-
-            FlowLayout(spacing: 6) {
-                if let format = automation.format, format != .agent {
-                    metadataLabel(format.title, symbol: format.symbol)
-                }
-                if let skillID = automation.skillID {
-                    metadataLabel(skillID.localizedTitle, symbol: "sparkles")
-                }
-                if let dependencies = automation.dataDependencyDescription {
-                    metadataLabel(dependencies, symbol: "square.stack.3d.up")
-                }
-                if automation.effectiveRunWhenDataChanges {
-                    metadataLabel(String(localized: "On data change", table: "AutomationCenter"), symbol: "bolt.fill")
-                }
-                if let channel = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !channel.isEmpty {
-                    metadataLabel(channel, symbol: "bell.badge")
-                }
-                ForEach(approvedCapabilityDomains(for: automation)) { capability in
-                    metadataLabel(capability.title, symbol: capability.symbol)
-                }
-                metadataLabel(automation.workspacePath, symbol: "folder")
-                    .truncationMode(.middle)
-                    .help(automation.workspacePath)
-            }
+            HStack(spacing: 6) { metadataItems(automation) }
+            FlowLayout(spacing: 6) { metadataItems(automation) }
         }
-        .font(.system(size: 10.5, weight: .medium))
-        .foregroundStyle(.secondary)
+        .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
     }
 
     private func approvedCapabilityDomains(for automation: MacAutomation) -> [MacAutomationCapabilityDomain] {
@@ -471,119 +301,54 @@ struct MacAutomationCenterView: View {
 
     private func automationManagementActions(_ automation: MacAutomation, isRunning: Bool) -> some View {
         HStack(spacing: 4) {
-            Button {
-                editingAutomation = automation
-                store.errorMessage = nil
-                presentsEditor = true
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 12, weight: .medium))
+            Button { editingAutomation = automation; store.errorMessage = nil; presentsEditor = true } label: {
+                Image(systemName: "square.and.pencil").font(.system(size: 12, weight: .medium))
             }
-            .macToolbarIcon()
-            .disabled(isRunning)
-            .help(String(localized: "Edit", table: "AutomationCenter"))
-            .accessibilityLabel(String(localized: "Edit", table: "AutomationCenter"))
-
+            .macToolbarIcon().disabled(isRunning).help(autoText("Edit")).accessibilityLabel(autoText("Edit"))
             Menu {
-                Button(String(localized: "View Run History", table: "AutomationCenter"), action: navigation.showRunHistory)
+                Button(autoText("View Run History"), action: navigation.showRunHistory)
                 if let logURL = store.revealLog(automation) {
-                    Button(String(localized: "Reveal Log in Finder", table: "AutomationCenter")) {
-                        NSWorkspace.shared.activateFileViewerSelecting([logURL])
-                    }
+                    Button(autoText("Reveal Log in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([logURL]) }
                 }
                 Divider()
-                Button(String(localized: "Delete", table: "AutomationCenter"), role: .destructive) {
-                    pendingDeletion = automation
-                }
-                .disabled(isRunning)
-            } label: {
-                Image(systemName: "ellipsis")
-            }
-            .menuStyle(MacToolbarMenuStyle())
-            .accessibilityLabel(String(localized: "More", table: "AutomationCenter"))
-            .help(String(localized: "View Run History", table: "AutomationCenter") + " · " + String(localized: "Delete", table: "AutomationCenter"))
+                Button(autoText("Delete"), role: .destructive) { pendingDeletion = automation }.disabled(isRunning)
+            } label: { Image(systemName: "ellipsis") }
+            .menuStyle(MacToolbarMenuStyle()).accessibilityLabel(autoText("More"))
+            .help(autoText("View Run History") + " · " + autoText("Delete"))
         }
     }
 
     @ViewBuilder
     private func automationRunState(
-        _ automation: MacAutomation,
-        latestStatusTitle: String?,
-        latestRunCompleted: Bool,
-        latestFinishedAt: Date?,
-        isRunning: Bool,
-        runningDetail: String?
+        _ automation: MacAutomation, latestStatusTitle: String?, latestRunCompleted: Bool,
+        latestFinishedAt: Date?, isRunning: Bool, runningDetail: String?
     ) -> some View {
         HStack(spacing: 9) {
-            runStatus(
-                latestStatusTitle: latestStatusTitle,
-                latestRunCompleted: latestRunCompleted,
-                latestFinishedAt: latestFinishedAt,
-                isRunning: isRunning,
-                runningDetail: runningDetail
-            )
-            nextRun(automation, isRunning: isRunning)
-        }
-    }
-
-    @ViewBuilder
-    private func runStatus(
-        latestStatusTitle: String?,
-        latestRunCompleted: Bool,
-        latestFinishedAt: Date?,
-        isRunning: Bool,
-        runningDetail: String?
-    ) -> some View {
-        if isRunning {
-            MacAutomationLiveRunStatus(detail: runningDetail)
-        } else if let latestStatusTitle {
-            Label(
-                latestStatusTitle,
-                systemImage: latestRunCompleted
-                    ? "checkmark.circle.fill"
-                    : "exclamationmark.triangle.fill"
-            )
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(latestRunCompleted ? MacDesignColor.success : MacDesignColor.warning)
-            if let latestFinishedAt {
-                Text(latestFinishedAt, style: .relative)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+            if isRunning {
+                MacAutomationLiveRunStatus(detail: runningDetail)
+            } else if let latestStatusTitle {
+                Label(latestStatusTitle, systemImage: latestRunCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(latestRunCompleted ? MacDesignColor.success : MacDesignColor.warning)
+                if let latestFinishedAt { Text(latestFinishedAt, style: .relative).font(.system(size: 13)).foregroundStyle(.secondary) }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func nextRun(_ automation: MacAutomation, isRunning: Bool) -> some View {
-        if let nextRun = store.nextRun(for: automation), automation.isEnabled, !isRunning {
-            Label {
-                Text(nextRun, style: .relative)
-            } icon: {
-                Image(systemName: "clock")
+            if let nextRun = store.nextRun(for: automation), automation.isEnabled, !isRunning {
+                Label { Text(nextRun, style: .relative) } icon: { Image(systemName: "clock") }
+                    .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
             }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.secondary)
         }
     }
 
     private func authorizeButton(_ automation: MacAutomation) -> some View {
-        Button {
-            store.errorMessage = nil
-            authorizingAutomation = automation
-        } label: {
-            Label(String(localized: "Authorize", table: "AutomationCenter"), systemImage: "checkmark.shield")
-        }
-        .buttonStyle(.nolaProminent)
-        .controlSize(.regular)
+        Button { store.errorMessage = nil; authorizingAutomation = automation } label: {
+            Label(autoText("Authorize"), systemImage: "checkmark.shield")
+        }.buttonStyle(.nolaProminent).controlSize(.regular)
     }
 
     private func runNowButton(_ automation: MacAutomation, isRunning: Bool) -> some View {
         Button { Task { await store.runNowAsync(automation) } } label: {
-            Label(String(localized: "Run Now", table: "AutomationCenter"), systemImage: "play.fill")
-        }
-        .buttonStyle(.nolaProminent)
-        .controlSize(.regular)
-        .disabled(isRunning)
+            Label(autoText("Run Now"), systemImage: "play.fill")
+        }.buttonStyle(.nolaProminent).controlSize(.regular).disabled(isRunning)
     }
 }
 
@@ -592,32 +357,18 @@ struct MacAutomationLiveRunStatus: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             MacBreathingStatusLight(diameter: 22, dotScale: 0.85)
-
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "Running", table: "AutomationCenter"))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(MacDesignColor.brand)
+                Text(autoText("Running")).font(.system(size: 15, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
                 if let detail, !detail.isEmpty {
-                    Text(detail)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .transaction { transaction in
-                            transaction.animation = nil
-                        }
+                    Text(detail).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true).transaction { $0.animation = nil }
                 }
             }
             Spacer(minLength: 8)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
         .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-        }
+        .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1) }
         .accessibilityElement(children: .combine)
     }
 }
@@ -625,24 +376,13 @@ struct MacAutomationLiveRunStatus: View {
 private struct FlowLayout: Layout {
     let spacing: CGFloat
 
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         arrange(proposal: proposal, subviews: subviews).size
     }
 
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let result = arrange(proposal: ProposedViewSize(width: bounds.width, height: proposal.height), subviews: subviews)
-        let itemProposal = bounds.width.isFinite
-            ? ProposedViewSize(width: bounds.width, height: nil)
-            : .unspecified
+        let itemProposal = bounds.width.isFinite ? ProposedViewSize(width: bounds.width, height: nil) : .unspecified
         for (index, point) in result.points.enumerated() {
             subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: itemProposal)
         }
@@ -650,26 +390,12 @@ private struct FlowLayout: Layout {
 
     private func arrange(proposal: ProposedViewSize, subviews: Subviews) -> (size: CGSize, points: [CGPoint]) {
         let maximumWidth = proposal.width ?? .infinity
-        let itemProposal = maximumWidth.isFinite
-            ? ProposedViewSize(width: maximumWidth, height: nil)
-            : .unspecified
-        var points: [CGPoint] = []
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var contentWidth: CGFloat = 0
-
+        let itemProposal = maximumWidth.isFinite ? ProposedViewSize(width: maximumWidth, height: nil) : .unspecified
+        var points: [CGPoint] = []; var x: CGFloat = 0; var y: CGFloat = 0; var rowHeight: CGFloat = 0; var contentWidth: CGFloat = 0
         for subview in subviews {
             let size = subview.sizeThatFits(itemProposal)
-            if x > 0, x + size.width > maximumWidth {
-                contentWidth = max(contentWidth, x - spacing)
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            points.append(CGPoint(x: x, y: y))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            if x > 0, x + size.width > maximumWidth { contentWidth = max(contentWidth, x - spacing); x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            points.append(CGPoint(x: x, y: y)); x += size.width + spacing; rowHeight = max(rowHeight, size.height)
         }
         contentWidth = max(contentWidth, max(0, x - spacing))
         return (CGSize(width: min(maximumWidth, contentWidth), height: y + rowHeight), points)
@@ -677,29 +403,17 @@ private struct FlowLayout: Layout {
 }
 
 private enum MacAutomationCapabilityDomain: String, CaseIterable, Identifiable {
-    case files
-    case shell
-    case network
-    case mcp
-    case browserDesktop = "browser_desktop"
-
+    case files, shell, network, mcp, browserDesktop = "browser_desktop"
     var id: String { rawValue }
-
     var title: String {
         switch self {
-        case .files:
-            return String(localized: "Files", table: "AutomationCenter")
-        case .shell:
-            return String(localized: "Shell", table: "AutomationCenter")
-        case .network:
-            return String(localized: "Network", table: "AutomationCenter")
-        case .mcp:
-            return String(localized: "MCP", table: "AutomationCenter")
-        case .browserDesktop:
-            return String(localized: "Browser & Desktop", table: "AutomationCenter")
+        case .files: return autoText("Files")
+        case .shell: return autoText("Shell")
+        case .network: return autoText("Network")
+        case .mcp: return autoText("MCP")
+        case .browserDesktop: return autoText("Browser & Desktop")
         }
     }
-
     var symbol: String {
         switch self {
         case .files: return "doc.text"
@@ -709,58 +423,37 @@ private enum MacAutomationCapabilityDomain: String, CaseIterable, Identifiable {
         case .browserDesktop: return "macwindow"
         }
     }
-
     static func defaults(for format: MacAutomation.Format) -> Set<Self> {
         switch format {
-        case .script:
-            return [.shell, .files]
-        case .webhook, .html, .search, .rss, .json, .icalendar:
-            return [.network]
-        case .dataSource:
-            return [.files, .network]
-        case .agent, .file, .folder, .reminder, .prompt, .conversation, .assistant, .custom:
-            return [.files]
+        case .script: return [.shell, .files]
+        case .webhook, .html, .search, .rss, .json, .icalendar: return [.network]
+        case .dataSource: return [.files, .network]
+        case .agent, .file, .folder, .reminder, .prompt, .conversation, .assistant, .custom: return [.files]
         }
+    }
+    static func orderedRawValues(from set: Set<Self>) -> [String] {
+        allCases.filter { set.contains($0) }.map(\.rawValue)
     }
 }
 
 enum MacAutomationEditorValidation {
     static func message(
-        name: String,
-        prompt: String,
-        workspacePath: String,
-        validatesDataAge: Bool,
-        maximumDataAge: String,
-        timeoutMinutes: String,
-        retryCount: String,
-        frequency: MacAutomation.Frequency = .daily,
-        cron: String = "",
-        authorizationApproved: Bool = true
+        name: String, prompt: String, workspacePath: String, validatesDataAge: Bool,
+        maximumDataAge: String, timeoutMinutes: String, retryCount: String,
+        frequency: MacAutomation.Frequency = .daily, cron: String = "", authorizationApproved: Bool = true
     ) -> String? {
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return String(localized: "Enter an automation name to continue.", table: "AutomationCenter")
-        }
-        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return String(localized: "Enter an agent prompt to continue.", table: "AutomationCenter")
-        }
-        if frequency == .customCron && !MacAutomation.isValidCronExpression(cron) {
-            return String(localized: "Enter a valid 5-field Cron expression.", table: "AutomationCenter")
-        }
-        if workspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return String(localized: "Choose a workspace to continue.", table: "AutomationCenter")
-        }
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return autoText("Enter an automation name to continue.") }
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return autoText("Enter an agent prompt to continue.") }
+        if frequency == .customCron && !MacAutomation.isValidCronExpression(cron) { return autoText("Enter a valid 5-field Cron expression.") }
+        if workspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return autoText("Choose a workspace to continue.") }
         _ = authorizationApproved
         if validatesDataAge {
             guard let maximumAge = Int(maximumDataAge), (5...10_080).contains(maximumAge) else {
-                return String(localized: "Maximum data age must be between 5 and 10,080 minutes.", table: "AutomationCenter")
+                return autoText("Maximum data age must be between 5 and 10,080 minutes.")
             }
         }
-        guard let timeout = Int(timeoutMinutes), (1...720).contains(timeout) else {
-            return String(localized: "Timeout must be between 1 and 720 minutes.", table: "AutomationCenter")
-        }
-        guard let retries = Int(retryCount), (0...3).contains(retries) else {
-            return String(localized: "Retries must be between 0 and 3.", table: "AutomationCenter")
-        }
+        guard let timeout = Int(timeoutMinutes), (1...720).contains(timeout) else { return autoText("Timeout must be between 1 and 720 minutes.") }
+        guard let retries = Int(retryCount), (0...3).contains(retries) else { return autoText("Retries must be between 0 and 3.") }
         return nil
     }
 }
@@ -768,13 +461,28 @@ enum MacAutomationEditorValidation {
 @MainActor
 final class MacAutomationSaveSubmissionGate {
     private(set) var isSaving = false
-
     @discardableResult
     func run(_ action: @escaping () async -> Bool) async -> Bool {
         guard !isSaving else { return false }
-        isSaving = true
-        defer { isSaving = false }
+        isSaving = true; defer { isSaving = false }
         return await action()
+    }
+}
+
+private struct MacAutomationCapabilitySection: View {
+    @Binding var approvedCapabilities: Set<MacAutomationCapabilityDomain>
+    var onToggle: (() -> Void)? = nil
+    var body: some View {
+        Section(autoText("Execution Authorization")) {
+            Text(autoText("Select the capabilities this scheduled task is allowed to use when running unattended."))
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(MacAutomationCapabilityDomain.allCases) { capability in
+                Toggle(isOn: setBinding($approvedCapabilities, member: capability, onChange: onToggle)) {
+                    Label(capability.title, systemImage: capability.symbol)
+                }
+                .toggleStyle(.checkbox)
+            }
+        }
     }
 }
 
@@ -812,33 +520,22 @@ private struct MacAutomationEditor: View {
     @State private var saveGate = MacAutomationSaveSubmissionGate()
     @FocusState private var nameFocused: Bool
 
-    init(
-        automation: MacAutomation?,
-        saveError: String? = nil,
-        save: @escaping (MacAutomation) async -> Bool,
-        cancel: @escaping () -> Void
-    ) {
-        existing = automation
-        self.saveError = saveError
-        self.save = save
-        self.cancel = cancel
+    init(automation: MacAutomation?, saveError: String? = nil, save: @escaping (MacAutomation) async -> Bool, cancel: @escaping () -> Void) {
+        existing = automation; self.saveError = saveError; self.save = save; self.cancel = cancel
         _draftID = State(initialValue: automation?.id ?? UUID())
-        let calendar = Calendar.current
         let components = DateComponents(hour: automation?.hour ?? 9, minute: automation?.minute ?? 0)
         _name = State(initialValue: automation?.name ?? "")
-        _format = State(initialValue: automation?.effectiveFormat ?? .agent)
+        let resolvedFormat = automation?.effectiveFormat ?? .agent
+        _format = State(initialValue: resolvedFormat)
         _prompt = State(initialValue: automation?.prompt ?? "")
         _frequency = State(initialValue: automation?.frequency ?? .daily)
         _cron = State(initialValue: automation?.cron ?? "")
         _notifyChannelId = State(initialValue: automation?.notifyChannelId ?? "")
         _weekday = State(initialValue: automation?.weekday ?? 1)
-        _time = State(initialValue: calendar.date(from: components) ?? Date())
-        _workspacePath = State(
-            initialValue: automation?.workspacePath
-                ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()?.path
-                ?? MacAppEnvironment.shared.scratchWorkspaceURL.path
-        )
-        let resolvedFormat = automation?.effectiveFormat ?? .agent
+        _time = State(initialValue: Calendar.current.date(from: components) ?? Date())
+        _workspacePath = State(initialValue: automation?.workspacePath
+            ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()?.path
+            ?? MacAppEnvironment.shared.scratchWorkspaceURL.path)
         if let existingCapabilities = automation?.approvedCapabilities, !existingCapabilities.isEmpty {
             _approvedCapabilities = State(initialValue: Set(existingCapabilities.compactMap(MacAutomationCapabilityDomain.init(rawValue:))))
             _capabilitiesCustomized = State(initialValue: true)
@@ -847,8 +544,7 @@ private struct MacAutomationEditor: View {
             _capabilitiesCustomized = State(initialValue: automation != nil)
         }
         _contextSources = State(initialValue: automation?.contextSources ?? [.personalData, .webSources])
-        _selectedWebSourceIDs = State(initialValue: automation?.webSourceIDs
-            ?? Set(MacWebSourceStore.shared.sources.filter(\.isEnabled).map(\.id)))
+        _selectedWebSourceIDs = State(initialValue: automation?.webSourceIDs ?? Set(MacWebSourceStore.shared.sources.filter(\.isEnabled).map(\.id)))
         _maximumDataAge = State(initialValue: String(automation?.effectiveMaximumDataAgeMinutes ?? 60))
         _timeoutMinutes = State(initialValue: String(automation?.effectiveTimeoutMinutes ?? 30))
         _retryCount = State(initialValue: String(automation?.effectiveRetryCount ?? 0))
@@ -861,314 +557,112 @@ private struct MacAutomationEditor: View {
             HStack(alignment: .top, spacing: 12) {
                 MacIconTile(symbol: existing == nil ? "clock.badge.plus" : "clock.arrow.circlepath", tint: MacDesignColor.brand)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(existing == nil
-                        ? String(localized: "New Automation", table: "AutomationCenter")
-                        : String(localized: "Edit Automation", table: "AutomationCenter"))
-                        .font(.system(size: 19, weight: .semibold))
-                    Text(String(localized: "Define what runs, when it runs, and which data it may use.", table: "AutomationCenter"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                    Text(existing == nil ? autoText("New Automation") : autoText("Edit Automation")).font(.system(size: 19, weight: .semibold))
+                    Text(autoText("Define what runs, when it runs, and which data it may use.")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
-
             Form {
-                TextField(String(localized: "Name", table: "AutomationCenter"), text: $name)
-                    .focused($nameFocused)
-                Picker(String(localized: "Type", table: "AutomationCenter"), selection: $format) {
-                    ForEach(formatOptions) { option in
-                        Text(option.title).tag(option)
-                    }
+                TextField(autoText("Name"), text: $name).focused($nameFocused)
+                Picker(autoText("Type"), selection: $format) { ForEach(formatOptions) { Text($0.title).tag($0) } }
+                TextField(autoText("Agent prompt"), text: $prompt, axis: .vertical).lineLimit(4...10)
+                Picker(autoText("Skill"), selection: $selectedSkillID) {
+                    Text(autoText("Automatic")).tag(Optional<MacBuiltInSkillID>.none)
+                    ForEach(activeSkills) { Text($0.title).tag(Optional($0.id)) }
                 }
-                TextField(String(localized: "Agent prompt", table: "AutomationCenter"), text: $prompt, axis: .vertical)
-                    .lineLimit(4...10)
-                Picker(String(localized: "Skill", table: "AutomationCenter"), selection: $selectedSkillID) {
-                    Text(String(localized: "Automatic", table: "AutomationCenter")).tag(Optional<MacBuiltInSkillID>.none)
-                    ForEach(activeSkills) { descriptor in
-                        Text(descriptor.title).tag(Optional(descriptor.id))
-                    }
-                }
-                if let skillLoadError {
-                    Label(skillLoadError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                Picker(String(localized: "Frequency", table: "AutomationCenter"), selection: $frequency) {
-                    ForEach(MacAutomation.Frequency.allCases) { frequency in
-                        Text(frequency.title).tag(frequency)
-                    }
+                if let skillLoadError { Label(skillLoadError, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange) }
+                Picker(autoText("Frequency"), selection: $frequency) {
+                    ForEach(MacAutomation.Frequency.allCases) { Text($0.title).tag($0) }
                 }
                 if frequency == .weekly {
-                    Picker(String(localized: "Weekday", table: "AutomationCenter"), selection: $weekday) {
-                        ForEach(Array(MacAutomation.weekdayNames.enumerated()), id: \.offset) { index, title in
-                            Text(title).tag(index)
-                        }
+                    Picker(autoText("Weekday"), selection: $weekday) {
+                        ForEach(Array(MacAutomation.weekdayNames.enumerated()), id: \.offset) { Text($1).tag($0) }
                     }
                 }
-                if frequency.needsTime {
-                    DatePicker(String(localized: "Time", table: "AutomationCenter"), selection: $time, displayedComponents: .hourAndMinute)
-                }
-                if frequency == .customCron {
-                    TextField(
-                        String(localized: "5-field Cron expression", table: "AutomationCenter"),
-                        text: $cron,
-                        prompt: Text("*/10 * * * *")
-                    )
-                }
+                if frequency.needsTime { DatePicker(autoText("Time"), selection: $time, displayedComponents: .hourAndMinute) }
+                if frequency == .customCron { TextField(autoText("5-field Cron expression"), text: $cron, prompt: Text("*/10 * * * *")) }
                 if frequency == .manual || format == .webhook {
-                    Text(String(localized: "External systems can trigger via POST /api/automations/{id}/trigger.", table: "AutomationCenter"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(autoText("External systems can trigger via POST /api/automations/{id}/trigger.")).font(.caption).foregroundStyle(.secondary)
                 }
-                TextField(
-                    String(localized: "Notify channel ID", table: "AutomationCenter"),
-                    text: $notifyChannelId
-                )
-                Toggle(String(localized: "Run when selected data changes", table: "AutomationCenter"), isOn: $runWhenDataChanges)
-                    .toggleStyle(.macSwitch)
+                TextField(autoText("Notify channel ID"), text: $notifyChannelId)
+                Toggle(autoText("Run when selected data changes"), isOn: $runWhenDataChanges).toggleStyle(.macSwitch)
                 HStack {
-                    TextField(String(localized: "Workspace", table: "AutomationCenter"), text: $workspacePath)
-                    Button {
-                        Task {
-                            if let url = await MacSecurityScopedBookmarkStore.shared.chooseWorkspace() {
-                                workspacePath = url.path
-                            }
-                        }
-                    } label: {
-                        Label(String(localized: "Choose…", table: "AutomationCenter"), systemImage: "folder")
+                    TextField(autoText("Workspace"), text: $workspacePath)
+                    Button { Task { if let url = await MacSecurityScopedBookmarkStore.shared.chooseWorkspace() { workspacePath = url.path } } } label: {
+                        Label(autoText("Choose…"), systemImage: "folder")
                     }
                 }
-
-                Section(String(localized: "Execution Authorization", table: "AutomationCenter")) {
-                    Text(String(localized: "Select the capabilities this scheduled task is allowed to use when running unattended.", table: "AutomationCenter"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    ForEach(MacAutomationCapabilityDomain.allCases) { capability in
-                        Toggle(isOn: Binding(
-                            get: { approvedCapabilities.contains(capability) },
-                            set: { enabled in
-                                capabilitiesCustomized = true
-                                if enabled {
-                                    approvedCapabilities.insert(capability)
-                                } else {
-                                    approvedCapabilities.remove(capability)
-                                }
-                            }
-                        )) {
-                            Label(capability.title, systemImage: capability.symbol)
-                        }
-                        .toggleStyle(.checkbox)
-                    }
-                }
-
-                Section(String(localized: "Data", table: "AutomationCenter")) {
+                MacAutomationCapabilitySection(approvedCapabilities: $approvedCapabilities, onToggle: { capabilitiesCustomized = true })
+                Section(autoText("Data")) {
                     ForEach(MacAutomation.ContextSource.allCases) { source in
-                        Toggle(isOn: Binding(
-                            get: { contextSources.contains(source) },
-                            set: { enabled in
-                                if enabled {
-                                    contextSources.insert(source)
-                                } else {
-                                    contextSources.remove(source)
-                                }
-                            }
-                        )) {
-                            Label(source.title, systemImage: source.symbol)
-                        }
-                        .toggleStyle(.checkbox)
+                        Toggle(isOn: setBinding($contextSources, member: source)) { Label(source.title, systemImage: source.symbol) }.toggleStyle(.checkbox)
                     }
-
                     if !contextSources.isEmpty {
-                        LabeledContent(String(localized: "Maximum data age", table: "AutomationCenter")) {
+                        LabeledContent(autoText("Maximum data age")) {
                             HStack(spacing: 6) {
-                                TextField("60", text: $maximumDataAge)
-                                    .textFieldStyle(.roundedBorder)
-                                    .frame(width: 72)
-                                Text(String(localized: "minutes", table: "AutomationCenter"))
-                                    .foregroundStyle(.secondary)
+                                TextField("60", text: $maximumDataAge).textFieldStyle(.roundedBorder).frame(width: 72)
+                                Text(autoText("minutes")).foregroundStyle(.secondary)
                             }
                         }
                     }
-
                     if contextSources.contains(.webSources) {
-                        if webSourceStore.sources.filter(\.isEnabled).isEmpty {
-                            Text(String(localized: "No web sources", table: "AutomationCenter"))
-                                .foregroundStyle(.secondary)
+                        let enabledWeb = webSourceStore.sources.filter(\.isEnabled)
+                        if enabledWeb.isEmpty {
+                            Text(autoText("No web sources")).foregroundStyle(.secondary)
                         } else {
-                            ForEach(webSourceStore.sources.filter(\.isEnabled)) { source in
-                                Toggle(source.name, isOn: Binding(
-                                    get: { selectedWebSourceIDs.contains(source.id) },
-                                    set: { enabled in
-                                        if enabled {
-                                            selectedWebSourceIDs.insert(source.id)
-                                        } else {
-                                            selectedWebSourceIDs.remove(source.id)
-                                        }
-                                    }
-                                ))
-                                .toggleStyle(.checkbox)
+                            ForEach(enabledWeb) { source in
+                                Toggle(source.name, isOn: setBinding($selectedWebSourceIDs, member: source.id)).toggleStyle(.checkbox)
                             }
                         }
                     }
                 }
-
-                Section(String(localized: "Reliability", table: "AutomationCenter")) {
-                    LabeledContent(String(localized: "Timeout", table: "AutomationCenter")) {
+                Section(autoText("Reliability")) {
+                    LabeledContent(autoText("Timeout")) {
                         HStack(spacing: 8) {
-                            let currentTimeout = Int(timeoutMinutes) ?? 30
-                            Text("\(currentTimeout) \(String(localized: "minutes", table: "AutomationCenter"))")
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                            Stepper(
-                                String(localized: "Timeout", table: "AutomationCenter"),
-                                value: Binding(
-                                    get: { min(max(Int(timeoutMinutes) ?? 30, 1), 720) },
-                                    set: { timeoutMinutes = String($0) }
-                                ),
-                                in: 1...720,
-                                step: 5
-                            )
-                            .labelsHidden()
+                            Text("\(Int(timeoutMinutes) ?? 30) \(autoText("minutes"))").monospacedDigit().foregroundStyle(.primary)
+                            Stepper(autoText("Timeout"), value: Binding(get: { min(max(Int(timeoutMinutes) ?? 30, 1), 720) }, set: { timeoutMinutes = String($0) }), in: 1...720, step: 5).labelsHidden()
                         }
                     }
-                    LabeledContent(String(localized: "Retries after failure", table: "AutomationCenter")) {
+                    LabeledContent(autoText("Retries after failure")) {
                         HStack(spacing: 8) {
-                            let currentRetries = Int(retryCount) ?? 0
-                            Text("\(currentRetries)")
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                            Stepper(
-                                String(localized: "Retries after failure", table: "AutomationCenter"),
-                                value: Binding(
-                                    get: { min(max(Int(retryCount) ?? 0, 0), 3) },
-                                    set: { retryCount = String($0) }
-                                ),
-                                in: 0...3,
-                                step: 1
-                            )
-                            .labelsHidden()
+                            Text("\(Int(retryCount) ?? 0)").monospacedDigit().foregroundStyle(.primary)
+                            Stepper(autoText("Retries after failure"), value: Binding(get: { min(max(Int(retryCount) ?? 0, 0), 3) }, set: { retryCount = String($0) }), in: 0...3, step: 1).labelsHidden()
                         }
                     }
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            .formStyle(.grouped).scrollContentBackground(.hidden)
             .onChange(of: format) { _, newFormat in
-                if existing == nil && !capabilitiesCustomized {
-                    approvedCapabilities = MacAutomationCapabilityDomain.defaults(for: newFormat)
-                }
+                if existing == nil && !capabilitiesCustomized { approvedCapabilities = MacAutomationCapabilityDomain.defaults(for: newFormat) }
             }
-
             if let saveError {
-                MacInlineNotice(
-                    title: String(localized: "Automation Error", table: "AutomationCenter"),
-                    message: saveError,
-                    kind: .failure
-                )
-                .accessibilityIdentifier("mac-automation-save-error")
+                MacInlineNotice(title: autoText("Automation Error"), message: saveError, kind: .failure)
+                    .accessibilityIdentifier("mac-automation-save-error")
             }
             HStack {
                 if let validationMessage {
                     Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 320, alignment: .leading)
+                        .font(.system(size: 10.5)).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 320, alignment: .leading)
                 }
                 Spacer()
-                if isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityIdentifier("mac-automation-saving")
-                }
-                Button(String(localized: "Cancel", table: "AutomationCenter")) {
+                if isSaving { ProgressView().controlSize(.small).accessibilityIdentifier("mac-automation-saving") }
+                Button(autoText("Cancel")) {
                     guard !isSaving else { return }
-                    if hasUnsavedChanges { showsDiscardConfirmation = true }
-                    else { cancel() }
+                    if hasUnsavedChanges { showsDiscardConfirmation = true } else { cancel() }
                 }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(isSaving)
-                Button(String(localized: "Save", table: "AutomationCenter")) {
-                    guard canSave, !isSaving else { return }
-                    let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
-                    let trimmedCron = cron.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let trimmedChannel = notifyChannelId.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let orderedCapabilities = MacAutomationCapabilityDomain.allCases
-                        .filter { approvedCapabilities.contains($0) }
-                        .map(\.rawValue)
-                    let newFingerprint = MacAutomation.computeAuthorizationFingerprint(
-                        format: format,
-                        prompt: trimmedPrompt,
-                        workspaceRoot: workspacePath,
-                        approvedCapabilities: orderedCapabilities,
-                        permissionProfile: existing?.executionSpec?.permissionProfile
-                    )
-                    let previousFingerprint = existing.map { $0.authorizationFingerprint ?? $0.currentAuthorizationFingerprint }
-                    let canPreserveAuthorization = existing != nil
-                        && existing?.authorizationApproved == true
-                        && (existing?.effectiveFormat != .script || existing?.scriptApproved == true)
-                        && previousFingerprint == newFingerprint
-                    let payload = MacAutomation(
-                        id: draftID,
-                        name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                        prompt: trimmedPrompt,
-                        frequency: frequency,
-                        weekday: weekday,
-                        hour: parts.hour ?? 9,
-                        minute: parts.minute ?? 0,
-                        workspacePath: workspacePath,
-                        isEnabled: canPreserveAuthorization ? (existing?.isEnabled ?? true) : false,
-                        createdAt: existing?.createdAt ?? .now,
-                        contextSources: contextSources,
-                        webSourceIDs: selectedWebSourceIDs.intersection(webSourceStore.sources.filter(\.isEnabled).map(\.id)),
-                        maximumDataAgeMinutes: Int(maximumDataAge) ?? 60,
-                        timeoutMinutes: Int(timeoutMinutes) ?? 30,
-                        retryCount: Int(retryCount) ?? 0,
-                        runWhenDataChanges: runWhenDataChanges,
-                        skillID: selectedSkillID,
-                        format: format,
-                        cron: frequency == .customCron && !trimmedCron.isEmpty ? trimmedCron : nil,
-                        notifyChannelId: trimmedChannel.isEmpty ? nil : trimmedChannel,
-                        approvedCapabilities: orderedCapabilities,
-                        authorizationApproved: canPreserveAuthorization,
-                        scriptApproved: format == .script ? (canPreserveAuthorization ? true : false) : existing?.scriptApproved,
-                        authorizationFingerprint: canPreserveAuthorization ? newFingerprint : nil,
-                        authorizedAtMs: canPreserveAuthorization ? existing?.authorizedAtMs : nil
-                    )
-                    isSaving = true
-                    Task { @MainActor in
-                        _ = await saveGate.run {
-                            await save(payload)
-                        }
-                        isSaving = false
-                    }
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .buttonStyle(.nolaProminent)
-                .disabled(!canSave || isSaving)
+                .keyboardShortcut(.cancelAction).disabled(isSaving)
+                Button(autoText("Save"), action: submitSave)
+                    .keyboardShortcut(.return, modifiers: .command).buttonStyle(.nolaProminent).disabled(!canSave || isSaving)
             }
         }
-        .padding(22)
-        .frame(
-            minWidth: 520,
-            idealWidth: 620,
-            maxWidth: 720,
-            minHeight: 560,
-            idealHeight: 720,
-            maxHeight: 820
-        )
+        .padding(22).frame(minWidth: 520, idealWidth: 620, maxWidth: 720, minHeight: 560, idealHeight: 720, maxHeight: 820)
         .background(MacDesignColor.canvas)
         .task {
             if initialEditorValues == nil { initialEditorValues = editorValues }
             do {
-                activeSkills = try await Task.detached(priority: .userInitiated) {
-                    try MacBuiltInSkillRegistry.activeDescriptors()
-                }.value
+                activeSkills = try await Task.detached(priority: .userInitiated) { try MacBuiltInSkillRegistry.activeDescriptors() }.value
                 skillLoadError = nil
-            } catch {
-                skillLoadError = error.localizedDescription
-            }
+            } catch { skillLoadError = error.localizedDescription }
             guard existing == nil else { return }
             await Task.yield()
             nameFocused = true
@@ -1181,44 +675,60 @@ private struct MacAutomationEditor: View {
         }
     }
 
+    private func submitSave() {
+        guard canSave, !isSaving else { return }
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+        let trimmedCron = cron.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedChannel = notifyChannelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let orderedCapabilities = MacAutomationCapabilityDomain.orderedRawValues(from: approvedCapabilities)
+        let newFingerprint = MacAutomation.computeAuthorizationFingerprint(
+            format: format, prompt: trimmedPrompt, workspaceRoot: workspacePath,
+            approvedCapabilities: orderedCapabilities, permissionProfile: existing?.executionSpec?.permissionProfile
+        )
+        let previousFingerprint = existing.map { $0.authorizationFingerprint ?? $0.currentAuthorizationFingerprint }
+        let canPreserveAuthorization = existing != nil && existing?.authorizationApproved == true
+            && (existing?.effectiveFormat != .script || existing?.scriptApproved == true) && previousFingerprint == newFingerprint
+        let payload = MacAutomation(
+            id: draftID, name: name.trimmingCharacters(in: .whitespacesAndNewlines), prompt: trimmedPrompt,
+            frequency: frequency, weekday: weekday, hour: parts.hour ?? 9, minute: parts.minute ?? 0,
+            workspacePath: workspacePath, isEnabled: canPreserveAuthorization ? (existing?.isEnabled ?? true) : false,
+            createdAt: existing?.createdAt ?? .now, contextSources: contextSources,
+            webSourceIDs: selectedWebSourceIDs.intersection(webSourceStore.sources.filter(\.isEnabled).map(\.id)),
+            maximumDataAgeMinutes: Int(maximumDataAge) ?? 60, timeoutMinutes: Int(timeoutMinutes) ?? 30,
+            retryCount: Int(retryCount) ?? 0, runWhenDataChanges: runWhenDataChanges, skillID: selectedSkillID,
+            format: format, cron: frequency == .customCron && !trimmedCron.isEmpty ? trimmedCron : nil,
+            notifyChannelId: trimmedChannel.isEmpty ? nil : trimmedChannel, approvedCapabilities: orderedCapabilities,
+            authorizationApproved: canPreserveAuthorization,
+            scriptApproved: format == .script ? (canPreserveAuthorization ? true : false) : existing?.scriptApproved,
+            authorizationFingerprint: canPreserveAuthorization ? newFingerprint : nil,
+            authorizedAtMs: canPreserveAuthorization ? existing?.authorizedAtMs : nil
+        )
+        isSaving = true
+        Task { @MainActor in _ = await saveGate.run { await save(payload) }; isSaving = false }
+    }
+
     private var formatOptions: [MacAutomation.Format] {
         var options = MacAutomation.Format.editableCases
-        if !options.contains(format) {
-            options.append(format)
-        }
+        if !options.contains(format) { options.append(format) }
         return options
     }
 
     private var editorValues: [String] {
         [name, format.rawValue, prompt, String(describing: frequency), cron, notifyChannelId, String(weekday),
-         String(Calendar.current.component(.hour, from: time)),
-         String(Calendar.current.component(.minute, from: time)), workspacePath,
+         String(Calendar.current.component(.hour, from: time)), String(Calendar.current.component(.minute, from: time)), workspacePath,
          approvedCapabilities.map(\.rawValue).sorted().joined(separator: ","),
          contextSources.map { String(describing: $0) }.sorted().joined(separator: ","),
          selectedWebSourceIDs.map(\.uuidString).sorted().joined(separator: ","),
-         maximumDataAge, timeoutMinutes, retryCount, String(runWhenDataChanges),
-         selectedSkillID.map { String(describing: $0) } ?? ""]
+         maximumDataAge, timeoutMinutes, retryCount, String(runWhenDataChanges), selectedSkillID.map { String(describing: $0) } ?? ""]
     }
 
-    private var hasUnsavedChanges: Bool {
-        initialEditorValues.map { $0 != editorValues } ?? false
-    }
-
-    private var canSave: Bool {
-        validationMessage == nil
-    }
-
+    private var hasUnsavedChanges: Bool { initialEditorValues.map { $0 != editorValues } ?? false }
+    private var canSave: Bool { validationMessage == nil }
     private var validationMessage: String? {
         MacAutomationEditorValidation.message(
-            name: name,
-            prompt: prompt,
-            workspacePath: workspacePath,
-            validatesDataAge: !contextSources.isEmpty,
-            maximumDataAge: maximumDataAge,
-            timeoutMinutes: timeoutMinutes,
-            retryCount: retryCount,
-            frequency: frequency,
-            cron: cron
+            name: name, prompt: prompt, workspacePath: workspacePath, validatesDataAge: !contextSources.isEmpty,
+            maximumDataAge: maximumDataAge, timeoutMinutes: timeoutMinutes, retryCount: retryCount, frequency: frequency, cron: cron
         )
     }
 }
@@ -1228,21 +738,12 @@ private struct MacAutomationAuthorizationSheet: View {
     let saveError: String?
     let save: (MacAutomation) async -> Bool
     let cancel: () -> Void
-
     @State private var approvedCapabilities: Set<MacAutomationCapabilityDomain>
     @State private var isSaving = false
     @State private var saveGate = MacAutomationSaveSubmissionGate()
 
-    init(
-        automation: MacAutomation,
-        saveError: String? = nil,
-        save: @escaping (MacAutomation) async -> Bool,
-        cancel: @escaping () -> Void
-    ) {
-        self.automation = automation
-        self.saveError = saveError
-        self.save = save
-        self.cancel = cancel
+    init(automation: MacAutomation, saveError: String? = nil, save: @escaping (MacAutomation) async -> Bool, cancel: @escaping () -> Void) {
+        self.automation = automation; self.saveError = saveError; self.save = save; self.cancel = cancel
         if let existingCapabilities = automation.approvedCapabilities, !existingCapabilities.isEmpty {
             _approvedCapabilities = State(initialValue: Set(existingCapabilities.compactMap(MacAutomationCapabilityDomain.init(rawValue:))))
         } else {
@@ -1255,133 +756,57 @@ private struct MacAutomationAuthorizationSheet: View {
             HStack(alignment: .top, spacing: 12) {
                 MacIconTile(symbol: "checkmark.shield.fill", tint: MacDesignColor.brand)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(String(localized: "Confirm Execution Authorization", table: "AutomationCenter"))
-                        .font(.system(size: 19, weight: .semibold))
-                    Text(String(localized: "Review the workspace and capabilities this task may use when running unattended.", table: "AutomationCenter"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                    Text(autoText("Confirm Execution Authorization")).font(.system(size: 19, weight: .semibold))
+                    Text(autoText("Review the workspace and capabilities this task may use when running unattended."))
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
-
             Form {
-                Section(String(localized: "Task", table: "AutomationCenter")) {
-                    LabeledContent(String(localized: "Name", table: "AutomationCenter")) {
-                        Text(automation.name)
-                            .fontWeight(.medium)
-                    }
-                    LabeledContent(String(localized: "Workspace", table: "AutomationCenter")) {
-                        Text(automation.workspacePath)
-                            .foregroundStyle(.secondary)
-                            .truncationMode(.middle)
-                            .lineLimit(1)
-                            .help(automation.workspacePath)
+                Section(autoText("Task")) {
+                    LabeledContent(autoText("Name")) { Text(automation.name).fontWeight(.medium) }
+                    LabeledContent(autoText("Workspace")) {
+                        Text(automation.workspacePath).foregroundStyle(.secondary).truncationMode(.middle).lineLimit(1).help(automation.workspacePath)
                     }
                 }
-
-                Section(String(localized: "Execution Authorization", table: "AutomationCenter")) {
-                    Text(String(localized: "Select the capabilities this scheduled task is allowed to use when running unattended.", table: "AutomationCenter"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    ForEach(MacAutomationCapabilityDomain.allCases) { capability in
-                        Toggle(isOn: Binding(
-                            get: { approvedCapabilities.contains(capability) },
-                            set: { enabled in
-                                if enabled {
-                                    approvedCapabilities.insert(capability)
-                                } else {
-                                    approvedCapabilities.remove(capability)
-                                }
-                            }
-                        )) {
-                            Label(capability.title, systemImage: capability.symbol)
-                        }
-                        .toggleStyle(.checkbox)
-                    }
-                }
+                MacAutomationCapabilitySection(approvedCapabilities: $approvedCapabilities)
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-
-            Text(
-                String(
-                    localized: "Once authorized, future scheduled runs will not require approval again unless task content or permissions change. You can revoke this anytime in Settings › Permissions & Data.",
-                    table: "AutomationCenter"
-                )
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-
-            if let saveError {
-                MacInlineNotice(
-                    title: String(localized: "Automation Error", table: "AutomationCenter"),
-                    message: saveError,
-                    kind: .failure
-                )
-            }
-
+            .formStyle(.grouped).scrollContentBackground(.hidden)
+            Text(autoText("Once authorized, future scheduled runs will not require approval again unless task content or permissions change. You can revoke this anytime in Settings › Permissions & Data."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let saveError { MacInlineNotice(title: autoText("Automation Error"), message: saveError, kind: .failure) }
             HStack {
                 Spacer()
-                if isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-                Button(String(localized: "Later", table: "AutomationCenter")) {
+                if isSaving { ProgressView().controlSize(.small) }
+                Button(autoText("Later")) { guard !isSaving else { return }; cancel() }.keyboardShortcut(.cancelAction).disabled(isSaving)
+                Button(autoText("Authorize & Enable")) {
                     guard !isSaving else { return }
-                    cancel()
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(isSaving)
-
-                Button(String(localized: "Authorize & Enable", table: "AutomationCenter")) {
-                    guard !isSaving else { return }
-                    let orderedCapabilities = MacAutomationCapabilityDomain.allCases
-                        .filter { approvedCapabilities.contains($0) }
-                        .map(\.rawValue)
                     var updated = automation
-                    updated.approvedCapabilities = orderedCapabilities
+                    updated.approvedCapabilities = MacAutomationCapabilityDomain.orderedRawValues(from: approvedCapabilities)
                     updated.authorizationApproved = true
-                    if updated.effectiveFormat == .script {
-                        updated.scriptApproved = true
-                    }
+                    if updated.effectiveFormat == .script { updated.scriptApproved = true }
                     updated.authorizationFingerprint = updated.currentAuthorizationFingerprint
                     updated.authorizedAtMs = Int64(Date().timeIntervalSince1970 * 1_000)
                     updated.isEnabled = true
                     isSaving = true
-                    Task { @MainActor in
-                        _ = await saveGate.run {
-                            await save(updated)
-                        }
-                        isSaving = false
-                    }
+                    Task { @MainActor in _ = await saveGate.run { await save(updated) }; isSaving = false }
                 }
-                .keyboardShortcut(.return, modifiers: .command)
-                .buttonStyle(.nolaProminent)
-                .disabled(isSaving)
+                .keyboardShortcut(.return, modifiers: .command).buttonStyle(.nolaProminent).disabled(isSaving)
             }
         }
-        .padding(22)
-        .frame(minWidth: 460, idealWidth: 520, maxWidth: 580, minHeight: 420, idealHeight: 480)
-        .background(MacDesignColor.canvas)
-        .interactiveDismissDisabled(isSaving)
+        .padding(22).frame(minWidth: 460, idealWidth: 520, maxWidth: 580, minHeight: 420, idealHeight: 480)
+        .background(MacDesignColor.canvas).interactiveDismissDisabled(isSaving)
     }
 }
 
 enum MacAutomationFilter: String, CaseIterable, Identifiable {
-    case all
-    case enabled
-    case paused
-    case running
-
+    case all, enabled, paused, running
     var id: String { rawValue }
-
     var title: String {
         switch self {
-        case .all: return String(localized: "All", table: "AutomationCenter")
-        case .enabled: return String(localized: "Enabled", table: "AutomationCenter")
-        case .paused: return String(localized: "Paused", table: "AutomationCenter")
-        case .running: return String(localized: "Running", table: "AutomationCenter")
+        case .all: return autoText("All")
+        case .enabled: return autoText("Enabled")
+        case .paused: return autoText("Paused")
+        case .running: return autoText("Running")
         }
     }
 }
@@ -1389,87 +814,45 @@ enum MacAutomationFilter: String, CaseIterable, Identifiable {
 private struct MacAutomationFilterBar: View {
     @Binding var searchText: String
     @Binding var selectedFilter: MacAutomationFilter
-    let totalCount: Int
-    let enabledCount: Int
-    let runningCount: Int
-    let visibleCount: Int
+    let totalCount: Int; let enabledCount: Int; let runningCount: Int; let visibleCount: Int
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    searchField.frame(maxWidth: 360)
-                    filterPicker.frame(maxWidth: 440)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    searchField
-                    filterPicker
-                }
+                HStack(spacing: 12) { searchField.frame(maxWidth: 360); filterPicker.frame(maxWidth: 440) }
+                VStack(alignment: .leading, spacing: 10) { searchField; filterPicker }
             }
             HStack(spacing: 6) {
-                Text(
-                    String(
-                        format: String(localized: "%d of %d automations", table: "AutomationCenter"),
-                        visibleCount,
-                        totalCount
-                    )
-                )
+                Text(String(format: autoText("%d of %d automations"), visibleCount, totalCount))
                 if runningCount > 0 {
                     Text("·")
-                    Label(
-                        String(localized: "Running", table: "AutomationCenter"),
-                        systemImage: "waveform.path"
-                    )
-                    .foregroundStyle(.orange)
+                    Label(autoText("Running"), systemImage: "waveform.path").foregroundStyle(.orange)
                 }
             }
-            .font(.system(size: 9.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 2)
+            .font(.system(size: 9.5, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 2)
         }
     }
 
     private var searchField: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.tertiary)
-            TextField(String(localized: "Search automations", table: "AutomationCenter"), text: $searchText)
-                .textFieldStyle(.plain)
+            Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+            TextField(autoText("Search automations"), text: $searchText).textFieldStyle(.plain)
             if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(MacInlineIconButtonStyle(size: 22))
-                .accessibilityLabel(String(localized: "Clear", table: "AutomationCenter"))
+                Button { searchText = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+                    .buttonStyle(MacInlineIconButtonStyle(size: 22)).accessibilityLabel(autoText("Clear"))
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 36)
+        .padding(.horizontal, 14).frame(height: 36)
         .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-        }
+        .overlay { Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1) }
     }
 
     private var filterPicker: some View {
         ViewThatFits(in: .horizontal) {
-            MacSegmentedTabBar(
-                options: Array(MacAutomationFilter.allCases),
-                selection: $selectedFilter
-            ) { filter in
-                "\(filter.title) \(count(for: filter))"
-            }
-
-            Picker(String(localized: "Status", table: "AutomationCenter"), selection: $selectedFilter) {
-                ForEach(MacAutomationFilter.allCases) { filter in
-                    Text("\(filter.title) · \(count(for: filter))").tag(filter)
-                }
-            }
-            .pickerStyle(.menu)
+            MacSegmentedTabBar(options: Array(MacAutomationFilter.allCases), selection: $selectedFilter) { "\($0.title) \(count(for: $0))" }
+            Picker(autoText("Status"), selection: $selectedFilter) {
+                ForEach(MacAutomationFilter.allCases) { Text("\($0.title) · \(count(for: $0))").tag($0) }
+            }.pickerStyle(.menu)
         }
     }
 
