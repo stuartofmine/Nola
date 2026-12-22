@@ -30,13 +30,22 @@ final class MacTranscriptViewportStore {
     }
 }
 
+@MainActor
+enum MacTranscriptScrollActivity {
+    private static var activeCount = 0
+    static var isScrolling: Bool { activeCount > 0 }
+    static func increment() { activeCount += 1 }
+    static func decrement() { activeCount = max(0, activeCount - 1) }
+}
+
 /// Owns viewport intent independently of asynchronous layout observations.
 /// Geometry can satisfy an intent, but cannot manufacture a user gesture.
 @MainActor @Observable
 final class MacTranscriptScrollController {
     enum Intent: Equatable { case latest, reading, locating }
     private(set) var intent: Intent = .latest
-    private(set) var generation: UInt64 = 0
+    @ObservationIgnored private(set) var generation: UInt64 = 0
+    @ObservationIgnored private var isActivelyScrolling = false
     @ObservationIgnored private weak var scrollView: NSScrollView?
     @ObservationIgnored private var pendingLayout: DispatchWorkItem?
     @ObservationIgnored private var pendingViewportSave: DispatchWorkItem?
@@ -59,6 +68,22 @@ final class MacTranscriptScrollController {
     @ObservationIgnored private var programmaticAnimationGeneration: UInt64?
 
     var followsLatest: Bool { intent == .latest }
+    var isScrolling: Bool { isActivelyScrolling }
+
+    private func setIntent(_ next: Intent) {
+        guard intent != next else { return }
+        intent = next
+    }
+
+    private func setScrolling(_ active: Bool) {
+        guard isActivelyScrolling != active else { return }
+        isActivelyScrolling = active
+        if active {
+            MacTranscriptScrollActivity.increment()
+        } else {
+            MacTranscriptScrollActivity.decrement()
+        }
+    }
 
     func reset(conversationID: String, viewportStore: MacTranscriptViewportStore? = nil) {
         guard self.conversationID != conversationID else { return }
@@ -67,12 +92,16 @@ final class MacTranscriptScrollController {
         self.conversationID = conversationID
         generation &+= 1
         let snapshot = viewportStore?.snapshot(for: conversationID)
-        intent = snapshot?.followsLatest == false ? .reading : .latest
+        setIntent(snapshot?.followsLatest == false ? .reading : .latest)
         userInteracting = false
+        setScrolling(false)
         animatesNextReconcile = false
         programmaticAnimationGeneration = nil
         readingAnchor = snapshot.flatMap { value in value.messageID.map { Anchor(messageID: $0, offset: value.offset) } }
         invalidateLayout()
+        if let document = scrollView?.documentView, document.bounds.height > 0 {
+            reconcileLayout()
+        }
         contentChanged()
     }
 
@@ -113,6 +142,9 @@ final class MacTranscriptScrollController {
         viewportSize = scrollView.contentView.bounds.size
         lastObservedOrigin = scrollView.contentView.bounds.origin
         lastObservedDocumentHeight = scrollView.documentView?.bounds.height ?? 0
+        if let document = scrollView.documentView, document.bounds.height > 0 {
+            reconcileLayout()
+        }
         contentChanged()
     }
 
@@ -122,6 +154,7 @@ final class MacTranscriptScrollController {
         invalidateLayout()
         scrollView = nil
         userInteracting = false
+        setScrolling(false)
         lastObservedDocumentHeight = 0
         followLockUntil = 0
         animatesNextReconcile = false
@@ -132,11 +165,12 @@ final class MacTranscriptScrollController {
     func userBeganScrolling() {
         generation &+= 1
         userInteracting = true
+        setScrolling(true)
         observedUserScroll = false
         followLockUntil = 0
         animatesNextReconcile = false
         programmaticAnimationGeneration = nil
-        intent = .reading
+        setIntent(.reading)
         cancelPendingViewportSave()
         invalidateLayout()
     }
@@ -144,7 +178,7 @@ final class MacTranscriptScrollController {
     func userScrolled(distanceFromBottom: CGFloat) {
         guard userInteracting else { return }
         observedUserScroll = true
-        intent = distanceFromBottom <= 2 ? .latest : .reading
+        setIntent(distanceFromBottom <= 2 ? .latest : .reading)
     }
 
     func userEndedScrolling(distanceFromBottom: CGFloat) {
@@ -156,8 +190,11 @@ final class MacTranscriptScrollController {
         // Discrete wheels have no didLiveScroll event, so sample their endpoint.
         if !observedUserScroll { userScrolled(distanceFromBottom: distanceFromBottom) }
         userInteracting = false
+        setScrolling(false)
         saveViewport()
-        contentChanged()
+        if intent != .reading {
+            contentChanged()
+        }
     }
 
     // Mounted AppKit markers can disappear during layout. Only a populated
@@ -166,7 +203,7 @@ final class MacTranscriptScrollController {
         guard intent == .reading, !userInteracting, !ids.isEmpty else { return }
         if let readingAnchor, ids.contains(readingAnchor.messageID) { return }
         readingAnchor = nil
-        intent = .latest
+        setIntent(.latest)
         animatesNextReconcile = false
         saveViewport()
         invalidateLayout()
@@ -175,8 +212,9 @@ final class MacTranscriptScrollController {
 
     func returnToLatest() {
         generation &+= 1
-        intent = .latest
+        setIntent(.latest)
         userInteracting = false
+        setScrolling(false)
         followLockUntil = ProcessInfo.processInfo.systemUptime + 0.35
         programmaticAnimationGeneration = nil
         animatesNextReconcile = true
@@ -188,9 +226,10 @@ final class MacTranscriptScrollController {
     func beginNavigation() -> UInt64 {
         generation &+= 1
         userInteracting = false
+        setScrolling(false)
         animatesNextReconcile = false
         programmaticAnimationGeneration = nil
-        intent = .locating
+        setIntent(.locating)
         cancelPendingViewportSave()
         invalidateLayout()
         return generation
@@ -304,13 +343,13 @@ final class MacTranscriptScrollController {
                 generation &+= 1
                 animatesNextReconcile = false
                 programmaticAnimationGeneration = nil
-                intent = .reading
+                setIntent(.reading)
                 invalidateLayout()
                 scheduleViewportSave()
             }
         case .reading:
             if distance <= 2 {
-                intent = .latest
+                setIntent(.latest)
                 scheduleViewportSave()
             } else {
                 scheduleViewportSave()

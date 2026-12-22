@@ -14,26 +14,31 @@ struct MacWorkspaceBackground: View {
 struct MacChatWindowChromeConfigurator: NSViewRepresentable {
     let title: String
     var onTrafficLightInsetChange: ((CGFloat) -> Void)? = nil
+    var onTrafficLightCenterYChange: ((CGFloat) -> Void)? = nil
 
     func makeNSView(context: Context) -> WindowAttachmentView {
         let view = WindowAttachmentView(frame: .zero)
         view.desiredTitle = title
         view.onTrafficLightInsetChange = onTrafficLightInsetChange
+        view.onTrafficLightCenterYChange = onTrafficLightCenterYChange
         return view
     }
 
     func updateNSView(_ nsView: WindowAttachmentView, context: Context) {
         nsView.desiredTitle = title
         nsView.onTrafficLightInsetChange = onTrafficLightInsetChange
+        nsView.onTrafficLightCenterYChange = onTrafficLightCenterYChange
         nsView.applyWindowConfiguration()
     }
 
     final class WindowAttachmentView: NSView {
         var desiredTitle = ""
         var onTrafficLightInsetChange: ((CGFloat) -> Void)?
+        var onTrafficLightCenterYChange: ((CGFloat) -> Void)?
         private weak var configuredWindow: NSWindow?
         private var configurationScheduled = false
         private var lastReportedInset: CGFloat = -1
+        private var lastReportedCenterY: CGFloat = -1
         private var observers: [NSObjectProtocol] = []
 
         deinit {
@@ -110,17 +115,32 @@ struct MacChatWindowChromeConfigurator: NSViewRepresentable {
             let zoomButton = window.standardWindowButton(.zoomButton)
             let buttonsHidden = closeButton?.isHidden ?? false
             let inset: CGFloat
+            let centerY: CGFloat
             if isFullScreen || buttonsHidden {
                 inset = 0
-            } else if let zoomButton, !zoomButton.isHidden, zoomButton.frame.maxX > 0 {
-                let converted = zoomButton.convert(zoomButton.bounds, to: nil)
-                inset = max(76, ceil(converted.maxX) + 12)
+                centerY = 26
             } else {
-                inset = 76
+                if let zoomButton, !zoomButton.isHidden, zoomButton.frame.maxX > 0 {
+                    let converted = zoomButton.convert(zoomButton.bounds, to: nil)
+                    inset = max(76, ceil(converted.maxX) + 12)
+                } else {
+                    inset = 76
+                }
+                if let closeButton, !closeButton.isHidden, closeButton.frame.height > 0 {
+                    let converted = closeButton.convert(closeButton.bounds, to: nil)
+                    centerY = max(12, min(32, window.frame.height - converted.midY))
+                } else {
+                    centerY = 16
+                }
             }
-            guard abs(inset - lastReportedInset) > 0.5 else { return }
-            lastReportedInset = inset
-            onTrafficLightInsetChange?(inset)
+            if abs(inset - lastReportedInset) > 0.5 {
+                lastReportedInset = inset
+                onTrafficLightInsetChange?(inset)
+            }
+            if abs(centerY - lastReportedCenterY) > 0.5 {
+                lastReportedCenterY = centerY
+                onTrafficLightCenterYChange?(centerY)
+            }
         }
     }
 }

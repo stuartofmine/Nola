@@ -1,9 +1,19 @@
 package com.nola.ui.screen.chat
 
+import androidx.compose.runtime.Immutable
 import com.nola.agent.trace.AgentTraceProjection
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionAction
 import com.nola.core.AndroidAgentPermissionRequest
+import com.nola.core.arr
+import com.nola.core.bool
+import com.nola.core.exactStr
+import com.nola.core.int
+import com.nola.core.long
+import com.nola.core.nonBlankExactStr
+import com.nola.core.nonBlankStr
+import com.nola.core.obj
+import com.nola.core.str
 import com.nola.data.remote.dto.ExecutionBackendDto
 import com.nola.domain.model.AnswerSource
 import com.nola.domain.model.ChatRole
@@ -23,10 +33,7 @@ import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ProcessingState
 import com.nola.domain.model.UnifiedDataSource
 import com.nola.domain.model.UploadedContent
-import com.nola.domain.projection.asLegacyLongOrNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 /** A rendered error may acknowledge only its original immutable snapshot. */
 internal fun ChatUiState.dismissingDisplayedError(expected: ChatUiState): ChatUiState =
@@ -40,6 +47,17 @@ internal fun ChatUiState.dismissingDisplayedError(expected: ChatUiState): ChatUi
 
     ) else this
 
+@Immutable
+data class StreamingTurnState(
+    val currentResponse: String = "",
+    val thinking: String = "",
+    val thinkingFinished: Boolean = false,
+    val activeToolEvents: List<HostAgentToolEvent> = emptyList(),
+    val isStreaming: Boolean = false,
+    val conversationId: String? = null,
+)
+
+@Immutable
 data class V2UserQuestionPrompt(
     val requestId: String,
     val conversationId: String,
@@ -47,6 +65,7 @@ data class V2UserQuestionPrompt(
     val options: List<String> = emptyList(),
 )
 
+@Immutable
 data class V2WorkspaceFileEntry(
     val path: String,
     val status: String = "",
@@ -54,6 +73,7 @@ data class V2WorkspaceFileEntry(
     val sizeBytes: Long? = null,
 )
 
+@Immutable
 data class V2WorkspaceReviewState(
     val loading: Boolean = false,
     val workspaceRoot: String = "",
@@ -66,47 +86,34 @@ data class V2WorkspaceReviewState(
 )
 
 internal fun parseV2WorkspaceReview(raw: JsonObject): V2WorkspaceReviewState {
-    val workspaceRoot = (raw["workspace_root"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
-    val isGit = (raw["is_git_repository"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
-    val truncated = (raw["truncated"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
-    val error = (raw["error"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
-    val review = raw["review"] as? JsonObject
-    val gitEntries = ((review?.get("inventory") as? JsonObject)?.get("entries") as? kotlinx.serialization.json.JsonArray)
-        ?.mapNotNull { elem ->
+    val isGit = raw.bool("is_git_repository") ?: false
+    val review = raw.obj("review")
+    val entries = if (isGit) {
+        review?.obj("inventory")?.arr("entries")?.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val path = (obj["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
-            val idx = (obj["index_status"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
-            val wt = (obj["worktree_status"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
-            V2WorkspaceFileEntry(path = path, status = (idx + wt).trim())
-        }
-        ?: emptyList()
-    val plainFiles = (raw["files"] as? kotlinx.serialization.json.JsonArray)
-        ?.mapNotNull { elem ->
+            val path = obj.nonBlankStr("path") ?: return@mapNotNull null
+            V2WorkspaceFileEntry(path = path, status = (obj.str("index_status").orEmpty() + obj.str("worktree_status").orEmpty()).trim())
+        }.orEmpty()
+    } else {
+        raw.arr("files")?.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
-            val path = (obj["path"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
-            val isDir = (obj["is_dir"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: false
-            val size = (obj["size"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toLongOrNull()
-            V2WorkspaceFileEntry(path = path, isDir = isDir, sizeBytes = size)
-        }
-        ?: emptyList()
-    val stagedDiff = ((review?.get("staged") as? JsonObject)?.get("text") as? kotlinx.serialization.json.JsonPrimitive)
-        ?.takeIf { it.isString }?.contentOrNull.orEmpty()
-    val unstagedDiff = ((review?.get("unstaged") as? JsonObject)?.get("text") as? kotlinx.serialization.json.JsonPrimitive)
-        ?.takeIf { it.isString }?.contentOrNull.orEmpty()
+            val path = obj.nonBlankStr("path") ?: return@mapNotNull null
+            V2WorkspaceFileEntry(path = path, isDir = obj.bool("is_dir") ?: false, sizeBytes = obj.long("size"))
+        }.orEmpty()
+    }
     return V2WorkspaceReviewState(
         loading = false,
-        workspaceRoot = workspaceRoot,
+        workspaceRoot = raw.str("workspace_root").orEmpty(),
         isGitRepository = isGit,
-        entries = if (isGit) gitEntries else plainFiles,
-        stagedDiff = stagedDiff,
-        unstagedDiff = unstagedDiff,
-        truncated = truncated,
-        error = error,
+        entries = entries,
+        stagedDiff = review?.obj("staged")?.exactStr("text").orEmpty(),
+        unstagedDiff = review?.obj("unstaged")?.exactStr("text").orEmpty(),
+        truncated = raw.bool("truncated") ?: false,
+        error = raw.nonBlankExactStr("error"),
     )
 }
 
+@Immutable
 data class ChatUiState(
     val expertContextOwner: com.nola.domain.model.AgentRoomContextOwner? = null,
     val expertContextParentId: String? = null,
@@ -390,22 +397,19 @@ internal fun ChatUiState.applyCanonicalContextUsage(
     val limit = usage.windowTokens.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
     val fraction = (used.toFloat() / limit.coerceAtLeast(1)).coerceIn(0f, 1f)
     val diagnostic = usage.promptCacheDiagnostic.takeIf { usage.promptCacheMeasurement != null }
-    fun kotlinx.serialization.json.JsonObject?.text(key: String): String? =
-        (this?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeUnless { it == "null" }
     val totals = usage.conversationCacheUsage
     return copy(contextTokens = used, contextMaxTokens = limit, contextUsage = fraction,
-        contextUsageDetail = (contextUsageDetail ?: com.nola.domain.model.ContextUsage(
-            totalTokens = used, maxTokens = limit, usagePercent = fraction * 100f,
-            breakdown = com.nola.domain.model.ContextBreakdown(),
+        contextUsageDetail = (contextUsageDetail ?: ContextUsage(
+            totalTokens = used, maxTokens = limit, usagePercent = fraction * 100f, breakdown = ContextBreakdown(),
         )).copy(totalTokens = used, maxTokens = limit, usagePercent = fraction * 100f,
-            contextIsEstimated = usage.estimated, measuredRequestId = usage.measurement.text("request_id"),
-            cacheDiagnosticRequestId = usage.promptCacheMeasurement.text("request_id"),
-            cacheDiagnosticAttemptId = usage.promptCacheMeasurement.text("attempt_id"),
-            promptCacheStatus = diagnostic.text("status"), cachedInputTokens = diagnostic.text("cacheReadInputTokens")?.toIntOrNull(),
-            cacheWriteInputTokens = diagnostic.text("cacheWriteInputTokens")?.toIntOrNull(),
-            cacheHitRateBps = if (totals != null) totals.text("hit_rate_bps")?.toIntOrNull() else contextUsageDetail?.cacheHitRateBps,
-            cacheReportedRequests = if (totals != null) totals.text("reported_requests")?.toLongOrNull() else contextUsageDetail?.cacheReportedRequests,
-            cacheUnreportedRequests = if (totals != null) totals.text("unreported_requests")?.toLongOrNull() else contextUsageDetail?.cacheUnreportedRequests))
+            contextIsEstimated = usage.estimated, measuredRequestId = usage.measurement?.str("request_id"),
+            cacheDiagnosticRequestId = usage.promptCacheMeasurement?.str("request_id"),
+            cacheDiagnosticAttemptId = usage.promptCacheMeasurement?.str("attempt_id"),
+            promptCacheStatus = diagnostic?.str("status"), cachedInputTokens = diagnostic?.int("cacheReadInputTokens"),
+            cacheWriteInputTokens = diagnostic?.int("cacheWriteInputTokens"),
+            cacheHitRateBps = if (totals != null) totals.int("hit_rate_bps") else contextUsageDetail?.cacheHitRateBps,
+            cacheReportedRequests = if (totals != null) totals.long("reported_requests") else contextUsageDetail?.cacheReportedRequests,
+            cacheUnreportedRequests = if (totals != null) totals.long("unreported_requests") else contextUsageDetail?.cacheUnreportedRequests))
 }
 
 /** Absence of a Run does not erase a committed rejection of its submission. */

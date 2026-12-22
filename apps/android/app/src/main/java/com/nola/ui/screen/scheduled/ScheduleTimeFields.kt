@@ -25,6 +25,12 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
+private val SCHEDULE_LOCALIZED_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+private val SCHEDULE_LOCALIZED_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+private val SCHEDULE_LOCALIZED_DATETIME_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+private val SCHEDULE_TIME_HH_MM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ScheduleTimeFields(
@@ -47,7 +53,7 @@ internal fun ScheduleTimeFields(
             NolaDropdownBar(
                 value = stringResource(
                     R.string.scheduled_pick_date,
-                    date?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+                    date?.format(SCHEDULE_LOCALIZED_DATE_FMT)
                         ?: stringResource(R.string.scheduled_not_selected)
                 ),
                 expanded = picker == "date",
@@ -60,7 +66,7 @@ internal fun ScheduleTimeFields(
             NolaDropdownBar(
                 value = stringResource(
                     R.string.scheduled_pick_time,
-                    time?.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
+                    time?.format(SCHEDULE_LOCALIZED_TIME_FMT)
                         ?: stringResource(R.string.scheduled_not_selected)
                 ),
                 expanded = picker == "time",
@@ -105,10 +111,9 @@ internal fun ScheduleTimeFields(
             }
             validation is ScheduleTimeValidation.Valid && frequency == "once" -> {
                 val formattedExact = remember(validation.wireValue, zone) {
-                    val formatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
-                    runCatching { java.time.OffsetDateTime.parse(validation.wireValue).format(formatter) }.getOrNull()
-                        ?: runCatching { java.time.ZonedDateTime.parse(validation.wireValue).format(formatter) }.getOrNull()
-                        ?: runCatching { LocalDateTime.parse(validation.wireValue).format(formatter) }.getOrNull()
+                    runCatching { java.time.OffsetDateTime.parse(validation.wireValue).format(SCHEDULE_LOCALIZED_DATETIME_FMT) }.getOrNull()
+                        ?: runCatching { java.time.ZonedDateTime.parse(validation.wireValue).format(SCHEDULE_LOCALIZED_DATETIME_FMT) }.getOrNull()
+                        ?: runCatching { LocalDateTime.parse(validation.wireValue).format(SCHEDULE_LOCALIZED_DATETIME_FMT) }.getOrNull()
                         ?: validation.wireValue
                 }
                 Text(stringResource(R.string.scheduled_exact_time, formattedExact),
@@ -151,7 +156,7 @@ internal fun ScheduleTimeFields(
                 TextButton(onClick = {
                     val selected = LocalTime.of(state.hour, state.minute)
                     if (selected != time) onChange(if (frequency == "once") LocalDateTime.of(date ?: fallback.toLocalDate(), selected).toString()
-                        else selected.format(DateTimeFormatter.ofPattern("HH:mm")), zone)
+                        else selected.format(SCHEDULE_TIME_HH_MM_FMT), zone)
                     picker = null
                 }, modifier = Modifier.testTag("schedule-picker-confirm")) { Text(stringResource(R.string.common_confirm)) }
             }, dismissButton = {

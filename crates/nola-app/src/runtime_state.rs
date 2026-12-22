@@ -598,8 +598,8 @@ pub(crate) fn configure_with_settings(
                 }
                 mirror_permission(tx, id, None)?;
             }
-            if let Some(root) = body.str_non_empty(&["workspace_root"]) {
-                session.workspace_root = root.to_owned();
+            if let Some(root) = body.get("workspace_root").and_then(Value::as_str) {
+                session.workspace_root = root.trim().to_owned();
             }
             let key = format!("conv_settings:{id}");
             let mut settings = read_settings(tx, &key)?;

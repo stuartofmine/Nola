@@ -3,10 +3,11 @@ package com.nola.data.remote.api
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.*
+import com.nola.core.NolaJson
+import com.nola.core.bool
+import com.nola.core.long
+import com.nola.core.str
 import com.nola.data.local.datastore.PreferenceDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.ktor.client.HttpClient
@@ -23,46 +24,40 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
-// Native exceptions can contain credential-bearing addresses. Expose only
-// fixed stage codes and known SDK errors, never arbitrary exception messages.
+private val NATIVE_TAILCAT_ERRORS = mapOf(
+    "encrypted Nola Host inspection failed" to "native_host_inspection",
+    "encrypted Nola Host inspection failed (dns)" to "native_host_dns",
+    "encrypted Nola Host inspection failed (certificate)" to "native_host_certificate",
+    "encrypted Nola Host inspection failed (permission)" to "native_host_permission",
+    "encrypted Nola Host inspection failed (timeout)" to "native_host_timeout",
+    "encrypted Nola Host inspection failed (network)" to "native_host_network",
+    "remote Host inspection refused" to "native_host_refused",
+    "local transport endpoint unavailable" to "native_listener",
+    "invalid or non-PSK Tailcat address" to "invalid_grant_address",
+    "transport startup cancelled" to "native_cancelled",
+)
+private val KNOWN_STAGES = setOf("metadata", "grant", "native_connect", "local_endpoint")
+private const val TAILCAT_PATH = "/api/mobile/transport/tailcat"
+private const val SUSPENDED_MSG = "Tailcat transport is suspended until foreground"
+
 internal fun tailcatStartupErrorCode(error: Exception, stage: String): String {
     if (error is java.lang.NoSuchMethodException) return "sdk_binding"
-    if (error is WebHostStatusException) {
-        val code = error.errorCode
-        if (!code.isNullOrBlank()) return code
-    }
-    if (stage == "metadata" && error.message == "Host identity changed") {
-        return "transport_host_identity_mismatch"
-    }
-    val native = (error as? java.lang.reflect.InvocationTargetException)?.targetException
-    when (native?.message) {
-        "encrypted Nola Host inspection failed" -> return "native_host_inspection"
-        "encrypted Nola Host inspection failed (dns)" -> return "native_host_dns"
-        "encrypted Nola Host inspection failed (certificate)" -> return "native_host_certificate"
-        "encrypted Nola Host inspection failed (permission)" -> return "native_host_permission"
-        "encrypted Nola Host inspection failed (timeout)" -> return "native_host_timeout"
-        "encrypted Nola Host inspection failed (network)" -> return "native_host_network"
-        "remote Host inspection refused" -> return "native_host_refused"
-        "local transport endpoint unavailable" -> return "native_listener"
-        "invalid or non-PSK Tailcat address" -> return "invalid_grant_address"
-        "transport startup cancelled" -> return "native_cancelled"
-    }
-    val phase = stage.takeIf { it in setOf("metadata", "grant", "native_connect", "local_endpoint") } ?: "startup"
-    return "$phase:${error.javaClass.simpleName}"
+    if (error is WebHostStatusException && !error.errorCode.isNullOrBlank()) return error.errorCode
+    if (stage == "metadata" && error.message == "Host identity changed") return "transport_host_identity_mismatch"
+    NATIVE_TAILCAT_ERRORS[(error as? java.lang.reflect.InvocationTargetException)?.targetException?.message]?.let { return it }
+    return "${stage.takeIf { it in KNOWN_STAGES } ?: "startup"}:${error.javaClass.simpleName}"
 }
+
+private fun originOf(url: String): String? = runCatching {
+    URI(url).let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() }
+}.getOrNull()
 
 internal val tailcatRoutedRequest = io.ktor.util.AttributeKey<Boolean>("NolaTailcatRoutedRequest")
 
-internal class TailcatConnectionException(
-    val code: String,
-    detail: String = "Tailcat connection failed ($code)"
-) : IOException(detail)
+internal class TailcatConnectionException(val code: String, detail: String = "Tailcat connection failed ($code)") : IOException(detail)
 
 internal interface TailcatNativeSession {
     fun publicKey(): String
@@ -76,47 +71,26 @@ internal interface TailcatNativeRuntime {
     fun newSession(): TailcatNativeSession
 }
 
-internal data class TailcatHostSettings(
-    val baseUrl: String,
-    val token: String,
-    val hostId: String,
-    val certificateSha256: String
-)
+internal data class TailcatHostSettings(val baseUrl: String, val token: String, val hostId: String, val certificateSha256: String)
 
 private class ReflectiveTailcatNativeRuntime(private val classLoader: ClassLoader?) : TailcatNativeRuntime {
-    private val nativeClass by lazy {
-        runCatching { Class.forName("nolatailcat.Nolatailcat", false, classLoader) }.getOrNull()
-    }
-    override val available: Boolean
-        get() = nativeClass != null && (classLoader as? dalvik.system.BaseDexClassLoader)?.findLibrary("gojni") != null
-
+    private val nativeClass by lazy { runCatching { Class.forName("nolatailcat.Nolatailcat", false, classLoader) }.getOrNull() }
+    override val available: Boolean get() = nativeClass != null && (classLoader as? dalvik.system.BaseDexClassLoader)?.findLibrary("gojni") != null
     override fun setAndroidNetworkInterfaces(snapshot: String) {
         nativeClass!!.getMethod("setAndroidNetworkInterfaces", String::class.java).invoke(null, snapshot)
     }
-
     override fun newSession(): TailcatNativeSession {
-        val raw = runCatching { requireNotNull(nativeClass!!.getMethod("newSession").invoke(null)) }
-            .getOrElse { throw IOException("Tailcat SDK unavailable") }
+        val raw = runCatching { requireNotNull(nativeClass!!.getMethod("newSession").invoke(null)) }.getOrElse { throw IOException("Tailcat SDK unavailable") }
         return object : TailcatNativeSession {
             override fun publicKey(): String = raw.javaClass.getMethod("publicKey").invoke(raw) as String
             override fun connect(address: String, host: String, extra: String, timeoutMs: Long): String =
-                raw.javaClass.getMethod(
-                    "connect",
-                    String::class.java,
-                    String::class.java,
-                    String::class.java,
-                    Long::class.javaPrimitiveType
-                ).invoke(raw, address, host, extra, timeoutMs) as String
-
-            override fun close() {
-                raw.javaClass.getMethod("close").invoke(raw)
-            }
+                raw.javaClass.getMethod("connect", String::class.java, String::class.java, String::class.java, Long::class.javaPrimitiveType)
+                    .invoke(raw, address, host, extra, timeoutMs) as String
+            override fun close() { raw.javaClass.getMethod("close").invoke(raw) }
         }
     }
 }
 
-/** Optional embedded SDK, memory-only grants. Never changes saved Host identity,
- * credentials, TLS policy, Core permissions, or Run cancellation state. */
 @Singleton
 class NolaTailcatTransport internal constructor(
     private val direct: HttpClient,
@@ -127,35 +101,20 @@ class NolaTailcatTransport internal constructor(
     private val nowMs: () -> Long,
     private val observeLifecycle: Boolean,
     private val networkRefreshDebounceMs: Long,
-    initialForeground: Boolean
+    initialForeground: Boolean,
 ) {
     @Inject
-    constructor(
-        direct: HttpClient,
-        preferences: PreferenceDataStore,
-        @ApplicationContext context: Context
-    ) : this(
+    constructor(direct: HttpClient, preferences: PreferenceDataStore, @ApplicationContext context: Context) : this(
         direct = direct,
         readSettings = {
-            TailcatHostSettings(
-                baseUrl = preferences.webHostBaseUrl.first(),
-                token = preferences.webHostToken.first(),
-                hostId = preferences.webHostIdentity.first(),
-                certificateSha256 = preferences.webHostCertificateSha256.first()
-            )
+            TailcatHostSettings(preferences.webHostBaseUrl.first(), preferences.webHostToken.first(), preferences.webHostIdentity.first(), preferences.webHostCertificateSha256.first())
         },
-        settingsChanges = combine(
-            preferences.webHostBaseUrl,
-            preferences.webHostToken,
-            preferences.webHostIdentity,
-            preferences.webHostCertificateSha256
-        ) { base, token, host, pin -> TailcatHostSettings(base, token, host, pin) },
+        settingsChanges = combine(preferences.webHostBaseUrl, preferences.webHostToken, preferences.webHostIdentity, preferences.webHostCertificateSha256) { b, t, h, p ->
+            TailcatHostSettings(b, t, h, p)
+        },
         networkInterfaces = TailcatNetworkInterfaces(context.applicationContext),
         nativeRuntime = ReflectiveTailcatNativeRuntime(NolaTailcatTransport::class.java.classLoader),
-        nowMs = System::currentTimeMillis,
-        observeLifecycle = true,
-        networkRefreshDebounceMs = 250L,
-        initialForeground = initialProcessForegroundState()
+        nowMs = System::currentTimeMillis, observeLifecycle = true, networkRefreshDebounceMs = 250L, initialForeground = initialProcessForegroundState(),
     )
 
     @Volatile private var foreground = initialForeground
@@ -172,9 +131,9 @@ class NolaTailcatTransport internal constructor(
         @Volatile var resolvedEndpoint: String? = null
         @Volatile var expiresAtMs: Long = Long.MAX_VALUE
         @Volatile var leaseDurationMs: Long = 0L
-        @Volatile var renewUnsupported: Boolean = false
-        @Volatile var renewInFlight: Boolean = false
-        @Volatile var lastRenewAttemptMs: Long = 0L
+        @Volatile var renewUnsupported = false
+        @Volatile var renewInFlight = false
+        @Volatile var lastRenewAttemptMs = 0L
     }
 
     private val entries = ConcurrentHashMap<String, Entry>()
@@ -182,442 +141,264 @@ class NolaTailcatTransport internal constructor(
     @Volatile private var networkSnapshot: String? = null
     @Volatile private var transientPairing: TransientPairing? = null
     private var networkRefreshJob: Job? = null
-
     val available: Boolean get() = nativeRuntime.available
 
     init {
         scope.launch {
-            settingsChanges.collect { values ->
-                val current = runCatching {
-                    URI(normalizeWebHostBaseUrl(values.baseUrl)).let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() }
-                }.getOrNull()
+            settingsChanges.collect { v ->
+                val current = originOf(normalizeWebHostBaseUrl(v.baseUrl))
                 val draft = transientPairing
                 val obsolete = synchronized(guard) {
-                    entries.values.filter { entry ->
-                        val matchesDraft = draft != null &&
-                            entry.configuration.origin == draft.origin &&
-                            entry.configuration.token == draft.token &&
-                            (draft.host.isEmpty() || entry.configuration.host == draft.host) &&
-                            draft.pin.isEmpty()
-                        !matchesDraft && (
-                            entry.configuration.origin != current ||
-                                entry.configuration.token != values.token ||
-                                entry.configuration.host != values.hostId ||
-                                values.certificateSha256.isNotEmpty()
-                            )
-                    }.also { previous -> previous.forEach { entries.remove(it.configuration.origin, it) } }
+                    entries.values.filter { e ->
+                        val matchesDraft = draft != null && e.configuration.origin == draft.origin && e.configuration.token == draft.token &&
+                            (draft.host.isEmpty() || e.configuration.host == draft.host) && draft.pin.isEmpty()
+                        !matchesDraft && (e.configuration.origin != current || e.configuration.token != v.token || e.configuration.host != v.hostId || v.certificateSha256.isNotEmpty())
+                    }.also { list -> list.forEach { entries.remove(it.configuration.origin, it) } }
                 }
-                for (entry in obsolete) { entry.ready.cancel(); close(entry) }
+                obsolete.forEach { it.ready.cancel(); close(it) }
             }
         }
         if (observeLifecycle) {
             Handler(Looper.getMainLooper()).post {
                 val lifecycle = ProcessLifecycleOwner.get().lifecycle
-                val started = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-                foreground = started
-                if (!started) {
-                    park()
-                } else if (available) {
-                    scope.launch { runCatching { refreshNetworkInterfaces(observe = true, initial = false) } }
-                }
+                foreground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                if (!foreground) park() else if (available) scope.launch { runCatching { refreshNetworkInterfaces(observe = true) } }
                 lifecycle.addObserver(object : DefaultLifecycleObserver {
                     override fun onStart(owner: LifecycleOwner) {
-                        foreground = true
-                        if (available) scope.launch { runCatching { refreshNetworkInterfaces(observe = true, initial = false) } }
+                        foreground = true; if (available) scope.launch { runCatching { refreshNetworkInterfaces(observe = true) } }
                     }
-                    override fun onStop(owner: LifecycleOwner) { park() }
+                    override fun onStop(owner: LifecycleOwner) = park()
                 })
             }
         }
     }
 
-    /**
-     * Temporarily registers unpersisted pairing credentials so initial pairing
-     * verification can exercise and verify Tailcat before saving to DataStore.
-     */
-    suspend fun <T> withDraftPairing(
-        baseUrl: String,
-        token: String,
-        hostId: String?,
-        certificateSha256: String = "",
-        block: suspend () -> T
-    ): T {
-        val normalized = normalizeWebHostBaseUrl(baseUrl)
-        val uri = runCatching { URI(normalized) }.getOrNull()
+    suspend fun <T> withDraftPairing(baseUrl: String, token: String, hostId: String?, certificateSha256: String = "", block: suspend () -> T): T {
+        val uri = runCatching { URI(normalizeWebHostBaseUrl(baseUrl)) }.getOrNull()
         val origin = uri?.let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() }
         val draft = if (origin != null && (uri.path.isNullOrEmpty() || uri.path == "/") && token.isNotBlank()) {
             TransientPairing(origin, token.trim(), hostId.orEmpty().trim(), certificateSha256.trim())
-        } else {
-            null
-        }
+        } else null
         val previous = transientPairing
-        val existingEntry = origin?.let { synchronized(guard) { entries[it] } }
+        val existing = origin?.let { synchronized(guard) { entries[it] } }
         transientPairing = draft
         var succeeded = false
-        try {
-            return block().also { succeeded = true }
-        } finally {
+        try { return block().also { succeeded = true } } finally {
             transientPairing = previous
             if (!succeeded && draft != null) {
                 val leaked = synchronized(guard) {
-                    val current = entries[draft.origin]
-                    val matchesDraft = current != null &&
-                        current !== existingEntry &&
-                        current.configuration.origin == draft.origin &&
-                        current.configuration.token == draft.token &&
-                        (draft.host.isEmpty() || current.configuration.host == draft.host)
-                    if (matchesDraft) {
-                        entries.remove(draft.origin, current)
-                        current
-                    } else {
-                        null
-                    }
+                    entries[draft.origin]?.takeIf { cur ->
+                        cur !== existing && cur.configuration.origin == draft.origin && cur.configuration.token == draft.token &&
+                            (draft.host.isEmpty() || cur.configuration.host == draft.host)
+                    }?.also { entries.remove(draft.origin, it) }
                 }
-                if (leaked != null) {
-                    leaked.ready.cancel()
-                    close(leaked)
-                }
+                if (leaked != null) { leaked.ready.cancel(); close(leaked) }
             }
         }
     }
 
-    private fun scheduleNetworkRefresh() {
-        synchronized(guard) {
-            if (!foreground) return
-            networkRefreshJob?.cancel()
-            networkRefreshJob = scope.launch {
-                if (networkRefreshDebounceMs > 0) delay(networkRefreshDebounceMs)
-                runCatching { refreshNetworkInterfaces(observe = false, initial = false) }
-            }
+    private fun scheduleNetworkRefresh() = synchronized(guard) {
+        if (!foreground) return
+        networkRefreshJob?.cancel()
+        networkRefreshJob = scope.launch {
+            if (networkRefreshDebounceMs > 0) delay(networkRefreshDebounceMs)
+            runCatching { refreshNetworkInterfaces(observe = false) }
         }
     }
 
     internal suspend fun refreshNetworkInterfaces(observe: Boolean, initial: Boolean = false) {
         synchronized(guard) {
-            if (!foreground) {
-                throw TailcatConnectionException("transport_suspended", "Tailcat transport is suspended until foreground")
-            }
-            if (observe) {
-                networkInterfaces.start { scheduleNetworkRefresh() }
-            }
+            if (!foreground) throw TailcatConnectionException("transport_suspended", SUSPENDED_MSG)
+            if (observe) networkInterfaces.start { scheduleNetworkRefresh() }
         }
-        val snapshot = try {
-            networkInterfaces.snapshot()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            if (networkSnapshot == null && initial) {
-                throw IOException("Android Tailcat network interfaces unavailable")
-            }
-            return
-        }
-        // Ignore transient empty-interface hiccups mid-roam when a prior snapshot exists;
-        // never clear the native snapshot or tear down active tunnels during handoff.
+        val snapshot = try { networkInterfaces.snapshot() }
+        catch (c: CancellationException) { throw c }
+        catch (_: Exception) { if (networkSnapshot == null && initial) throw IOException("Android Tailcat network interfaces unavailable"); return }
         if (snapshot == "[]" && networkSnapshot != null) return
         try {
             synchronized(guard) {
-                if (!foreground) {
-                    throw TailcatConnectionException("transport_suspended", "Tailcat transport is suspended until foreground")
-                }
-                if (networkSnapshot != snapshot) {
-                    nativeRuntime.setAndroidNetworkInterfaces(snapshot)
-                    networkSnapshot = snapshot
-                }
+                if (!foreground) throw TailcatConnectionException("transport_suspended", SUSPENDED_MSG)
+                if (networkSnapshot != snapshot) { nativeRuntime.setAndroidNetworkInterfaces(snapshot); networkSnapshot = snapshot }
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (suspended: TailcatConnectionException) {
-            throw suspended
-        } catch (_: Exception) {
-            if (networkSnapshot == null && initial) {
-                throw IOException("Android Tailcat network interfaces unavailable")
-            }
-        }
+        } catch (c: CancellationException) { throw c }
+        catch (s: TailcatConnectionException) { throw s }
+        catch (_: Exception) { if (networkSnapshot == null && initial) throw IOException("Android Tailcat network interfaces unavailable") }
     }
 
     internal fun park() {
-        // Serialize callback registration with suspension so an in-flight
-        // refresh cannot register a new observer after the app went background.
         val pending = synchronized(guard) {
-            foreground = false
-            networkRefreshJob?.cancel()
-            networkRefreshJob = null
-            networkInterfaces.stop()
-            // Keep established memory-only grants; foreground rechecks them.
-            entries.values.filter { !it.ready.isCompleted }.also { values -> values.forEach { entries.remove(it.configuration.origin, it) } }
+            foreground = false; networkRefreshJob?.cancel(); networkRefreshJob = null; networkInterfaces.stop()
+            entries.values.filter { !it.ready.isCompleted }.also { list -> list.forEach { entries.remove(it.configuration.origin, it) } }
         }
-        for (entry in pending) {
-            entry.ready.cancel()
-            scope.launch { close(entry) }
-        }
+        pending.forEach { it.ready.cancel(); scope.launch { close(it) } }
     }
 
-    internal fun resumeForTest() {
-        synchronized(guard) { foreground = true }
-    }
+    internal fun resumeForTest() { synchronized(guard) { foreground = true } }
 
     fun route(client: HttpClient): HttpClient {
         client.plugin(HttpSend).intercept { request ->
-            val originalUri = runCatching { URI(request.url.buildString()) }.getOrNull()
-            val originalOrigin = originalUri?.let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() }
+            val originalOrigin = originOf(request.url.buildString())
             val endpoint = withContext(Dispatchers.IO) { endpoint(request) }
             if (endpoint != null) {
                 request.attributes.put(tailcatRoutedRequest, true)
                 val target = URI(endpoint)
-                request.url.protocol = io.ktor.http.URLProtocol.HTTP
-                request.url.host = target.host
-                request.url.port = target.port
+                request.url.protocol = io.ktor.http.URLProtocol.HTTP; request.url.host = target.host; request.url.port = target.port
             }
-            try {
-                execute(request)
-            } catch (connectFailure: ConnectException) {
-                if (endpoint != null && originalOrigin != null) {
-                    invalidateEndpoint(originalOrigin, endpoint)
-                }
-                throw connectFailure
+            try { execute(request) } catch (e: ConnectException) {
+                if (endpoint != null && originalOrigin != null) invalidateEndpoint(originalOrigin, endpoint)
+                throw e
             }
         }
         return client
     }
 
     private fun invalidateEndpoint(origin: String, endpoint: String) {
-        val removed = synchronized(guard) {
-            val current = entries[origin]
-            if (current != null && current.resolvedEndpoint == endpoint) {
-                entries.remove(origin, current)
-                current
-            } else {
-                null
-            }
-        }
-        if (removed != null) {
-            scope.launch { close(removed) }
-        }
+        val removed = synchronized(guard) { entries[origin]?.takeIf { it.resolvedEndpoint == endpoint }?.also { entries.remove(origin, it) } }
+        if (removed != null) scope.launch { close(removed) }
     }
+
+    private suspend fun postTailcat(baseOrigin: String, token: String, payload: JsonObject): JsonObject =
+        postEncryptedWebHostRequest(direct, "$baseOrigin$TAILCAT_PATH", token, payload, maximumResponseBytes = 65536)
 
     private fun maybeScheduleLeaseRenewal(entry: Entry, now: Long) {
         if (entry.lease == null || entry.renewUnsupported || entry.leaseDurationMs <= 0L) return
-        val remainingMs = entry.expiresAtMs - now
-        val renewWindowMs = minOf(300_000L, maxOf(45_000L, entry.leaseDurationMs / 4))
-        if (remainingMs > renewWindowMs) return
-        val shouldStart = synchronized(guard) {
-            if (entry.renewInFlight || entry.renewUnsupported || now - entry.lastRenewAttemptMs < 15_000L) {
-                false
-            } else {
-                entry.renewInFlight = true
-                entry.lastRenewAttemptMs = now
-                true
-            }
+        if (entry.expiresAtMs - now > minOf(300_000L, maxOf(45_000L, entry.leaseDurationMs / 4))) return
+        val start = synchronized(guard) {
+            if (entry.renewInFlight || entry.renewUnsupported || now - entry.lastRenewAttemptMs < 15_000L) false
+            else { entry.renewInFlight = true; entry.lastRenewAttemptMs = now; true }
         }
-        if (!shouldStart) return
-        scope.launch { renewLease(entry) }
+        if (start) scope.launch { renewLease(entry) }
     }
 
     private suspend fun renewLease(entry: Entry) {
         try {
             val leaseId = entry.lease ?: return
             val requestedAt = nowMs()
-            val payload = buildJsonObject {
-                put("operation", "renew")
-                put("leaseId", leaseId)
-            }
-            // Prefer renewing through the active WireGuard/DERP Tailcat tunnel so off-LAN
-            // (cellular / remote Wi-Fi) devices keep their tunnel alive without LAN reachability.
-            val activeEndpoint = entry.resolvedEndpoint
+            val payload = buildJsonObject { put("operation", "renew"); put("leaseId", leaseId) }
+            val active = entry.resolvedEndpoint
             val response = withTimeout(10_000) {
-                if (!activeEndpoint.isNullOrBlank() && activeEndpoint != entry.configuration.origin) {
-                    runCatching {
-                        postEncryptedWebHostRequest(
-                            direct,
-                            "$activeEndpoint/api/mobile/transport/tailcat",
-                            entry.configuration.token,
-                            payload,
-                            maximumResponseBytes = 65536
-                        )
-                    }.getOrElse {
-                        postEncryptedWebHostRequest(
-                            direct,
-                            entry.configuration.origin + "/api/mobile/transport/tailcat",
-                            entry.configuration.token,
-                            payload,
-                            maximumResponseBytes = 65536
-                        )
-                    }
-                } else {
-                    postEncryptedWebHostRequest(
-                        direct,
-                        entry.configuration.origin + "/api/mobile/transport/tailcat",
-                        entry.configuration.token,
-                        payload,
-                        maximumResponseBytes = 65536
-                    )
-                }
+                if (!active.isNullOrBlank() && active != entry.configuration.origin) {
+                    runCatching { postTailcat(active, entry.configuration.token, payload) }
+                        .getOrElse { postTailcat(entry.configuration.origin, entry.configuration.token, payload) }
+                } else postTailcat(entry.configuration.origin, entry.configuration.token, payload)
             }
-            val responseHost = response["hostId"]?.jsonPrimitive?.content
-            if (responseHost != null && entry.configuration.host.isNotEmpty()) {
-                require(responseHost == entry.configuration.host)
-            }
-            val seconds = response["expiresIn"]?.jsonPrimitive?.long ?: error("Missing transport expiry")
+            val host = response.str("hostId")
+            if (host != null && entry.configuration.host.isNotEmpty()) require(host == entry.configuration.host)
+            val seconds = response.long("expiresIn") ?: error("Missing transport expiry")
             require(seconds in 31..1200)
-            val updatedLease = response["leaseId"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            val updatedLease = response.str("leaseId")?.takeIf { it.isNotBlank() }
             synchronized(guard) {
                 if (updatedLease != null) entry.lease = updatedLease
-                entry.leaseDurationMs = seconds * 1000L
-                entry.expiresAtMs = requestedAt + seconds * 1000L
+                entry.leaseDurationMs = seconds * 1000L; entry.expiresAtMs = requestedAt + seconds * 1000L
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (status: WebHostStatusException) {
-            if ((status.statusCode == 400 && status.errorCode == "unknown_transport_operation") || status.statusCode == 404) {
-                entry.renewUnsupported = true
-            }
+        } catch (c: CancellationException) { throw c }
+        catch (s: WebHostStatusException) {
+            if ((s.statusCode == 400 && s.errorCode == "unknown_transport_operation") || s.statusCode == 404) entry.renewUnsupported = true
         } catch (_: Exception) {
-            // Transient renewal failure; falls back cleanly to reconnect at the 30s expiry window.
-        } finally {
-            synchronized(guard) { entry.renewInFlight = false }
-        }
+        } finally { synchronized(guard) { entry.renewInFlight = false } }
     }
 
     internal suspend fun endpoint(request: HttpRequestBuilder): String? {
-        if (!available || request.url.protocol.name != "http" || !URI(request.url.buildString()).rawPath.startsWith("/api/mobile/")) return null
-        val actual = URI(request.url.buildString())
-        val actualOrigin = runCatching { URI(actual.scheme, null, actual.host, actual.port, null, null, null).toString() }.getOrNull() ?: return null
-
+        val urlString = request.url.buildString()
+        if (!available || request.url.protocol.name != "http") return null
+        val actual = URI(urlString)
+        if (!actual.rawPath.startsWith("/api/mobile/")) return null
+        val actualOrigin = originOf(urlString) ?: return null
         val draft = transientPairing
-        val configuration: Configuration = if (draft != null && draft.origin == actualOrigin && draft.pin.isEmpty()) {
+        val cfg = if (draft != null && draft.origin == actualOrigin && draft.pin.isEmpty()) {
             Configuration(draft.origin, draft.token, draft.host)
         } else {
             val saved = readSettings()
             val base = normalizeWebHostBaseUrl(saved.baseUrl)
-            val origin = runCatching { URI(base).let { URI(it.scheme, null, it.host, it.port, null, null, null).toString() } }.getOrNull() ?: return null
-            if (!URI(base).path.isNullOrEmpty() && URI(base).path != "/") return null
-            if (actual.scheme != "http" || actual.host != URI(origin).host || actual.port != URI(origin).port || saved.certificateSha256.isNotEmpty()) return null
-            if (saved.token.isEmpty() || saved.hostId.isEmpty()) return null
+            val origin = originOf(base) ?: return null
+            val baseUri = URI(base); val originUri = URI(origin)
+            if ((!baseUri.path.isNullOrEmpty() && baseUri.path != "/") || actual.scheme != "http" || actual.host != originUri.host ||
+                actual.port != originUri.port || saved.certificateSha256.isNotEmpty() || saved.token.isEmpty() || saved.hostId.isEmpty()
+            ) return null
             Configuration(origin, saved.token, saved.hostId)
         }
-
-        val timestamp = request.headers["X-Nola-Mobile-Timestamp"]?.toLongOrNull() ?: return null
+        val ts = request.headers["X-Nola-Mobile-Timestamp"]?.toLongOrNull() ?: return null
         val nonce = request.headers["X-Nola-Mobile-Nonce"] ?: return null
         val digest = request.headers["X-Nola-Mobile-Body-SHA256"] ?: return null
-        val expected = mobileAuthProof(configuration.token, request.method.value, request.url.buildString(), timestamp, nonce, digest)
+        val expected = mobileAuthProof(cfg.token, request.method.value, urlString, ts, nonce, digest)
         if (!MessageDigest.isEqual(expected.toByteArray(), request.headers["X-Nola-Mobile-Auth"].orEmpty().toByteArray())) return null
-        if (!foreground) throw TailcatConnectionException("transport_suspended", "Tailcat transport is suspended until foreground")
+        if (!foreground) throw TailcatConnectionException("transport_suspended", SUSPENDED_MSG)
+        if (networkSnapshot == null) refreshNetworkInterfaces(observe = true, initial = true)
 
-        if (networkSnapshot == null) {
-            refreshNetworkInterfaces(observe = true, initial = true)
-        }
-
-        val origin = configuration.origin
+        val origin = cfg.origin
         for (attempt in 0 until 2) {
             var previous: Entry? = null
             val entry = synchronized(guard) {
-                entries[origin]?.takeIf { it.configuration == configuration && !it.ready.isCancelled } ?: run {
+                entries[origin]?.takeIf { it.configuration == cfg && !it.ready.isCancelled } ?: run {
                     previous = entries.remove(origin)
-                    val native = nativeRuntime.newSession()
-                    Entry(configuration, native).also { created ->
+                    Entry(cfg, nativeRuntime.newSession()).also { created ->
                         created.ready = scope.async(start = CoroutineStart.LAZY) { connect(created) }
                         entries[origin] = created
                     }
                 }
             }
             previous?.let { close(it) }
-            val ready = try {
-                entry.ready.await()
-            } catch (cancelled: CancellationException) {
-                currentCoroutineContext().ensureActive()
-                throw TailcatConnectionException("transport_suspended", "Tailcat transport is suspended until foreground")
-            } catch (failure: Exception) {
-                synchronized(guard) { entries.remove(origin, entry) }
-                close(entry)
-                val code = tailcatStartupErrorCode(failure, entry.startupStage)
+            val ready = try { entry.ready.await() }
+            catch (_: CancellationException) { currentCoroutineContext().ensureActive(); throw TailcatConnectionException("transport_suspended", SUSPENDED_MSG) }
+            catch (e: Exception) {
+                synchronized(guard) { entries.remove(origin, entry) }; close(entry)
+                val code = tailcatStartupErrorCode(e, entry.startupStage)
                 throw TailcatConnectionException(code, "Tailcat connection failed ($code)")
             }
             if (entries[origin] !== entry) throw IOException("Host transport configuration changed")
             val now = nowMs()
             if (entry.expiresAtMs <= now + 30_000L) {
-                val removed = synchronized(guard) { entries.remove(origin, entry) }
-                if (removed) close(entry)
+                if (synchronized(guard) { entries.remove(origin, entry) }) close(entry)
                 if (attempt == 0) continue
                 throw TailcatConnectionException("tailcat_lease_expired", "Tailcat connection expired")
             }
-            if (ready.endpoint != configuration.origin) {
-                maybeScheduleLeaseRenewal(entry, now)
-            }
-            return ready.endpoint.takeIf { it != configuration.origin }
+            if (ready.endpoint != cfg.origin) maybeScheduleLeaseRenewal(entry, now)
+            return ready.endpoint.takeIf { it != cfg.origin }
         }
         throw TailcatConnectionException("tailcat_lease_expired", "Tailcat connection expired")
     }
 
     private suspend fun connect(entry: Entry): EndpointLease {
-        val configuration = entry.configuration
-        val status = withTimeout(8_000) { direct.get(configuration.origin + "/api/web/session").body<String>() }.let { Json.parseToJsonElement(it).jsonObject }
-        val sessionHostId = status["hostId"]?.jsonPrimitive?.content.orEmpty()
-        if (configuration.host.isNotEmpty()) {
-            require(sessionHostId == configuration.host) { "Host identity changed" }
-        } else {
-            require(sessionHostId.isNotEmpty()) { "Missing host identity" }
-        }
-        val effectiveHostId = configuration.host.ifEmpty { sessionHostId }
-        val advertised = status["tailcatAvailable"]?.jsonPrimitive?.booleanOrNull ?: error("Missing transport capability")
-        if (!advertised) {
-            entry.expiresAtMs = Long.MAX_VALUE
-            entry.leaseDurationMs = 0L
-            return EndpointLease(configuration.origin, Long.MAX_VALUE, 0L)
+        val cfg = entry.configuration
+        val status = NolaJson.Default.parseToJsonElement(withTimeout(8_000) { direct.get("${cfg.origin}/api/web/session").body<String>() }).jsonObject
+        val sessionHostId = status.str("hostId").orEmpty()
+        if (cfg.host.isNotEmpty()) require(sessionHostId == cfg.host) { "Host identity changed" } else require(sessionHostId.isNotEmpty()) { "Missing host identity" }
+        val effectiveHostId = cfg.host.ifEmpty { sessionHostId }
+        if (!(status.bool("tailcatAvailable") ?: error("Missing transport capability"))) {
+            entry.expiresAtMs = Long.MAX_VALUE; entry.leaseDurationMs = 0L
+            return EndpointLease(cfg.origin, Long.MAX_VALUE, 0L)
         }
         entry.startupStage = "grant"
         val public = entry.native.publicKey()
         val requestedAt = nowMs()
-        val grant = postEncryptedWebHostRequest(direct, configuration.origin + "/api/mobile/transport/tailcat", configuration.token, buildJsonObject {
+        val grant = postTailcat(cfg.origin, cfg.token, buildJsonObject {
             put("operation", "connect"); put("expectedHostId", effectiveHostId); put("clientPublicKey", public)
-        }, maximumResponseBytes = 65536)
-        require(grant["hostId"]?.jsonPrimitive?.content == effectiveHostId)
-        entry.lease = grant["leaseId"]?.jsonPrimitive?.content ?: error("Missing transport lease")
-        val address = grant["address"]?.jsonPrimitive?.content ?: error("Missing transport grant")
-        val seconds = grant["expiresIn"]?.jsonPrimitive?.long ?: error("Missing transport expiry")
+        })
+        require(grant.str("hostId") == effectiveHostId)
+        entry.lease = grant.str("leaseId") ?: error("Missing transport lease")
+        val address = grant.str("address") ?: error("Missing transport grant")
+        val seconds = grant.long("expiresIn") ?: error("Missing transport expiry")
         require(seconds in 31..1200)
         entry.startupStage = "native_connect"
-        val local = withContext(Dispatchers.IO) {
-            entry.native.connect(address, effectiveHostId, "", 30_000L)
-        }
+        val local = withContext(Dispatchers.IO) { entry.native.connect(address, effectiveHostId, "", 30_000L) }
         entry.startupStage = "local_endpoint"
         val uri = URI(local); require(uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port > 0)
         currentCoroutineContext().ensureActive()
-        val durationMs = seconds * 1000L
-        val expiresAt = requestedAt + durationMs
-        entry.resolvedEndpoint = local
-        entry.leaseDurationMs = durationMs
-        entry.expiresAtMs = expiresAt
+        val durationMs = seconds * 1000L; val expiresAt = requestedAt + durationMs
+        entry.resolvedEndpoint = local; entry.leaseDurationMs = durationMs; entry.expiresAtMs = expiresAt
         return EndpointLease(local, expiresAt, durationMs)
     }
 
-    private suspend fun close(entry: Entry) {
-        withContext(NonCancellable + Dispatchers.IO) {
-            runCatching { entry.native.close() }
-            entry.lease?.also { entry.lease = null }?.let { lease ->
-                // Best effort release; the Host's finite lease remains the
-                // bound if background suspension interrupts this exchange.
-                runCatching {
-                    withTimeout(6_000) {
-                        postEncryptedWebHostRequest(
-                            direct,
-                            entry.configuration.origin + "/api/mobile/transport/tailcat",
-                            entry.configuration.token,
-                            buildJsonObject { put("operation", "close"); put("leaseId", lease) },
-                            maximumResponseBytes = 65536
-                        )
-                    }
-                }
-            }
+    private suspend fun close(entry: Entry) = withContext(NonCancellable + Dispatchers.IO) {
+        runCatching { entry.native.close() }
+        entry.lease?.also { entry.lease = null }?.let { lease ->
+            runCatching { withTimeout(6_000) { postTailcat(entry.configuration.origin, entry.configuration.token, buildJsonObject { put("operation", "close"); put("leaseId", lease) }) } }
         }
     }
 
     companion object {
         private fun initialProcessForegroundState(): Boolean = runCatching {
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-            } else {
-                true
-            }
+            if (Looper.myLooper() == Looper.getMainLooper()) ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) else true
         }.getOrDefault(true)
     }
 }

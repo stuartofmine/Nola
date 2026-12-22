@@ -251,6 +251,13 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 const val CHAT_STREAMING_MARKDOWN_TEST_TAG = "chat.streaming.markdown"
+
+@dagger.hilt.EntryPoint
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+internal interface ChatArtifactHostEntryPoint {
+    fun webHostApiService(): com.nola.data.remote.api.WebHostApiService
+    fun preferenceDataStore(): com.nola.data.local.datastore.PreferenceDataStore
+}
 const val CHAT_MESSAGE_TEST_TAG_PREFIX = "chat.message."
 const val CHAT_TRANSCRIPT_TAIL_TEST_TAG = "chat.transcript.tail"
 private val ACTIVE_TOOL_STATUSES = setOf(
@@ -282,6 +289,7 @@ internal fun ChatScreen(
     onRequestedConversationConsumed: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOpeningConversation by viewModel.isOpeningConversation.collectAsStateWithLifecycle()
     val editDraft by viewModel.messageEditDraft.collectAsStateWithLifecycle()
     val availableExperts by viewModel.conversationAgentDirectory.collectAsStateWithLifecycle()
     editDraft?.let { MessageEditDialog(it, viewModel::updateMessageEditText,
@@ -550,20 +558,13 @@ internal fun ChatScreen(
         catch (_: Exception) { false }
         if (!expertSourceAvailable && !showExpertManagement) showExpertPicker = false
     }
-    fun completeCommand(command: ComposerCommand) {
-        if (!canMutateDraft()) return
-        val completed = "/${command.name} "
-        applyEdit(MentionEdit(TextFieldValue(completed, TextRange(completed.length)), emptyList()))
-        undoMention = null
-        commandError = null
-    }
     fun executeCommand(): Boolean {
         if (!canMutateDraft()) return false
         val rawInput = inputText.trim()
         val parsed = ComposerCommand.parse(inputText) ?: return false
         val command = parsed.first
         if (command == null) { commandError = context.getString(R.string.composer_command_invalid); return true }
-        if (command.runsInCore(parsed.second)) {
+        if (command == ComposerCommand.help || command.runsInCore(parsed.second)) {
             val convId = state.conversationId
             inputText = ""; commandError = null
             scope.launch {
@@ -594,6 +595,9 @@ internal fun ChatScreen(
                             }
                         } else if (res.output.isNotBlank()) {
                             slashCommandOutput = (res.title.ifBlank { "/${command.name}" }) to res.output
+                        }
+                        if (res.stateChanged) {
+                            viewModel.reloadContextState()
                         }
                     },
                     onFailure = { err ->
@@ -627,10 +631,24 @@ internal fun ChatScreen(
             } else if (state.hostGoalInProgress) {
                 inspector = ConversationInspector.Progress
             }
-            ComposerCommand.help -> inputText = "/"
             else -> Unit
         }
         return true
+    }
+    fun completeCommand(command: ComposerCommand, executeIfNoArg: Boolean = true) {
+        if (!canMutateDraft()) return
+        if (executeIfNoArg && !command.acceptsArgument) {
+            val completed = "/${command.name}"
+            applyEdit(MentionEdit(TextFieldValue(completed, TextRange(completed.length)), emptyList()))
+            undoMention = null
+            commandError = null
+            executeCommand()
+            return
+        }
+        val completed = "/${command.name} "
+        applyEdit(MentionEdit(TextFieldValue(completed, TextRange(completed.length)), emptyList()))
+        undoMention = null
+        commandError = null
     }
     val mentionListState = rememberLazyListState()
     LaunchedEffect(mentionQuery) { mentionIndex = 0 }
@@ -703,118 +721,76 @@ internal fun ChatScreen(
     val isWebHostModel = currentModel?.source == ModelInfo.ModelSource.WebHost
     fun importAttachmentUris(uris: List<Uri>, target: ConversationComposerDraft = composerDraft) {
         if (uris.isEmpty()) return
-        var attachments by target.attachments
-        var attachmentMessage by target.notice
-        var isImportingAttachments by target.importing
-        isImportingAttachments = true
-        attachmentMessage = context.getString(R.string.chat_attachment_importing)
+        target.importing.value = true; target.notice.value = context.getString(R.string.chat_attachment_importing)
         scope.launch {
             try {
-                val result = attachmentImporter.import(
-                    AndroidAttachmentImportRequest(
-                        uris = uris,
-                        hostDocumentParser = if (isWebHostModel) viewModel::parseDocumentAttachmentOnHost else null,
-                    )
-                )
-                val merged = attachments + result.attachments
-                attachments = merged.takeLast(MAX_CHAT_ATTACHMENTS)
-                attachmentMessage = when {
-                    result.attachments.isEmpty() -> context.getString(
-                        R.string.chat_attachment_import_failed,
-                    )
-                    result.failedCount > 0 -> context.getString(
-                        R.string.chat_attachment_partial_failure,
-                        result.failedCount,
-                    )
-                    merged.size > MAX_CHAT_ATTACHMENTS -> context.getString(
-                        R.string.chat_attachment_limit,
-                    )
+                val result = attachmentImporter.import(AndroidAttachmentImportRequest(uris, if (isWebHostModel) viewModel::parseDocumentAttachmentOnHost else null))
+                val merged = target.attachments.value + result.attachments
+                target.attachments.value = merged.takeLast(MAX_CHAT_ATTACHMENTS)
+                target.notice.value = when {
+                    result.attachments.isEmpty() -> context.getString(R.string.chat_attachment_import_failed)
+                    result.failedCount > 0 -> context.getString(R.string.chat_attachment_partial_failure, result.failedCount)
+                    merged.size > MAX_CHAT_ATTACHMENTS -> context.getString(R.string.chat_attachment_limit)
                     else -> null
                 }
-            } finally {
-                isImportingAttachments = false
+            } finally { target.importing.value = false }
+        }
+    }
+    fun importPastedTextAttachment(pastedText: String, target: ConversationComposerDraft = composerDraft) {
+        if (pastedText.isEmpty()) return
+        target.importing.value = true; target.notice.value = context.getString(R.string.chat_attachment_importing)
+        val existingNames = target.attachments.value.map { it.name }
+        scope.launch {
+            try {
+                val coordinator = attachmentImporter as? AndroidAttachmentImportCoordinator ?: AndroidAttachmentImportCoordinator(context)
+                val merged = target.attachments.value + coordinator.importPastedText(pastedText, existingNames)
+                target.attachments.value = merged.takeLast(MAX_CHAT_ATTACHMENTS)
+                target.notice.value = if (merged.size > MAX_CHAT_ATTACHMENTS) context.getString(R.string.chat_attachment_limit) else null
+            } catch (c: kotlinx.coroutines.CancellationException) { throw c }
+            catch (_: Exception) { target.notice.value = context.getString(R.string.chat_attachment_import_failed) }
+            finally { target.importing.value = false }
+        }
+    }
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        composerDrafts.consumePicker()?.let { importAttachmentUris(uris, it) }
+    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_CHAT_ATTACHMENTS)) { uris ->
+        composerDrafts.consumePicker()?.let { importAttachmentUris(uris, it) }
+    }
+    val agentRuntimePermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        viewModel.consumeLaunchedAgentPermission(AndroidAgentPermissionAction.RuntimePermissions::class.java)?.let { action ->
+            viewModel.completeLocalRuntimePermission(action.requestId, grants)
+            val activity = context.permissionRecoveryActivity()
+            if (activity != null && requiresRuntimePermissionSettings(grants) { androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }) {
+                showRuntimePermissionSettings = true
             }
         }
     }
-    val attachmentPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        val target = composerDrafts.consumePicker()
-        if (target != null) importAttachmentUris(uris, target)
+    val agentDocumentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        viewModel.consumeLaunchedAgentPermission(AndroidAgentPermissionAction.OpenDocument::class.java)?.let { viewModel.completeLocalScopedResource(it.requestId, uri, it.write) }
     }
-    val agentRuntimePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val action = viewModel.consumeLaunchedAgentPermission(
-            AndroidAgentPermissionAction.RuntimePermissions::class.java
-        )
-        if (action != null) {
-            viewModel.completeLocalRuntimePermission(action.requestId, grants)
-            val activity = context.permissionRecoveryActivity()
-            if (activity != null && requiresRuntimePermissionSettings(grants) {
-                    androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
-                }) showRuntimePermissionSettings = true
-        }
-    }
-    val agentDocumentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        val action = viewModel.consumeLaunchedAgentPermission(
-            AndroidAgentPermissionAction.OpenDocument::class.java
-        )
-        if (action != null) {
-            viewModel.completeLocalScopedResource(action.requestId, uri, action.write)
-        }
-    }
-    val agentPhotoLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        val action = viewModel.consumeLaunchedAgentPermission(
-            AndroidAgentPermissionAction.PickVisualMedia::class.java
-        )
-        if (action != null) {
-            viewModel.completeLocalScopedResource(
-                requestId = action.requestId,
-                uri = uri,
-                write = false,
-                persistable = false
-            )
-        }
+    val agentPhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        viewModel.consumeLaunchedAgentPermission(AndroidAgentPermissionAction.PickVisualMedia::class.java)?.let { viewModel.completeLocalScopedResource(it.requestId, uri, write = false, persistable = false) }
     }
     var sourcePermissionResult by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<Boolean>?>(null) }
     val sourceHealthLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) { granted ->
         sourcePermissionResult?.complete(granted.any(AndroidHealthDataSource.readPermissions::contains))
     }
-    DisposableEffect(accessOwner) {
-        onDispose { sourcePermissionResult?.cancel() }
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        sourcePermissionResult?.complete(granted)
-    }
+    DisposableEffect(accessOwner) { onDispose { sourcePermissionResult?.cancel() } }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { sourcePermissionResult?.complete(it) }
     val requestSourcePermission: suspend (String) -> Boolean = { id ->
         check(sourcePermissionResult == null)
         val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
         sourcePermissionResult = result
         try {
             val permission = com.nola.core.AndroidConversationDataTools.permissions[id]
-            if (permission == null) sourceHealthLauncher.launch(AndroidHealthDataSource.readPermissions)
-            else permissionLauncher.launch(permission)
+            if (permission == null) sourceHealthLauncher.launch(AndroidHealthDataSource.readPermissions) else permissionLauncher.launch(permission)
             result.await()
-        } finally {
-            sourcePermissionResult = null
-        }
+        } finally { sourcePermissionResult = null }
     }
-    val agentHealthLauncher = rememberLauncherForActivityResult(
-        AndroidHealthDataSource.permissionContract()
-    ) { granted ->
-        val action = viewModel.consumeLaunchedAgentPermission(
-            AndroidAgentPermissionAction.HealthConnect::class.java
-        )
-        if (action != null) {
-            viewModel.completeLocalHealthPermission(
-                action.requestId,
-                granted.any(AndroidHealthDataSource.readPermissions::contains)
-            )
+    val agentHealthLauncher = rememberLauncherForActivityResult(AndroidHealthDataSource.permissionContract()) { granted ->
+        viewModel.consumeLaunchedAgentPermission(AndroidAgentPermissionAction.HealthConnect::class.java)?.let {
+            viewModel.completeLocalHealthPermission(it.requestId, granted.any(AndroidHealthDataSource.readPermissions::contains))
         }
     }
 
@@ -824,40 +800,20 @@ internal fun ChatScreen(
         if (!viewModel.beginLaunchedAgentPermission(action)) return@LaunchedEffect
         try {
             when (action) {
-                is AndroidAgentPermissionAction.RuntimePermissions -> {
-                    agentRuntimePermissionLauncher.launch(action.permissions.toTypedArray())
-                }
-                is AndroidAgentPermissionAction.OpenDocument -> {
-                    agentDocumentLauncher.launch(action.mimeTypes.toTypedArray())
-                }
-                is AndroidAgentPermissionAction.PickVisualMedia -> {
-                    agentPhotoLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                }
-                is AndroidAgentPermissionAction.HealthConnect -> {
-                    agentHealthLauncher.launch(AndroidHealthDataSource.readPermissions)
-                }
+                is AndroidAgentPermissionAction.RuntimePermissions -> agentRuntimePermissionLauncher.launch(action.permissions.toTypedArray())
+                is AndroidAgentPermissionAction.OpenDocument -> agentDocumentLauncher.launch(action.mimeTypes.toTypedArray())
+                is AndroidAgentPermissionAction.PickVisualMedia -> agentPhotoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                is AndroidAgentPermissionAction.HealthConnect -> agentHealthLauncher.launch(AndroidHealthDataSource.readPermissions)
                 else -> viewModel.clearLaunchedAgentPermission(action.requestId)
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
+        } catch (c: kotlinx.coroutines.CancellationException) { throw c }
+        catch (_: Exception) {
             viewModel.clearLaunchedAgentPermission(action.requestId)
             when (action) {
-                is AndroidAgentPermissionAction.RuntimePermissions ->
-                    viewModel.completeLocalRuntimePermission(action.requestId, emptyMap())
-                is AndroidAgentPermissionAction.OpenDocument ->
-                    viewModel.completeLocalScopedResource(action.requestId, null, action.write)
-                is AndroidAgentPermissionAction.PickVisualMedia ->
-                    viewModel.completeLocalScopedResource(
-                        requestId = action.requestId,
-                        uri = null,
-                        write = false,
-                        persistable = false,
-                    )
-                is AndroidAgentPermissionAction.HealthConnect ->
-                    viewModel.completeLocalHealthPermission(action.requestId, false)
+                is AndroidAgentPermissionAction.RuntimePermissions -> viewModel.completeLocalRuntimePermission(action.requestId, emptyMap())
+                is AndroidAgentPermissionAction.OpenDocument -> viewModel.completeLocalScopedResource(action.requestId, null, action.write)
+                is AndroidAgentPermissionAction.PickVisualMedia -> viewModel.completeLocalScopedResource(action.requestId, null, write = false, persistable = false)
+                is AndroidAgentPermissionAction.HealthConnect -> viewModel.completeLocalHealthPermission(action.requestId, false)
                 else -> Unit
             }
         }
@@ -893,48 +849,37 @@ internal fun ChatScreen(
             } else Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
                 TextButton(onClick = { showExpertManagement = true }, modifier = Modifier.testTag("chat.experts.manage").heightIn(min = 48.dp)) { Text(stringResource(R.string.expert_manage)) }
                 Text(stringResource(R.string.chat_experts), style = MaterialTheme.typography.titleLarge)
-                Text(stringResource(R.string.chat_experts_hint), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+                Text(stringResource(R.string.chat_experts_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
                 val agents = availableExperts?.agents.orEmpty().filter { expertSourceAvailable && it.availability == "active" }
-                if (agents.isEmpty()) {
-                    Text(stringResource(R.string.chat_experts_empty), modifier = Modifier.padding(vertical = 20.dp))
-                } else {
-                    LazyColumn(Modifier.weight(1f, fill = false).testTag("chat.experts.list")) {
-                        items(agents, key = { it.id }) { agent ->
-                            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                com.nola.ui.components.NolaChoiceFilterChip(
-                                    selected = agent.id in selectedExpertIds,
-                                    onClick = { selectMention(agent.id, editorValue.selection); showExpertPicker = false },
-                                    label = { Column {
+                if (agents.isEmpty()) Text(stringResource(R.string.chat_experts_empty), modifier = Modifier.padding(vertical = 20.dp))
+                else LazyColumn(Modifier.weight(1f, fill = false).testTag("chat.experts.list")) {
+                    items(agents, key = { it.id }, contentType = { "expert_picker_row" }) { agent ->
+                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            com.nola.ui.components.NolaChoiceFilterChip(
+                                selected = agent.id in selectedExpertIds,
+                                onClick = { selectMention(agent.id, editorValue.selection); showExpertPicker = false },
+                                label = {
+                                    Column {
                                         Text(agent.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (!mentionDetailsById[agent.id].isNullOrBlank()) Text(mentionDetailsById[agent.id].orEmpty(), style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    } },
-                                    leadingIcon = { Text(agent.name.take(1).uppercase(), fontWeight = FontWeight.Bold) },
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                                )
-                                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-                                androidx.compose.foundation.layout.FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (pickerMembers[agent.id]?.let { it.agentRevision != agent.revision } == true) {
-                                        TextButton(onClick = { viewModel.requestLatestExpert(agent.id) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                            Text(stringResource(R.string.expert_rejoin_action))
+                                        mentionDetailsById[agent.id]?.takeIf { it.isNotBlank() }?.let {
+                                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
-                                    TextButton(onClick = { colorEditingExpertId = agent.id }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                        Text(stringResource(R.string.expert_color_action))
-                                    }
+                                },
+                                leadingIcon = { Text(agent.name.take(1).uppercase(), fontWeight = FontWeight.Bold) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                            )
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (pickerMembers[agent.id]?.let { it.agentRevision != agent.revision } == true) {
+                                    TextButton(onClick = { viewModel.requestLatestExpert(agent.id) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.expert_rejoin_action)) }
                                 }
+                                TextButton(onClick = { colorEditingExpertId = agent.id }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.expert_color_action)) }
                             }
                         }
                     }
                 }
-                TextButton(onClick = { showExpertPicker = false }, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.common_done))
-                }
+                TextButton(onClick = { showExpertPicker = false }, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) { Text(stringResource(R.string.common_done)) }
             }
         }
     }
@@ -950,219 +895,103 @@ internal fun ChatScreen(
                 com.nola.ui.components.EditorDismissDecision.ConfirmDiscard -> sheetDismissTick += 1
             }
         }
-        val inspectorSheetState = com.nola.ui.components.rememberGuardedEditorSheetState(
-            saving = sheetSaving, dirty = sheetDirty, onDiscardRequested = { sheetDismissTick += 1 },
-        )
+        val inspectorSheetState = com.nola.ui.components.rememberGuardedEditorSheetState(sheetSaving, sheetDirty) { sheetDismissTick += 1 }
         com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = requestSheetDismiss, sheetState = inspectorSheetState) {
-        Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().navigationBarsPadding()) {
-        when {
-            showContextSheetOpen -> {
-                LaunchedEffect(showContextSheetOpen, showContextSheet) {
-                    viewModel.refreshDataSourceCatalog()
+            Box(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().navigationBarsPadding()) {
+                when {
+                    showContextSheetOpen -> {
+                        LaunchedEffect(showContextSheetOpen, showContextSheet) { viewModel.refreshDataSourceCatalog() }
+                        val conv = state.conversations.find { it.id == state.conversationId }
+                        val convTitle = ConversationTitlePresentationPolicy.displayTitle(conv?.title, conv?.id ?: state.conversationId, stringResource(R.string.chat_new_chat))
+                        ChatContextScreen(
+                            displayMode = showContextSheet, conversationId = state.conversationId.orEmpty(), conversationTitle = convTitle,
+                            contextUsage = state.contextUsageDetail, sessionMemory = state.sessionMemory, knowledgePoints = state.knowledgePoints,
+                            conversationWiki = state.conversationWiki, longTermMemory = state.longTermMemory, userPreferences = state.userPreferences,
+                            mcpServers = state.mcpServers, uploadedSkills = state.uploadedSkills, hostUploadedSkills = state.hostUploadedSkills,
+                            hostUploadedDocuments = state.hostUploadedDocuments, hostMcpServers = state.hostMcpServers, uploadedDocuments = state.uploadedDocuments,
+                            dataSources = state.dataSources, selectedDataSourceIds = state.selectedDataSourceIds, selectableSourceIds = state.selectableSourceIds,
+                            onDataSourceEnabledChange = { id, allowed -> viewModel.setConversationDataSourceEnabled(id, allowed) { requestSourcePermission(id) } },
+                            onDataSourceRestoreDefault = viewModel::restoreConversationDataSourceDefault,
+                            onSessionMemoryChange = viewModel::updateSessionMemory, onConversationKnowledgeChange = viewModel::updateConversationKnowledge,
+                            onLongTermMemoryChange = viewModel::updateLongTermMemory, onUserPreferencesChange = viewModel::updateUserPreferences,
+                            onSkillToggle = viewModel::toggleSkill, onSaveSkill = viewModel::saveSkill, onSkillDelete = viewModel::deleteSkill,
+                            onDocumentAdd = viewModel::addDocument, onDocumentDelete = viewModel::deleteDocument,
+                            onSaveMemoryProfile = viewModel::saveMemoryProfile, onCompact = viewModel::compactNow,
+                            onReload = viewModel::reloadContextState, onSearchMemory = viewModel::searchMemoryForContext,
+                            onDismissGuardStateChange = { s, d -> sheetSaving = s; sheetDirty = d },
+                            dismissAttemptTick = sheetDismissTick, onBack = { showContextSheetOpen = false },
+                        )
+                    }
+                    inspector == ConversationInspector.Progress -> ConversationProgressPanel(
+                        state = state, load = viewModel::loadConversationProgress, pendingControl = viewModel::pendingGoalControl,
+                        submitControl = viewModel::submitGoalControl, onClose = { initialGoalObjective = ""; inspector = null },
+                        discardControl = viewModel::discardPendingGoalControl, initialObjective = initialGoalObjective,
+                        expertChildren = { convId ->
+                            key(convId, state.executionHostBinding) {
+                                ExpertChildTree(convId, load = { viewModel.loadExpertChildren(convId, it) }, onOpen = { expertHistoryTarget = it })
+                            }
+                        },
+                    )
+                    inspector == ConversationInspector.Resources -> ConversationResourcesPanel(
+                        state = state, onClose = { inspectorPreview = null; inspector = null },
+                        selectedPreview = inspectorPreview, onSelectPreview = { inspectorPreview = it },
+                    )
+                    showMoreSettings -> ChatMoreSettingsScreen(
+                        selectedModel = state.currentModel, contextUsage = state.contextUsageDetail, agentModeEnabled = state.agentMode,
+                        permissionMode = state.permissionMode, hybridDeviceToolsEnabled = state.hybridDeviceToolsEnabled,
+                        hybridDeviceCapabilities = state.hybridDeviceCapabilities, pairedHostIdentity = state.pairedHostIdentity,
+                        autoCompactTriggerPercent = state.autoCompactTriggerPercent, responseStyleOverride = state.responseStyleOverride,
+                        uploadedSkills = state.uploadedSkills, hostUploadedSkills = state.hostUploadedSkills, hostUploadedDocuments = state.hostUploadedDocuments,
+                        hostMcpServers = state.hostMcpServers, hostComputerUseStatus = state.hostComputerUseStatus, hostNativeBrowserStatus = state.hostNativeBrowserStatus,
+                        draftParameters = state.currentParameters, reasoningEfforts = state.availableReasoningEfforts,
+                        conversationId = state.conversationId, generationOverride = state.generationOverride,
+                        onAgentModeChange = viewModel::setAgentMode, onPermissionModeChange = viewModel::savePermissionMode,
+                        onHybridDeviceToolsChange = viewModel::setHybridDeviceToolsEnabled, onHybridDeviceCapabilityChange = viewModel::setHybridDeviceCapability,
+                        onForgetHostPairing = viewModel::forgetHostPairing, onAutoCompactPercentChange = viewModel::setAutoCompactPercent,
+                        onResponseStyleChange = viewModel::saveResponseStyle, onSaveParameters = viewModel::saveModelParameters,
+                        onSaveGenerationOverride = viewModel::saveGenerationOverride, onReloadParameters = viewModel::beginParameterEditing,
+                        onOpenContextSettings = { viewModel.refreshDataSourceCatalog(); showContextSheet = ContextDisplayMode.Context; showContextSheetOpen = true },
+                        onOpenSkillLibrary = { showContextSheet = ContextDisplayMode.Skills; showContextSheetOpen = true },
+                        onDismissGuardStateChange = { s, d -> sheetSaving = s; sheetDirty = d },
+                        dismissAttemptTick = sheetDismissTick, onBack = { viewModel.clearPermissionSaveFailed(); inspector = null },
+                    )
                 }
-                val conversation = state.conversations.find { it.id == state.conversationId }
-                val convTitle = ConversationTitlePresentationPolicy.displayTitle(
-                    conversation?.title,
-                    conversation?.id ?: state.conversationId,
-                    stringResource(R.string.chat_new_chat),
-                )
-                ChatContextScreen(
-                    displayMode = showContextSheet,
-                    conversationId = state.conversationId.orEmpty(),
-                    conversationTitle = convTitle,
-                    contextUsage = state.contextUsageDetail,
-                    sessionMemory = state.sessionMemory,
-                    knowledgePoints = state.knowledgePoints,
-                    conversationWiki = state.conversationWiki,
-                    longTermMemory = state.longTermMemory,
-                    userPreferences = state.userPreferences,
-                    mcpServers = state.mcpServers,
-                    uploadedSkills = state.uploadedSkills,
-                    hostUploadedSkills = state.hostUploadedSkills,
-                    hostUploadedDocuments = state.hostUploadedDocuments,
-                    hostMcpServers = state.hostMcpServers,
-                    uploadedDocuments = state.uploadedDocuments,
-                    dataSources = state.dataSources,
-                    selectedDataSourceIds = state.selectedDataSourceIds,
-                    selectableSourceIds = state.selectableSourceIds,
-                    onDataSourceEnabledChange = { id, allowed -> viewModel.setConversationDataSourceEnabled(id, allowed) { requestSourcePermission(id) } },
-                    onDataSourceRestoreDefault = viewModel::restoreConversationDataSourceDefault,
-                    onSessionMemoryChange = { viewModel.updateSessionMemory(it) },
-                    onConversationKnowledgeChange = { knowledgePoints, wiki ->
-                        viewModel.updateConversationKnowledge(knowledgePoints, wiki)
-                    },
-                    onLongTermMemoryChange = { viewModel.updateLongTermMemory(it) },
-                    onUserPreferencesChange = { viewModel.updateUserPreferences(it) },
-                    onSkillToggle = { skill, enabled -> viewModel.toggleSkill(skill, enabled) },
-                    onSaveSkill = { original, name, description, content -> viewModel.saveSkill(original, name, description, content) },
-                    onSkillDelete = { viewModel.deleteSkill(it) },
-                    onDocumentAdd = { viewModel.addDocument(it) },
-                    onDocumentDelete = { viewModel.deleteDocument(it) },
-                    onSaveMemoryProfile = { viewModel.saveMemoryProfile() },
-                    onCompact = { viewModel.compactNow() },
-                    onReload = { viewModel.reloadContextState() },
-                    onSearchMemory = { query -> viewModel.searchMemoryForContext(query) },
-                    onDismissGuardStateChange = { saving, dirty ->
-                        sheetSaving = saving
-                        sheetDirty = dirty
-                    },
-                    dismissAttemptTick = sheetDismissTick,
-                    onBack = { showContextSheetOpen = false }
-                )
             }
-            inspector == ConversationInspector.Progress -> {
-                ConversationProgressPanel(
-                    state = state,
-                    load = viewModel::loadConversationProgress,
-                    pendingControl = viewModel::pendingGoalControl,
-                    submitControl = viewModel::submitGoalControl,
-                    onClose = {
-                        initialGoalObjective = ""
-                        inspector = null
-                    },
-                    discardControl = viewModel::discardPendingGoalControl,
-                    initialObjective = initialGoalObjective,
-                    expertChildren = { convId ->
-                        androidx.compose.runtime.key(convId, state.executionHostBinding) {
-                            ExpertChildTree(
-                                convId,
-                                load = { viewModel.loadExpertChildren(convId, it) },
-                                onOpen = {
-                                    expertHistoryTarget = it
-                                }
-                            )
-                        }
-                    }
-                )
-            }
-            inspector == ConversationInspector.Resources -> {
-                ConversationResourcesPanel(
-                    state = state,
-                    onClose = {
-                        inspectorPreview = null
-                        inspector = null
-                    },
-                    selectedPreview = inspectorPreview,
-                    onSelectPreview = { inspectorPreview = it },
-                )
-            }
-            showMoreSettings -> {
-                ChatMoreSettingsScreen(
-                    selectedModel = state.currentModel,
-                    contextUsage = state.contextUsageDetail,
-                    agentModeEnabled = state.agentMode,
-                    permissionMode = state.permissionMode,
-                    hybridDeviceToolsEnabled = state.hybridDeviceToolsEnabled,
-                    hybridDeviceCapabilities = state.hybridDeviceCapabilities,
-                    pairedHostIdentity = state.pairedHostIdentity,
-                    autoCompactTriggerPercent = state.autoCompactTriggerPercent,
-                    responseStyleOverride = state.responseStyleOverride,
-                    uploadedSkills = state.uploadedSkills,
-                    hostUploadedSkills = state.hostUploadedSkills,
-                    hostUploadedDocuments = state.hostUploadedDocuments,
-                    hostMcpServers = state.hostMcpServers,
-                    hostComputerUseStatus = state.hostComputerUseStatus,
-                    hostNativeBrowserStatus = state.hostNativeBrowserStatus,
-                    draftParameters = state.currentParameters,
-                    reasoningEfforts = state.availableReasoningEfforts,
-                    conversationId = state.conversationId,
-                    generationOverride = state.generationOverride,
-                    onAgentModeChange = { viewModel.setAgentMode(it) },
-                    onPermissionModeChange = { viewModel.savePermissionMode(it) },
-                    onHybridDeviceToolsChange = { viewModel.setHybridDeviceToolsEnabled(it) },
-                    onHybridDeviceCapabilityChange = { capability, enabled ->
-                        viewModel.setHybridDeviceCapability(capability, enabled)
-                    },
-                    onForgetHostPairing = { viewModel.forgetHostPairing() },
-                    onAutoCompactPercentChange = { viewModel.setAutoCompactPercent(it) },
-                    onResponseStyleChange = { viewModel.saveResponseStyle(it) },
-                    onSaveParameters = { viewModel.saveModelParameters(it) },
-                    onSaveGenerationOverride = { viewModel.saveGenerationOverride(it) },
-                    onReloadParameters = viewModel::beginParameterEditing,
-                    onOpenContextSettings = {
-                        viewModel.refreshDataSourceCatalog()
-                        showContextSheet = ContextDisplayMode.Context
-                        showContextSheetOpen = true
-                    },
-                    onOpenSkillLibrary = {
-                        showContextSheet = ContextDisplayMode.Skills
-                        showContextSheetOpen = true
-                    },
-                    onDismissGuardStateChange = { saving, dirty ->
-                        sheetSaving = saving
-                        sheetDirty = dirty
-                    },
-                    dismissAttemptTick = sheetDismissTick,
-                    onBack = {
-                        viewModel.clearPermissionSaveFailed()
-                        inspector = null
-                    }
-                )
-            }
-        }
-        }
         }
     }
 
-
     if (showAccess) key(accessOwner, state.executionHostBinding, state.currentModel?.source) {
         ConversationAccessSheet(
-            cacheKey = accessOwner,
-            remote = isWebHostModel || state.executionHostBinding != null,
-            agentMode = state.agentMode,
+            cacheKey = accessOwner, remote = isWebHostModel || state.executionHostBinding != null, agentMode = state.agentMode,
             supportsTools = state.currentModel?.executionCapabilities?.toolCalls == true,
-            openModels = { showAccess = false; onOpenModels() },
-            load = { viewModel.conversationAccess(accessOwner) },
+            openModels = { showAccess = false; onOpenModels() }, load = { viewModel.conversationAccess(accessOwner) },
             change = { group, allowed -> viewModel.conversationAccess(accessOwner, group, allowed) },
             loadSources = { viewModel.conversationAccessSources(accessOwner) },
             changeSource = { id, allowed -> viewModel.conversationAccessSources(accessOwner, id, allowed) { requestSourcePermission(id) } },
-            openDataSources = {
-                showAccess = false
-                showContextSheet = ContextDisplayMode.Sources
-                showContextSheetOpen = true
-            },
-            openSettings = {
-                showAccess = false
-                viewModel.beginParameterEditing()
-                inspector = ConversationInspector.Settings
-            },
-            openHost = { showAccess = false; onOpenHost() },
-            dismiss = { showAccess = false },
+            openDataSources = { showAccess = false; showContextSheet = ContextDisplayMode.Sources; showContextSheetOpen = true },
+            openSettings = { showAccess = false; viewModel.beginParameterEditing(); inspector = ConversationInspector.Settings },
+            openHost = { showAccess = false; onOpenHost() }, dismiss = { showAccess = false },
         )
     }
     if (showIMSearch) {
         com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = { showIMSearch = false }) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).imePadding().navigationBarsPadding().padding(16.dp)) {
                 val query = imSearch.trim()
-                val matches = remember(surfaceMessages, query) {
-                    if (query.isEmpty()) emptyList() else surfaceMessages.filter { it.text.contains(query, ignoreCase = true) }
-                }
-                androidx.compose.material3.OutlinedTextField(
-                    value = imSearch,
-                    onValueChange = { imSearch = it },
-                    label = { Text(stringResource(R.string.chat_search_loaded_title)) },
-                    singleLine = true,
-                    trailingIcon = if (imSearch.isNotEmpty()) {
-                        { IconButton(onClick = { imSearch = "" }) { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_dismiss)) } }
-                    } else null,
+                val matches = remember(surfaceMessages, query) { if (query.isEmpty()) emptyList() else surfaceMessages.filter { it.text.contains(query, ignoreCase = true) } }
+                OutlinedTextField(
+                    value = imSearch, onValueChange = { imSearch = it }, label = { Text(stringResource(R.string.chat_search_loaded_title)) }, singleLine = true,
+                    trailingIcon = if (imSearch.isNotEmpty()) ({ IconButton(onClick = { imSearch = "" }) { Icon(Icons.Filled.Close, stringResource(R.string.common_dismiss)) } }) else null,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text(stringResource(R.string.chat_search_loaded_scope), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
+                Text(stringResource(R.string.chat_search_loaded_scope), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
                 if (query.isNotEmpty() && matches.isEmpty()) {
-                    Text(stringResource(R.string.chat_no_search_results), style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
-                } else {
-                    LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 480.dp)) {
-                        items(matches, key = { it.id }) { matched ->
-                            Text(
-                                matched.text,
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                    .clickable(role = Role.Button) { pendingScrollToMessageId = matched.id; showIMSearch = false }
-                                    .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp),
-                                style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                    Text(stringResource(R.string.chat_no_search_results), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
+                } else LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 480.dp)) {
+                    items(matches, key = { it.id }, contentType = { "search_match_row" }) { matched ->
+                        Text(matched.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { pendingScrollToMessageId = matched.id; showIMSearch = false }
+                            .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodyLarge, maxLines = 4, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1319,37 +1148,24 @@ internal fun ChatScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
                 DropdownMenu(
-                    expanded = showModelMenu,
-                    onDismissRequest = { showModelMenu = false },
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.widthIn(max = 296.dp).heightIn(max = 420.dp)
+                    expanded = showModelMenu, onDismissRequest = { showModelMenu = false },
+                    shape = RoundedCornerShape(18.dp), modifier = Modifier.widthIn(max = 296.dp).heightIn(max = 420.dp),
                 ) {
                     if (isWebHostModel) {
                         DropdownMenuItem(
                             text = { Text(activeHostModelLabel) },
                             leadingIcon = { Icon(painterResource(R.drawable.nola_host), null) },
                             modifier = Modifier.testTag("chat.host.model.pill"),
-                            onClick = {
-                                showModelMenu = false
-                                hostSheetInitialTab = 1
-                                showHostWorkspaceSheet = true
-                            },
+                            onClick = { showModelMenu = false; hostSheetInitialTab = 1; showHostWorkspaceSheet = true },
                         )
                     }
                     ReasoningEffortMenu(
-                        efforts,
-                        state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier ?: "automatic",
-                        enabled = !savingReasoning && !state.processingState.blocksInput,
-                        onSelect = viewModel::selectReasoningPreference,
+                        efforts, state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier ?: "automatic",
+                        enabled = !savingReasoning && !state.processingState.blocksInput, onSelect = viewModel::selectReasoningPreference,
                     )
-                    val sourceOrder = listOf(
-                        ModelInfo.ModelSource.Local,
-                        ModelInfo.ModelSource.WebHost,
-                        ModelInfo.ModelSource.Cloud
-                    )
-                    val modelsBySource = state.availableModels
-                        .groupBy { it.source }
-                        .toSortedMap(compareBy { sourceOrder.indexOf(it).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE })
+                    val sourceOrder = listOf(ModelInfo.ModelSource.Local, ModelInfo.ModelSource.WebHost, ModelInfo.ModelSource.Cloud)
+                    val modelsBySource = state.availableModels.groupBy { it.source }
+                        .toSortedMap(compareBy { sourceOrder.indexOf(it).takeIf { i -> i >= 0 } ?: Int.MAX_VALUE })
                     modelsBySource.forEach { (source, models) ->
                         val (icon, label) = when (source) {
                             ModelInfo.ModelSource.Cloud -> Icons.Filled.Cloud to stringResource(R.string.models_official_models)
@@ -1357,15 +1173,8 @@ internal fun ChatScreen(
                             ModelInfo.ModelSource.WebHost -> Icons.Filled.Computer to stringResource(R.string.models_web_host)
                         }
                         DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(label, style = MaterialTheme.typography.labelSmall)
-                                }
-                            },
-                            onClick = { /* section header, no-op */ },
-                            enabled = false
+                            text = { Row(verticalAlignment = Alignment.CenterVertically) { Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)); Text(label, style = MaterialTheme.typography.labelSmall) } },
+                            onClick = {}, enabled = false,
                         )
                         models.forEach { model ->
                             DropdownMenuItem(
@@ -1373,170 +1182,84 @@ internal fun ChatScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(model.name, style = MaterialTheme.typography.bodyMedium)
-                                            Text(
-                                                when (model.source) {
-                                                    ModelInfo.ModelSource.Local -> stringResource(R.string.chat_execution_device)
-                                                    ModelInfo.ModelSource.Cloud -> stringResource(R.string.chat_execution_cloud)
-                                                    ModelInfo.ModelSource.WebHost -> if (
-                                                        state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty()
-                                                    ) stringResource(R.string.chat_execution_hybrid)
-                                                    else stringResource(R.string.chat_execution_host)
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            Text(stringResource(when (model.source) {
+                                                ModelInfo.ModelSource.Local -> R.string.chat_execution_device
+                                                ModelInfo.ModelSource.Cloud -> R.string.chat_execution_cloud
+                                                ModelInfo.ModelSource.WebHost -> if (state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty()) R.string.chat_execution_hybrid else R.string.chat_execution_host
+                                            }), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        if (
-                                            model.selectionId == state.currentModel?.selectionId &&
-                                            model.source == state.currentModel?.source
-                                        ) {
-                                            Icon(
-                                                Icons.Filled.Check, null, Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
+                                        if (model.selectionId == state.currentModel?.selectionId && model.source == state.currentModel?.source) {
+                                            Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                         }
                                     }
                                 },
-                                onClick = {
-                                    viewModel.setModel(model)
-                                    showModelMenu = false
-                                }
+                                onClick = { viewModel.setModel(model); showModelMenu = false },
                             )
                         }
-                        if (source != modelsBySource.keys.last()) {
-                            HorizontalDivider()
-                        }
+                        if (source != modelsBySource.keys.last()) HorizontalDivider()
                     }
-                    if (state.availableModels.isNotEmpty()) {
-                        HorizontalDivider()
-                    }
-                    DropdownMenuItem(
-                        modifier = Modifier.testTag("chat.modelPicker.manageHost"),
-                        text = { Text(stringResource(R.string.models_web_host)) },
-                        onClick = { showModelMenu = false; onOpenHost() }
-                    )
+                    if (state.availableModels.isNotEmpty()) HorizontalDivider()
+                    DropdownMenuItem(modifier = Modifier.testTag("chat.modelPicker.manageHost"), text = { Text(stringResource(R.string.models_web_host)) }, onClick = { showModelMenu = false; onOpenHost() })
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_add_model_cta), style = MaterialTheme.typography.bodyMedium) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Filled.Add,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        onClick = {
-                            showModelMenu = false
-                            onOpenModels()
-                        }
+                        leadingIcon = { Icon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.primary) },
+                        onClick = { showModelMenu = false; onOpenModels() },
                     )
                     HorizontalDivider()
-                    Text(stringResource(if (isWebHostModel) R.string.execution_scope_host else R.string.execution_scope_local), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(stringResource(R.string.execution_scope_child), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(if (isWebHostModel) R.string.execution_scope_host else R.string.execution_scope_local), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.execution_scope_child), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
             Box {
-                TopBarActionIconButton(
-                    label = stringResource(R.string.common_more),
-                    testTag = "chat.topbar.more",
-                    onClick = { showActions = true },
-                ) {
-                    Icon(Icons.Filled.MoreHoriz, contentDescription = stringResource(R.string.common_more),
-                        modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                TopBarActionIconButton(stringResource(R.string.common_more), "chat.topbar.more", onClick = { showActions = true }) {
+                    Icon(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
                 }
-                DropdownMenu(
-                    expanded = showActions,
-                    onDismissRequest = { showActions = false }
-                ) {
+                DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_search_loaded_title)) },
-                        leadingIcon = {
-                            Icon(
-                                painterResource(R.drawable.nola_search),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        modifier = Modifier.testTag("chat.topbar.search"),
-                        onClick = {
-                            showActions = false
-                            showIMSearch = true
-                        }
+                        leadingIcon = { Icon(painterResource(R.drawable.nola_search), null, Modifier.size(18.dp)) },
+                        modifier = Modifier.testTag("chat.topbar.search"), onClick = { showActions = false; showIMSearch = true },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.chat_access_title)) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Outlined.Shield,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        modifier = Modifier.testTag("chat.topbar.access"),
-                        enabled = presentationReady && !composerDrafts.initializing.value,
-                        onClick = {
-                            showActions = false
-                            showAccess = true
-                        }
+                        leadingIcon = { Icon(Icons.Outlined.Shield, null, Modifier.size(18.dp)) },
+                        modifier = Modifier.testTag("chat.topbar.access"), enabled = presentationReady && !composerDrafts.initializing.value,
+                        onClick = { showActions = false; showAccess = true },
                     )
                     if (isWebHostModel && state.executionBackends.isNotEmpty()) {
                         ChatMenuDivider()
                         state.executionBackends.forEach { backend ->
-                            val isSelected = backend.id == state.currentExecutionBackend
                             DropdownMenuItem(
                                 text = { Text(backend.displayName) },
-                                trailingIcon = if (isSelected) ({ Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }) else null,
+                                trailingIcon = if (backend.id == state.currentExecutionBackend) ({ Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) }) else null,
                                 onClick = { viewModel.selectExecutionBackend(backend.id); showActions = false },
                             )
                         }
                     }
                     ChatMenuDivider()
                     state.conversationId?.let { activeConversationId ->
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_rename_conversation)) },
-                            enabled = draftWritable,
-                            onClick = { renameTargetId = activeConversationId; renameDraft = conversationTitle; showActions = false },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_v2_branch_conversation)) },
-                            modifier = Modifier.testTag("chat.v2.branch"),
-                            enabled = draftWritable && !state.processingState.blocksInput,
-                            onClick = { showActions = false; viewModel.branchConversation() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_v2_workspace_review)) },
-                            modifier = Modifier.testTag("chat.v2.workspace_review"),
-                            enabled = presentationReady,
-                            onClick = { showActions = false; viewModel.openWorkspaceReview() },
-                        )
+                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_rename_conversation)) }, enabled = draftWritable,
+                            onClick = { renameTargetId = activeConversationId; renameDraft = conversationTitle; showActions = false })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_v2_branch_conversation)) }, modifier = Modifier.testTag("chat.v2.branch"),
+                            enabled = draftWritable && !state.processingState.blocksInput, onClick = { showActions = false; viewModel.branchConversation() })
+                        DropdownMenuItem(text = { Text(stringResource(R.string.chat_v2_workspace_review)) }, modifier = Modifier.testTag("chat.v2.workspace_review"),
+                            enabled = presentationReady, onClick = { showActions = false; viewModel.openWorkspaceReview() })
                         ChatMenuDivider()
                     }
-                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_experts)) },
-                        modifier = Modifier.testTag("chat.experts.open"),
-                        enabled = draftWritable && !preparingExpertPicker,
-                        onClick = { showActions = false; openExpertPicker() })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.expert_manage)) },
-                        modifier = Modifier.testTag("chat.experts.manage.local"),
+                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_experts)) }, modifier = Modifier.testTag("chat.experts.open"),
+                        enabled = draftWritable && !preparingExpertPicker, onClick = { showActions = false; openExpertPicker() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.expert_manage)) }, modifier = Modifier.testTag("chat.experts.manage.local"),
                         onClick = { showActions = false; showExpertManagement = true; showExpertPicker = true; viewModel.refreshConversationExperts(restoreSelection = false) })
                     ChatMenuDivider()
-                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_open_context_settings)) },
-                        modifier = Modifier.testTag("chat.context.open"),
-                        enabled = presentationReady,
-                        onClick = {
-                            showActions = false
-                            inspector = null
-                            showContextSheet = ContextDisplayMode.Context
-                            showContextSheetOpen = true
-                        })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.chat_open_context_settings)) }, modifier = Modifier.testTag("chat.context.open"),
+                        enabled = presentationReady, onClick = { showActions = false; inspector = null; showContextSheet = ContextDisplayMode.Context; showContextSheetOpen = true })
                     ConversationInspector.entries.forEach { target ->
                         DropdownMenuItem(text = { Text(stringResource(target.label)) }, onClick = {
                             showActions = false
-                            if (target == ConversationInspector.Settings && inspector != target) {
-                                viewModel.beginParameterEditing()
-                            }
+                            if (target == ConversationInspector.Settings && inspector != target) viewModel.beginParameterEditing()
                             if (target == ConversationInspector.Resources) showContextSheet = ContextDisplayMode.Context
-                            showContextSheetOpen = false
-                            inspector = toggleInspector(inspector, target)
+                            showContextSheetOpen = false; inspector = toggleInspector(inspector, target)
                         })
                     }
                 }
@@ -1568,38 +1291,19 @@ internal fun ChatScreen(
         }
 
         if (showHostWorkspaceSheet && isWebHostModel) {
-            val hostName = state.hostDisplayName?.takeIf { it.isNotBlank() }
-                ?: stringResource(R.string.models_web_host)
-            com.nola.ui.components.HostWorkspaceAndModelsSheet(
-                hostDisplayName = hostName,
-                hostOnline = state.hostOnline,
-                initialTab = hostSheetInitialTab,
-                currentWorkspaceRoot = state.hostWorkspaceRoot,
-                isScratchWorkspace = state.hostWorkspaceIsScratch,
-                listing = state.hostWorkspaceListing,
-                loading = state.hostWorkspaceLoading,
-                switching = state.hostWorkspaceSwitching,
-                error = state.hostWorkspaceError,
-                hostModels = state.hostModels,
-                hostDefaultModelName = state.hostDefaultModelName,
-                activeHostModelOverride = state.activeHostModelOverride,
-                modelSwitching = state.hostModelSwitching,
-                onBrowse = { path -> viewModel.browseHostWorkspaceDirectories(path) },
-                onSelectWorkspace = { workspacePath ->
-                    viewModel.switchConversationHostWorkspace(workspacePath) {
-                        showHostWorkspaceSheet = false
-                    }
-                },
-                onSelectModel = { modelId ->
-                    viewModel.switchConversationHostModel(modelId) {
-                        showHostWorkspaceSheet = false
-                    }
-                },
-                onDismiss = {
-                    showHostWorkspaceSheet = false
-                    viewModel.clearHostWorkspaceError()
-                },
-            )
+                val hostName = state.hostDisplayName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.models_web_host)
+                com.nola.ui.components.HostWorkspaceAndModelsSheet(
+                    hostDisplayName = hostName, hostOnline = state.hostOnline, initialTab = hostSheetInitialTab,
+                    currentWorkspaceRoot = state.hostWorkspaceRoot, isScratchWorkspace = state.hostWorkspaceIsScratch,
+                    listing = state.hostWorkspaceListing, loading = state.hostWorkspaceLoading,
+                    switching = state.hostWorkspaceSwitching, error = state.hostWorkspaceError,
+                    hostModels = state.hostModels, hostDefaultModelName = state.hostDefaultModelName,
+                    activeHostModelOverride = state.activeHostModelOverride, modelSwitching = state.hostModelSwitching,
+                    onBrowse = viewModel::browseHostWorkspaceDirectories,
+                    onSelectWorkspace = { viewModel.switchConversationHostWorkspace(it) { showHostWorkspaceSheet = false } },
+                    onSelectModel = { viewModel.switchConversationHostModel(it) { showHostWorkspaceSheet = false } },
+                    onDismiss = { showHostWorkspaceSheet = false; viewModel.clearHostWorkspaceError() },
+                )
         }
 
         if (!presentationReady && state.processingState == ProcessingState.BuildingContext) {
@@ -1613,16 +1317,86 @@ internal fun ChatScreen(
             // a disabled editor and its menus only to replace them on the next frame.
             return@Column
         }
+        val appContext = context.applicationContext
+        val artifactHostEntryPoint = remember(appContext) {
+            dagger.hilt.android.EntryPointAccessors.fromApplication(
+                appContext,
+                ChatArtifactHostEntryPoint::class.java,
+            )
+        }
+        val activeConvIdForImages = state.conversationId
+        val isRemoteForImages = isWebHostModel || state.executionHostBinding != null
+        val nolaImageLoader: NolaImageLoader = remember(appContext, activeConvIdForImages, isRemoteForImages, state.executionHostBinding) {
+            { uri, artifactId ->
+                val trimmed = uri.trim()
+                if (trimmed.isEmpty()) null
+                else readLocalImageBytes(appContext, trimmed, ARTIFACT_IMAGE_MAX_BYTES) ?: run {
+                    val isRelativeApi = trimmed.startsWith("/api/", ignoreCase = true) || trimmed.startsWith("api/", ignoreCase = true)
+                    val isHostLocalPath = trimmed.startsWith("file:", ignoreCase = true) || (trimmed.startsWith("/") && !isRelativeApi)
+                    val isHttpUrl = trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
+                    val hostConfig = if (isRemoteForImages || isRelativeApi) {
+                        activeConvIdForImages?.let { runCatching { viewModel.resolveConversationProgressHost(it) }.getOrNull() }
+                            ?.let { Triple(it.hostBaseUrl, it.token, it.pinnedCertificateSha256) }
+                            ?: runCatching { artifactHostEntryPoint.preferenceDataStore().webHostConfiguration() }.getOrNull()
+                                ?.let { Triple(it.address, it.token, it.pin) }
+                    } else null
+                    val webHostApi = artifactHostEntryPoint.webHostApiService()
+                    suspend fun fetchFromHost(pathOrUrl: String) = hostConfig?.let { (base, tok, pin) ->
+                        runCatching { webHostApi.fetchArtifactBytes(base, tok, pathOrUrl, pin.takeIf { it.isNotBlank() }) }.getOrNull()
+                    }
+                    when {
+                        hostConfig != null && isRelativeApi -> fetchFromHost(if (trimmed.startsWith("/")) trimmed else "/$trimmed")
+                        hostConfig != null && isHostLocalPath && !activeConvIdForImages.isNullOrBlank() -> {
+                            val artId = artifactId?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: trimmed.substringBefore('?').substringBefore('#').substringAfterLast('/').takeIf { it.isNotBlank() }
+                            artId?.let {
+                                val encConv = java.net.URLEncoder.encode(activeConvIdForImages, "UTF-8").replace("+", "%20")
+                                val encArt = java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+                                fetchFromHost("/api/chat/conversations/$encConv/artifacts/$encArt")
+                            }
+                        }
+                        hostConfig != null && isHttpUrl && runCatching {
+                            val t = java.net.URI(trimmed); val b = java.net.URI(hostConfig.first)
+                            t.host.equals(b.host, ignoreCase = true) && t.port == b.port
+                        }.getOrDefault(false) -> fetchFromHost(trimmed)
+                        isHttpUrl && com.nola.ui.components.openableToolUri(trimmed) != null -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching {
+                                val conn = (java.net.URL(trimmed).openConnection() as? java.net.HttpURLConnection) ?: return@runCatching null
+                                conn.connectTimeout = 5_000; conn.readTimeout = 10_000; conn.instanceFollowRedirects = false
+                                try {
+                                    if (conn.responseCode !in 200..299) return@runCatching null
+                                    val ct = conn.contentType?.lowercase(java.util.Locale.ROOT).orEmpty()
+                                    if (ct.isNotBlank() && !ct.startsWith("image/")) return@runCatching null
+                                    val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8 * 1024); var total = 0
+                                    conn.inputStream.use { input ->
+                                        while (true) {
+                                            val rem = ARTIFACT_IMAGE_MAX_BYTES - total
+                                            if (rem <= 0) { if (input.read() >= 0) return@runCatching null; break }
+                                            val n = input.read(buf, 0, minOf(buf.size, rem))
+                                            if (n < 0) break; out.write(buf, 0, n); total += n
+                                        }
+                                    }
+                                    out.toByteArray()
+                                } finally { conn.disconnect() }
+                            }.getOrNull()
+                        }
+                        else -> null
+                    }
+                }
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalAndroidAttachmentPreview provides { req ->
                     inspectorPreview = req
                     inspector = ConversationInspector.Resources
-                }
+                },
+                LocalNolaImageLoader provides nolaImageLoader,
             ) {
             transcriptStates.SaveableStateProvider(state.conversationId ?: "new-conversation") {
             ChatTranscript(
             state = state,
+            streamingState = viewModel.streamingState,
             onEarlierHistory = viewModel::loadEarlierHistory,
             onExpertMention = { mentionDetails = it },
             onResendEditedMessage = when {
@@ -1735,6 +1509,20 @@ internal fun ChatScreen(
         )
             }
             }
+            if (isOpeningConversation) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background.copy(alpha = 0.6f))
+                        .testTag("chat.conversation.loading"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator()
+                        Text(stringResource(R.string.chat_loading_conversation), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
 
         val dockBg = MaterialTheme.colorScheme.background
@@ -1796,7 +1584,7 @@ internal fun ChatScreen(
             }
             if (commandsVisible) {
                 ComposerCompletionPopup {
-                    items(commandCandidates, key = { it.name }) { command ->
+                    items(commandCandidates, key = { it.name }, contentType = { "command_candidate" }) { command ->
                         ComposerCompletionRow(
                             selected = commandCandidates.getOrNull(commandIndex) == command,
                             modifier = Modifier.testTag("chat.command.${command.name}"),
@@ -1806,13 +1594,13 @@ internal fun ChatScreen(
                             Text(command.displayLabel(context), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
                     }
-                    if (commandCandidates.isEmpty()) item { Text(stringResource(R.string.composer_command_invalid), Modifier.padding(12.dp)) }
+                    if (commandCandidates.isEmpty()) item(key = "command_empty", contentType = "empty") { Text(stringResource(R.string.composer_command_invalid), Modifier.padding(12.dp)) }
                 }
             }
             if (mentionsVisible) {
                 ComposerCompletionPopup(state = mentionListState) {
-                    if (mentionCandidates.isEmpty()) item { Text(stringResource(R.string.chat_no_matching_experts), Modifier.padding(12.dp)) }
-                    items(mentionCandidates, key = { it.id }) { expert ->
+                    if (mentionCandidates.isEmpty()) item(key = "mention_empty", contentType = "empty") { Text(stringResource(R.string.chat_no_matching_experts), Modifier.padding(12.dp)) }
+                    items(mentionCandidates, key = { it.id }, contentType = { "mention_candidate" }) { expert ->
                         ComposerCompletionRow(
                             selected = mentionCandidates.getOrNull(mentionIndex)?.id == expert.id,
                             onClick = { selectMention(expert.id) },
@@ -2144,12 +1932,19 @@ internal fun ChatScreen(
                 inlineMentions = inlineMentions,
                 onEditorChange = { next ->
                     if (canMutateDraft()) {
-                        val updated = editExpertText(editorValue, next, inlineMentions)
-                        if (editorValue.text != next.text) {
-                            undoMention = if (updated.mentions != inlineMentions) MentionEdit(editorValue, inlineMentions) to updated else null
-                            mentionDismissed = null; commandDismissed = null; commandError = null
+                        val inserted = if (editorValue.text != next.text) {
+                            extractInsertedTextDelta(editorValue.text, next.text)
+                        } else null
+                        if (inserted != null && shouldConvertPastedTextToFile(inserted)) {
+                            importPastedTextAttachment(inserted)
+                        } else {
+                            val updated = editExpertText(editorValue, next, inlineMentions)
+                            if (editorValue.text != next.text) {
+                                undoMention = if (updated.mentions != inlineMentions) MentionEdit(editorValue, inlineMentions) to updated else null
+                                mentionDismissed = null; commandDismissed = null; commandError = null
+                            }
+                            applyEdit(updated)
                         }
-                        applyEdit(updated)
                     }
                 },
                 undoMention = {
@@ -2167,11 +1962,11 @@ internal fun ChatScreen(
                             if (exact != null) {
                                 executeCommand()
                             } else {
-                                commandCandidates.getOrNull(commandIndex)?.let(::completeCommand)
+                                commandCandidates.getOrNull(commandIndex)?.let { completeCommand(it, executeIfNoArg = true) }
                             }
                             true
                         }
-                        Key.Tab -> { commandCandidates.getOrNull(commandIndex)?.let(::completeCommand); true }
+                        Key.Tab -> { commandCandidates.getOrNull(commandIndex)?.let { completeCommand(it, executeIfNoArg = false) }; true }
                         Key.DirectionUp, Key.DirectionDown -> {
                             commandIndex = (commandIndex + (if (key == Key.DirectionUp) -1 else 1) + commandCandidates.size) % commandCandidates.size
                             true
@@ -2198,23 +1993,14 @@ internal fun ChatScreen(
                 onAttach = {
                     if (canMutateDraft() && !isImportingAttachments) {
                         composerDrafts.beginPicker(state.conversationId)
-                        attachmentPicker.launch(
-                            arrayOf(
-                                "image/*",
-                                "text/*",
-                                "application/json",
-                                "application/xml",
-                                "application/pdf",
-                                "application/rtf",
-                                "application/msword",
-                                "application/vnd.ms-excel",
-                                "application/vnd.ms-powerpoint",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                "application/vnd.oasis.opendocument.text",
-                                "application/vnd.oasis.opendocument.spreadsheet"
-                            )
+                        attachmentPicker.launch(arrayOf("*/*"))
+                    }
+                },
+                onAttachPhotos = {
+                    if (canMutateDraft() && !isImportingAttachments) {
+                        composerDrafts.beginPicker(state.conversationId)
+                        photoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     }
                 },
@@ -2228,18 +2014,23 @@ internal fun ChatScreen(
                         importAttachmentUris(uris); true
                     } else if (contents != null && contents.itemCount > 0 && (0 until contents.itemCount).all { contents.getItemAt(it).text != null }) {
                         val pasted = (0 until contents.itemCount).joinToString("\n") { contents.getItemAt(it).text.toString() }
-                        val start = editorValue.selection.min
-                        val end = editorValue.selection.max
-                        val text = inputText.replaceRange(start, end, pasted)
-                        val kept = inlineMentions.mapNotNull { ref -> when {
-                            ref.end <= start -> ref
-                            ref.start >= end -> ref.copy(start = ref.start + pasted.length - (end - start))
-                            else -> null
-                        } }
-                        applyEdit(MentionEdit(TextFieldValue(text, TextRange(start + pasted.length)), kept))
-                        mentionDismissed = text
-                        undoMention = null
-                        true
+                        if (shouldConvertPastedTextToFile(pasted)) {
+                            importPastedTextAttachment(pasted)
+                            true
+                        } else {
+                            val start = editorValue.selection.min
+                            val end = editorValue.selection.max
+                            val text = inputText.replaceRange(start, end, pasted)
+                            val kept = inlineMentions.mapNotNull { ref -> when {
+                                ref.end <= start -> ref
+                                ref.start >= end -> ref.copy(start = ref.start + pasted.length - (end - start))
+                                else -> null
+                            } }
+                            applyEdit(MentionEdit(TextFieldValue(text, TextRange(start + pasted.length)), kept))
+                            mentionDismissed = text
+                            undoMention = null
+                            true
+                        }
                     } else false
                 },
                 onRemoveAttachment = { id -> if (canMutateDraft()) attachments = attachments.filterNot { it.id == id } },
@@ -2277,11 +2068,18 @@ internal fun ChatScreen(
                                 expertParticipantAgentIds = selectedExpertIds, inlineMentions = inlineMentions,
                                 messageMeta = attachmentMessageMeta(trimmed, attachments),
                                 attachments = attachments.map { attachment ->
+                                    val attachmentText = when {
+                                        attachment.base64Data != null -> null
+                                        attachment.content.isNotBlank() -> attachment.content
+                                        !attachment.stagedPath.isNullOrBlank() ->
+                                            "[Attached file: ${attachment.name} (${attachment.mimeType}, ${attachment.sizeLabel}) at ${attachment.stagedPath}]"
+                                        else -> ""
+                                    }
                                     com.nola.domain.model.ModelAttachment(
                                         name = attachment.name,
                                         mimeType = attachment.mimeType,
                                         base64Data = attachment.base64Data.orEmpty(),
-                                        text = attachment.content.takeIf { attachment.base64Data == null },
+                                        text = attachmentText,
                                     )
                                 },
                             )
@@ -2300,51 +2098,29 @@ internal fun ChatScreen(
     actionMessage?.let { message ->
         val displayText = visibleMessageDisplayText(message)
         ChatMessageActionSheet(
-            message = message,
-            displayText = displayText,
-            onDismiss = { actionMessageId = null },
+            message = message, displayText = displayText, onDismiss = { actionMessageId = null },
             onCopy = {
-                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                    as android.content.ClipboardManager
-                clipboard.setPrimaryClip(
-                    android.content.ClipData.newPlainText(
-                        context.getString(R.string.chat_message_actions_title),
-                        displayText
-                    )
-                )
+                (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText(context.getString(R.string.chat_message_actions_title), displayText))
                 actionMessageId = null
             },
             onSaveLearning = if (message.role == ChatRole.assistant && !state.processingState.isGenerating) {
                 { statement, appliesToFuture ->
                     val appContext = context.applicationContext
                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        try {
-                            recordLearningFeedback(PersonalIntelligenceCore.from(appContext), message, statement, appliesToFuture)
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                            throw cancelled
-                        } catch (e: Exception) {
+                        try { recordLearningFeedback(PersonalIntelligenceCore.from(appContext), message, statement, appliesToFuture) }
+                        catch (c: kotlinx.coroutines.CancellationException) { throw c }
+                        catch (e: Exception) {
                             val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                android.widget.Toast.makeText(
-                                    appContext,
-                                    appContext.getString(R.string.chat_save_failed_detail, detail),
-                                    android.widget.Toast.LENGTH_LONG,
-                                ).show()
+                                android.widget.Toast.makeText(appContext, appContext.getString(R.string.chat_save_failed_detail, detail), android.widget.Toast.LENGTH_LONG).show()
                             }
                         }
                     }
-                    if (appliesToFuture) {
-                        intelligenceViewModel.saveEntry(
-                            kind = IntelligenceEntryKind.Preference,
-                            index = null,
-                            value = statement
-                        )
-                    }
+                    if (appliesToFuture) intelligenceViewModel.saveEntry(IntelligenceEntryKind.Preference, null, statement)
                     actionMessageId = null
                 }
-            } else {
-                null
-            }
+            } else null,
         )
     }
 
@@ -2356,13 +2132,9 @@ internal fun ChatScreen(
             title = { Text(stringResource(R.string.chat_edit_resend)) },
             text = {
                 OutlinedTextField(
-                    value = v2EditDraft,
-                    onValueChange = { v2EditDraft = it },
-                    enabled = !submitting,
-                    supportingText = state.error?.let { message -> { Text(message) } },
-                    minLines = 2,
-                    maxLines = 8,
-                    modifier = Modifier.fillMaxWidth().testTag("chat.v2.edit.input")
+                    value = v2EditDraft, onValueChange = { v2EditDraft = it }, enabled = !submitting,
+                    supportingText = state.error?.let { msg -> { Text(msg) } }, minLines = 2, maxLines = 8,
+                    modifier = Modifier.fillMaxWidth().testTag("chat.v2.edit.input"),
                 )
             },
             confirmButton = {
@@ -2371,38 +2143,23 @@ internal fun ChatScreen(
                     onClick = {
                         if (!submitting) {
                             submitting = true
-                            scope.launch {
-                                try {
-                                    if (viewModel.truncateAndResendV2Message(target, v2EditDraft)) v2EditTargetId = null
-                                } finally {
-                                    submitting = false
-                                }
-                            }
+                            scope.launch { try { if (viewModel.truncateAndResendV2Message(target, v2EditDraft)) v2EditTargetId = null } finally { submitting = false } }
                         }
                     },
                 ) { Text(stringResource(R.string.chat_edit_resend)) }
             },
-            dismissButton = {
-                TextButton(enabled = !submitting, onClick = { v2EditTargetId = null }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
+            dismissButton = { TextButton(enabled = !submitting, onClick = { v2EditTargetId = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 
-    state.v2WorkspaceReview?.let { reviewState ->
-        V2WorkspaceReviewSheet(
-            review = reviewState,
-            onRefresh = viewModel::openWorkspaceReview,
-            onDismiss = viewModel::dismissWorkspaceReview,
-        )
-    }
+    state.v2WorkspaceReview?.let { V2WorkspaceReviewSheet(it, viewModel::openWorkspaceReview, viewModel::dismissWorkspaceReview) }
 }
 
 
 @Composable
 internal fun ChatTranscript(
     state: ChatUiState,
+    streamingState: kotlinx.coroutines.flow.StateFlow<StreamingTurnState>? = null,
     expertReplies: Map<String, List<ChatViewModel.ConversationExpertReply>> = emptyMap(),
     resumableExpertMessages: Set<String> = emptySet(),
     resumingExpertMessage: String? = null,
@@ -2453,7 +2210,11 @@ internal fun ChatTranscript(
     val uiEntryUnavailable = stringResource(R.string.chat_ui_entry_unavailable)
     val effectiveOnUiSubmit: suspend (com.nola.data.local.UiSubmission) -> com.nola.ui.generative.UiSubmissionOutcome =
         onUiSubmit ?: { com.nola.ui.generative.UiSubmissionOutcome.Rejected(uiEntryUnavailable) }
-    val timelineMessages = state.timelineMessages()
+    val timelineMessages = remember(
+        state.messages, state.activeResponseId, state.journalResponse,
+        state.processingState, state.currentResponse, state.thinking,
+        state.toolEvents, state.activeResponseStartedAt,
+    ) { state.timelineMessages() }
     val currentTimelineIds = remember(timelineMessages) { timelineMessages.map { it.id } }
     var knownTimelineIds by remember(state.conversationId) { mutableStateOf<List<String>?>(null) }
     val appendedMessageIds = ChatTimelineMotionPolicy.appendedMessageIds(knownTimelineIds, currentTimelineIds)
@@ -2727,23 +2488,26 @@ internal fun ChatTranscript(
                     state.processingState.isGenerating && message.id in appendedMessageIds
                 }
                 val entranceModifier = if (shouldAnimateEntrance) {
-                    var entrancePlayed by remember(message.id) { mutableStateOf(false) }
+                    var entranceFinished by remember(message.id) { mutableStateOf(false) }
                     val entranceAlpha = remember(message.id) { Animatable(0f) }
                     val entranceOffset = remember(message.id) { Animatable(8f) }
                     LaunchedEffect(message.id) {
-                        if (!entrancePlayed) {
-                            entrancePlayed = true
-                            kotlinx.coroutines.coroutineScope {
-                                launch {
-                                    entranceAlpha.animateTo(1f, tween(NolaMotion.messageEntrance, easing = NolaMotion.streamRevealEasing))
+                        if (!entranceFinished) {
+                            try {
+                                kotlinx.coroutines.coroutineScope {
+                                    launch {
+                                        entranceAlpha.animateTo(1f, tween(NolaMotion.messageEntrance, easing = NolaMotion.streamRevealEasing))
+                                    }
+                                    launch {
+                                        entranceOffset.animateTo(0f, tween(NolaMotion.messageEntrance, easing = NolaMotion.streamRevealEasing))
+                                    }
                                 }
-                                launch {
-                                    entranceOffset.animateTo(0f, tween(NolaMotion.messageEntrance, easing = NolaMotion.streamRevealEasing))
-                                }
+                            } finally {
+                                entranceFinished = true
                             }
                         }
                     }
-                    if (entranceAlpha.value < 1f || entranceOffset.value > 0f) {
+                    if (!entranceFinished) {
                         Modifier.fillMaxWidth().graphicsLayer {
                             alpha = entranceAlpha.value
                             translationY = entranceOffset.value.dp.toPx()
@@ -2764,53 +2528,69 @@ internal fun ChatTranscript(
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Column(Modifier.widthIn(max = ChatColumnMaxWidth)) {
-                    val historicalThinking = remember(message.id, message.meta) {
-                        if (isActiveResponse) "" else decodeAgentThinkingFromMeta(message.meta)
+                    val taskHandlesForMessage = remember(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById) {
+                        canonicalTaskHandles(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById)
                     }
-                    MessageBubble(
-                        message = message,
-                        isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
-                        modifier = Modifier.widthIn(max = ChatColumnMaxWidth),
-                        isActiveResponse = isActiveResponse,
-                        revealOnFirstComposition = isActiveResponse || message.id == state.revealResponseId,
-                        isStreaming = isActiveResponse && state.processingState.isGenerating,
-                        isRetryingModel = isActiveResponse && state.traceProjection.phase == "model_retry",
-                        isCompactingContext = isActiveResponse && state.traceProjection.phase == "compacting",
-                        thinking = if (isActiveResponse) {
-                            state.thinking
-                        } else {
-                            historicalThinking
-                        },
-                        thinkingEnabled = state.currentParameters.enableThinking,
-                        liveToolEvents = if (isActiveResponse) {
-                            state.toolEvents.lastOrNull { event ->
-                                event.status in ACTIVE_TOOL_STATUSES
-                            }?.let(::listOf).orEmpty()
-                        } else {
-                            emptyList()
-                        },
-                        liveAnswerSources = if (isActiveResponse) state.answerSources else emptyList(),
-                        taskHandles = remember(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById) {
-                            canonicalTaskHandles(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById)
-                        },
-                        taskGuidance = state.coreTaskProjection.guidance,
-                        conversationId = state.conversationId,
-                        onCancelTask = onCancelTask,
-                        loadTaskDetail = loadTaskDetail,
-                        taskRecovery = taskRecovery,
-                        onSendTaskGuidance = onSendTaskGuidance,
-                        onCompactionSourceRequested = onCompactionSourceRequested,
-                        onMessageActions = onMessageActions?.let { show -> { show(message) } },
-                        onResendEditedMessage = onResendEditedMessage,
-                        onRegenerate = if (message.role == com.nola.domain.model.ChatRole.assistant &&
-                            !isActiveResponse && !state.processingState.blocksInput &&
-                            message.id == lastAssistantMessageId &&
-                            onRegenerateAssistantMessage != null
-                        ) { { onRegenerateAssistantMessage(message) } } else null,
-                        onQuote = onQuoteMessage,
-                        onExpertMention = onExpertMention,
-                        uiPartContent = { part -> CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview) },
-                    )
+                    val onRegenerateForMessage: (() -> Unit)? = if (message.role == com.nola.domain.model.ChatRole.assistant &&
+                        !isActiveResponse && !state.processingState.blocksInput &&
+                        message.id == lastAssistantMessageId &&
+                        onRegenerateAssistantMessage != null
+                    ) { { onRegenerateAssistantMessage(message) } } else null
+                    val uiPartRenderer: @Composable (com.nola.data.local.UiReferencePresentation) -> Unit = { part ->
+                        CanonicalUiReference(part, uiSurfaces, onUiReadHistory, effectiveOnUiSubmit, onUiAccepted, onUiRestore, onUiPreview)
+                    }
+                    if (isActiveResponse && streamingState != null) {
+                        ActiveStreamingMessageBubble(
+                            streamingState = streamingState,
+                            baseMessage = message,
+                            state = state,
+                            taskHandles = taskHandlesForMessage,
+                            onCancelTask = onCancelTask,
+                            loadTaskDetail = loadTaskDetail,
+                            taskRecovery = taskRecovery,
+                            onSendTaskGuidance = onSendTaskGuidance,
+                            onCompactionSourceRequested = onCompactionSourceRequested,
+                            onMessageActions = onMessageActions?.let { show -> { show(message) } },
+                            onResendEditedMessage = onResendEditedMessage,
+                            onQuote = onQuoteMessage,
+                            onExpertMention = onExpertMention,
+                            uiPartContent = uiPartRenderer,
+                        )
+                    } else {
+                        val historicalThinking = remember(message.id, message.meta) {
+                            if (isActiveResponse) "" else decodeAgentThinkingFromMeta(message.meta)
+                        }
+                        MessageBubble(
+                            message = message,
+                            isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
+                            modifier = Modifier.widthIn(max = ChatColumnMaxWidth),
+                            isActiveResponse = isActiveResponse,
+                            revealOnFirstComposition = isActiveResponse || message.id == state.revealResponseId,
+                            isStreaming = isActiveResponse && state.processingState.isGenerating,
+                            isRetryingModel = isActiveResponse && state.traceProjection.phase == "model_retry",
+                            isCompactingContext = isActiveResponse && state.traceProjection.phase == "compacting",
+                            thinking = if (isActiveResponse) state.thinking else historicalThinking,
+                            thinkingEnabled = state.currentParameters.enableThinking,
+                            liveToolEvents = if (isActiveResponse) {
+                                state.toolEvents.lastOrNull { it.status in ACTIVE_TOOL_STATUSES }?.let(::listOf).orEmpty()
+                            } else emptyList(),
+                            liveAnswerSources = if (isActiveResponse) state.answerSources else emptyList(),
+                            taskHandles = taskHandlesForMessage,
+                            taskGuidance = state.coreTaskProjection.guidance,
+                            conversationId = state.conversationId,
+                            onCancelTask = onCancelTask,
+                            loadTaskDetail = loadTaskDetail,
+                            taskRecovery = taskRecovery,
+                            onSendTaskGuidance = onSendTaskGuidance,
+                            onCompactionSourceRequested = onCompactionSourceRequested,
+                            onMessageActions = onMessageActions?.let { show -> { show(message) } },
+                            onResendEditedMessage = onResendEditedMessage,
+                            onRegenerate = onRegenerateForMessage,
+                            onQuote = onQuoteMessage,
+                            onExpertMention = onExpertMention,
+                            uiPartContent = uiPartRenderer,
+                        )
+                    }
                     if (message.role == com.nola.domain.model.ChatRole.user) {
                         expertReplies[message.id].orEmpty().forEach { reply ->
                             ConversationExpertReplyBubble(reply, Modifier.padding(top = 6.dp), onResolveHostPermission,
@@ -2900,44 +2680,17 @@ internal fun ChatTranscript(
         androidx.compose.animation.AnimatedVisibility(
             visible = showLatest,
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp),
-            enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base)) +
-                androidx.compose.animation.slideInVertically(
-                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.base),
-                    initialOffsetY = { it / 3 },
-                ),
-            exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) +
-                androidx.compose.animation.slideOutVertically(
-                    animationSpec = com.nola.ui.components.nolaTween(NolaMotion.fast),
-                    targetOffsetY = { it / 3 },
-                ),
+            enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base)) + androidx.compose.animation.slideInVertically(com.nola.ui.components.nolaTween(NolaMotion.base)) { it / 3 },
+            exit = fadeOut(com.nola.ui.components.nolaTween(NolaMotion.fast)) + androidx.compose.animation.slideOutVertically(com.nola.ui.components.nolaTween(NolaMotion.fast)) { it / 3 },
         ) {
             val fabHaptics = rememberNolaHaptics()
             IconButton(
-                onClick = {
-                    fabHaptics.selection()
-                    reviewingPermission = false
-                    followsLatest = true
-                    userScrollSession = false
-                    permissionScope.launch {
-                        scrollToLatestContent(animated = true)
-                    }
-                },
+                onClick = { fabHaptics.selection(); reviewingPermission = false; followsLatest = true; userScrollSession = false; permissionScope.launch { scrollToLatestContent(animated = true) } },
                 modifier = Modifier.size(48.dp).testTag("chat.transcript.followLatest"),
             ) {
-                Surface(
-                    modifier = Modifier.size(38.dp),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                    shadowElevation = 4.dp,
-                    border = BorderStroke(0.75.dp, NolaColors.glassBorder),
-                ) {
+                Surface(Modifier.size(38.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f), shadowElevation = 4.dp, border = BorderStroke(0.75.dp, NolaColors.glassBorder)) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Filled.ArrowDownward,
-                            contentDescription = stringResource(R.string.room_latest),
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
+                        Icon(Icons.Filled.ArrowDownward, stringResource(R.string.room_latest), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }
@@ -2972,6 +2725,60 @@ internal fun ChatTranscript(
             )
         }
     }
+}
+
+@Composable
+private fun ActiveStreamingMessageBubble(
+    streamingState: kotlinx.coroutines.flow.StateFlow<StreamingTurnState>,
+    baseMessage: ConversationMessage,
+    state: ChatUiState,
+    taskHandles: List<AgentCoreTaskHandle>,
+    onCancelTask: (String) -> Unit,
+    loadTaskDetail: (suspend (AgentCoreTaskHandle, String, Long?) -> com.nola.domain.projection.ConversationProjectionWindowV1)?,
+    taskRecovery: (suspend (AgentCoreTaskHandle, String, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)?,
+    onSendTaskGuidance: suspend (String, String) -> Boolean,
+    onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit,
+    onMessageActions: (() -> Unit)?,
+    onResendEditedMessage: ((ConversationMessage) -> Unit)?,
+    onQuote: ((String) -> Unit)?,
+    onExpertMention: ((InlineExpertMention) -> Unit)?,
+    uiPartContent: @Composable (com.nola.data.local.UiReferencePresentation) -> Unit,
+) {
+    val streaming by streamingState.collectAsStateWithLifecycle()
+    val matchesOwner = streaming.conversationId == null || streaming.conversationId == state.conversationId
+    val liveText = if (matchesOwner && streaming.currentResponse.isNotEmpty()) streaming.currentResponse else baseMessage.text
+    val liveThinking = if (matchesOwner && streaming.thinking.isNotEmpty()) streaming.thinking else state.thinking
+    val liveTools = (if (matchesOwner && streaming.activeToolEvents.isNotEmpty()) streaming.activeToolEvents else state.toolEvents)
+        .lastOrNull { it.status in ACTIVE_TOOL_STATUSES }?.let(::listOf).orEmpty()
+    val effectiveMessage = if (liveText == baseMessage.text) baseMessage else baseMessage.copy(text = liveText)
+    MessageBubble(
+        message = effectiveMessage,
+        isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
+        modifier = Modifier.widthIn(max = ChatColumnMaxWidth),
+        isActiveResponse = true,
+        revealOnFirstComposition = true,
+        isStreaming = state.processingState.isGenerating || (matchesOwner && streaming.isStreaming),
+        isRetryingModel = state.traceProjection.phase == "model_retry",
+        isCompactingContext = state.traceProjection.phase == "compacting",
+        thinking = liveThinking,
+        thinkingEnabled = state.currentParameters.enableThinking,
+        liveToolEvents = liveTools,
+        liveAnswerSources = state.answerSources,
+        taskHandles = taskHandles,
+        taskGuidance = state.coreTaskProjection.guidance,
+        conversationId = state.conversationId,
+        onCancelTask = onCancelTask,
+        loadTaskDetail = loadTaskDetail,
+        taskRecovery = taskRecovery,
+        onSendTaskGuidance = onSendTaskGuidance,
+        onCompactionSourceRequested = onCompactionSourceRequested,
+        onMessageActions = onMessageActions,
+        onResendEditedMessage = onResendEditedMessage,
+        onRegenerate = null,
+        onQuote = onQuote,
+        onExpertMention = onExpertMention,
+        uiPartContent = uiPartContent,
+    )
 }
 
 @Composable
@@ -3042,6 +2849,25 @@ internal fun attachmentUrisFromClip(clip: ClipData?): List<Uri> = buildList {
         clip.getItemAt(index).uri?.let(::add)
     }
 }.distinct()
+
+internal fun extractInsertedTextDelta(previousText: String, nextText: String): String? {
+    if (nextText.length <= previousText.length) return null
+    val minLen = minOf(previousText.length, nextText.length)
+    var prefix = 0
+    while (prefix < minLen && previousText[prefix] == nextText[prefix]) {
+        prefix += 1
+    }
+    var suffix = 0
+    val maxSuffix = minLen - prefix
+    while (
+        suffix < maxSuffix &&
+        previousText[previousText.length - 1 - suffix] == nextText[nextText.length - 1 - suffix]
+    ) {
+        suffix += 1
+    }
+    val insertedEnd = nextText.length - suffix
+    return if (insertedEnd > prefix) nextText.substring(prefix, insertedEnd) else null
+}
 
 private const val MESSAGE_ATTACHMENTS_META_KEY = "nola.attachments"
 private const val MESSAGE_DISPLAY_TEXT_META_KEY = "nola.displayMessage"
@@ -3144,6 +2970,7 @@ internal fun ChatComposerBar(
     isGenerating: Boolean,
     draftWritable: Boolean,
     onAttach: () -> Unit,
+    onAttachPhotos: (() -> Unit)? = null,
     onPasteAttachments: (ClipData?) -> Boolean,
     onRemoveAttachment: (String) -> Unit,
     onSendOrStop: () -> Unit,
@@ -3194,74 +3021,27 @@ internal fun ChatComposerBar(
         ) {
             val trayShape = com.nola.ui.theme.NolaContinuousShape(12.dp)
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("chat.composer.queued-tray")
-                    .clip(trayShape)
+                Modifier.fillMaxWidth().testTag("chat.composer.queued-tray").clip(trayShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerLow, trayShape)
-                    .border(0.75.dp, NolaColors.hairlineBorder, trayShape)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .border(0.75.dp, NolaColors.hairlineBorder, trayShape).padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.chat_queue_header, queuedMessages.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(stringResource(R.string.chat_queue_header, queuedMessages.size), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 queuedMessages.forEachIndexed { idx, item ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)).padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "${idx + 1}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Box(Modifier.size(18.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), contentAlignment = Alignment.Center) {
+                            Text("${idx + 1}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text(
-                            text = item.content,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Surface(
-                            onClick = { haptics.send(); onSteerQueuedNow?.invoke(item) },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                            modifier = Modifier.testTag("chat.queue.steer.${item.id}"),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.chat_queue_steer_now),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
+                        Text(item.content, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Surface(onClick = { haptics.send(); onSteerQueuedNow?.invoke(item) }, shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), modifier = Modifier.testTag("chat.queue.steer.${item.id}")) {
+                            Text(stringResource(R.string.chat_queue_steer_now), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                         }
-                        IconButton(
-                            onClick = { onRemoveQueued?.invoke(item) },
-                            modifier = Modifier.size(24.dp).testTag("chat.queue.remove.${item.id}"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.chat_queue_remove),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
-                            )
+                        IconButton(onClick = { onRemoveQueued?.invoke(item) }, modifier = Modifier.size(24.dp).testTag("chat.queue.remove.${item.id}")) {
+                            Icon(Icons.Filled.Close, stringResource(R.string.chat_queue_remove), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
                         }
                     }
                 }
@@ -3335,10 +3115,24 @@ internal fun ChatComposerBar(
             )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 val attachEnabled = enabled && !isImportingAttachments
-                ComposerCircleButton(attachEnabled, Color.Transparent,
-                    if (attachEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), onAttach) {
-                    if (isImportingAttachments) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Icon(painterResource(R.drawable.nola_plus), contentDescription = stringResource(R.string.chat_attach), modifier = Modifier.size(20.dp))
+                var showAttachMenu by remember { mutableStateOf(false) }
+                Box {
+                    ComposerCircleButton(
+                        enabled = attachEnabled, background = Color.Transparent,
+                        contentColor = if (attachEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        onClick = { if (onAttachPhotos != null) showAttachMenu = true else onAttach() },
+                    ) {
+                        if (isImportingAttachments) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Icon(painterResource(R.drawable.nola_plus), stringResource(R.string.chat_attach), Modifier.size(20.dp))
+                    }
+                    if (onAttachPhotos != null) {
+                        DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+                            DropdownMenuItem(text = { Text(nolaImageActionLabel("photos")) }, leadingIcon = { Icon(Icons.Filled.Image, null, Modifier.size(18.dp)) },
+                                onClick = { showAttachMenu = false; onAttachPhotos() })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.chat_host_tool_files)) }, leadingIcon = { Icon(Icons.Filled.Description, null, Modifier.size(18.dp)) },
+                                onClick = { showAttachMenu = false; onAttach() })
+                        }
+                    }
                 }
                 permissionControl?.invoke()
                 Spacer(Modifier.weight(1f))
@@ -3441,20 +3235,13 @@ private fun ComposerCircleButton(
 
 @Composable
 fun ChatEmptyState(
-    hasModels: Boolean,
-    currentModel: ModelInfo?,
-    hybridEnabled: Boolean,
-    suggestions: List<Pair<String, String>>,
-    onSuggestion: (String) -> Unit,
-    onPrimaryAction: () -> Unit,
+    hasModels: Boolean, currentModel: ModelInfo?, hybridEnabled: Boolean,
+    suggestions: List<Pair<String, String>>, onSuggestion: (String) -> Unit, onPrimaryAction: () -> Unit,
 ) {
     Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = ChatColumnMaxWidth).fillMaxWidth().padding(horizontal = 18.dp), horizontalAlignment = Alignment.Start) {
-            Text(
-                stringResource(R.string.chat_empty_title),
-                style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp, lineHeight = 30.sp, letterSpacing = (-0.6).sp),
-                fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Start,
-            )
+            Text(stringResource(R.string.chat_empty_title), style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp, lineHeight = 30.sp, letterSpacing = (-0.6).sp),
+                fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Start)
             val guidance = when {
                 !hasModels -> R.string.chat_empty_no_models
                 currentModel == null -> R.string.chat_empty_has_models
@@ -3463,28 +3250,20 @@ fun ChatEmptyState(
                 else -> R.string.chat_empty_mode_cloud
             }
             Spacer(Modifier.height(10.dp))
-            Text(
-                stringResource(guidance),
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Start,
-            )
+            Text(stringResource(guidance), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 22.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (hasModels) {
                 Spacer(Modifier.height(24.dp))
-                val suggestionIcons = listOf(Icons.Outlined.Timeline, Icons.Outlined.History, Icons.Outlined.CalendarToday)
+                val icons = listOf(Icons.Outlined.Timeline, Icons.Outlined.History, Icons.Outlined.CalendarToday)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val useThreeColumns = maxWidth > 620.dp && LocalDensity.current.fontScale <= 1.15f
-                    val visibleSuggestions = suggestions.take(3)
-                    if (useThreeColumns) {
+                    val visible = suggestions.take(3)
+                    if (maxWidth > 620.dp && LocalDensity.current.fontScale <= 1.15f) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            visibleSuggestions.forEachIndexed { idx, (title, prompt) ->
-                                Surface(
-                                    onClick = { onSuggestion(prompt) }, shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, NolaColors.glassBorder),
-                                    modifier = Modifier.weight(1f).heightIn(min = 112.dp),
-                                ) {
+                            visible.forEachIndexed { idx, (title, prompt) ->
+                                Surface(onClick = { onSuggestion(prompt) }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, NolaColors.glassBorder), modifier = Modifier.weight(1f).heightIn(min = 112.dp)) {
                                     Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(suggestionIcons[idx % suggestionIcons.size], null, Modifier.size(20.dp))
+                                            Icon(icons[idx % icons.size], null, Modifier.size(20.dp))
                                             Icon(Icons.Filled.NorthEast, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f))
                                         }
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3495,38 +3274,26 @@ fun ChatEmptyState(
                                 }
                             }
                         }
-                    } else {
-                        Column(Modifier.fillMaxWidth()) {
-                            visibleSuggestions.forEachIndexed { idx, (title, prompt) ->
-                                if (idx > 0) HorizontalDivider(Modifier.padding(start = 34.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { onSuggestion(prompt) }.padding(vertical = 8.dp).heightIn(min = 48.dp),
-                                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Icon(suggestionIcons[idx], null, Modifier.size(22.dp))
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                        Text(prompt, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Icon(Icons.Filled.NorthEast, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else Column(Modifier.fillMaxWidth()) {
+                        visible.forEachIndexed { idx, (title, prompt) ->
+                            if (idx > 0) HorizontalDivider(Modifier.padding(start = 34.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onSuggestion(prompt) }.padding(vertical = 8.dp).heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Icon(icons[idx], null, Modifier.size(22.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(prompt, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                                Icon(Icons.Filled.NorthEast, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
             } else {
                 Spacer(Modifier.height(20.dp))
-                Button(
-                    onClick = onPrimaryAction,
-                    shape = CircleShape,
-                    colors = nolaPrimaryButtonColors(),
-                    border = nolaPrimaryButtonBorder(),
-                    elevation = nolaFlatButtonElevation(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Icon(painterResource(R.drawable.nola_plus), null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
+                Button(onClick = onPrimaryAction, shape = CircleShape, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(),
+                    elevation = nolaFlatButtonElevation(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp), modifier = Modifier.heightIn(min = 44.dp)) {
+                    Icon(painterResource(R.drawable.nola_plus), null, Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.chat_add_model_cta), style = MaterialTheme.typography.labelLarge)
                 }
             }
@@ -3908,63 +3675,38 @@ fun MessageBubble(
         if (isUser) {
             if (visibleText.isNotBlank()) {
                 val userBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
-                val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-                val bubbleMaxWidth = (screenWidthDp * 0.82f).dp.coerceAtMost(520.dp)
+                val bubbleMaxWidth = (LocalConfiguration.current.screenWidthDp * 0.82f).dp.coerceAtMost(520.dp)
                 val mentionAccent = NolaColors.userBubbleMention
                 val userTextColor = NolaColors.userBubbleText
                 val styledUserText = remember(visibleText, message.id, message.meta, mentionAccent, onExpertMention) {
                     buildAnnotatedString {
                         append(visibleText)
-                        val refs = runCatching { historyMentions(message.text, message.expertMentionHistory()) }.getOrDefault(emptyList())
-                        for (ref in refs) {
+                        for (ref in runCatching { historyMentions(message.text, message.expertMentionHistory()) }.getOrDefault(emptyList())) {
                             if (!visibleText.startsWith(ref.label, ref.start)) continue
                             addStyle(SpanStyle(color = mentionAccent, fontWeight = FontWeight.SemiBold), ref.start, ref.end)
-                            if (onExpertMention != null) addLink(androidx.compose.ui.text.LinkAnnotation.Clickable(
-                                ref.agentId, linkInteractionListener = { onExpertMention(ref) }), ref.start, ref.end)
+                            if (onExpertMention != null) addLink(androidx.compose.ui.text.LinkAnnotation.Clickable(ref.agentId) { onExpertMention(ref) }, ref.start, ref.end)
                         }
                     }
                 }
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    Surface(
-                        modifier = Modifier.widthIn(max = bubbleMaxWidth),
-                        color = NolaColors.userBubble,
-                        contentColor = userTextColor,
-                        border = androidx.compose.foundation.BorderStroke(0.75.dp, NolaColors.userBubbleBorder),
-                        shape = userBubbleShape,
-                    ) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    Surface(Modifier.widthIn(max = bubbleMaxWidth), color = NolaColors.userBubble, contentColor = userTextColor, border = BorderStroke(0.75.dp, NolaColors.userBubbleBorder), shape = userBubbleShape) {
                         SelectionContainer {
                             val userReadingFamily = com.nola.ui.theme.LocalNolaReadingFont.current.toComposeFontFamily()
-                            Text(
-                                text = styledUserText,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontFamily = userReadingFamily,
-                                    fontSize = 15.5.sp,
-                                    lineHeight = 23.sp,
-                                ),
-                                color = userTextColor,
-                            )
+                            Text(styledUserText, Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = userReadingFamily, fontSize = 15.5.sp, lineHeight = 23.sp), color = userTextColor)
                         }
                     }
                 }
             }
             attachments.forEach { attachment ->
                 Row(
-                    modifier = Modifier.widthIn(max = 420.dp).padding(top = 6.dp).clip(RoundedCornerShape(NolaRadius.md))
+                    Modifier.widthIn(max = 420.dp).padding(top = 6.dp).clip(RoundedCornerShape(NolaRadius.md))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f))
                         .clickable {
                             runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(Uri.parse(attachment.uri), attachment.mimeType)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
+                                val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(Uri.parse(attachment.uri), attachment.mimeType); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                                 context.startActivity(Intent.createChooser(intent, attachment.name))
-                            }.onFailure {
-                                android.widget.Toast.makeText(context, context.getString(R.string.common_open_link_failed), android.widget.Toast.LENGTH_SHORT).show()
-                            }
+                            }.onFailure { android.widget.Toast.makeText(context, context.getString(R.string.common_open_link_failed), android.widget.Toast.LENGTH_SHORT).show() }
                         }
                         .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -3972,65 +3714,28 @@ fun MessageBubble(
                     Icon(if (attachment.mimeType.startsWith("image/")) Icons.Filled.Image else Icons.Filled.Description, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                     Column(Modifier.weight(1f)) {
                         Text(attachment.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(listOf(attachment.type, attachment.sizeLabel).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(listOf(attachment.type, attachment.sizeLabel).filter(String::isNotBlank).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         } else {
             val assistantCardShape = RoundedCornerShape(NolaRadius.message)
-            val isExpertCard = assistantContainerColor != null
-            val assistantContainerModifier = if (isExpertCard) {
-                Modifier
-                    .widthIn(max = compactExpertWidth?.coerceAtMost(720.dp) ?: 720.dp)
-                    .clip(assistantCardShape)
-                    .background(assistantContainerColor, assistantCardShape)
-                    .border(0.75.dp, NolaColors.hairlineBorder, assistantCardShape)
+            val assistantContainerModifier = if (assistantContainerColor != null) {
+                Modifier.widthIn(max = compactExpertWidth?.coerceAtMost(720.dp) ?: 720.dp).clip(assistantCardShape)
+                    .background(assistantContainerColor, assistantCardShape).border(0.75.dp, NolaColors.hairlineBorder, assistantCardShape)
                     .padding(horizontal = expertPadding, vertical = 14.dp)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 720.dp)
-                    .padding(vertical = 2.dp)
-            }
-            Box(modifier = Modifier.replyAttributionAccentBar(replyAttribution)) {
-            Column(
-                modifier = assistantContainerModifier,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            } else Modifier.fillMaxWidth().widthIn(max = 720.dp).padding(vertical = 2.dp)
+            Box(Modifier.replyAttributionAccentBar(replyAttribution)) {
+            Column(assistantContainerModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (isRetryingModel || isCompactingContext) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 1.5.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = stringResource(if (isCompactingContext) R.string.chat_context_compacting else R.string.chat_model_retrying),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    Row(Modifier.padding(2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(if (isCompactingContext) R.string.chat_context_compacting else R.string.chat_model_retrying), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (
-                    !hasCanonicalActivities && (
-                        (thinkingEnabled && thinking.isNotEmpty()) ||
-                        (
-                            isStreaming &&
-                                resolvedExecutionAnswer.isBlank() &&
-                                !isRetryingModel && !isCompactingContext &&
-                                visibleHostToolEvents.isEmpty() &&
-                                taskHandles.isEmpty()
-                        )
-                    )
-                ) {
-                    ThinkingBlock(
-                        thinking = if (thinkingEnabled) thinking else "",
-                        finished = !isStreaming || resolvedExecutionAnswer.isNotBlank()
-                    )
+                if (!hasCanonicalActivities && ((thinkingEnabled && thinking.isNotEmpty()) ||
+                        (isStreaming && resolvedExecutionAnswer.isBlank() && !isRetryingModel && !isCompactingContext && visibleHostToolEvents.isEmpty() && taskHandles.isEmpty()))) {
+                    ThinkingBlock(if (thinkingEnabled) thinking else "", finished = !isStreaming || resolvedExecutionAnswer.isNotBlank())
                 }
                 if (message.canonicalParts.isNotEmpty()) {
                     val blocks = canonicalBlocks
@@ -4142,95 +3847,45 @@ fun MessageBubble(
         if (!isUser && !isActiveResponse) {
             AnswerContextFooter(message = message)
         }
-        val copyText = if (isUser) visibleText else resolvedExecutionAnswer
-        val canRegenerate = !isUser && !readOnlyHistory && onRegenerate != null && !isStreaming
-        val canEditResend = isUser && !readOnlyHistory && onResendEditedMessage != null
-        val moreActions = onMessageActions?.takeUnless { readOnlyHistory || isStreaming }
-        val showActionBar = (isUser || !isStreaming) && (copyText.isNotBlank() || canRegenerate || canEditResend || moreActions != null)
-        val actionBarContent: @Composable () -> Unit = {
-            androidx.compose.foundation.layout.FlowRow(
-                modifier = Modifier.padding(top = if (isUser) 2.dp else 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
-                if (copyText.isNotBlank()) {
-                    MessageCopyAction(copyText, compact = true)
-                    if (!isUser && !isStreaming) {
-                        MessageRawOutputAction(copyText, messageId = message.id)
-                    }
-                    if (!readOnlyHistory && onQuote != null && !isStreaming) {
-                        MessageActionIconButton(Icons.Filled.FormatQuote, stringResource(R.string.chat_quote), "chat.message.quote.${message.id}", onClick = { onQuote(copyText) })
-                    }
-                }
-                if (canRegenerate) {
-                    MessageActionIconButton(Icons.Filled.Refresh, stringResource(R.string.chat_regenerate), "chat.message.regenerate.${message.id}", enabled = !isConversationGenerating, tint = LocalContentColor.current, onClick = onRegenerate)
-                }
-                if (canEditResend) {
-                    MessageEditAction(message, generating = isConversationGenerating, onResend = onResendEditedMessage)
-                }
-                if (moreActions != null) {
-                    MessageActionIconButton(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), "chat.message.more.${message.id}", onClick = moreActions)
+    val copyText = if (isUser) visibleText else resolvedExecutionAnswer
+    val canRegenerate = !isUser && !readOnlyHistory && onRegenerate != null && !isStreaming
+    val canEditResend = isUser && !readOnlyHistory && onResendEditedMessage != null
+    val moreActions = onMessageActions?.takeUnless { readOnlyHistory || isStreaming }
+    val showActionBar = (isUser || !isStreaming) && (copyText.isNotBlank() || canRegenerate || canEditResend || moreActions != null)
+    val actionBarContent: @Composable () -> Unit = {
+        FlowRow(Modifier.padding(top = if (isUser) 2.dp else 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+            if (copyText.isNotBlank()) {
+                MessageCopyAction(copyText, compact = true)
+                if (!isUser && !isStreaming) MessageRawOutputAction(copyText, messageId = message.id)
+                if (!readOnlyHistory && onQuote != null && !isStreaming) {
+                    MessageActionIconButton(Icons.Filled.FormatQuote, stringResource(R.string.chat_quote), "chat.message.quote.${message.id}") { onQuote(copyText) }
                 }
             }
+            if (canRegenerate) MessageActionIconButton(Icons.Filled.Refresh, stringResource(R.string.chat_regenerate), "chat.message.regenerate.${message.id}", enabled = !isConversationGenerating, tint = LocalContentColor.current, onClick = onRegenerate)
+            if (canEditResend) MessageEditAction(message, generating = isConversationGenerating, onResend = onResendEditedMessage)
+            if (moreActions != null) MessageActionIconButton(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), "chat.message.more.${message.id}", onClick = moreActions)
         }
-        if (isActiveResponse) {
-            AnimatedVisibility(
-                visible = showActionBar,
-                enter = fadeIn(animationSpec = tween(durationMillis = 220)) + androidx.compose.animation.expandVertically(animationSpec = tween(durationMillis = 220)),
-                exit = fadeOut(animationSpec = tween(durationMillis = 120)),
-            ) {
-                actionBarContent()
-            }
-        } else if (showActionBar) {
-            actionBarContent()
-        }
+    }
+    if (isActiveResponse) {
+        AnimatedVisibility(visible = showActionBar, enter = fadeIn(tween(220)) + expandVertically(tween(220)), exit = fadeOut(tween(120))) { actionBarContent() }
+    } else if (showActionBar) actionBarContent()
     }
     }
     }
 }
 
 @Composable
-private fun CompactionSourceActions(
-    conversationId: String?,
-    parts: List<ConversationProjectionV1.Part>,
-    onRequested: (CompactionSourceNavigator.Request) -> Unit,
-) {
-    parts.filterIsInstance<ConversationProjectionV1.Part.Compaction>().forEach { compaction ->
-        if (conversationId == null || compaction.sourceItemIds.isEmpty()) {
-            return@forEach
-        }
+private fun CompactionSourceActions(conversationId: String?, parts: List<ConversationProjectionV1.Part>, onRequested: (CompactionSourceNavigator.Request) -> Unit) {
+    parts.filterIsInstance<ConversationProjectionV1.Part.Compaction>().forEach { c ->
+        if (conversationId == null || c.sourceItemIds.isEmpty()) return@forEach
         Card(
-            onClick = {
-                onRequested(
-                    CompactionSourceNavigator.Request(
-                        conversationId = conversationId,
-                        compactionPartId = compaction.partId,
-                        sourceItemIds = compaction.sourceItemIds,
-                        sourceFingerprint = compaction.sourceFingerprint,
-                    )
-                )
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 6.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f),
-            ),
+            onClick = { onRequested(CompactionSourceNavigator.Request(conversationId, c.partId, c.sourceItemIds, c.sourceFingerprint)) },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)),
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text(
-                    stringResource(R.string.compaction_source_action, compaction.sourceItemIds.size),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                if (compaction.summary.isNotBlank()) {
-                    Text(
-                        compaction.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(stringResource(R.string.compaction_source_action, c.sourceItemIds.size), style = MaterialTheme.typography.labelLarge)
+                if (c.summary.isNotBlank()) Text(c.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -4484,57 +4139,24 @@ internal fun TaskExecutionTargetPill(
 }
 
 @Composable
-internal fun AnswerSourceRowCard(
-    index: Int,
-    title: String,
-    uri: String,
-    onClick: () -> Unit,
-    trailing: (@Composable () -> Unit)? = null,
-) {
+internal fun AnswerSourceRowCard(index: Int, title: String, uri: String, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
     val rowShape = RoundedCornerShape(11.dp)
     val rowFill = if (NolaColors.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface
     val hostLabel = remember(uri) { runCatching { Uri.parse(uri).host }.getOrNull()?.takeIf { it.isNotBlank() } }
     Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(rowShape)
-            .background(rowFill, rowShape)
-            .border(0.75.dp, NolaColors.hairlineBorder, rowShape)
+        Modifier.fillMaxWidth().clip(rowShape).background(rowFill, rowShape).border(0.75.dp, NolaColors.hairlineBorder, rowShape)
             .padding(start = 10.dp, end = if (trailing != null) 4.dp else 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
-            Modifier
-                .weight(1f)
-                .then(if (trailing != null) Modifier.heightIn(min = 42.dp) else Modifier)
-                .clickable(enabled = isExternalAnswerSource(uri), role = Role.Button, onClick = onClick)
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.weight(1f).then(if (trailing != null) Modifier.heightIn(min = 42.dp) else Modifier)
+                .clickable(enabled = isExternalAnswerSource(uri), role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                "[${index + 1}]",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("[${index + 1}]", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (hostLabel != null) {
-                    Text(
-                        hostLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (hostLabel != null) Text(hostLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         trailing?.invoke()
@@ -4547,18 +4169,9 @@ internal fun AnswerSourcesList(sources: List<AnswerSource>) {
     val references = sources.distinctBy { listOf(it.uri, it.section, it.page, it.lineStart, it.lineEnd) }
     var expanded by remember(sources.firstOrNull()?.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            "${stringResource(R.string.chat_sources_title)} ${references.size}",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        references.take(if (expanded) references.size else 3).forEachIndexed { index, source ->
-            AnswerSourceRowCard(
-                index = index,
-                title = source.title,
-                uri = source.uri,
-                onClick = { openAnswerSource(context, source) },
-            )
+        Text("${stringResource(R.string.chat_sources_title)} ${references.size}", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        references.take(if (expanded) references.size else 3).forEachIndexed { idx, src ->
+            AnswerSourceRowCard(idx, src.title, src.uri, onClick = { openAnswerSource(context, src) })
         }
         if (references.size > 3) TextButton(onClick = { expanded = !expanded }) {
             Text(stringResource(if (expanded) R.string.chat_sources_fewer else R.string.chat_sources_all), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -4734,65 +4347,30 @@ private enum class ChatLearningFocus(
     Correction(R.string.chat_learning_focus_correction, R.string.chat_learning_statement_correction)
 }
 
-private fun recordLearningFeedback(
-    intelligence: PersonalIntelligenceCore,
-    message: ConversationMessage,
-    statement: String,
-    appliesToFuture: Boolean
-) {
+private fun recordLearningFeedback(intelligence: PersonalIntelligenceCore, message: ConversationMessage, statement: String, appliesToFuture: Boolean) {
     val eventID = UUID.randomUUID().toString()
     val semanticKey = "user-preference-${statement.lowercase().hashCode()}"
-    intelligence.ingest(
-        IntelligenceIngestRequest(
-            events = listOf(
-                IntelligenceEvent(
-                    id = eventID,
-                    source = "user_feedback",
-                    kind = "response_correction",
-                    subject = message.id.toString(),
-                    summary = statement,
-                    importance = 0.9,
-                    confidence = 1.0,
-                    tags = listOf("user_confirmed", if (appliesToFuture) "future_preference" else "answer_feedback"),
-                    dedupe_key = semanticKey.takeIf { appliesToFuture }
-                )
-            ),
-            memory_candidates = if (appliesToFuture) {
-                listOf(
-                    IntelligenceMemoryCandidate(
-                        semantic_key = semanticKey,
-                        kind = "procedural",
-                        statement = statement,
-                        confidence = 1.0,
-                        source_event_ids = listOf(eventID),
-                        tags = listOf("user_confirmed", "response_preference")
-                    )
-                )
-            } else {
-                emptyList()
-            },
-            outcomes = listOf(
-                IntelligenceTaskOutcome(
-                    task_type = "conversation_response",
-                    route = "chat",
-                    model = message.meta?.get("model") ?: "unknown",
-                    success = true,
-                    user_corrected = true
-                )
-            )
-        )
-    )
+    intelligence.ingest(IntelligenceIngestRequest(
+        events = listOf(IntelligenceEvent(
+            id = eventID, source = "user_feedback", kind = "response_correction", subject = message.id, summary = statement,
+            importance = 0.9, confidence = 1.0, tags = listOf("user_confirmed", if (appliesToFuture) "future_preference" else "answer_feedback"),
+            dedupe_key = semanticKey.takeIf { appliesToFuture },
+        )),
+        memory_candidates = if (appliesToFuture) listOf(IntelligenceMemoryCandidate(
+            semantic_key = semanticKey, kind = "procedural", statement = statement, confidence = 1.0,
+            source_event_ids = listOf(eventID), tags = listOf("user_confirmed", "response_preference"),
+        )) else emptyList(),
+        outcomes = listOf(IntelligenceTaskOutcome(
+            task_type = "conversation_response", route = "chat", model = message.meta?.get("model") ?: "unknown", success = true, user_corrected = true,
+        )),
+    ))
 }
 
 @Composable
 private fun AnswerContextFooter(message: ConversationMessage) {
-    val basis = remember(message.meta) {
-        message.meta?.get("nola.answerBasis").orEmpty()
-            .split(',').map(String::trim).filter(String::isNotEmpty).distinct()
-    }
+    val basis = remember(message.meta) { message.meta?.get("nola.answerBasis").orEmpty().split(',').map(String::trim).filter(String::isNotEmpty).distinct() }
     val learnedCount = message.meta?.get("nola.learnedCount")?.toIntOrNull() ?: 0
     if (basis.isEmpty() && learnedCount == 0) return
-
     var expanded by remember(message.id) { mutableStateOf(false) }
     var showPersonalIntelligence by remember(message.id) { mutableStateOf(false) }
     val sourceLabels = listOfNotNull(
@@ -4800,60 +4378,36 @@ private fun AnswerContextFooter(message: ConversationMessage) {
         stringResource(R.string.chat_answer_source_memory).takeIf { "memory" in basis },
         stringResource(R.string.chat_answer_source_knowledge).takeIf { "knowledge" in basis },
         stringResource(R.string.chat_answer_source_skills).takeIf { "skills" in basis },
-        stringResource(R.string.chat_answer_source_tools).takeIf { "tools" in basis }
+        stringResource(R.string.chat_answer_source_tools).takeIf { "tools" in basis },
     )
-
-    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
-        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (sourceLabels.isNotEmpty()) {
-                AnswerContextPill(background = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f), onClick = { expanded = !expanded }) {
+                AnswerContextPill(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.045f), onClick = { expanded = !expanded }) {
                     Icon(Icons.Filled.Description, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(sourceLabels.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (learnedCount > 0) {
-                AnswerContextPill(background = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), onClick = { showPersonalIntelligence = true }) {
+                AnswerContextPill(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), onClick = { showPersonalIntelligence = true }) {
                     Icon(Icons.Filled.Check, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
                     Text(stringResource(R.string.chat_answer_memory_updates, learnedCount), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = nolaDisclosureEnter(),
-            exit = nolaDisclosureExit(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth().padding(top = 7.dp)
-                    .clip(RoundedCornerShape(NolaRadius.md))
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f))
-                    .padding(11.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    stringResource(R.string.chat_answer_basis_detail),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                sourceLabels.forEach { label -> Text("• $label", style = MaterialTheme.typography.labelMedium) }
-                message.meta?.get("nola.learnedPreview")?.takeIf(String::isNotBlank)?.let { preview ->
-                    Text(
-                        "“$preview”",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
+        AnimatedVisibility(visible = expanded, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) {
+            Column(Modifier.fillMaxWidth().padding(top = 7.dp).clip(RoundedCornerShape(NolaRadius.md)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f)).padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(stringResource(R.string.chat_answer_basis_detail), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                sourceLabels.forEach { Text("• $it", style = MaterialTheme.typography.labelMedium) }
+                message.meta?.get("nola.learnedPreview")?.takeIf(String::isNotBlank)?.let {
+                    Text("“$it”", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
     }
-    if (showPersonalIntelligence) {
-        PersonalIntelligenceDialog(onDismiss = { showPersonalIntelligence = false })
-    }
+    if (showPersonalIntelligence) PersonalIntelligenceDialog(onDismiss = { showPersonalIntelligence = false })
 }
 
 @Composable
@@ -4905,45 +4459,22 @@ internal fun HostToolTimeline(events: List<HostAgentToolEvent>, modifier: Modifi
 
 @Composable
 private fun HostToolEventRow(tool: HostAgentToolEvent) {
-    val argsPreview = tool.argsPreview.ifBlank {
-        tool.args.entries.joinToString(separator = "\n") { (key, value) -> "$key: $value" }
-    }
     HostToolCard(
-        toolName = tool.toolName,
-        status = tool.status,
-        argsPreview = argsPreview,
-        resultSummary = tool.resultSummary,
-        detailPreview = tool.detailPreview,
-        fullOutputRef = tool.fullOutputRef,
-        recovery = tool.recovery,
-        nextAction = tool.nextAction,
-        screenshotUrl = tool.screenshotUrl,
-        finalUrl = tool.finalUrl,
-        pageTitle = tool.pageTitle,
-        downloadUrl = tool.downloadUrl,
-        downloadFilename = tool.downloadFilename,
-        screenshotWarning = tool.screenshotWarning,
-        sensitive = tool.sensitive,
-        error = tool.error,
-        modifier = Modifier.fillMaxWidth()
+        toolName = tool.toolName, status = tool.status,
+        argsPreview = tool.argsPreview.ifBlank { tool.args.entries.joinToString("\n") { (k, v) -> "$k: $v" } },
+        resultSummary = tool.resultSummary, detailPreview = tool.detailPreview, fullOutputRef = tool.fullOutputRef,
+        recovery = tool.recovery, nextAction = tool.nextAction, screenshotUrl = tool.screenshotUrl, finalUrl = tool.finalUrl,
+        pageTitle = tool.pageTitle, downloadUrl = tool.downloadUrl, downloadFilename = tool.downloadFilename,
+        screenshotWarning = tool.screenshotWarning, sensitive = tool.sensitive, error = tool.error, modifier = Modifier.fillMaxWidth(),
     )
 }
 
 @Composable
-fun StreamingText(
-    text: String,
-    isStreaming: Boolean,
-    revealOnFirstComposition: Boolean = false,
-    modifier: Modifier = Modifier
-) {
+fun StreamingText(text: String, isStreaming: Boolean, revealOnFirstComposition: Boolean = false, modifier: Modifier = Modifier) {
     SmoothStreamingMarkdownRenderer(
         text = text,
-        modifier = modifier
-            .testTag(CHAT_STREAMING_MARKDOWN_TEST_TAG)
-            .semantics { chatStreamingMarkdownSource = text }
-            .padding(vertical = 2.dp),
-        isStreaming = isStreaming,
-        revealOnFirstComposition = revealOnFirstComposition,
+        modifier = modifier.testTag(CHAT_STREAMING_MARKDOWN_TEST_TAG).semantics { chatStreamingMarkdownSource = text }.padding(vertical = 2.dp),
+        isStreaming = isStreaming, revealOnFirstComposition = revealOnFirstComposition,
     )
 }
 

@@ -122,7 +122,7 @@ function asRecord(value: unknown): Record<string, unknown> {
         : {};
 }
 
-export function normalizeCapabilityGroup(value: unknown): ConversationCapabilityGroup | null {
+function normalizeCapabilityGroup(value: unknown): ConversationCapabilityGroup | null {
     if (typeof value !== 'string') return null;
     const clean = value.trim().toLowerCase();
     return (CONVERSATION_CAPABILITY_GROUPS as readonly string[]).includes(clean)
@@ -178,7 +178,7 @@ function policyList(value: unknown): unknown[] {
     return value;
 }
 
-export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapshot {
+function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapshot {
     const root = asRecord(raw);
     if (root.schema_version !== 1) throw new Error();
     const boundary = asRecord(root.data_boundary);
@@ -236,7 +236,7 @@ export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapsho
     };
 }
 
-export function parseConversationAccessSnapshot(
+function parseConversationAccessSnapshot(
     raw: unknown,
     fallbackConversationId = '',
 ): ConversationAccessSnapshot {

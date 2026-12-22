@@ -22,49 +22,18 @@ nonisolated struct MemoryWorkerWakeSchedulingPolicy {
     static let retryDelay: TimeInterval = 60
     static let maximumRetryAttempts = 3
 
-    static func nextRefreshDate(
-        now: Date,
-        daily: Date,
-        scheduledAction: Date?,
-        memoryWorker: Date?
-    ) -> Date {
-        [daily, scheduledAction, memoryWorker]
-            .compactMap { $0 }
-            .map { max(now.addingTimeInterval(minimumLeadTime), $0) }
-            .min() ?? daily
+    static func nextRefreshDate(now: Date, daily: Date, scheduledAction: Date?, memoryWorker: Date?) -> Date {
+        [daily, scheduledAction, memoryWorker].compactMap { $0 }.map { max(now.addingTimeInterval(minimumLeadTime), $0) }.min() ?? daily
     }
 
-    static func nextProcessingDate(
-        now: Date,
-        scheduledAction: Date?,
-        memoryWorker: Date?
-    ) -> Date? {
-        let candidates = [
-            scheduledAction?.addingTimeInterval(-scheduledActionLeadTime),
-            memoryWorker,
-        ].compactMap { $0 }
-        guard let earliest = candidates.min() else { return nil }
+    static func nextProcessingDate(now: Date, scheduledAction: Date?, memoryWorker: Date?) -> Date? {
+        guard let earliest = [scheduledAction?.addingTimeInterval(-scheduledActionLeadTime), memoryWorker].compactMap({ $0 }).min() else { return nil }
         return max(now.addingTimeInterval(minimumLeadTime), earliest)
     }
 
-    static func nextMemoryWorkerAttempt(
-        now: Date,
-        report: IOSMemoryWorkerRunReport,
-        jobBudget: Int,
-        retryAttemptCount: Int
-    ) -> Date? {
-        if report.retryScheduled > 0 {
-            // Core's maximumRetryCount counts retries after the initial claim.
-            // retryAttemptCount includes the initial failed execution, so the
-            // third scheduled retry is still required to reach Core's terminal
-            // transition on a fourth consecutive failure.
-            guard retryAttemptCount <= maximumRetryAttempts else { return nil }
-            return now.addingTimeInterval(retryDelay)
-        }
-        if report.attempted >= jobBudget {
-            return now.addingTimeInterval(retryDelay)
-        }
-        return nil
+    static func nextMemoryWorkerAttempt(now: Date, report: IOSMemoryWorkerRunReport, jobBudget: Int, retryAttemptCount: Int) -> Date? {
+        if report.retryScheduled > 0 { return retryAttemptCount <= maximumRetryAttempts ? now.addingTimeInterval(retryDelay) : nil }
+        return report.attempted >= jobBudget ? now.addingTimeInterval(retryDelay) : nil
     }
 }
 
@@ -73,45 +42,20 @@ nonisolated struct ScheduledURLActionAgentRequest {
     let referenceComponent: AgentCoreContextComponent
 
     static func configuredPrompt(userPrompt: String?) -> String {
-        if let prompt = userPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
-            return prompt
-        }
+        if let prompt = userPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty { return prompt }
         return "Briefly summarize the supplied data in \(Locale.preferredLanguages.first ?? "en"). Report only facts supported by the source."
     }
 
-    static func make(
-        actionId: String,
-        sourceName: String,
-        sourceURL: String,
-        userPrompt: String?,
-        observedAt: Date,
-        candidates: [ModelInput.Candidate]
-    ) throws -> Self {
-        struct Reference: Encodable {
-            let sourceName: String
-            let sourceURL: String
-            let candidates: [ModelInput.Candidate]
-        }
-        let prompt = configuredPrompt(userPrompt: userPrompt)
-        let reference = Reference(sourceName: sourceName, sourceURL: sourceURL, candidates: candidates)
-        let data = try JSONEncoder().encode(reference)
-        guard let content = String(data: data, encoding: .utf8) else {
-            throw AgentCoreRuntimeError.invalidUTF8
-        }
+    static func make(actionId: String, sourceName: String, sourceURL: String, userPrompt: String?, observedAt: Date, candidates: [ModelInput.Candidate]) throws -> Self {
+        struct Reference: Encodable { let sourceName, sourceURL: String; let candidates: [ModelInput.Candidate] }
+        let data = try AppleJSONCodec.encoder.encode(Reference(sourceName: sourceName, sourceURL: sourceURL, candidates: candidates))
+        guard let content = String(data: data, encoding: .utf8) else { throw AgentCoreRuntimeError.invalidUTF8 }
         return Self(
-            prompt: prompt,
+            prompt: configuredPrompt(userPrompt: userPrompt),
             referenceComponent: AgentCoreContextComponent(
-                kind: .document,
-                id: actionId,
-                content: .string(content),
-                source: AgentCoreContextComponentSource(
-                    platform: .ios,
-                    uri: sourceURL,
-                    title: sourceName,
-                    mimeType: "application/json",
-                    observedAt: ISO8601DateFormatter().string(from: observedAt),
-                    authorization: "available"
-                )
+                kind: .document, id: actionId, content: .string(content),
+                source: AgentCoreContextComponentSource(platform: .ios, uri: sourceURL, title: sourceName, mimeType: "application/json",
+                    observedAt: AppleJSONCodec.iso8601String(from: observedAt), authorization: "available")
             )
         )
     }
@@ -201,340 +145,182 @@ public final class Scheduler {
         }
     }
     
-    /// Register background task handler (called from NolaApp.init).
+    private func applicationStateName() -> String {
+        #if canImport(UIKit)
+        switch UIApplication.shared.applicationState {
+        case .active: return "active"; case .inactive: return "inactive"; case .background: return "background"
+        @unknown default: return "unknown"
+        }
+        #else
+        return "unknown"
+        #endif
+    }
+
+    private static func bgTaskErrorDescription(_ error: NSError) -> String {
+        switch BGTaskScheduler.Error.Code(rawValue: error.code) {
+        case .unavailable: return NSLocalizedString("autogen.Scheduler.84908629", comment: "AUTOGEN")
+        case .tooManyPendingTaskRequests: return NSLocalizedString("autogen.Scheduler.8e8892f4", comment: "AUTOGEN")
+        case .notPermitted: return NSLocalizedString("autogen.Scheduler.a1191dd3", comment: "AUTOGEN")
+        default: return error.localizedDescription
+        }
+    }
+
+    private static func registerBGTask<T: BGTask>(
+        identifier: String, expectedType: T.Type, missingHandlerKey: String,
+        successKey: String, failureKey: String, handlerProvider: @escaping () -> ((T) -> Void)?
+    ) -> Bool {
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            guard let handler = handlerProvider() else {
+                Logger().log(.error, "Scheduler", NSLocalizedString(missingHandlerKey, comment: "AUTOGEN"),
+                             metadata: ["taskId": task.identifier, "hint": "Ensure ServiceContainer initializes scheduler during app launch"])
+                task.setTaskCompleted(success: false); return
+            }
+            guard let typed = task as? T else {
+                Logger().log(.error, "Scheduler", "Registered task returned unexpected BGTask type",
+                             metadata: ["taskId": task.identifier, "actualTaskType": String(describing: type(of: task)), "expectedTaskType": String(describing: expectedType)])
+                task.setTaskCompleted(success: false); return
+            }
+            handler(typed)
+        }
+        Logger().log(registered ? .info : .error, "Scheduler", NSLocalizedString(registered ? successKey : failureKey, comment: "AUTOGEN"), metadata: ["taskId": identifier])
+        return registered
+    }
+
     public static func registerBackgroundTasksEarly() {
         guard !backgroundRegistrationAttempted else { return }
         backgroundRegistrationAttempted = true
-        let successRefresh = BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { task in
-            if let handler = sharedHandler {
-                guard let refreshTask = task as? BGAppRefreshTask else {
-                    Logger().log(.error, "Scheduler", "Registered refresh task returned unexpected BGTask type", metadata: [
-                        "taskId": task.identifier,
-                        "actualTaskType": String(describing: type(of: task)),
-                        "expectedTaskType": "BGAppRefreshTask"
-                    ])
-                    task.setTaskCompleted(success: false)
-                    return
-                }
-                handler(refreshTask)
-            } else {
-                Logger().log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.abcf95e0", comment: "AUTOGEN"), metadata: [
-                    "taskId": task.identifier,
-                    "hint": "Ensure ServiceContainer initializes scheduler during app launch"
-                ])
-                task.setTaskCompleted(success: false)
-            }
-        }
-
-        let successProcessing = BGTaskScheduler.shared.register(forTaskWithIdentifier: processingTaskIdentifier, using: nil) { task in
-            if let handler = sharedProcessingHandler {
-                guard let processingTask = task as? BGProcessingTask else {
-                    Logger().log(.error, "Scheduler", "Registered processing task returned unexpected BGTask type", metadata: [
-                        "taskId": task.identifier,
-                        "actualTaskType": String(describing: type(of: task)),
-                        "expectedTaskType": "BGProcessingTask"
-                    ])
-                    task.setTaskCompleted(success: false)
-                    return
-                }
-                handler(processingTask)
-            } else {
-                Logger().log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.e74c7118", comment: "AUTOGEN"), metadata: [
-                    "taskId": task.identifier,
-                    "hint": "Ensure ServiceContainer initializes scheduler during app launch"
-                ])
-                task.setTaskCompleted(success: false)
-            }
-        }
-
-        refreshTaskRegistered = successRefresh
-        processingTaskRegistered = successProcessing
-
-        if successRefresh {
-            Logger().log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.0f36e286", comment: "AUTOGEN"), metadata: ["taskId": taskIdentifier])
-        } else {
-            Logger().log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.bc2069f7", comment: "AUTOGEN"), metadata: ["taskId": taskIdentifier])
-        }
-
-        if successProcessing {
-            Logger().log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.f9a58c29", comment: "AUTOGEN"), metadata: ["taskId": processingTaskIdentifier])
-        } else {
-            Logger().log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.d7afabe9", comment: "AUTOGEN"), metadata: ["taskId": processingTaskIdentifier])
-        }
+        refreshTaskRegistered = registerBGTask(identifier: taskIdentifier, expectedType: BGAppRefreshTask.self,
+            missingHandlerKey: "autogen.Scheduler.abcf95e0", successKey: "autogen.Scheduler.0f36e286", failureKey: "autogen.Scheduler.bc2069f7") { sharedHandler }
+        processingTaskRegistered = registerBGTask(identifier: processingTaskIdentifier, expectedType: BGProcessingTask.self,
+            missingHandlerKey: "autogen.Scheduler.e74c7118", successKey: "autogen.Scheduler.f9a58c29", failureKey: "autogen.Scheduler.d7afabe9") { sharedProcessingHandler }
     }
-    
+
     /// Schedule next background refresh (target time window).
     public func scheduleNextRefresh(targetHour: Int = 8) {
-        // Cancel any existing pending requests first
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskIdentifier)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingTaskIdentifier)
-        
-        let request = BGAppRefreshTaskRequest(identifier: Self.taskIdentifier)
 
         let now = Date()
         let nextDaily = nextDailySummaryDate(targetHour: targetHour, from: now)
         let nextScheduled = nextScheduledURLActionDate(from: now)
         let nextMemoryWorker = pendingMemoryWorkerWakeDate()
-
-        let nextRun = MemoryWorkerWakeSchedulingPolicy.nextRefreshDate(
-            now: now,
-            daily: nextDaily,
-            scheduledAction: nextScheduled,
-            memoryWorker: nextMemoryWorker
-        )
-
+        let nextRun = MemoryWorkerWakeSchedulingPolicy.nextRefreshDate(now: now, daily: nextDaily, scheduledAction: nextScheduled, memoryWorker: nextMemoryWorker)
+        let request = BGAppRefreshTaskRequest(identifier: Self.taskIdentifier)
         request.earliestBeginDate = nextRun
-        let iso = ISO8601DateFormatter()
-        let untilSec = Int(max(0, nextRun.timeIntervalSince(now)).rounded())
-
-        let bgRefreshStatusRaw: String = {
-            #if canImport(UIKit)
-            return String(UIApplication.shared.backgroundRefreshStatus.rawValue)
-            #else
-            return "unknown"
-            #endif
-        }()
 
         let bgRefreshStatusName = backgroundRefreshStatusName()
-
-        let shouldAttemptBGTaskScheduling: Bool = {
-            #if canImport(UIKit)
-            return UIApplication.shared.backgroundRefreshStatus == .available
-            #else
-            return false
-            #endif
-        }()
-
-        let lowPowerMode: String = {
-            #if canImport(UIKit)
-            return ProcessInfo.processInfo.isLowPowerModeEnabled ? "true" : "false"
-            #else
-            return "unknown"
-            #endif
-        }()
-
-        let appState: String = {
-            #if canImport(UIKit)
-            switch UIApplication.shared.applicationState {
-            case .active: return "active"
-            case .inactive: return "inactive"
-            case .background: return "background"
-            @unknown default: return "unknown"
-            }
-            #else
-            return "unknown"
-            #endif
-        }()
-
+        let appState = applicationStateName()
         #if canImport(UIKit)
-        if UIApplication.shared.backgroundRefreshStatus != .available {
+        let bgRefreshStatusRaw = String(UIApplication.shared.backgroundRefreshStatus.rawValue)
+        let shouldAttemptBGTaskScheduling = UIApplication.shared.backgroundRefreshStatus == .available
+        let lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled ? "true" : "false"
+        if !shouldAttemptBGTaskScheduling {
             container.logger.log(.warn, "Scheduler", "Background App Refresh is disabled/restricted; BGTask execution is not expected", metadata: [
-                "backgroundRefreshStatus": bgRefreshStatusRaw,
-                "backgroundRefreshStatusName": bgRefreshStatusName,
-                "lowPowerMode": lowPowerMode,
-                "appState": appState,
+                "backgroundRefreshStatus": bgRefreshStatusRaw, "backgroundRefreshStatusName": bgRefreshStatusName,
+                "lowPowerMode": lowPowerMode, "appState": appState,
                 "hint": "Check Settings > General > Background App Refresh (global + per-app), and Low Power Mode"
             ])
         }
+        #else
+        let bgRefreshStatusRaw = "unknown", shouldAttemptBGTaskScheduling = false, lowPowerMode = "unknown"
         #endif
+
         container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.dad3a85e", comment: "AUTOGEN"), metadata: [
-            "now": iso.string(from: now),
-            "nextRun": iso.string(from: nextRun),
+            "now": AppleJSONCodec.iso8601String(from: now), "nextRun": AppleJSONCodec.iso8601String(from: nextRun),
             "nextRunHuman": nextRun.formatted(date: .abbreviated, time: .shortened),
-            "untilNextRunSec": String(untilSec),
-            "nextDaily": iso.string(from: nextDaily),
-            "nextScheduledAction": nextScheduled.map { iso.string(from: $0) } ?? "none",
-            "nextMemoryWorker": nextMemoryWorker.map { iso.string(from: $0) } ?? "none",
-            "hasURLFetcher": "\(container.urlFetcher != nil)",
-            "targetHour": "\(targetHour)",
-            "backgroundRefreshStatus": bgRefreshStatusRaw,
-            "backgroundRefreshStatusName": bgRefreshStatusName,
-            "lowPowerMode": lowPowerMode,
-            "appState": appState
+            "untilNextRunSec": String(Int(max(0, nextRun.timeIntervalSince(now)).rounded())),
+            "nextDaily": AppleJSONCodec.iso8601String(from: nextDaily),
+            "nextScheduledAction": nextScheduled.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
+            "nextMemoryWorker": nextMemoryWorker.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
+            "hasURLFetcher": "\(container.urlFetcher != nil)", "targetHour": "\(targetHour)",
+            "backgroundRefreshStatus": bgRefreshStatusRaw, "backgroundRefreshStatusName": bgRefreshStatusName,
+            "lowPowerMode": lowPowerMode, "appState": appState
         ])
-        
-        // Submitting an unregistered identifier raises an Objective-C exception,
-        // not a Swift Error. Registration may be skipped or fail at launch.
+
         if shouldAttemptBGTaskScheduling && Self.refreshTaskRegistered {
             do {
                 try BGTaskScheduler.shared.submit(request)
                 container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.dc971e08", comment: "AUTOGEN"), metadata: [
                     "target": "\(targetHour):00",
                     "earliestBegin": request.earliestBeginDate?.formatted(date: .abbreviated, time: .shortened) ?? "none",
-                    "earliestBeginISO": request.earliestBeginDate.map { iso.string(from: $0) } ?? "none"
+                    "earliestBeginISO": request.earliestBeginDate.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none"
                 ])
-
-                // Debug: inspect pending task requests (best-effort)
                 BGTaskScheduler.shared.getPendingTaskRequests { requests in
                     let pendingRefresh = requests.filter { $0.identifier == Self.taskIdentifier }
                     let pendingProcessing = requests.filter { $0.identifier == Self.processingTaskIdentifier }
-                    let nextRefresh = pendingRefresh.first?.earliestBeginDate
-                    let nextProcessing = pendingProcessing.first?.earliestBeginDate
                     let metadata = [
-                        "totalPending": String(requests.count),
-                        "pendingRefresh": String(pendingRefresh.count),
-                        "nextRefreshEarliestISO": nextRefresh.map { iso.string(from: $0) } ?? "none",
+                        "totalPending": String(requests.count), "pendingRefresh": String(pendingRefresh.count),
+                        "nextRefreshEarliestISO": pendingRefresh.first?.earliestBeginDate.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
                         "pendingProcessing": String(pendingProcessing.count),
-                        "nextProcessingEarliestISO": nextProcessing.map { iso.string(from: $0) } ?? "none"
+                        "nextProcessingEarliestISO": pendingProcessing.first?.earliestBeginDate.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none"
                     ]
-                    Task { @MainActor in
-                        self.container.logger.log(.debug, "Scheduler", "BGTask pending requests", metadata: metadata)
-                    }
+                    Task { @MainActor in self.container.logger.log(.debug, "Scheduler", "BGTask pending requests", metadata: metadata) }
                 }
             } catch let error as NSError {
-            let errorCode = BGTaskScheduler.Error.Code(rawValue: error.code)
-            var errorDesc = error.localizedDescription
-            
-            switch errorCode {
-            case .unavailable:
-                errorDesc = NSLocalizedString("autogen.Scheduler.84908629", comment: "AUTOGEN")
-            case .tooManyPendingTaskRequests:
-                errorDesc = NSLocalizedString("autogen.Scheduler.8e8892f4", comment: "AUTOGEN")
-            case .notPermitted:
-                errorDesc = NSLocalizedString("autogen.Scheduler.a1191dd3", comment: "AUTOGEN")
-            default:
-                break
-            }
-            
-            container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.f88048d7", comment: "AUTOGEN"), metadata: [
-                "error": errorDesc,
-                "code": "\(error.code)",
-                "taskId": Self.taskIdentifier,
-                "earliestBeginISO": request.earliestBeginDate.map { iso.string(from: $0) } ?? "none"
-            ])
-            } catch {
-                container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.f88048d7", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
+                container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.f88048d7", comment: "AUTOGEN"), metadata: [
+                    "error": Self.bgTaskErrorDescription(error), "code": "\(error.code)", "taskId": Self.taskIdentifier,
+                    "earliestBeginISO": request.earliestBeginDate.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none"
+                ])
             }
         } else {
             container.logger.log(.info, "Scheduler", "Skipped background refresh submission", metadata: [
-                "registered": String(Self.refreshTaskRegistered),
-                "target": "\(targetHour):00",
-                "earliestBeginISO": request.earliestBeginDate.map { iso.string(from: $0) } ?? "none",
-                "backgroundRefreshStatus": bgRefreshStatusRaw,
-                "backgroundRefreshStatusName": bgRefreshStatusName
+                "registered": String(Self.refreshTaskRegistered), "target": "\(targetHour):00",
+                "earliestBeginISO": request.earliestBeginDate.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
+                "backgroundRefreshStatus": bgRefreshStatusRaw, "backgroundRefreshStatusName": bgRefreshStatusName
             ])
         }
 
-        // Schedule processing for the earliest URL action or durable Memory Worker wake.
-        if shouldAttemptBGTaskScheduling,
-           Self.processingTaskRegistered,
-           let processingDate = MemoryWorkerWakeSchedulingPolicy.nextProcessingDate(
-               now: now,
-               scheduledAction: nextScheduled,
-               memoryWorker: nextMemoryWorker
-           ) {
+        if shouldAttemptBGTaskScheduling, Self.processingTaskRegistered,
+           let processingDate = MemoryWorkerWakeSchedulingPolicy.nextProcessingDate(now: now, scheduledAction: nextScheduled, memoryWorker: nextMemoryWorker) {
             let processingRequest = BGProcessingTaskRequest(identifier: Self.processingTaskIdentifier)
             processingRequest.requiresNetworkConnectivity = true
             processingRequest.requiresExternalPower = false
-
             processingRequest.earliestBeginDate = processingDate
-
-            let untilProcSec = Int(max(0, processingDate.timeIntervalSince(now)).rounded())
             container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.67c471a2", comment: "AUTOGEN"), metadata: [
-                "now": iso.string(from: now),
-                "nextScheduledAction": nextScheduled.map { iso.string(from: $0) } ?? "none",
-                "nextMemoryWorker": nextMemoryWorker.map { iso.string(from: $0) } ?? "none",
-                "earliestBeginISO": iso.string(from: processingDate),
-                "untilEarliestSec": String(untilProcSec),
-                "requiresNetwork": "true"
+                "now": AppleJSONCodec.iso8601String(from: now),
+                "nextScheduledAction": nextScheduled.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
+                "nextMemoryWorker": nextMemoryWorker.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none",
+                "earliestBeginISO": AppleJSONCodec.iso8601String(from: processingDate),
+                "untilEarliestSec": String(Int(max(0, processingDate.timeIntervalSince(now)).rounded())), "requiresNetwork": "true"
             ])
-
             do {
                 try BGTaskScheduler.shared.submit(processingRequest)
                 container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.61d32f61", comment: "AUTOGEN"), metadata: [
                     "earliestBegin": processingRequest.earliestBeginDate?.formatted(date: .abbreviated, time: .shortened) ?? "none",
-                    "earliestBeginISO": processingRequest.earliestBeginDate.map { iso.string(from: $0) } ?? "none"
+                    "earliestBeginISO": processingRequest.earliestBeginDate.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none"
                 ])
             } catch let error as NSError {
-                let errorCode = BGTaskScheduler.Error.Code(rawValue: error.code)
-                var errorDesc = error.localizedDescription
-                switch errorCode {
-                case .unavailable:
-                    errorDesc = NSLocalizedString("autogen.Scheduler.84908629", comment: "AUTOGEN")
-                case .tooManyPendingTaskRequests:
-                    errorDesc = NSLocalizedString("autogen.Scheduler.8e8892f4", comment: "AUTOGEN")
-                case .notPermitted:
-                    errorDesc = NSLocalizedString("autogen.Scheduler.a1191dd3", comment: "AUTOGEN")
-                default:
-                    break
-                }
                 container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.141780c1", comment: "AUTOGEN"), metadata: [
-                    "error": errorDesc,
-                    "code": "\(error.code)",
-                    "taskId": Self.processingTaskIdentifier,
-                    "earliestBeginISO": processingRequest.earliestBeginDate.map { iso.string(from: $0) } ?? "none"
+                    "error": Self.bgTaskErrorDescription(error), "code": "\(error.code)", "taskId": Self.processingTaskIdentifier,
+                    "earliestBeginISO": processingRequest.earliestBeginDate.map { AppleJSONCodec.iso8601String(from: $0) } ?? "none"
                 ])
-            } catch {
-                container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.141780c1", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
             }
         }
-
-        // Foreground best-effort fallback: if the app is active around the due time,
-        // run scheduled URL actions automatically without relying on BGTask.
         scheduleForegroundScheduledURLTimer(nextScheduled: nextScheduled)
     }
 
     private func scheduleForegroundScheduledURLTimer(nextScheduled: Date?) {
-        // Only meaningful when URLFetcher exists and we have a scheduled time.
         guard container.urlFetcher != nil, let nextScheduled else {
-            foregroundScheduledURLTimer?.cancel()
-            foregroundScheduledURLTimer = nil
-            foregroundScheduledURLFireDate = nil
-            return
+            foregroundScheduledURLTimer?.cancel(); foregroundScheduledURLTimer = nil; foregroundScheduledURLFireDate = nil; return
         }
-
-        // Avoid thrashing: if timer already targets this same time (within 1s), keep it.
-        if let existing = foregroundScheduledURLFireDate, abs(existing.timeIntervalSince(nextScheduled)) < 1 {
-            return
-        }
-
+        if let existing = foregroundScheduledURLFireDate, abs(existing.timeIntervalSince(nextScheduled)) < 1 { return }
         foregroundScheduledURLTimer?.cancel()
-
         foregroundScheduledURLFireDate = nextScheduled
-        let iso = ISO8601DateFormatter()
         container.logger.log(.debug, "Scheduler", "Scheduled foreground timer for scheduled URL actions", metadata: [
-            "fireAtISO": iso.string(from: nextScheduled),
-            "fireAtHuman": nextScheduled.formatted(date: .abbreviated, time: .shortened)
+            "fireAtISO": AppleJSONCodec.iso8601String(from: nextScheduled), "fireAtHuman": nextScheduled.formatted(date: .abbreviated, time: .shortened)
         ])
-
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        let deadline = DispatchTime.now() + max(0, nextScheduled.timeIntervalSinceNow)
-        timer.schedule(deadline: deadline, leeway: .seconds(1))
+        timer.schedule(deadline: DispatchTime.now() + max(0, nextScheduled.timeIntervalSinceNow), leeway: .seconds(1))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-
-            let state: String = {
-                #if canImport(UIKit)
-                switch UIApplication.shared.applicationState {
-                case .active: return "active"
-                case .inactive: return "inactive"
-                case .background: return "background"
-                @unknown default: return "unknown"
-                }
-                #else
-                return "unknown"
-                #endif
-            }()
-
             self.container.logger.log(.info, "Scheduler", "Foreground timer fired for scheduled URL actions", metadata: [
-                "nowISO": iso.string(from: Date()),
-                "appState": state
+                "nowISO": AppleJSONCodec.iso8601String(from: Date()), "appState": self.applicationStateName()
             ])
-
             Task { [weak self] in
-                guard let self else { return }
-                guard self.tryAcquireRunLock(reason: "ForegroundTimer") else { return }
+                guard let self, self.tryAcquireRunLock(reason: "ForegroundTimer") else { return }
                 defer { self.releaseRunLock() }
-                let pastWindow: TimeInterval = 7 * 24 * 3600
-                let futureWindow: TimeInterval = 7 * 24 * 3600
-                _ = await self.executeScheduledURLActions(
-                    isBackground: false,
-                    pastWindow: pastWindow,
-                    futureWindow: futureWindow,
-                    sourcesOverride: nil,
-                    respectQuietHours: true,
-                    dedupeKeyMode: .scheduled
-                )
+                let week: TimeInterval = 7 * 24 * 3600
+                _ = await self.executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: nil, respectQuietHours: true, dedupeKeyMode: .scheduled)
                 self.scheduleNextRefresh()
             }
         }
@@ -545,154 +331,76 @@ public final class Scheduler {
     // MARK: - Next-run calculation
 
     private func nextDailySummaryDate(targetHour: Int, from now: Date) -> Date {
-        var components = Calendar.current.dateComponents([.year, .month, .day], from: now)
-        components.hour = targetHour
-        components.minute = 0
-        components.second = 0
-        if let todayTarget = Calendar.current.date(from: components), todayTarget > now {
-            return todayTarget
-        }
-        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(24 * 3600)
-        var tomorrowComponents = Calendar.current.dateComponents([.year, .month, .day], from: tomorrow)
-        tomorrowComponents.hour = targetHour
-        tomorrowComponents.minute = 0
-        tomorrowComponents.second = 0
-        return Calendar.current.date(from: tomorrowComponents) ?? tomorrow
+        let cal = Calendar.current
+        var c = cal.dateComponents([.year, .month, .day], from: now)
+        c.hour = targetHour; c.minute = 0; c.second = 0
+        if let today = cal.date(from: c), today > now { return today }
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
+        var tc = cal.dateComponents([.year, .month, .day], from: tomorrow)
+        tc.hour = targetHour; tc.minute = 0; tc.second = 0
+        return cal.date(from: tc) ?? tomorrow
     }
 
     private func nextScheduledURLActionDate(from now: Date) -> Date? {
         guard let fetcher = container.urlFetcher else { return nil }
         let scheduledSources = fetcher.getConfiguredScheduledSources()
         guard !scheduledSources.isEmpty else { return nil }
-
-        let iso = ISO8601DateFormatter()
         let tz = TimeZone.current
         container.logger.log(.debug, "Scheduler", "Computing scheduled URL candidates", metadata: [
-            "now": iso.string(from: now),
-            "timeZone": tz.identifier,
-            "tzOffsetSec": String(tz.secondsFromGMT(for: now)),
-            "sources": String(scheduledSources.count)
+            "now": AppleJSONCodec.iso8601String(from: now), "timeZone": tz.identifier,
+            "tzOffsetSec": String(tz.secondsFromGMT(for: now)), "sources": String(scheduledSources.count)
         ])
-
-        var best: Date? = nil
+        var best: Date?
         for source in scheduledSources {
-            guard let freq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) else {
-                continue
-            }
-            if freq == "manual" {
-                continue
-            }
-            if freq == "once",
-               let targetDate = source.scheduledDate {
-                let toleranceSec: TimeInterval = 5 * 60
-                if let lastFetch = source.lastFetchDate,
-                   lastFetch >= targetDate.addingTimeInterval(-toleranceSec) {
-                    continue
-                }
+            guard let freq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency), freq != "manual" else { continue }
+            if freq == "once", let targetDate = source.scheduledDate {
+                if let lastFetch = source.lastFetchDate, lastFetch >= targetDate.addingTimeInterval(-300) { continue }
                 let candidate = max(targetDate, now)
-                if best == nil || candidate < best! {
-                    best = candidate
-                }
+                if best == nil || candidate < best! { best = candidate }
                 continue
             }
-
             guard let candidate = source.recurringPlan?.next(after: now) else { continue }
             if best == nil || candidate < best! {
                 best = candidate
                 container.logger.log(.debug, "Scheduler", "Scheduled URL best updated", metadata: [
-                    "best": iso.string(from: candidate),
-                    "sourceId": source.id.uuidString,
-                    "sourceName": source.name
+                    "best": AppleJSONCodec.iso8601String(from: candidate), "sourceId": source.id.uuidString, "sourceName": source.name
                 ])
             }
         }
-
-        if let best {
-            container.logger.log(.debug, "Scheduler", "Next scheduled URL action computed", metadata: [
-                "now": iso.string(from: now),
-                "best": iso.string(from: best),
-                "sources": String(scheduledSources.count)
-            ])
-        } else {
-            container.logger.log(.debug, "Scheduler", "No eligible scheduled URL action time", metadata: [
-                "sources": String(scheduledSources.count)
-            ])
-        }
+        container.logger.log(.debug, "Scheduler", best == nil ? "No eligible scheduled URL action time" : "Next scheduled URL action computed",
+                             metadata: best.map { ["now": AppleJSONCodec.iso8601String(from: now), "best": AppleJSONCodec.iso8601String(from: $0), "sources": String(scheduledSources.count)] } ?? ["sources": String(scheduledSources.count)])
         return best
     }
-    
-    /// Manual trigger: generate summary and notify.
+
     public func generateSummaryNow() async throws {
         container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.af60885d", comment: "AUTOGEN"))
         try await performSummary(isBackground: false)
     }
 
-    /// Manual trigger: run scheduled URL actions immediately (without running the daily summary).
-    ///
-    /// - Note: This runs *only* scheduled URL actions (fetch + best-effort report/notify + run record).
-    ///         It does not fetch other data sources and does not generate the daily summary.
-    /// - Returns: `true` if there are configured scheduled URL actions to run.
     public func runScheduledURLActionsNow() async -> Bool {
         guard let fetcher = container.urlFetcher else { return false }
-
         let sources = fetcher.sources.filter { $0.enabled && $0.isScheduledAutomation }
-
-        guard !sources.isEmpty else {
-            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.0df7a9f3", comment: "AUTOGEN"))
-            return false
-        }
-
+        guard !sources.isEmpty else { container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.0df7a9f3", comment: "AUTOGEN")); return false }
         container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.700374cd", comment: "AUTOGEN"), metadata: ["sources": "\(sources.count)"])
-
-        let pastWindow: TimeInterval = 7 * 24 * 3600
-        let futureWindow: TimeInterval = 7 * 24 * 3600
-        _ = await executeScheduledURLActions(
-            isBackground: false,
-            pastWindow: pastWindow,
-            futureWindow: futureWindow,
-            sourcesOverride: sources,
-            respectQuietHours: false,
-            dedupeKeyMode: .manualPerRun
-        )
-
+        let week: TimeInterval = 7 * 24 * 3600
+        _ = await executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: sources, respectQuietHours: false, dedupeKeyMode: .manualPerRun)
         return true
     }
 
-    /// Manual trigger: run a single scheduled URL action immediately.
-    ///
-    /// Returns the ID of this manual occurrence when the source is eligible.
     public func runScheduledURLActionNow(sourceId: UUID) async -> String? {
         guard let fetcher = container.urlFetcher else { return nil }
-
         guard let source = fetcher.sources.first(where: { $0.id == sourceId }) else {
-            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.c17e8c5b", comment: "AUTOGEN"), metadata: ["sourceId": sourceId.uuidString])
-            return nil
+            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.c17e8c5b", comment: "AUTOGEN"), metadata: ["sourceId": sourceId.uuidString]); return nil
         }
-
         guard source.enabled else {
-            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.f7092ea4", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString])
-            return nil
+            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.f7092ea4", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString]); return nil
         }
-
         guard source.isScheduledAutomation else {
-            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.04018530", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString])
-            return nil
+            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.04018530", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString]); return nil
         }
-
         container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.dfdee7e7", comment: "AUTOGEN"), metadata: ["source": source.name, "sourceId": sourceId.uuidString])
-
-        let pastWindow: TimeInterval = 7 * 24 * 3600
-        let futureWindow: TimeInterval = 7 * 24 * 3600
-        let runID = UUID().uuidString
-        _ = await executeScheduledURLActions(
-            isBackground: false,
-            pastWindow: pastWindow,
-            futureWindow: futureWindow,
-            sourcesOverride: [source],
-            respectQuietHours: false,
-            dedupeKeyMode: .manualPerRun, manualRunID: runID
-        )
-
+        let week: TimeInterval = 7 * 24 * 3600, runID = UUID().uuidString
+        _ = await executeScheduledURLActions(isBackground: false, pastWindow: week, futureWindow: week, sourcesOverride: [source], respectQuietHours: false, dedupeKeyMode: .manualPerRun, manualRunID: runID)
         return runID
     }
     
@@ -763,35 +471,19 @@ public final class Scheduler {
         }
     }
     
-    private func handleBackgroundRefresh(task: BGAppRefreshTask) {
-        container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.3f737a0e", comment: "AUTOGEN"), metadata: [
-            "taskId": task.identifier,
-            "time": Date().formatted(date: .omitted, time: .complete)
-        ])
-
-        // Capture notification authorization snapshot for diagnosis (best-effort)
-        Task {
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
-            self.container.logger.log(.debug, "Scheduler", "Notification settings snapshot", metadata: [
-                "authStatus": "\(settings.authorizationStatus.rawValue)",
-                "alertSetting": "\(settings.alertSetting.rawValue)",
-                "soundSetting": "\(settings.soundSetting.rawValue)",
-                "badgeSetting": "\(settings.badgeSetting.rawValue)"
-            ])
-        }
-        
+    private func runBackgroundTask(
+        _ task: BGTask, reason: String, startKey: String, expireKey: String, expiredSkipKey: String,
+        body: @escaping () async throws -> Void
+    ) {
+        container.logger.log(.info, "Scheduler", NSLocalizedString(startKey, comment: "AUTOGEN"),
+                             metadata: ["taskId": task.identifier, "time": Date().formatted(date: .omitted, time: .complete)])
         let completionState = BackgroundTaskCompletionState()
-        
         task.expirationHandler = {
             let shouldComplete = completionState.expire()
-            self.container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.6709783d", comment: "AUTOGEN"))
-            if shouldComplete {
-                task.setTaskCompleted(success: false)
-            }
-            // Re-schedule even if task expired to ensure next opportunity
+            self.container.logger.log(.warn, "Scheduler", NSLocalizedString(expireKey, comment: "AUTOGEN"))
+            if shouldComplete { task.setTaskCompleted(success: false) }
             self.scheduleNextRefresh()
         }
-        
         Task {
             var success = false
             defer {
@@ -800,99 +492,48 @@ public final class Scheduler {
                     scheduleNextRefresh()
                 }
             }
-            guard tryAcquireRunLock(reason: "BGAppRefresh") else {
-                success = true // not a failure, just a skip
+            guard tryAcquireRunLock(reason: reason) else { success = true; return }
+            defer { releaseRunLock() }
+            guard !completionState.expired else {
+                container.logger.log(.warn, "Scheduler", NSLocalizedString(expiredSkipKey, comment: "AUTOGEN"))
                 return
             }
-            defer { releaseRunLock() }
-            do {
-                // Check if task already expired
-                guard !completionState.expired else {
-                    container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.176d4835", comment: "AUTOGEN"))
-                    return
-                }
+            do { try await body(); success = true }
+            catch { container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.3a8e3c6a", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription]) }
+        }
+    }
 
-                self.container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.d5152143", comment: "AUTOGEN"), metadata: [
-                    "quietHours": "\(self.rules.isQuietHours())",
-                    "hasURLFetcher": "\(self.container.urlFetcher != nil)"
-                ])
-                
-                try await performSummary(isBackground: true)
-                await processPendingMemoryWorkers(reason: "BGAppRefresh")
-                success = true
-                container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.c9e93c9b", comment: "AUTOGEN"))
-            } catch {
-                container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.3a8e3c6a", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
-            }
-            
+    private func handleBackgroundRefresh(task: BGAppRefreshTask) {
+        Task {
+            let s = await UNUserNotificationCenter.current().notificationSettings()
+            self.container.logger.log(.debug, "Scheduler", "Notification settings snapshot", metadata: [
+                "authStatus": "\(s.authorizationStatus.rawValue)", "alertSetting": "\(s.alertSetting.rawValue)",
+                "soundSetting": "\(s.soundSetting.rawValue)", "badgeSetting": "\(s.badgeSetting.rawValue)"
+            ])
+        }
+        runBackgroundTask(task, reason: "BGAppRefresh", startKey: "autogen.Scheduler.3f737a0e", expireKey: "autogen.Scheduler.6709783d", expiredSkipKey: "autogen.Scheduler.176d4835") {
+            self.container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.d5152143", comment: "AUTOGEN"),
+                                      metadata: ["quietHours": "\(self.rules.isQuietHours())", "hasURLFetcher": "\(self.container.urlFetcher != nil)"])
+            try await self.performSummary(isBackground: true)
+            await self.processPendingMemoryWorkers(reason: "BGAppRefresh")
+            self.container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.c9e93c9b", comment: "AUTOGEN"))
         }
     }
 
     private func handleBackgroundProcessing(task: BGProcessingTask) {
-        container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.ed22106a", comment: "AUTOGEN"), metadata: [
-            "taskId": task.identifier,
-            "time": Date().formatted(date: .omitted, time: .complete)
-        ])
-
-        let completionState = BackgroundTaskCompletionState()
-        task.expirationHandler = {
-            let shouldComplete = completionState.expire()
-            self.container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.7e3b2c88", comment: "AUTOGEN"))
-            if shouldComplete {
-                task.setTaskCompleted(success: false)
-            }
-            self.scheduleNextRefresh()
-        }
-
-        Task {
-            var success = false
-            defer {
-                if completionState.completeIfActive() {
-                    task.setTaskCompleted(success: success)
-                    scheduleNextRefresh()
-                }
-            }
-            guard tryAcquireRunLock(reason: "BGProcessing") else {
-                success = true
-                return
-            }
-            defer { releaseRunLock() }
-            guard !completionState.expired else {
-                container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.aae7761e", comment: "AUTOGEN"))
-                return
-            }
-
-            // Memory jobs have their own Application-owned readiness and
-            // lease policy. Process them before the scheduled-URL gate below;
-            // otherwise a future URL deadline can make a cold/background wake
-            // return without ever claiming an already-ready memory job.
-            await processPendingMemoryWorkers(reason: "BGProcessing")
-
-            // Only execute scheduled URL actions when we are at/after the scheduled time (with tolerance).
+        runBackgroundTask(task, reason: "BGProcessing", startKey: "autogen.Scheduler.ed22106a", expireKey: "autogen.Scheduler.7e3b2c88", expiredSkipKey: "autogen.Scheduler.aae7761e") {
+            await self.processPendingMemoryWorkers(reason: "BGProcessing")
             let now = Date()
-            if let next = self.nextScheduledURLActionDate(from: now) {
-                let toleranceSec: TimeInterval = 60
-                if now < next.addingTimeInterval(-toleranceSec) {
-                    container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.7704a080", comment: "AUTOGEN"), metadata: [
-                        "now": ISO8601DateFormatter().string(from: now),
-                        "nextScheduledAction": ISO8601DateFormatter().string(from: next)
-                    ])
-                    success = true
-                    return
-                }
+            if let next = self.nextScheduledURLActionDate(from: now), now < next.addingTimeInterval(-60) {
+                self.container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.7704a080", comment: "AUTOGEN"),
+                                          metadata: ["now": AppleJSONCodec.iso8601String(from: now), "nextScheduledAction": AppleJSONCodec.iso8601String(from: next)])
+                return
             }
-
-            self.container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.1c5c5747", comment: "AUTOGEN"), metadata: [
-                "hasURLFetcher": "\(self.container.urlFetcher != nil)",
-                "quietHours": "\(self.rules.isQuietHours())"
-            ])
-
-            let pastWindow: TimeInterval = 7 * 24 * 3600
-            let futureWindow: TimeInterval = 7 * 24 * 3600
-            _ = await executeScheduledURLActions(isBackground: true, pastWindow: pastWindow, futureWindow: futureWindow)
-            success = true
-            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.1c099943", comment: "AUTOGEN"))
-
+            self.container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.1c5c5747", comment: "AUTOGEN"),
+                                      metadata: ["hasURLFetcher": "\(self.container.urlFetcher != nil)", "quietHours": "\(self.rules.isQuietHours())"])
+            let week: TimeInterval = 7 * 24 * 3600
+            _ = await self.executeScheduledURLActions(isBackground: true, pastWindow: week, futureWindow: week)
+            self.container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.1c099943", comment: "AUTOGEN"))
         }
     }
     
@@ -949,23 +590,9 @@ public final class Scheduler {
             return
         }
 
-        // Build a ModelInput from candidates and ask the LLM for a short summary/priority list.
-        let iso = ISO8601DateFormatter()
-        let startStr = iso.string(from: Date().addingTimeInterval(-pastWindow))
-        let endStr = iso.string(from: Date().addingTimeInterval(futureWindow))
-        let dateRange = ModelInput.DateRange(start: startStr, end: endStr)
-        let modelCandidates: [ModelInput.Candidate] = candidates.prefix(20).map { nc in
-            return ModelInput.Candidate(
-                type: nc.event.sourceType.rawValue,
-                title: nc.event.title,
-                name: nil,
-                date: nc.event.due,
-                start: nc.event.start,
-                due: nc.event.due,
-                relation: nil,
-                notesTag: nil,
-                durationMin: nil
-            )
+        let dateRange = ModelInput.DateRange(start: AppleJSONCodec.iso8601String(from: Date().addingTimeInterval(-pastWindow)), end: AppleJSONCodec.iso8601String(from: Date().addingTimeInterval(futureWindow)))
+        let modelCandidates: [ModelInput.Candidate] = candidates.prefix(20).map {
+            ModelInput.Candidate(type: $0.event.sourceType.rawValue, title: $0.event.title, name: nil, date: $0.event.due, start: $0.event.start, due: $0.event.due, relation: nil, notesTag: nil, durationMin: nil)
         }
 
         let modelInput = ModelInput(dateRange: dateRange, candidates: modelCandidates, userPrefs: [:])
@@ -982,154 +609,61 @@ public final class Scheduler {
             
             container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.67db48b7", comment: "AUTOGEN"), metadata: ["durationMs": String(format: "%.2f", llmDuration * 1000), "provider": container.llmClient is LocalProvider ? "local" : "cloud"])
             
-            let today = DateFormatter.dayFormatter.string(from: Date())
-            let dailySummary = DailySummary(
-                date: today,
-                items: llmOutput.items,
-                explain: llmOutput.explain,
-                generatedAt: Date(),
-                lastRefresh: Date()
-            )
-            do {
-                try container.summaryStorage.saveSummary(dailySummary)
-                container.logger.log(.info, "Scheduler", "Saved daily summary", metadata: ["items": "\(llmOutput.items.count)"])
-            } catch {
-                container.logger.log(.error, "Scheduler", "Failed to save summary", metadata: ["error": error.localizedDescription])
+            let dailySummary = DailySummary(date: DateFormatter.dayFormatter.string(from: Date()), items: llmOutput.items, explain: llmOutput.explain, generatedAt: Date(), lastRefresh: Date())
+            do { try container.summaryStorage.saveSummary(dailySummary); container.logger.log(.info, "Scheduler", "Saved daily summary", metadata: ["items": "\(llmOutput.items.count)"]) }
+            catch { container.logger.log(.error, "Scheduler", "Failed to save summary", metadata: ["error": error.localizedDescription]) }
+
+            let processed: [ProcessedEvent] = container.dataTransformer?.transform(modelOutput: llmOutput, sourceId: "scheduler", sourceType: .manual) ?? llmOutput.items.map { item in
+                ProcessedEvent(id: UUID().uuidString, source: .reminder, sourceType: .manual, sourceId: "scheduler", title: item.text, date: nil, start: nil, due: nil,
+                    priority: item.priority, tags: nil, dedupeKey: item.dedupeKey, provenance: ["llmText": .string(item.text), "explain": .string(llmOutput.explain ?? "")], metadata: [:], notes: nil, hash: item.text.hashValue)
             }
+            container.logger.log(.debug, "Scheduler", "Notification pipeline status", metadata: ["hasUnifiedStorage": "\(container.unifiedStorage != nil)"])
 
-            // Transform LLM output using dataTransformer
-            let processed: [ProcessedEvent]
-            if let transformer = container.dataTransformer {
-                processed = transformer.transform(modelOutput: llmOutput, sourceId: "scheduler", sourceType: .manual)
-            } else {
-                // Fallback: create ProcessedEvent directly from LLM items
-                processed = llmOutput.items.map { item in
-                    ProcessedEvent(
-                        id: UUID().uuidString,
-                        source: .reminder,
-                        sourceType: .manual,
-                        sourceId: "scheduler",
-                        title: item.text,
-                        date: nil,
-                        start: nil,
-                        due: nil,
-                        priority: item.priority,
-                        tags: nil,
-                        dedupeKey: item.dedupeKey,
-                        provenance: ["llmText": .string(item.text), "explain": .string(llmOutput.explain ?? "")],
-                        metadata: [:],
-                        notes: nil,
-                        hash: item.text.hashValue
-                    )
-                }
-            }
-
-            // Persist and schedule notifications via unified services if available
-            container.logger.log(.debug, "Scheduler", "Notification pipeline status", metadata: [
-                "hasUnifiedStorage": "\(container.unifiedStorage != nil)"
-            ])
-
-            let aggregatedCalendarEvent: ProcessedEvent? = {
-                guard shouldAggregateCalendarNotifications else { return nil }
-                let calendarEvents = processed.filter { calendarCandidateKeys.contains($0.dedupeKey) }
-                guard calendarEvents.count > 1 else { return nil }
-                return makeAggregatedCalendarNotificationEvent(from: calendarEvents)
-            }()
-            let aggregatedCalendarKeys = Set(processed.filter { calendarCandidateKeys.contains($0.dedupeKey) }.map { $0.dedupeKey })
+            let calendarEvents = processed.filter { calendarCandidateKeys.contains($0.dedupeKey) }
+            let aggregatedCalendarEvent: ProcessedEvent? = (shouldAggregateCalendarNotifications && calendarEvents.count > 1) ? makeAggregatedCalendarNotificationEvent(from: calendarEvents) : nil
+            let aggregatedCalendarKeys = Set(calendarEvents.map(\.dedupeKey))
             var hasScheduledAggregatedCalendar = false
 
             func scheduleProcessedEvent(_ event: ProcessedEvent) async throws {
-                let date: Date? = {
-                    if let s = event.start, let d = ISO8601DateFormatter().date(from: s) { return d }
-                    if let dStr = event.due, let d = ISO8601DateFormatter().date(from: dStr) { return d }
-                    return nil
-                }()
-                let text = notificationText(for: event)
-                let candidate = NotificationCandidate(event: event, dedupeKey: event.dedupeKey, text: text, actionType: .openCalendar)
+                let date = event.start.flatMap { AppleJSONCodec.parseISO8601Date($0) } ?? event.due.flatMap { AppleJSONCodec.parseISO8601Date($0) }
+                let candidate = NotificationCandidate(event: event, dedupeKey: event.dedupeKey, text: notificationText(for: event), actionType: .openCalendar)
                 if let nm = container.notificationManager {
                     do { _ = try nm.post(candidate: candidate) } catch { container.logger.log(.warn, "Scheduler", "Failed to persist notification candidate before scheduling", metadata: ["error": error.localizedDescription]) }
                 }
                 let ok = await container.unifiedNotificationService.scheduleNotification(for: event, at: date)
-                if !ok, let queue = container.candidateQueue {
-                    queue.enqueue([event])
-                    container.logger.log(.info, "Scheduler", "Queued notification after scheduling failure", metadata: ["dedupeKey": event.dedupeKey])
-                } else {
-                    container.logger.log(.debug, "Scheduler", "Scheduled notification", metadata: ["dedupeKey": event.dedupeKey])
-                }
+                if !ok, let queue = container.candidateQueue { queue.enqueue([event]); container.logger.log(.info, "Scheduler", "Queued notification after scheduling failure", metadata: ["dedupeKey": event.dedupeKey]) }
+                else { container.logger.log(.debug, "Scheduler", "Scheduled notification", metadata: ["dedupeKey": event.dedupeKey]) }
             }
 
             for event in processed {
-                do {
-                    try container.unifiedStorage?.saveProcessedEvent(event)
-                } catch {
-                    container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.7cb0753d", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
-                }
-
+                do { try container.unifiedStorage?.saveProcessedEvent(event) }
+                catch { container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.7cb0753d", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription]) }
                 if shouldAggregateCalendarNotifications, aggregatedCalendarKeys.contains(event.dedupeKey) {
                     if !hasScheduledAggregatedCalendar, let aggregatedCalendarEvent {
-                        do {
-                            try container.unifiedStorage?.saveProcessedEvent(aggregatedCalendarEvent)
-                        } catch {
-                            container.logger.log(.warn, "Scheduler", "Failed to save aggregated calendar event", metadata: ["error": error.localizedDescription])
-                        }
+                        do { try container.unifiedStorage?.saveProcessedEvent(aggregatedCalendarEvent) }
+                        catch { container.logger.log(.warn, "Scheduler", "Failed to save aggregated calendar event", metadata: ["error": error.localizedDescription]) }
                         try await scheduleProcessedEvent(aggregatedCalendarEvent)
-                        rules.markSent(aggregatedCalendarEvent.dedupeKey)
-                        hasScheduledAggregatedCalendar = true
-
-                        for dedupeKey in aggregatedCalendarKeys {
-                            rules.markSent(dedupeKey)
-                        }
+                        rules.markSent(aggregatedCalendarEvent.dedupeKey); hasScheduledAggregatedCalendar = true
+                        for dedupeKey in aggregatedCalendarKeys { rules.markSent(dedupeKey) }
                     }
                     continue
                 }
-
-                try await scheduleProcessedEvent(event)
-                rules.markSent(event.dedupeKey)
+                try await scheduleProcessedEvent(event); rules.markSent(event.dedupeKey)
             }
-            // Use Rust scheduler to compute schedule and optionally log
-            if let processedData = try? JSONEncoder().encode(processed), let scheduleRes = RustInterop.schedulerSchedule(processedData, targetHour: 8) {
-                for sd in scheduleRes {
-                    container.logger.log(.debug, "Scheduler", "Rust scheduler computed time", metadata: ["event": sd.event.id, "scheduledTime": sd.scheduledTime ?? "none"]) 
-                }
+            if let processedData = try? AppleJSONCodec.encoder.encode(processed), let scheduleRes = RustInterop.schedulerSchedule(processedData, targetHour: 8) {
+                for sd in scheduleRes { container.logger.log(.debug, "Scheduler", "Rust scheduler computed time", metadata: ["event": sd.event.id, "scheduledTime": sd.scheduledTime ?? "none"]) }
             }
-                // If there are no processed items but the LLM provided an explain text, send a summary notification
-                if processed.isEmpty, let explain = llmOutput.explain, !explain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    container.logger.log(.info, "Scheduler", "LLM returned explain-only summary; creating summary notification")
-                    let day = DateFormatter.dayFormatter.string(from: Date())
-                    let digestPrefix = SHA256.hash(data: Data(explain.utf8))
-                        .prefix(8)
-                        .map { String(format: "%02x", $0) }
-                        .joined()
-                    let dedupeKey = "summary:\(day):\(digestPrefix)"
-
-                    let summaryEvent = ProcessedEvent(
-                        id: UUID().uuidString,
-                        source: .reminder,
-                        sourceType: .manual,
-                        sourceId: "scheduler_summary",
-                        title: String(explain.prefix(240)),
-                        date: nil,
-                        start: nil,
-                        due: nil,
-                        priority: 0.5,
-                        tags: nil,
-                        dedupeKey: dedupeKey,
-                        provenance: ["explain": .string(explain)],
-                        metadata: ["generatedBy": "scheduler"],
-                        notes: nil,
-                        hash: explain.hashValue
-                    )
-
-                    let ok = await container.unifiedNotificationService.scheduleNotification(for: summaryEvent, at: nil)
-                    if ok {
-                        container.logger.log(.debug, "Scheduler", "Scheduled summary", metadata: ["dedupeKey": dedupeKey])
-                    } else if let queue = container.candidateQueue {
-                        queue.enqueue([summaryEvent])
-                        container.logger.log(.info, "Scheduler", "Enqueued summary event for replay", metadata: ["dedupeKey": dedupeKey])
-                    } else {
-                        container.logger.log(.warn, "Scheduler", "Summary notification could not be scheduled", metadata: ["dedupeKey": dedupeKey])
-                    }
-                }
+            if processed.isEmpty, let explain = llmOutput.explain, !explain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                container.logger.log(.info, "Scheduler", "LLM returned explain-only summary; creating summary notification")
+                let digestPrefix = SHA256.hash(data: Data(explain.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+                let dedupeKey = "summary:\(DateFormatter.dayFormatter.string(from: Date())):\(digestPrefix)"
+                let summaryEvent = ProcessedEvent(id: UUID().uuidString, source: .reminder, sourceType: .manual, sourceId: "scheduler_summary", title: String(explain.prefix(240)),
+                    date: nil, start: nil, due: nil, priority: 0.5, tags: nil, dedupeKey: dedupeKey, provenance: ["explain": .string(explain)], metadata: ["generatedBy": "scheduler"], notes: nil, hash: explain.hashValue)
+                let ok = await container.unifiedNotificationService.scheduleNotification(for: summaryEvent, at: nil)
+                if ok { container.logger.log(.debug, "Scheduler", "Scheduled summary", metadata: ["dedupeKey": dedupeKey]) }
+                else if let queue = container.candidateQueue { queue.enqueue([summaryEvent]); container.logger.log(.info, "Scheduler", "Enqueued summary event for replay", metadata: ["dedupeKey": dedupeKey]) }
+                else { container.logger.log(.warn, "Scheduler", "Summary notification could not be scheduled", metadata: ["dedupeKey": dedupeKey]) }
+            }
         } catch let pending as LLMRemoteAuxiliaryScopeBlocked {
             container.logger.log(.warn, "Scheduler", "Prior auxiliary source still owns the worker slot; no new model request", metadata: [
                 "sourceHost": pending.sourceHostID, "operation": pending.operationID, "attempt": pending.attemptID
@@ -1281,24 +815,11 @@ public final class Scheduler {
                     scheduleFormat: "ios.scheduled_url_report", enabled: true, revision: 0, executionSpec: .agent(executionSpec),
                     metadataJSON: "{}", createdAtMs: runStartedAtMs, updatedAtMs: runStartedAtMs, deletedAtMs: nil))
                 enqueuedRun = try automationStore.enqueueAutomationRun(IOSCanonicalAutomationRun(
-                    id: proposedRunID,
-                    automationID: actionId,
-                    definitionRevision: definition.revision,
-                    occurrenceKey: dedupeKey,
+                    id: proposedRunID, automationID: actionId, definitionRevision: definition.revision, occurrenceKey: dedupeKey,
                     trigger: isBackground ? "background" : (dedupeKeyMode == .manualPerRun ? "manual" : "foreground"),
-                    status: "queued",
-                    attempt: 0,
-                    workerID: nil,
-                    leaseToken: nil,
-                    leaseUntilMs: nil,
-                    scheduledForMs: epochMilliseconds(anchor),
-                    startedAtMs: nil,
-                    finishedAtMs: nil,
-                    nextRetryAtMs: nil,
-                    resultJSON: nil,
-                    errorJSON: nil,
-                    createdAtMs: runStartedAtMs,
-                    updatedAtMs: runStartedAtMs
+                    status: "queued", attempt: 0, workerID: nil, leaseToken: nil, leaseUntilMs: nil,
+                    scheduledForMs: epochMilliseconds(anchor), startedAtMs: nil, finishedAtMs: nil, nextRetryAtMs: nil,
+                    resultJSON: nil, errorJSON: nil, createdAtMs: runStartedAtMs, updatedAtMs: runStartedAtMs
                 ))
                 let observed = try automationStore.observeAutomationExecution(occurrenceID: enqueuedRun.id)
                 executionIdentity = observed.identity
@@ -1308,122 +829,63 @@ public final class Scheduler {
                         _ = try await chatManager.resumeScheduledAction(execution: observed.identity, binding: binding)
                     }
                     _ = try automationStore.reconcileAutomationExecution(occurrenceID: enqueuedRun.id, reconciledAtMs: epochMilliseconds(Date()))
-                    // A bound occurrence always uses its frozen exact Run, never Begin.
                     continue
                 }
-                let claimed = try automationStore.claimAutomationRun(
-                    id: enqueuedRun.id,
-                    workerID: workerID,
-                    leaseToken: leaseToken,
-                    nowMs: runStartedAtMs,
-                    leaseUntilMs: runStartedAtMs + 5 * 60 * 1_000
-                )
-                guard claimed else {
-                    container.logger.log(.debug, "Scheduler", "Automation occurrence is already owned, waiting, or completed", metadata: [
-                        "actionId": actionId, "runId": enqueuedRun.id, "occurrenceKey": dedupeKey
-                    ])
+                guard try automationStore.claimAutomationRun(id: enqueuedRun.id, workerID: workerID, leaseToken: leaseToken, nowMs: runStartedAtMs, leaseUntilMs: runStartedAtMs + 5 * 60 * 1_000) else {
+                    container.logger.log(.debug, "Scheduler", "Automation occurrence is already owned, waiting, or completed", metadata: ["actionId": actionId, "runId": enqueuedRun.id, "occurrenceKey": dedupeKey])
                     continue
                 }
             } catch {
-                container.logger.log(.error, "Scheduler", "Failed to enqueue canonical automation run", metadata: [
-                    "actionId": actionId, "error": error.localizedDescription
-                ])
+                container.logger.log(.error, "Scheduler", "Failed to enqueue canonical automation run", metadata: ["actionId": actionId, "error": error.localizedDescription])
                 continue
             }
             let executionLease = IOSAutomationExecutionLease(occurrenceID: enqueuedRun.id, definitionRevision: enqueuedRun.definitionRevision, workerID: workerID, leaseToken: leaseToken)
             let leaseHeartbeat = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 30_000_000_000)
-                    guard !Task.isCancelled else { break }
-                    guard let self else { break }
+                    guard !Task.isCancelled, let self else { break }
                     let nowMs = self.epochMilliseconds(Date())
                     do {
-                        guard try automationStore.heartbeatAutomationRun(
-                            id: enqueuedRun.id, leaseToken: leaseToken, nowMs: nowMs,
-                            leaseUntilMs: nowMs + 5 * 60 * 1_000
-                        ) else {
-                            self.container.logger.log(.warn, "Scheduler", "Automation occurrence lease is no longer owned",
-                                metadata: ["occurrenceId": enqueuedRun.id])
-                            break
+                        guard try automationStore.heartbeatAutomationRun(id: enqueuedRun.id, leaseToken: leaseToken, nowMs: nowMs, leaseUntilMs: nowMs + 5 * 60 * 1_000) else {
+                            self.container.logger.log(.warn, "Scheduler", "Automation occurrence lease is no longer owned", metadata: ["occurrenceId": enqueuedRun.id]); break
                         }
                     } catch {
-                        self.container.logger.log(.warn, "Scheduler", "Automation occurrence heartbeat failed; result requires canonical reconciliation",
-                            metadata: ["occurrenceId": enqueuedRun.id, "error": error.localizedDescription])
-                        break
+                        self.container.logger.log(.warn, "Scheduler", "Automation occurrence heartbeat failed; result requires canonical reconciliation", metadata: ["occurrenceId": enqueuedRun.id, "error": error.localizedDescription]); break
                     }
                 }
             }
 
             func persistRun(
-                status: LocalJSONStorage.ScheduledActionRunRecord.Status,
-                reason: String? = nil,
-                failureReason: String? = nil,
-                resultEventId: String? = nil,
-                notificationSent: Bool? = nil,
-                notificationError: String? = nil,
-                modelUsed: String? = nil,
-                tokensUsed: Int? = nil,
-                processingDurationSec: Double? = nil,
-                details: String? = nil,
-                errorMessage: String? = nil,
-                eventsCount: Int? = nil,
-                resultJournalId: String? = nil,
-                nextEligibleAt: Date? = nil,
-                shouldRetry: Bool? = nil,
-                retryCount: Int? = nil
+                status: LocalJSONStorage.ScheduledActionRunRecord.Status, reason: String? = nil, failureReason: String? = nil,
+                resultEventId: String? = nil, notificationSent: Bool? = nil, notificationError: String? = nil,
+                modelUsed: String? = nil, tokensUsed: Int? = nil, processingDurationSec: Double? = nil,
+                details: String? = nil, errorMessage: String? = nil, eventsCount: Int? = nil,
+                resultJournalId: String? = nil, nextEligibleAt: Date? = nil, shouldRetry: Bool? = nil, retryCount: Int? = nil
             ) {
                 leaseHeartbeat.cancel()
                 let finishedAt = Date()
                 do {
                     let observed = try automationStore.observeAutomationExecution(occurrenceID: enqueuedRun.id)
                     if observed.binding == nil {
-                        _ = try automationStore.observeAutomationWorker(lease: executionLease,
-                            observation: .launchFailed(detail: errorMessage ?? reason ?? "Scheduled input was not admitted"),
-                            observedAtMs: epochMilliseconds(finishedAt))
+                        _ = try automationStore.observeAutomationWorker(lease: executionLease, observation: .launchFailed(detail: errorMessage ?? reason ?? "Scheduled input was not admitted"), observedAtMs: epochMilliseconds(finishedAt))
                     } else if let errorMessage {
-                        _ = try automationStore.observeAutomationWorker(lease: executionLease,
-                            observation: .disconnected(detail: errorMessage), observedAtMs: epochMilliseconds(finishedAt))
+                        _ = try automationStore.observeAutomationWorker(lease: executionLease, observation: .disconnected(detail: errorMessage), observedAtMs: epochMilliseconds(finishedAt))
                     }
-                    // Scheduling diagnostics never write an alternate result/status.
-                    _ = try automationStore.reconcileAutomationExecution(occurrenceID: enqueuedRun.id,
-                        reconciledAtMs: epochMilliseconds(finishedAt))
+                    _ = try automationStore.reconcileAutomationExecution(occurrenceID: enqueuedRun.id, reconciledAtMs: epochMilliseconds(finishedAt))
                     if let storage = container.localJSONStorage {
-                        let metadataRecord = LocalJSONStorage.ScheduledActionRunRecord(
-                            id: enqueuedRun.id,
-                            createdAt: runStartedAt,
-                            startedAt: runStartedAt,
-                            finishedAt: finishedAt,
-                            isBackground: isBackground,
-                            actionType: "scheduled_url_report",
-                            actionId: actionId,
-                            actionName: source.name,
-                            actionUrl: source.url,
-                            dedupeKey: dedupeKey,
-                            status: status,
-                            reason: reason,
-                            failureReason: failureReason,
-                            resultEventId: resultEventId,
-                            notificationSent: notificationSent,
-                            notificationError: notificationError,
-                            modelUsed: modelUsed,
-                            tokensUsed: tokensUsed,
-                            processingDurationSec: processingDurationSec,
-                            details: details,
-                            errorMessage: errorMessage,
-                            eventsCount: eventsCount,
-                            resultJournalId: resultJournalId,
-                            nextEligibleAt: nextEligibleAt,
-                            shouldRetry: shouldRetry,
-                            retryCount: retryCount,
-                            trigger: enqueuedRun.trigger,
-                            executionPath: "local"
-                        )
-                        try? storage.saveScheduledActionRunMetadata(metadataRecord)
+                        try? storage.saveScheduledActionRunMetadata(.init(
+                            id: enqueuedRun.id, createdAt: runStartedAt, startedAt: runStartedAt, finishedAt: finishedAt,
+                            isBackground: isBackground, actionType: "scheduled_url_report", actionId: actionId, actionName: source.name,
+                            actionUrl: source.url, dedupeKey: dedupeKey, status: status, reason: reason, failureReason: failureReason,
+                            resultEventId: resultEventId, notificationSent: notificationSent, notificationError: notificationError,
+                            modelUsed: modelUsed, tokensUsed: tokensUsed, processingDurationSec: processingDurationSec, details: details,
+                            errorMessage: errorMessage, eventsCount: eventsCount, resultJournalId: resultJournalId,
+                            nextEligibleAt: nextEligibleAt, shouldRetry: shouldRetry, retryCount: retryCount, trigger: enqueuedRun.trigger, executionPath: "local"
+                        ))
                     }
                     NotificationCenter.default.post(name: .nolaScheduledActionRunsUpdated, object: nil)
                 } catch {
-                    container.logger.log(.warn, "Scheduler", "Automation observation/reconciliation failed",
-                        metadata: ["error": error.localizedDescription, "actionId": actionId])
+                    container.logger.log(.warn, "Scheduler", "Automation observation/reconciliation failed", metadata: ["error": error.localizedDescription, "actionId": actionId])
                 }
             }
 
@@ -1465,205 +927,79 @@ public final class Scheduler {
                     continue
                 }
 
-                let iso = ISO8601DateFormatter()
                 let candidates: [ModelInput.Candidate] = preprocessed.prefix(20).map { ev in
-                    let contentSnippet: String? = {
-                        guard ev.source == .url else { return nil }
-                        guard let n = ev.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty else { return nil }
-                        return String(n.prefix(2500))
-                    }()
-
-                    let titleWithContent: String = {
-                        guard let contentSnippet else { return ev.title }
-                        return ev.title + "\n\nCONTENT:\n" + contentSnippet
-                    }()
-
+                    let snippet = (ev.source == .url ? ev.notes?.trimmingCharacters(in: .whitespacesAndNewlines) : nil).flatMap { $0.isEmpty ? nil : String($0.prefix(2500)) }
                     return ModelInput.Candidate(
-                        type: ev.source.rawValue,
-                        title: titleWithContent,
-                        name: nil,
-                        date: ev.date.map { iso.string(from: $0) },
-                        start: ev.start,
-                        due: ev.due,
-                        relation: ev.metadata["relation"],
-                        notesTag: ev.tags?.first,
+                        type: ev.source.rawValue, title: snippet.map { ev.title + "\n\nCONTENT:\n" + $0 } ?? ev.title, name: nil,
+                        date: ev.date.map { AppleJSONCodec.iso8601String(from: $0) }, start: ev.start, due: ev.due,
+                        relation: ev.metadata["relation"], notesTag: ev.tags?.first,
                         durationMin: ev.metadata["duration"].flatMap { Int((Double($0) ?? 0.0) / 60.0) }
                     )
                 }
 
                 let agentRequest: ScheduledURLActionAgentRequest
                 do {
-                    agentRequest = try ScheduledURLActionAgentRequest.make(
-                        actionId: actionId,
-                        sourceName: source.name,
-                        sourceURL: source.url,
-                        userPrompt: source.userPrompt,
-                        observedAt: Date(),
-                        candidates: candidates
-                    )
+                    agentRequest = try ScheduledURLActionAgentRequest.make(actionId: actionId, sourceName: source.name, sourceURL: source.url, userPrompt: source.userPrompt, observedAt: Date(), candidates: candidates)
                 } catch {
-                    persistRun(
-                        status: .failed,
-                        reason: "reference_encoding_failed",
-                        details: nil,
-                        errorMessage: error.localizedDescription,
-                        eventsCount: filtered.count,
-                        shouldRetry: false,
-                        retryCount: computedRetryCount
-                    )
+                    persistRun(status: .failed, reason: "reference_encoding_failed", details: nil, errorMessage: error.localizedDescription, eventsCount: filtered.count, shouldRetry: false, retryCount: computedRetryCount)
                     continue
                 }
 
                 let effectiveModelId = source.preferredModel ?? ModelSelectionManager.getLastSelectedModel()?.id
                 let llmStart = Date()
                 do {
-                    guard let chatManager = container.chatManager else {
-                        throw AgentCoreRuntimeError.core("ChatManager is unavailable")
+                    guard let chatManager = container.chatManager else { throw AgentCoreRuntimeError.core("ChatManager is unavailable") }
+                    let output = try await chatManager.processScheduledAction(agentRequest.prompt, execution: executionIdentity, lease: executionLease, spec: executionSpec, referenceComponents: [agentRequest.referenceComponent])
+                    guard let executionReceipt = try automationStore.reconcileAutomationExecution(occurrenceID: enqueuedRun.id, reconciledAtMs: epochMilliseconds(Date())) else {
+                        throw AgentCoreRuntimeError.core("Scheduled Run has no committed result; preserve its binding for recovery")
                     }
-                    let output = try await chatManager.processScheduledAction(
-                        agentRequest.prompt,
-                        execution: executionIdentity,
-                        lease: executionLease,
-                        spec: executionSpec,
-                        referenceComponents: [agentRequest.referenceComponent]
-                    )
-                    guard let executionReceipt = try automationStore.reconcileAutomationExecution(
-                        occurrenceID: enqueuedRun.id, reconciledAtMs: epochMilliseconds(Date())
-                    ) else { throw AgentCoreRuntimeError.core("Scheduled Run has no committed result; preserve its binding for recovery") }
                     let duration = Date().timeIntervalSince(llmStart)
-
-                    // Save result as Journal entry for later review (not just notification)
-                    var journalId: String? = nil
+                    var journalId: String?
                     if let storage = container.localJSONStorage {
-                        let journalTitle = "\(source.name) · \(anchorDay)"
-                        let journalText = output
-                        let id = UUID().uuidString
-                        let journal = LocalJSONStorage.JournalRecord(
-                            id: id,
-                            title: journalTitle,
-                            content: journalText,
-                            mood: nil,
-                            tags: ["scheduled_action", "url_report", source.name],
-                            createdAt: runStartedAt,
-                            updatedAt: runStartedAt
-                        )
-                        do {
-                            try storage.saveJournal(journal)
-                            journalId = journal.id
-                            container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.43565123", comment: "AUTOGEN"), metadata: ["journalId": journal.id, "source": source.name])
-                        } catch {
-                            container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.7db6318f", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription])
-                        }
+                        let journal = LocalJSONStorage.JournalRecord(id: UUID().uuidString, title: "\(source.name) · \(anchorDay)", content: output, mood: nil, tags: ["scheduled_action", "url_report", source.name], createdAt: runStartedAt, updatedAt: runStartedAt)
+                        do { try storage.saveJournal(journal); journalId = journal.id; container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.43565123", comment: "AUTOGEN"), metadata: ["journalId": journal.id, "source": source.name]) }
+                        catch { container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.7db6318f", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription]) }
                     }
-
-                    // Build a single report text (user-visible final result)
                     let trimmedOutput = output.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let reportText = trimmedOutput.isEmpty
-                        ? NSLocalizedString("autogen.Scheduler.04a28c8c", comment: "AUTOGEN")
-                        : trimmedOutput
-
-                    // Avoid duplicate sends within throttle window
+                    let reportText = trimmedOutput.isEmpty ? NSLocalizedString("autogen.Scheduler.04a28c8c", comment: "AUTOGEN") : trimmedOutput
                     if rules.wasRecentlySent(dedupeKey) {
                         container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.f7c89d47", comment: "AUTOGEN"), metadata: ["dedupeKey": dedupeKey, "source": source.name])
                         persistRun(status: .skipped, reason: "deduped", details: nil, eventsCount: filtered.count, retryCount: computedRetryCount)
                         continue
                     }
-
-                    // Create a synthetic report event so NotificationDetailView can display it
-                    let priority: Double = 0.5
+                    let priority = 0.5
                     let reportEvent = ProcessedEvent(
-                        id: executionReceipt.notificationID,
-                        source: .url,
-                        sourceType: .url,
-                        sourceId: source.id.uuidString,
-                        title: "\(source.name)",
-                        date: nil,
-                        start: nil,
-                        due: nil,
-                        priority: priority,
-                        tags: nil,
-                        dedupeKey: dedupeKey,
+                        id: executionReceipt.notificationID, source: .url, sourceType: .url, sourceId: source.id.uuidString,
+                        title: source.name, date: nil, start: nil, due: nil, priority: priority, tags: nil, dedupeKey: dedupeKey,
                         provenance: ["explain": .string(reportText), "summary": .string(reportText)],
-                        metadata: [
-                            "generatedBy": "scheduler_scheduled_action",
-                            "url": source.url,
-                            "sourceName": source.name,
-                            "sourceId": source.id.uuidString
-                        ],
-                        notes: nil,
-                        hash: reportText.hashValue
+                        metadata: ["generatedBy": "scheduler_scheduled_action", "url": source.url, "sourceName": source.name, "sourceId": source.id.uuidString],
+                        notes: nil, hash: reportText.hashValue
                     )
+                    do { try container.unifiedStorage?.saveProcessedEvent(reportEvent) }
+                    catch { container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.b6c248fa", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription, "dedupeKey": dedupeKey]) }
 
-                do {
-                    try container.unifiedStorage?.saveProcessedEvent(reportEvent)
-                } catch {
-                    container.logger.log(.warn, "Scheduler", NSLocalizedString("autogen.Scheduler.b6c248fa", comment: "AUTOGEN"), metadata: ["error": error.localizedDescription, "dedupeKey": dedupeKey])
-                }
-
-                    let rawResponse: String? = output
                     let tokensUsed: Int? = Telemetry.estimateTokens(from: output)
-
-                // Append history entry
-                    let entry = URLDataSource.HistoryEntry(
-                        dedupeKey: dedupeKey,
-                        title: String(reportText.prefix(240)),
-                        details: nil,
-                        eventId: reportEvent.id,
-                        priority: priority,
-                        tokensUsed: tokensUsed,
-                        processingDuration: duration,
-                        modelUsed: effectiveModelId,
-                        rawResponse: rawResponse
-                    )
-                    fetcher.appendHistoryEntry(forURL: source.url, entry: entry)
-
-                // Send one notification
-                let candidate = NotificationCandidate(event: reportEvent, dedupeKey: dedupeKey, text: reportText, actionType: .openCalendar)
+                    fetcher.appendHistoryEntry(forURL: source.url, entry: URLDataSource.HistoryEntry(
+                        dedupeKey: dedupeKey, title: String(reportText.prefix(240)), details: nil, eventId: reportEvent.id,
+                        priority: priority, tokensUsed: tokensUsed, processingDuration: duration, modelUsed: effectiveModelId, rawResponse: output
+                    ))
+                    let candidate = NotificationCandidate(event: reportEvent, dedupeKey: dedupeKey, text: reportText, actionType: .openCalendar)
                     if let nm = container.notificationManager {
-                        do {
-                            _ = try nm.post(candidate: candidate)
-                        } catch {
-                            container.logger.log(.warn, "Scheduler", "Failed to persist scheduled URL notification candidate", metadata: ["error": error.localizedDescription])
-                        }
+                        do { _ = try nm.post(candidate: candidate) }
+                        catch { container.logger.log(.warn, "Scheduler", "Failed to persist scheduled URL notification candidate", metadata: ["error": error.localizedDescription]) }
                     }
                     let delivered = await container.unifiedNotificationService.scheduleNotification(for: candidate.event, at: nil)
                     if delivered {
                         _ = try automationStore.ackAutomationNotification(occurrenceID: enqueuedRun.id, notificationID: executionReceipt.notificationID, deliveredAtMs: epochMilliseconds(Date()))
                         rules.markSent(dedupeKey)
                     }
-                        container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.9046455a", comment: "AUTOGEN"), metadata: ["source": source.name, "dedupeKey": dedupeKey, "durationMs": String(format: "%.2f", duration * 1000)])
-                        persistRun(
-                            status: .success,
-                            resultEventId: reportEvent.id,
-                            notificationSent: delivered,
-                            modelUsed: effectiveModelId,
-                            tokensUsed: tokensUsed,
-                            processingDurationSec: duration,
-                            details: nil,
-                            eventsCount: filtered.count,
-                            resultJournalId: journalId,
-                            retryCount: computedRetryCount
-                        )
+                    container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.9046455a", comment: "AUTOGEN"), metadata: ["source": source.name, "dedupeKey": dedupeKey, "durationMs": String(format: "%.2f", duration * 1000)])
+                    persistRun(status: .success, resultEventId: reportEvent.id, notificationSent: delivered, modelUsed: effectiveModelId, tokensUsed: tokensUsed, processingDurationSec: duration, details: nil, eventsCount: filtered.count, resultJournalId: journalId, retryCount: computedRetryCount)
                 } catch {
                     let duration = Date().timeIntervalSince(llmStart)
-                    container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.1876ea54", comment: "AUTOGEN"), metadata: [
-                        "source": source.name,
-                        "dedupeKey": dedupeKey,
-                        "durationMs": String(format: "%.2f", duration * 1000),
-                        "error": error.localizedDescription
-                    ])
+                    container.logger.log(.error, "Scheduler", NSLocalizedString("autogen.Scheduler.1876ea54", comment: "AUTOGEN"), metadata: ["source": source.name, "dedupeKey": dedupeKey, "durationMs": String(format: "%.2f", duration * 1000), "error": error.localizedDescription])
                     let shouldRetry = isRetryableError(error)
-                    let nextEligible = shouldRetry ? Date().addingTimeInterval(3600) : nil
-                    persistRun(
-                        status: .failed,
-                        reason: "llm_failed",
-                        details: nil,
-                        errorMessage: error.localizedDescription,
-                        eventsCount: filtered.count,
-                        nextEligibleAt: nextEligible,
-                        shouldRetry: shouldRetry,
-                        retryCount: shouldRetry ? (computedRetryCount ?? 1) : computedRetryCount
-                    )
+                    persistRun(status: .failed, reason: "llm_failed", details: nil, errorMessage: error.localizedDescription, eventsCount: filtered.count, nextEligibleAt: shouldRetry ? Date().addingTimeInterval(3600) : nil, shouldRetry: shouldRetry, retryCount: shouldRetry ? (computedRetryCount ?? 1) : computedRetryCount)
                     continue
                 }
         }
@@ -1681,40 +1017,18 @@ public final class Scheduler {
     }
 
     private func makeAggregatedCalendarNotificationEvent(from events: [ProcessedEvent]) -> ProcessedEvent {
-        let sortedEvents = events.sorted { lhs, rhs in
-            let l = lhs.date ?? .distantFuture
-            let r = rhs.date ?? .distantFuture
-            return l < r
-        }
-        let count = sortedEvents.count
-        let title = String(format: NSLocalizedString("notification.calendar.aggregate.title_format", comment: "Calendar aggregate notification title"), count)
-        let preview = sortedEvents.map { $0.title }.prefix(2).joined(separator: "、")
+        let sorted = events.sorted { ($0.date ?? .distantFuture) < ($1.date ?? .distantFuture) }
+        let title = String(format: NSLocalizedString("notification.calendar.aggregate.title_format", comment: "Calendar aggregate notification title"), sorted.count)
+        let preview = sorted.map(\.title).prefix(2).joined(separator: "、")
         let bodyTemplate = NSLocalizedString("notification.calendar.aggregate.body_format", comment: "Calendar aggregate notification body")
-        let body = preview.isEmpty ? bodyTemplate : String(format: bodyTemplate, preview)
-        let earliestDate = sortedEvents.compactMap { $0.date }.min()
-        let dedupeSeed = sortedEvents.map { $0.dedupeKey }.sorted().joined(separator: "|")
-        let dedupeKey = DedupeKeyGenerator.generate(source: "calendar_aggregate", title: dedupeSeed, date: earliestDate ?? Date(), sourceId: "scheduler")
-        let maxPriority = sortedEvents.map(\.priority).max() ?? 0.7
-
+        let earliestDate = sorted.compactMap(\.date).min()
+        let dedupeKey = DedupeKeyGenerator.generate(source: "calendar_aggregate", title: sorted.map(\.dedupeKey).sorted().joined(separator: "|"), date: earliestDate ?? Date(), sourceId: "scheduler")
         return ProcessedEvent(
-            id: UUID().uuidString,
-            source: .calendar,
-            sourceType: .calendar,
-            sourceId: "scheduler_calendar_aggregate",
-            title: title,
-            date: earliestDate,
-            start: nil,
-            due: nil,
-            priority: maxPriority,
-            tags: nil,
-            dedupeKey: dedupeKey,
-            provenance: [
-                "summary": .string(body),
-                "aggregatedCount": .number(Double(count))
-            ],
-            metadata: ["aggregated": "true"],
-            notes: nil,
-            hash: title.hashValue
+            id: UUID().uuidString, source: .calendar, sourceType: .calendar, sourceId: "scheduler_calendar_aggregate",
+            title: title, date: earliestDate, start: nil, due: nil, priority: sorted.map(\.priority).max() ?? 0.7,
+            tags: nil, dedupeKey: dedupeKey,
+            provenance: ["summary": .string(preview.isEmpty ? bodyTemplate : String(format: bodyTemplate, preview)), "aggregatedCount": .number(Double(sorted.count))],
+            metadata: ["aggregated": "true"], notes: nil, hash: title.hashValue
         )
     }
 
@@ -1722,66 +1036,39 @@ public final class Scheduler {
         guard enabled else { return candidates }
         let calendar = candidates.filter { $0.event.sourceType == .calendar }
         guard calendar.count > 1 else { return candidates }
-
-        let nonCalendar = candidates.filter { $0.event.sourceType != .calendar }
-        let aggregatedEvent = makeAggregatedCalendarNotificationEvent(from: calendar.map { $0.event })
-        let text = notificationText(for: aggregatedEvent)
-        let aggregated = NotificationCandidate(event: aggregatedEvent, dedupeKey: aggregatedEvent.dedupeKey, text: text, actionType: .openCalendar)
-        return [aggregated] + nonCalendar
+        let aggregatedEvent = makeAggregatedCalendarNotificationEvent(from: calendar.map(\.event))
+        return [NotificationCandidate(event: aggregatedEvent, dedupeKey: aggregatedEvent.dedupeKey, text: notificationText(for: aggregatedEvent), actionType: .openCalendar)]
+            + candidates.filter { $0.event.sourceType != .calendar }
     }
 
     private func notificationText(for event: ProcessedEvent) -> String {
         guard let summary = event.provenance?["summary"] else { return event.title }
         switch summary {
-        case .string(let value): return value
-        case .number(let value): return String(value)
-        case .bool(let value): return value ? "true" : "false"
+        case .string(let v): return v
+        case .number(let v): return String(v)
+        case .bool(let v): return v ? "true" : "false"
         case .null, .array, .object: return event.title
         }
     }
 
-    /// Determine if an error is retryable (network/timeout) vs permanent (auth/parse)
     private func isRetryableError(_ error: Error) -> Bool {
         if let urlError = error as? URLError {
-            switch urlError.code {
-            case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet:
-                return true
-            case .badServerResponse, .badURL, .unsupportedURL:
-                return false
-            default:
-                return false
-            }
+            return [.timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet].contains(urlError.code)
         }
-        if let nolaError = error as? NolaError {
-            switch nolaError {
-            case .llm(.network):
-                return true
-            case .llm(.rateLimited):
-                return true  // 429 should retry later
-            default:
-                return false
-            }
-        }
-        return false  // unknown errors: don't retry by default
-    }
-
-    /// Execute scheduled analysis for non-URL data sources (contacts/calendar/reminders snapshot).
-    /// Future extension: periodic digest of all data source changes, save as Journal.
-    public func executeScheduledDataSourceAnalysis() async -> Bool {
-        container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.7b6411d9", comment: "AUTOGEN"))
-        // Placeholder: fetch from all enabled non-URL sources, compare with last snapshot,
-        // generate a summary, save as Journal, optionally notify.
+        if case NolaError.llm(.network) = error { return true }
+        if case NolaError.llm(.rateLimited) = error { return true }
         return false
     }
-    
+
+    public func executeScheduledDataSourceAnalysis() async -> Bool {
+        container.logger.log(.info, "Scheduler", NSLocalizedString("autogen.Scheduler.7b6411d9", comment: "AUTOGEN"))
+        return false
+    }
+
     private func sendNotification(_ candidate: NotificationCandidate) async throws {
-        // Persist to centralized NotificationManager if available
         if let nm = container.notificationManager {
-            do {
-                _ = try nm.post(candidate: candidate)
-            } catch {
-                container.logger.log(.warn, "Scheduler", "Failed to persist notification candidate", metadata: ["error": error.localizedDescription])
-            }
+            do { _ = try nm.post(candidate: candidate) }
+            catch { container.logger.log(.warn, "Scheduler", "Failed to persist notification candidate", metadata: ["error": error.localizedDescription]) }
         }
         _ = await container.unifiedNotificationService.scheduleNotification(for: candidate.event, at: nil)
     }

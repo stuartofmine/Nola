@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nola_modules::automations_messaging::{
-    channel_secret_vault_keys, resolve_channel_secret, spawn_messaging_channel_worker,
+    channel_secret_vault_keys, resolve_channel_secret, spawn_messaging_channel_worker_with_tools,
     CANONICAL_CHANNEL_SECRET_PREFIX, KIND_MESSAGING,
 };
 use nola_modules::im_gateway::{
@@ -134,7 +134,17 @@ pub(super) fn handle_channel_cmd(
             let _ = store.set_kv("messaging_channel_worker", &worker_cfg);
 
             let store_for_route = store.clone();
-            let handle = spawn_messaging_channel_worker(
+            let db_dir = db_path.parent().map(Path::to_path_buf);
+            let extra_tools: nola_modules::im_gateway::ExtraToolsHook =
+                Arc::new(move |st, registry| {
+                    let mut img_tool =
+                        crate::image_gen_tool::ImageGenerationTool::new(Arc::new(st.clone()));
+                    if let Some(ref dir) = db_dir {
+                        img_tool = img_tool.with_store_dir(dir.clone());
+                    }
+                    registry.register(Arc::new(img_tool));
+                });
+            let handle = spawn_messaging_channel_worker_with_tools(
                 store.clone(),
                 vault,
                 move || {
@@ -143,6 +153,7 @@ pub(super) fn handle_channel_cmd(
                 },
                 workspace.to_path_buf(),
                 Arc::clone(&shutdown),
+                Some(extra_tools),
             );
 
             eprintln!("Nola IM gateway running (Telegram / Feishu WS / WeChat iLink). Press Ctrl+C to stop.");

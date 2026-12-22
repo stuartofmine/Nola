@@ -174,146 +174,32 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
         appendThinking(value, replacing: replacing)
     }
 
-    mutating func upsertCoreThinking(
-        partID: String,
-        title: String,
-        detail: String,
-        isComplete: Bool
-    ) {
+    mutating func upsertCoreThinking(partID: String, title: String, detail: String, isComplete: Bool) {
         let state: MacAssistantTrace.State = isComplete ? .completed : .running
-        if let index = traceItems.firstIndex(where: {
-            $0.kind == .thinking && $0.externalID == partID
-        }) {
-            guard traceItems[index].title != title
-                    || traceItems[index].detail != detail
-                    || traceItems[index].state != state else { return }
-            traceItems[index].title = title
-            traceItems[index].detail = detail
-            traceItems[index].state = state
-            traceItems[index].finishedAt = state.isTerminal ? .now : nil
+        if let index = traceItems.firstIndex(where: { $0.kind == .thinking && $0.externalID == partID }) {
+            guard traceItems[index].title != title || traceItems[index].detail != detail || traceItems[index].state != state else { return }
+            updateTrace(at: index, title: title, detail: detail, state: state)
             return
         }
-        if let index = traceItems.lastIndex(where: {
-            $0.kind == .thinking && $0.externalID == nil && $0.state == .running
-        }) {
+        if let index = traceItems.lastIndex(where: { $0.kind == .thinking && $0.externalID == nil && $0.state == .running }) {
             traceItems[index].externalID = partID
-            traceItems[index].title = title
-            traceItems[index].detail = detail
-            traceItems[index].state = state
-            traceItems[index].finishedAt = state.isTerminal ? .now : nil
+            updateTrace(at: index, title: title, detail: detail, state: state)
             return
         }
-        let item = MacAssistantTrace(
-            id: Self.stableTraceIdentity(partID),
-            externalID: partID,
-            kind: .thinking,
-            title: title,
-            detail: detail,
-            state: state,
-            startedAt: Self.stableTraceDate(partID),
-            finishedAt: state.isTerminal ? Self.stableTraceDate(partID) : nil
-        )
-        traceItems.append(item)
-        lastCommittedID = item.id
+        appendTrace(externalID: partID, kind: .thinking, title: title, detail: detail, state: state)
     }
 
-    mutating func upsertTool(
-        externalID: String?,
-        title: String,
-        detail: String,
-        state: MacAssistantTrace.State,
-        arguments: String? = nil,
-        result: String? = nil,
-        affectedFiles: [String] = []
-    ) {
-        // Tool discovery and paged-output reads are transport plumbing. They
-        // may be frequent and useful to the agent, but admitting them into
-        // the presentation model invalidates the whole process card without
-        // adding user-visible work. Real tools remain fully auditable.
-        guard !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(title) else {
-            // A canonical Part may identify a provisional generic tool as
-            // protocol plumbing. Reconcile that same identity instead of
-            // leaving its old running row visible indefinitely.
-            if let externalID, !externalID.isEmpty {
-                traceItems.removeAll { $0.kind == .tool && $0.externalID == externalID }
-            }
-            return
-        }
-        let result = MacToolTraceDisplayPolicy.persistedResult(
-            toolName: title,
-            raw: result
-        )
-        let statusDetail = MacAssistantTrace.statusDetail(
-            toolName: title,
-            rawDetail: detail,
-            state: state
-        )
-        let index = traceItems.lastIndex { item in
-            guard item.kind == .tool else { return false }
-            if let externalID, !externalID.isEmpty { return item.externalID == externalID }
-            return item.title == title && item.state == .running
-        }
-        if let index {
-            let existing = traceItems[index]
-            let hasSamePayload: Bool
-            if state == .running || state == .waiting {
-                hasSamePayload = arguments == nil || existing.arguments == arguments
-            } else {
-                hasSamePayload = result == nil || existing.result == result
-            }
-            if existing.state == state,
-               existing.title == title,
-               existing.detail == statusDetail,
-               hasSamePayload,
-               (arguments == nil || existing.arguments == arguments),
-               (result == nil || existing.result == result),
-               affectedFiles.allSatisfy({ existing.affectedFiles?.contains($0) == true }) {
-                return
-            }
-            traceItems[index].title = title
-            if !detail.isEmpty {
-                traceItems[index].detail = statusDetail
-                if state == .running {
-                    if let arguments, !arguments.isEmpty {
-                        traceItems[index].arguments = arguments
-                    } else if traceItems[index].arguments == nil {
-                        traceItems[index].arguments = detail
-                    }
-                } else if state.isTerminal {
-                    traceItems[index].result = result ?? detail
-                }
-                // Core owns the affected-resource list. Parsing arbitrary
-                // output text made every file merely mentioned by a tool look
-                // like an operated artifact and produced rows of duplicate
-                // file chips below the answer.
-                let discoveredFiles = affectedFiles
-                if !discoveredFiles.isEmpty {
-                    let currentFiles = traceItems[index].affectedFiles ?? []
-                    traceItems[index].affectedFiles = Array(NSOrderedSet(array: currentFiles + discoveredFiles))
-                        .compactMap { $0 as? String }
-                }
-            }
-            if let arguments, !arguments.isEmpty {
-                traceItems[index].arguments = arguments
-            }
-            if let result, !result.isEmpty {
-                traceItems[index].result = result
-            }
-            traceItems[index].state = state
-            traceItems[index].finishedAt = state.isTerminal ? .now : nil
-            return
-        }
+    private mutating func updateTrace(at index: Int, title: String, detail: String, state: MacAssistantTrace.State) {
+        traceItems[index].title = title
+        traceItems[index].detail = detail
+        traceItems[index].state = state
+        traceItems[index].finishedAt = state.isTerminal ? .now : nil
+    }
+
+    private mutating func appendTrace(externalID: String?, kind: MacAssistantTrace.Kind, title: String, detail: String, state: MacAssistantTrace.State) {
         let item = MacAssistantTrace(
-            id: Self.stableTraceIdentity(externalID),
-            externalID: externalID,
-            kind: .tool,
-            title: title,
-            detail: statusDetail,
-            arguments: arguments ?? (state == .running ? detail : nil),
-            result: result ?? (state.isTerminal ? detail : nil),
-            affectedFiles: Array(NSOrderedSet(array: affectedFiles))
-                .compactMap { $0 as? String },
-            state: state,
+            id: Self.stableTraceIdentity(externalID), externalID: externalID, kind: kind,
+            title: title, detail: detail, state: state,
             startedAt: Self.stableTraceDate(externalID),
             finishedAt: state.isTerminal ? Self.stableTraceDate(externalID) : nil
         )
@@ -321,8 +207,63 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
         lastCommittedID = item.id
     }
 
-    /// Canonical rich Parts bypass the legacy string-envelope result filter.
-    /// A human title must never change capability-based visibility or authority.
+    mutating func upsertTool(
+        externalID: String?, title: String, detail: String, state: MacAssistantTrace.State,
+        arguments: String? = nil, result: String? = nil, affectedFiles: [String] = []
+    ) {
+        guard !MacToolTraceDisplayPolicy.isProtocolPlumbingTool(title) else {
+            if let externalID, !externalID.isEmpty {
+                traceItems.removeAll { $0.kind == .tool && $0.externalID == externalID }
+            }
+            return
+        }
+        let result = MacToolTraceDisplayPolicy.persistedResult(toolName: title, raw: result)
+        let statusDetail = MacAssistantTrace.statusDetail(toolName: title, rawDetail: detail, state: state)
+        let index = traceItems.lastIndex { item in
+            guard item.kind == .tool else { return false }
+            return (externalID?.isEmpty == false) ? item.externalID == externalID : (item.title == title && item.state == .running)
+        }
+        if let index {
+            let existing = traceItems[index]
+            let samePayload = (state == .running || state == .waiting)
+                ? (arguments == nil || existing.arguments == arguments)
+                : (result == nil || existing.result == result)
+            if existing.state == state, existing.title == title, existing.detail == statusDetail, samePayload,
+               (arguments == nil || existing.arguments == arguments),
+               (result == nil || existing.result == result),
+               affectedFiles.allSatisfy({ existing.affectedFiles?.contains($0) == true }) { return }
+            traceItems[index].title = title
+            if !detail.isEmpty {
+                traceItems[index].detail = statusDetail
+                if state == .running {
+                    if let arguments, !arguments.isEmpty { traceItems[index].arguments = arguments }
+                    else if traceItems[index].arguments == nil { traceItems[index].arguments = detail }
+                } else if state.isTerminal {
+                    traceItems[index].result = result ?? detail
+                }
+                if !affectedFiles.isEmpty {
+                    let current = traceItems[index].affectedFiles ?? []
+                    traceItems[index].affectedFiles = Array(NSOrderedSet(array: current + affectedFiles)).compactMap { $0 as? String }
+                }
+            }
+            if let arguments, !arguments.isEmpty { traceItems[index].arguments = arguments }
+            if let result, !result.isEmpty { traceItems[index].result = result }
+            traceItems[index].state = state
+            traceItems[index].finishedAt = state.isTerminal ? .now : nil
+            return
+        }
+        let item = MacAssistantTrace(
+            id: Self.stableTraceIdentity(externalID), externalID: externalID, kind: .tool, title: title,
+            detail: statusDetail, arguments: arguments ?? (state == .running ? detail : nil),
+            result: result ?? (state.isTerminal ? detail : nil),
+            affectedFiles: Array(NSOrderedSet(array: affectedFiles)).compactMap { $0 as? String },
+            state: state, startedAt: Self.stableTraceDate(externalID),
+            finishedAt: state.isTerminal ? Self.stableTraceDate(externalID) : nil
+        )
+        traceItems.append(item)
+        lastCommittedID = item.id
+    }
+
     mutating func upsertCanonicalTool(partID: String, title: String, input: String,
                                      state: MacAssistantTrace.State, metadata: MacAssistantToolMetadata,
                                      affectedFiles: [String]) {
@@ -331,156 +272,76 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
             id: Self.stableTraceIdentity(partID), externalID: partID, kind: .tool,
             title: title, detail: metadata.summary ?? "", arguments: input,
             result: metadata.resultText, affectedFiles: affectedFiles, state: state,
-            startedAt: metadata.startedAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }
-                ?? Self.stableTraceDate(partID),
+            startedAt: metadata.startedAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? Self.stableTraceDate(partID),
             finishedAt: metadata.finishedAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) },
             tool: metadata
         )
         if let index = traceItems.firstIndex(where: { $0.kind == .tool && $0.externalID == partID }) {
             traceItems[index] = item
-        } else {
-            traceItems.append(item)
-        }
+        } else { traceItems.append(item) }
         lastCommittedID = item.id
     }
 
     mutating func finishActiveThinking() {
-        guard let index = traceItems.lastIndex(where: {
-            $0.kind == .thinking && $0.state == .running
-        }) else { return }
-        traceItems[index].state = .completed
-        traceItems[index].finishedAt = .now
+        guard let index = traceItems.lastIndex(where: { $0.kind == .thinking && $0.state == .running }) else { return }
+        traceItems[index].state = .completed; traceItems[index].finishedAt = .now
     }
 
-    mutating func upsertStatus(
-        externalID: String,
-        title: String,
-        detail: String,
-        state: MacAssistantTrace.State
-    ) {
-        if let index = traceItems.firstIndex(where: {
-            $0.kind == .status && $0.externalID == externalID
-        }) {
-            guard traceItems[index].title != title
-                    || traceItems[index].detail != detail
-                    || traceItems[index].state != state else {
-                return
-            }
-            traceItems[index].title = title
-            traceItems[index].detail = detail
-            traceItems[index].state = state
-            traceItems[index].finishedAt = state.isTerminal ? .now : nil
+    mutating func upsertStatus(externalID: String, title: String, detail: String, state: MacAssistantTrace.State) {
+        if let index = traceItems.firstIndex(where: { $0.kind == .status && $0.externalID == externalID }) {
+            guard traceItems[index].title != title || traceItems[index].detail != detail || traceItems[index].state != state else { return }
+            updateTrace(at: index, title: title, detail: detail, state: state)
             return
         }
-        let item = MacAssistantTrace(
-            id: Self.stableTraceIdentity(externalID),
-            externalID: externalID,
-            kind: .status,
-            title: title,
-            detail: detail,
-            state: state,
-            startedAt: Self.stableTraceDate(externalID),
-            finishedAt: state.isTerminal ? Self.stableTraceDate(externalID) : nil
-        )
-        traceItems.append(item)
-        lastCommittedID = item.id
+        appendTrace(externalID: externalID, kind: .status, title: title, detail: detail, state: state)
     }
 
-    /// Some execution facts are deliberately client-visible even though Core
-    /// Parts remain the canonical owner of answer, reasoning, and tool rows.
-    /// Keep those disclosures when a newer canonical projection arrives.
     static func preservesAcrossCanonicalProjection(_ trace: MacAssistantTrace) -> Bool {
         guard trace.kind == .status, let externalID = trace.externalID else { return false }
-        // The committed Attempt ledger owns model failure and retry facts.
-        // Discard both obsolete transport previews and protocol-recovery
-        // overlays instead of duplicating their canonical activities.
-        if externalID.hasPrefix("model-route:") || externalID.hasPrefix("model-protocol:") {
-            return false
-        }
+        if externalID.hasPrefix("model-route:") || externalID.hasPrefix("model-protocol:") { return false }
         if externalID == "validation-diagnostic" { return true }
-        return externalID.hasPrefix("agent-host-status:")
-            && (trace.state == .failed || trace.state == .cancelled)
+        return externalID.hasPrefix("agent-host-status:") && (trace.state == .failed || trace.state == .cancelled)
     }
 
     mutating func reconcileCanonicalTraceItems(_ canonical: [MacAssistantTrace]) {
         let canonicalIDs = Set(canonical.map(\.id))
-        let disclosures = traceItems.filter {
-            Self.preservesAcrossCanonicalProjection($0) && !canonicalIDs.contains($0.id)
-        }
-        traceItems = canonical + disclosures
+        traceItems = canonical + traceItems.filter { Self.preservesAcrossCanonicalProjection($0) && !canonicalIDs.contains($0.id) }
     }
 
-    /// Converts a transport/startup failure into an explicit run status.
-    /// The initial processing presentation contains a provisional thinking
     mutating func removeStatus(externalID: String) {
-        traceItems.removeAll {
-            $0.kind == .status && $0.externalID == externalID
-        }
+        traceItems.removeAll { $0.kind == .status && $0.externalID == externalID }
     }
 
-    mutating func updateWaitingTool(
-        title: String,
-        detail: String,
-        state: MacAssistantTrace.State
-    ) {
+    mutating func updateWaitingTool(title: String, detail: String, state: MacAssistantTrace.State) {
         guard let index = traceItems.lastIndex(where: {
-            $0.kind == .tool
-                && $0.title == title
-                && ($0.state == .waiting || $0.state == .running)
+            $0.kind == .tool && $0.title == title && ($0.state == .waiting || $0.state == .running)
         }) else {
-            upsertTool(externalID: nil, title: title, detail: detail, state: state)
-            return
+            upsertTool(externalID: nil, title: title, detail: detail, state: state); return
         }
-        traceItems[index].detail = detail
-        traceItems[index].state = state
-        if state.isTerminal {
-            traceItems[index].result = detail
-            traceItems[index].finishedAt = .now
-        } else {
-            traceItems[index].finishedAt = nil
-        }
+        traceItems[index].detail = detail; traceItems[index].state = state
+        if state.isTerminal { traceItems[index].result = detail; traceItems[index].finishedAt = .now }
+        else { traceItems[index].finishedAt = nil }
     }
 
     mutating func appendPlan(_ detail: String, externalID: String? = nil) {
         guard !detail.isEmpty else { return }
         finishActiveThinking()
-        if let externalID,
-           let index = traceItems.lastIndex(where: {
-               $0.kind == .plan && $0.externalID == externalID
-           }) {
+        if let externalID, let index = traceItems.lastIndex(where: { $0.kind == .plan && $0.externalID == externalID }) {
             guard traceItems[index].detail != detail else { return }
-            traceItems[index].detail = detail
-            traceItems[index].state = .running
-            traceItems[index].finishedAt = nil
+            updateTrace(at: index, title: traceItems[index].title, detail: detail, state: .running)
             return
         }
-        let item = MacAssistantTrace(
-            id: Self.stableTraceIdentity(externalID),
-            externalID: externalID,
-            kind: .plan,
-            title: String(localized: "Plan"),
-            detail: detail,
-            state: .running,
-            startedAt: Self.stableTraceDate(externalID)
-        )
-        traceItems.append(item)
-        lastCommittedID = item.id
+        appendTrace(externalID: externalID, kind: .plan, title: String(localized: "Plan"), detail: detail, state: .running)
     }
 
     mutating func finish(finishedAt: Date? = .now) {
-        mutableTextNode = nil
-        isComplete = true
-        for index in traceItems.indices
-        where traceItems[index].state == .running || traceItems[index].state == .waiting {
-            switch traceItems[index].kind {
-            case .tool:
-                // A tool is complete only after its matching terminal event arrives.
-                // Treat an unmatched start as interrupted instead of presenting its
-                // arguments as a successful result.
+        mutableTextNode = nil; isComplete = true
+        for index in traceItems.indices where traceItems[index].state == .running || traceItems[index].state == .waiting {
+            if traceItems[index].kind == .tool {
                 traceItems[index].state = .failed
                 traceItems[index].detail = String(localized: "Stopped")
                 traceItems[index].result = nil
-            case .thinking, .plan, .status:
+            } else {
                 traceItems[index].state = .completed
             }
             traceItems[index].finishedAt = finishedAt
@@ -703,65 +564,32 @@ nonisolated enum MacAssistantArtifactPresentationPolicy {
 }
 
 nonisolated indirect enum MacAgentTraceJSONValue: Codable, Hashable, Sendable {
-    case null
-    case boolean(Bool)
-    case number(Double)
-    case string(String)
-    case array([MacAgentTraceJSONValue])
-    case object([String: MacAgentTraceJSONValue])
+    case null, boolean(Bool), number(Double), string(String), array([MacAgentTraceJSONValue]), object([String: MacAgentTraceJSONValue])
 
-    var objectValue: [String: MacAgentTraceJSONValue]? {
-        guard case .object(let value) = self else { return nil }
-        return value
-    }
-
-    var stringValue: String? {
-        guard case .string(let value) = self else { return nil }
-        return value
-    }
-
-    var booleanValue: Bool? {
-        guard case .boolean(let value) = self else { return nil }
-        return value
-    }
-
-    var integerValue: Int? {
-        guard case .number(let value) = self, value.isFinite else { return nil }
-        return Int(exactly: value)
-    }
+    var objectValue: [String: MacAgentTraceJSONValue]? { if case .object(let v) = self { v } else { nil } }
+    var stringValue: String? { if case .string(let v) = self { v } else { nil } }
+    var booleanValue: Bool? { if case .boolean(let v) = self { v } else { nil } }
+    var integerValue: Int? { if case .number(let v) = self, v.isFinite { Int(exactly: v) } else { nil } }
 
     init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let value = try? container.decode(Bool.self) {
-            self = .boolean(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .number(value)
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([MacAgentTraceJSONValue].self) {
-            self = .array(value)
-        } else {
-            self = .object(try container.decode([String: MacAgentTraceJSONValue].self))
-        }
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let v = try? c.decode(Bool.self) { self = .boolean(v) }
+        else if let v = try? c.decode(Double.self) { self = .number(v) }
+        else if let v = try? c.decode(String.self) { self = .string(v) }
+        else if let v = try? c.decode([MacAgentTraceJSONValue].self) { self = .array(v) }
+        else { self = .object(try c.decode([String: MacAgentTraceJSONValue].self)) }
     }
 
     func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
+        var c = encoder.singleValueContainer()
         switch self {
-        case .null:
-            try container.encodeNil()
-        case .boolean(let value):
-            try container.encode(value)
-        case .number(let value):
-            try container.encode(value)
-        case .string(let value):
-            try container.encode(value)
-        case .array(let value):
-            try container.encode(value)
-        case .object(let value):
-            try container.encode(value)
+        case .null: try c.encodeNil()
+        case .boolean(let v): try c.encode(v)
+        case .number(let v): try c.encode(v)
+        case .string(let v): try c.encode(v)
+        case .array(let v): try c.encode(v)
+        case .object(let v): try c.encode(v)
         }
     }
 
@@ -769,10 +597,7 @@ nonisolated indirect enum MacAgentTraceJSONValue: Codable, Hashable, Sendable {
         if case .string(let value) = self { return value }
         let object = foundationObject
         guard JSONSerialization.isValidJSONObject(object),
-              let data = try? JSONSerialization.data(
-                  withJSONObject: object,
-                  options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-              ) else {
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
             return String(describing: object)
         }
         return String(decoding: data, as: UTF8.self)
@@ -780,407 +605,174 @@ nonisolated indirect enum MacAgentTraceJSONValue: Codable, Hashable, Sendable {
 
     private var foundationObject: Any {
         switch self {
-        case .null: return NSNull()
-        case .boolean(let value): return value
-        case .number(let value): return value
-        case .string(let value): return value
-        case .array(let values): return values.map(\.foundationObject)
-        case .object(let values): return values.mapValues { $0.foundationObject }
+        case .null: NSNull()
+        case .boolean(let v): v
+        case .number(let v): v
+        case .string(let v): v
+        case .array(let v): v.map(\.foundationObject)
+        case .object(let v): v.mapValues(\.foundationObject)
         }
     }
 
     init(jsonObject value: Any) throws {
         switch value {
-        case is NSNull:
-            self = .null
-        case let value as NSNumber:
-            if CFGetTypeID(value) == CFBooleanGetTypeID() {
-                self = .boolean(value.boolValue)
-            } else {
-                self = .number(value.doubleValue)
-            }
-        case let value as String:
-            self = .string(value)
-        case let values as [Any]:
-            self = .array(try values.map(Self.init(jsonObject:)))
-        case let values as [String: Any]:
-            self = .object(try values.mapValues(Self.init(jsonObject:)))
-        default:
-            throw CocoaError(.coderReadCorrupt)
+        case is NSNull: self = .null
+        case let v as NSNumber: self = CFGetTypeID(v) == CFBooleanGetTypeID() ? .boolean(v.boolValue) : .number(v.doubleValue)
+        case let v as String: self = .string(v)
+        case let v as [Any]: self = .array(try v.map(Self.init(jsonObject:)))
+        case let v as [String: Any]: self = .object(try v.mapValues(Self.init(jsonObject:)))
+        default: throw CocoaError(.coderReadCorrupt)
         }
     }
 }
 
 nonisolated struct MacCorePartArtifact: Codable, Hashable, Sendable {
-    let uri: String
-    let name: String
-    let mimeType: String?
-    let operation: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case uri, name, operation
-        case mimeType = "mime_type"
-    }
+    let uri: String, name: String, mimeType: String?, operation: String?
+    private enum CodingKeys: String, CodingKey { case uri, name, operation, mimeType = "mime_type" }
 }
 
 nonisolated struct MacCoreToolPermission: Codable, Hashable, Sendable {
-    let requestID: String
-    let permissionDomain: String
-    let rationale: String
-    let decision: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case rationale, decision
-        case requestID = "request_id"
-        case permissionDomain = "permission_domain"
-    }
+    let requestID: String, permissionDomain: String, rationale: String, decision: String?
+    private enum CodingKeys: String, CodingKey { case rationale, decision, requestID = "request_id", permissionDomain = "permission_domain" }
 }
 
-/// Capability provenance retained by canonical tool presentation.
 nonisolated struct MacCoreCapabilityOrigin: Codable, Hashable, Sendable {
-    let kind: String
-    let providerID: String?
-    let providerTitle: String?
-    let namespace: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case kind, namespace
-        case providerID = "provider_id"
-        case providerTitle = "provider_title"
-    }
+    let kind: String, providerID: String?, providerTitle: String?, namespace: String?
+    private enum CodingKeys: String, CodingKey { case kind, namespace, providerID = "provider_id", providerTitle = "provider_title" }
 }
-
 
 nonisolated struct MacCoreTurnTerminalEnvelope: Codable, Hashable, Sendable {
-    enum Status: String, Codable, Hashable, Sendable {
-        case completed
-        case failed
-        case cancelled
-    }
+    enum Status: String, Codable, Hashable, Sendable { case completed, failed, cancelled }
+    let sessionID: String, turnID: String, cursor: UInt64, revision: UInt64, status: Status, reason: String?
 
-    let sessionID: String
-    let turnID: String
-    let cursor: UInt64
-    let revision: UInt64
-    let status: Status
-    let reason: String?
-
-    static func validated(
-        sessionID: String,
-        turnID: String,
-        cursor: UInt64,
-        revision: UInt64,
-        status: Status,
-        reason: String?
-    ) -> Self? {
-        let sessionID = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let turnID = turnID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sessionID.isEmpty,
-              !turnID.isEmpty,
-              cursor > 0,
-              revision > 0 else {
-            return nil
-        }
-        return Self(
-            sessionID: sessionID,
-            turnID: turnID,
-            cursor: cursor,
-            revision: revision,
-            status: status,
-            reason: reason
-        )
+    static func validated(sessionID: String, turnID: String, cursor: UInt64, revision: UInt64, status: Status, reason: String?) -> Self? {
+        let s = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = turnID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !t.isEmpty, cursor > 0, revision > 0 else { return nil }
+        return Self(sessionID: s, turnID: t, cursor: cursor, revision: revision, status: status, reason: reason)
     }
 }
 
-
-
-
 nonisolated struct MacAgentTraceResource: Codable, Hashable, Sendable {
-    let uri: String
-    let operation: String
-    let displayName: String?
-    let mimeType: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case uri
-        case operation
-        case displayName = "display_name"
-        case mimeType = "mime_type"
-    }
+    let uri: String, operation: String, displayName: String?, mimeType: String?
+    private enum CodingKeys: String, CodingKey { case uri, operation, displayName = "display_name", mimeType = "mime_type" }
 
     var filePath: String? {
         if uri.hasPrefix("/") { return uri }
         guard let url = URL(string: uri) else { return nil }
-        if url.isFileURL {
-            return url.standardizedFileURL.path
-        }
-        if url.scheme == nil, !uri.isEmpty {
-            return uri
-        }
-        return nil
+        if url.isFileURL { return url.standardizedFileURL.path }
+        return (url.scheme == nil && !uri.isEmpty) ? uri : nil
     }
 }
 
 nonisolated struct MacAgentTraceUsage: Codable, Hashable, Sendable {
-    let usedTokens: Int
-    let contextWindowTokens: Int
-    let promptTokenLimit: Int
-    let cachedInputTokens: Int?
-    let cachedInputTokensReported: Bool?
-    let cacheWriteInputTokens: Int?
-    let cacheWriteInputTokensReported: Bool?
-
+    let usedTokens: Int, contextWindowTokens: Int, promptTokenLimit: Int
+    let cachedInputTokens: Int?, cachedInputTokensReported: Bool?, cacheWriteInputTokens: Int?, cacheWriteInputTokensReported: Bool?
     private enum CodingKeys: String, CodingKey {
-        case usedTokens = "used_tokens"
-        case contextWindowTokens = "context_window_tokens"
-        case promptTokenLimit = "prompt_token_limit"
-        case cachedInputTokens = "cached_input_tokens"
-        case cachedInputTokensReported = "cached_input_tokens_reported"
-        case cacheWriteInputTokens = "cache_write_input_tokens"
-        case cacheWriteInputTokensReported = "cache_write_input_tokens_reported"
+        case usedTokens = "used_tokens", contextWindowTokens = "context_window_tokens", promptTokenLimit = "prompt_token_limit"
+        case cachedInputTokens = "cached_input_tokens", cachedInputTokensReported = "cached_input_tokens_reported"
+        case cacheWriteInputTokens = "cache_write_input_tokens", cacheWriteInputTokensReported = "cache_write_input_tokens_reported"
     }
 }
 
 nonisolated struct MacPromptCacheDiagnostic: Codable, Hashable, Sendable {
     var cacheUsage: MacPromptCacheUsage? = nil
-    let schemaVersion: Int
-    let status: String
-    let identityStable: Bool
-    let identitySHA256: String?
-    let reasons: [String]
-    let fragmentChanges: [MacPromptCacheFragmentChange]?
-    let cacheReadInputTokens: Int?
-    let cacheWriteInputTokens: Int?
-
+    let schemaVersion: Int, status: String, identityStable: Bool, identitySHA256: String?, reasons: [String]
+    let fragmentChanges: [MacPromptCacheFragmentChange]?, cacheReadInputTokens: Int?, cacheWriteInputTokens: Int?
     private enum CodingKeys: String, CodingKey {
-        case cacheUsage
-        case schemaVersion
-        case status
-        case identityStable
-        case identitySHA256 = "identitySha256"
-        case reasons
-        case fragmentChanges
-        case cacheReadInputTokens
-        case cacheWriteInputTokens
+        case cacheUsage, schemaVersion, status, identityStable, identitySHA256 = "identitySha256"
+        case reasons, fragmentChanges, cacheReadInputTokens, cacheWriteInputTokens
     }
 }
 
-nonisolated struct MacPromptCacheFragmentChange: Codable, Hashable, Sendable {
-    let fragmentId: String
-    let kind: String
-}
+nonisolated struct MacPromptCacheFragmentChange: Codable, Hashable, Sendable { let fragmentId: String, kind: String }
 
 nonisolated struct MacAgentTraceValidation: Codable, Hashable, Sendable {
-    let status: String
-    let level: String?
-    let summary: String?
-    let nextAction: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case status
-        case level
-        case summary
-        case nextAction = "next_action"
-    }
+    let status: String, level: String?, summary: String?, nextAction: String?
+    private enum CodingKeys: String, CodingKey { case status, level, summary, nextAction = "next_action" }
 }
 
 nonisolated struct MacAgentTraceMemoryUsage: Codable, Hashable, Sendable {
-    let recordID: String
-    let componentID: String
-    let scope: MacAgentTraceJSONValue?
-    let namespace: MacAgentTraceJSONValue?
-    let provenanceKind: String?
-    let source: String?
-    let title: String?
-    let observedAt: String?
-    let requiresCurrentStateVerification: Bool
-    let truncated: Bool
-
+    let recordID: String, componentID: String, scope: MacAgentTraceJSONValue?, namespace: MacAgentTraceJSONValue?
+    let provenanceKind: String?, source: String?, title: String?, observedAt: String?
+    let requiresCurrentStateVerification: Bool, truncated: Bool
     private enum CodingKeys: String, CodingKey {
-        case recordID = "record_id"
-        case componentID = "component_id"
-        case scope
-        case namespace
-        case provenanceKind = "provenance_kind"
-        case source
-        case title
-        case observedAt = "observed_at"
-        case requiresCurrentStateVerification = "requires_current_state_verification"
-        case truncated
+        case recordID = "record_id", componentID = "component_id", scope, namespace, provenanceKind = "provenance_kind"
+        case source, title, observedAt = "observed_at", requiresCurrentStateVerification = "requires_current_state_verification", truncated
     }
 
     var displayLine: String {
         let label = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fields = [
-            label?.isEmpty == false ? label : recordID,
-            scope?.displayString,
-            namespace?.displayString,
-            source,
-            observedAt,
-        ].compactMap { value -> String? in
-            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        return fields.joined(separator: " · ")
+        return [label?.isEmpty == false ? label : recordID, scope?.displayString, namespace?.displayString, source, observedAt]
+            .compactMap { let t = $0?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""; return t.isEmpty ? nil : t }
+            .joined(separator: " · ")
     }
 }
 
 nonisolated struct MacAgentTracePayload: Codable, Hashable, Sendable {
-    let phase: String?
-    let summary: String?
-    let detail: String?
-    let metadata: MacAgentTraceJSONValue?
-    let toolName: String?
-    let callID: String?
-    let arguments: MacAgentTraceJSONValue?
-    let result: MacAgentTraceJSONValue?
-    let permissionRequestID: String?
-    let permissionScope: String?
-    let permissionDecision: String?
-    let reason: String?
-    let code: String?
-    let progress: Double?
-    let usage: MacAgentTraceUsage?
-    let promptCacheDiagnostic: MacPromptCacheDiagnostic?
-    let validation: MacAgentTraceValidation?
-    let resources: [MacAgentTraceResource]?
-    let memories: [MacAgentTraceMemoryUsage]?
-
+    let phase: String?, summary: String?, detail: String?, metadata: MacAgentTraceJSONValue?
+    let toolName: String?, callID: String?, arguments: MacAgentTraceJSONValue?, result: MacAgentTraceJSONValue?
+    let permissionRequestID: String?, permissionScope: String?, permissionDecision: String?
+    let reason: String?, code: String?, progress: Double?
+    let usage: MacAgentTraceUsage?, promptCacheDiagnostic: MacPromptCacheDiagnostic?, validation: MacAgentTraceValidation?
+    let resources: [MacAgentTraceResource]?, memories: [MacAgentTraceMemoryUsage]?
     private enum CodingKeys: String, CodingKey {
-        case phase
-        case summary
-        case detail
-        case metadata
-        case toolName = "tool_name"
-        case callID = "call_id"
-        case arguments
-        case result
-        case permissionRequestID = "permission_request_id"
-        case permissionScope = "permission_scope"
-        case permissionDecision = "permission_decision"
-        case reason
-        case code
-        case progress
-        case usage
-        case promptCacheDiagnostic = "prompt_cache_diagnostic"
-        case validation
-        case resources
-        case memories
+        case phase, summary, detail, metadata, toolName = "tool_name", callID = "call_id", arguments, result
+        case permissionRequestID = "permission_request_id", permissionScope = "permission_scope", permissionDecision = "permission_decision"
+        case reason, code, progress, usage, promptCacheDiagnostic = "prompt_cache_diagnostic", validation, resources, memories
     }
 }
 
 nonisolated struct MacAgentTraceEnvelope: Codable, Hashable, Sendable {
-    let schemaVersion: Int
-    let traceID: String
-    let runID: String
-    let conversationID: String
-    let messageID: String?
-    let turnID: String
-    let eventID: String
-    let sequence: UInt64
-    let emittedAt: String
-    let kind: String
-    let spanID: String?
-    let parentSpanID: String?
-    let status: String
-    let visibility: String
-    let payload: MacAgentTracePayload
-
+    let schemaVersion: Int, traceID: String, runID: String, conversationID: String, messageID: String?
+    let turnID: String, eventID: String, sequence: UInt64, emittedAt: String, kind: String
+    let spanID: String?, parentSpanID: String?, status: String, visibility: String, payload: MacAgentTracePayload
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version"
-        case traceID = "trace_id"
-        case runID = "run_id"
-        case conversationID = "conversation_id"
-        case messageID = "message_id"
-        case turnID = "turn_id"
-        case eventID = "event_id"
-        case sequence
-        case emittedAt = "emitted_at"
-        case kind
-        case spanID = "span_id"
-        case parentSpanID = "parent_span_id"
-        case status
-        case visibility
-        case payload
+        case schemaVersion = "schema_version", traceID = "trace_id", runID = "run_id", conversationID = "conversation_id"
+        case messageID = "message_id", turnID = "turn_id", eventID = "event_id", sequence, emittedAt = "emitted_at"
+        case kind, spanID = "span_id", parentSpanID = "parent_span_id", status, visibility, payload
     }
+    private static let retiredKinds: Set<String> = ["assistant.delta", "assistant.reset", "thinking.delta"]
 
     init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        kind = try values.decode(String.self, forKey: .kind)
-        guard !["assistant.delta", "assistant.reset", "thinking.delta"].contains(kind) else {
-            throw DecodingError.dataCorruptedError(forKey: .kind, in: values,
-                debugDescription: "Assistant content belongs to the committed journal")
+        let v = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try v.decode(String.self, forKey: .kind)
+        guard !Self.retiredKinds.contains(kind) else {
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: v, debugDescription: "Assistant content belongs to the committed journal")
         }
         enum RetiredPayloadKeys: String, CodingKey { case delta }
-        let fields = try values.nestedContainer(keyedBy: RetiredPayloadKeys.self, forKey: .payload)
+        let fields = try v.nestedContainer(keyedBy: RetiredPayloadKeys.self, forKey: .payload)
         guard !fields.contains(.delta) else {
-            throw DecodingError.dataCorruptedError(forKey: .delta, in: fields,
-                debugDescription: "Trace cannot carry body deltas")
+            throw DecodingError.dataCorruptedError(forKey: .delta, in: fields, debugDescription: "Trace cannot carry body deltas")
         }
-        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
-        traceID = try values.decode(String.self, forKey: .traceID)
-        runID = try values.decode(String.self, forKey: .runID)
-        conversationID = try values.decode(String.self, forKey: .conversationID)
-        messageID = try values.decodeIfPresent(String.self, forKey: .messageID)
-        turnID = try values.decode(String.self, forKey: .turnID)
-        eventID = try values.decode(String.self, forKey: .eventID)
-        sequence = try values.decode(UInt64.self, forKey: .sequence)
-        emittedAt = try values.decode(String.self, forKey: .emittedAt)
-        spanID = try values.decodeIfPresent(String.self, forKey: .spanID)
-        parentSpanID = try values.decodeIfPresent(String.self, forKey: .parentSpanID)
-        status = try values.decode(String.self, forKey: .status)
-        visibility = try values.decode(String.self, forKey: .visibility)
-        payload = try values.decode(MacAgentTracePayload.self, forKey: .payload)
+        schemaVersion = try v.decode(Int.self, forKey: .schemaVersion); traceID = try v.decode(String.self, forKey: .traceID)
+        runID = try v.decode(String.self, forKey: .runID); conversationID = try v.decode(String.self, forKey: .conversationID)
+        messageID = try v.decodeIfPresent(String.self, forKey: .messageID); turnID = try v.decode(String.self, forKey: .turnID)
+        eventID = try v.decode(String.self, forKey: .eventID); sequence = try v.decode(UInt64.self, forKey: .sequence)
+        emittedAt = try v.decode(String.self, forKey: .emittedAt); spanID = try v.decodeIfPresent(String.self, forKey: .spanID)
+        parentSpanID = try v.decodeIfPresent(String.self, forKey: .parentSpanID); status = try v.decode(String.self, forKey: .status)
+        visibility = try v.decode(String.self, forKey: .visibility); payload = try v.decode(MacAgentTracePayload.self, forKey: .payload)
     }
 
     static func decode(_ value: Any?) -> MacAgentTraceEnvelope? {
-        guard let value = value as? [String: Any],
-              !["assistant.delta", "assistant.reset", "thinking.delta"].contains(value["kind"] as? String ?? ""),
-              (value["payload"] as? [String: Any])?["delta"] == nil,
-              JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value) else {
-            return nil
-        }
+        guard let value = value as? [String: Any], !retiredKinds.contains(value["kind"] as? String ?? ""),
+              (value["payload"] as? [String: Any])?["delta"] == nil, JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
         return try? JSONDecoder().decode(MacAgentTraceEnvelope.self, from: data)
     }
 
-    var isError: Bool {
-        ["failed", "cancelled", "incomplete"].contains(status.lowercased())
-    }
-
-    var affectedFiles: [String] {
-        Array(NSOrderedSet(array: payload.resources?.compactMap(\.filePath) ?? []))
-            .compactMap { $0 as? String }
-    }
+    var isError: Bool { ["failed", "cancelled", "incomplete"].contains(status.lowercased()) }
+    var affectedFiles: [String] { Array(NSOrderedSet(array: payload.resources?.compactMap(\.filePath) ?? [])).compactMap { $0 as? String } }
 }
 
 nonisolated enum MacAgentTraceApplyDisposition: Equatable {
-    case applied
-    case duplicate
-    case gap(expected: UInt64, received: UInt64)
-    case outOfOrder(last: UInt64, received: UInt64)
-    case unsupportedSchema(Int)
-    case unsupportedKind(String)
-    case identityMismatch
-    case eventConflict
-    case invalidEvent
-    case retiredTrace
+    case applied, duplicate, gap(expected: UInt64, received: UInt64), outOfOrder(last: UInt64, received: UInt64)
+    case unsupportedSchema(Int), unsupportedKind(String), identityMismatch, eventConflict, invalidEvent, retiredTrace
 }
 
 nonisolated struct MacAgentTraceApplyOutcome: Equatable {
-    let disposition: MacAgentTraceApplyDisposition
-    let usage: MacAgentTraceUsage?
-    let promptCacheDiagnostic: MacPromptCacheDiagnostic?
-    let isTerminal: Bool
-
-    static func ignored(_ disposition: MacAgentTraceApplyDisposition) -> Self {
-        Self(
-            disposition: disposition,
-            usage: nil,
-            promptCacheDiagnostic: nil,
-            isTerminal: false
-        )
-    }
+    let disposition: MacAgentTraceApplyDisposition, usage: MacAgentTraceUsage?, promptCacheDiagnostic: MacPromptCacheDiagnostic?, isTerminal: Bool
+    static func ignored(_ disposition: MacAgentTraceApplyDisposition) -> Self { Self(disposition: disposition, usage: nil, promptCacheDiagnostic: nil, isTerminal: false) }
 }
 
 /// Presentation stream ownership for one admitted conversation execution.
@@ -1224,277 +816,120 @@ nonisolated struct MacAgentTraceReducer {
     private var seenEventIDs: [String: MacAgentTraceEnvelope] = [:]
     private var projectedToolProgress: [String: String] = [:]
 
-    mutating func apply(
-        _ event: MacAgentTraceEnvelope,
-        to presentation: inout MacAssistantPresentation,
-        projectsContent: Bool = true
-    ) -> MacAgentTraceApplyOutcome {
-        guard event.schemaVersion == 1 else {
-            return .ignored(.unsupportedSchema(event.schemaVersion))
-        }
-        guard !["assistant.delta", "assistant.reset", "thinking.delta"].contains(event.kind) else {
-            return .ignored(.unsupportedKind(event.kind))
-        }
-        // One reducer owns one immutable stream identity. The conversation
-        // owner creates a separate reducer when it admits a successor stream.
-        if let conversationID, conversationID != event.conversationID {
-            return .ignored(.identityMismatch)
-        }
-        if let traceID, traceID != event.traceID {
-            return .ignored(.identityMismatch)
-        }
-        if let runID, runID != event.runID {
-            return .ignored(.identityMismatch)
-        }
-        if let previous = seenEventIDs[event.eventID] {
-            return .ignored(previous == event ? .duplicate : .eventConflict)
-        }
-        guard event.sequence > lastSequence else {
-            return .ignored(.outOfOrder(last: lastSequence, received: event.sequence))
-        }
-        if traceID == nil {
-            traceID = event.traceID
-            runID = event.runID
-            conversationID = event.conversationID
-        }
+    private static let terminalKinds: Set<String> = ["run.completed", "run.failed", "run.cancelled"]
+    private static let lifecycleProjectionKinds: Set<String> = ["run.completed", "run.failed", "run.cancelled", "phase.changed", "context.compacted", "validation.updated"]
 
-        // Sequence is a cursor in the host's global event journal. A client can
-        // legitimately observe holes when events are hidden, but the gap remains
-        // useful diagnostic information and must not stop later events.
-        let expectedSequence = lastSequence + 1
-        let disposition: MacAgentTraceApplyDisposition = event.sequence == expectedSequence
-            ? .applied
-            : .gap(expected: expectedSequence, received: event.sequence)
+    mutating func apply(_ event: MacAgentTraceEnvelope, to presentation: inout MacAssistantPresentation, projectsContent: Bool = true) -> MacAgentTraceApplyOutcome {
+        guard event.schemaVersion == 1 else { return .ignored(.unsupportedSchema(event.schemaVersion)) }
+        guard !["assistant.delta", "assistant.reset", "thinking.delta"].contains(event.kind) else { return .ignored(.unsupportedKind(event.kind)) }
+        if (conversationID != nil && conversationID != event.conversationID)
+            || (traceID != nil && traceID != event.traceID)
+            || (runID != nil && runID != event.runID) { return .ignored(.identityMismatch) }
+        if let previous = seenEventIDs[event.eventID] { return .ignored(previous == event ? .duplicate : .eventConflict) }
+        guard event.sequence > lastSequence else { return .ignored(.outOfOrder(last: lastSequence, received: event.sequence)) }
+        if traceID == nil { traceID = event.traceID; runID = event.runID; conversationID = event.conversationID }
 
+        let expected = lastSequence + 1
+        let disposition: MacAgentTraceApplyDisposition = event.sequence == expected ? .applied : .gap(expected: expected, received: event.sequence)
         seenEventIDs[event.eventID] = event
         lastSequence = event.sequence
-        // Core Parts are the canonical presentation projection for Agent Host
-        // sessions. Trace still advances its cursor and exposes usage and
-        // diagnostics, but must not render the same reasoning/tool operation a
-        // second time when the caller has delegated content ownership to Core.
-        if projectsContent {
-            applyProjection(event, to: &presentation)
-        } else if ["run.completed", "run.failed", "run.cancelled", "phase.changed", "context.compacted", "validation.updated"]
-            .contains(event.kind) {
-            // Core owns answer/reasoning/tool Parts, but terminal failure is a
-            // Run lifecycle fact rather than duplicated content. Suppressing
-            // it leaves an empty green "completed" bubble when the Host has
-            // actually failed. Compaction phase feedback is also transport
-            // state: Core owns the durable checkpoint, while the trace owns
-            // the short-lived "compressing" notice shown before it exists.
+        if projectsContent || Self.lifecycleProjectionKinds.contains(event.kind) {
             applyProjection(event, to: &presentation)
         }
         return MacAgentTraceApplyOutcome(
             disposition: disposition,
             usage: event.kind == "usage.snapshot" ? event.payload.usage : nil,
-            promptCacheDiagnostic: event.kind == "usage.snapshot"
-                ? event.payload.promptCacheDiagnostic
-                : nil,
-            isTerminal: ["run.completed", "run.failed", "run.cancelled"].contains(event.kind)
+            promptCacheDiagnostic: event.kind == "usage.snapshot" ? event.payload.promptCacheDiagnostic : nil,
+            isTerminal: Self.terminalKinds.contains(event.kind)
         )
     }
 
-    private mutating func applyProjection(
-        _ event: MacAgentTraceEnvelope,
-        to presentation: inout MacAssistantPresentation
-    ) {
+    private mutating func applyProjection(_ event: MacAgentTraceEnvelope, to presentation: inout MacAssistantPresentation) {
         switch event.kind {
-        case "run.started":
-            // Run bookkeeping drives the pending indicator but is not a
-            // user-visible operation. Remove stale rows decoded from older hosts.
-            presentation.removeStatus(externalID: "run-status")
+        case "run.started": presentation.removeStatus(externalID: "run-status")
         case "phase.changed":
             switch event.payload.phase {
             case "compacting":
-                presentation.upsertStatus(
-                    externalID: "context-compaction",
-                    title: String(localized: "Compressing conversation context"),
-                    detail: String(localized: "Earlier context is being summarized. The original conversation remains available."),
-                    state: .running
-                )
+                presentation.upsertStatus(externalID: "context-compaction", title: String(localized: "Compressing conversation context"),
+                    detail: String(localized: "Earlier context is being summarized. The original conversation remains available."), state: .running)
             case "compaction_failed":
-                presentation.upsertStatus(
-                    externalID: "context-compaction",
-                    title: String(localized: "Context compression failed"),
-                    detail: event.payload.detail
-                        ?? event.payload.reason
-                        ?? String(localized: "The conversation will continue without replacing the original context."),
-                    state: .failed
-                )
-            default:
-                presentation.removeStatus(externalID: "run-status")
+                presentation.upsertStatus(externalID: "context-compaction", title: String(localized: "Context compression failed"),
+                    detail: event.payload.detail ?? event.payload.reason ?? String(localized: "The conversation will continue without replacing the original context."), state: .failed)
+            default: presentation.removeStatus(externalID: "run-status")
             }
-        case "context.compacted":
-            presentation.removeStatus(externalID: "context-compaction")
-        case "tool.started", "tool.progress", "tool.permission.requested",
-             "tool.permission.resolved", "tool.completed":
+        case "context.compacted": presentation.removeStatus(externalID: "context-compaction")
+        case "tool.started", "tool.progress", "tool.permission.requested", "tool.permission.resolved", "tool.completed":
             applyTool(event, to: &presentation)
         case "plan.updated":
-            if let detail = event.payload.detail ?? event.payload.summary,
-               !detail.isEmpty {
-                presentation.appendPlan(
-                    detail,
-                    externalID: event.spanID ?? event.eventID
-                )
+            if let detail = event.payload.detail ?? event.payload.summary, !detail.isEmpty {
+                presentation.appendPlan(detail, externalID: event.spanID ?? event.eventID)
             }
         case "validation.updated":
             guard let validation = event.payload.validation else { return }
-            let title: String
-            let state: MacAssistantTrace.State
-            switch validation.status.lowercased() {
-            case "evidence_insufficient":
-                title = String(localized: "Evidence insufficient")
-                state = .incomplete
-            case "incomplete":
-                title = String(localized: "Incomplete")
-                state = .incomplete
-            case "blocked":
-                title = String(localized: "Blocked")
-                state = .incomplete
-            case "failed", "error":
-                title = String(localized: "Failed")
-                state = .failed
+            let mapped: (String, MacAssistantTrace.State)? = switch validation.status.lowercased() {
+            case "evidence_insufficient": (String(localized: "Evidence insufficient"), .incomplete)
+            case "incomplete": (String(localized: "Incomplete"), .incomplete)
+            case "blocked": (String(localized: "Blocked"), .incomplete)
+            case "failed", "error": (String(localized: "Failed"), .failed)
             case "required", "not_required", "succeeded", "completed":
-                presentation.removeStatus(externalID: "validation-diagnostic")
-                return
-            default:
-                return
+                { presentation.removeStatus(externalID: "validation-diagnostic"); return nil }()
+            default: nil
             }
-            presentation.upsertStatus(
-                externalID: "validation-diagnostic",
-                title: title,
-                detail: validation.summary
-                    ?? validation.nextAction
-                    ?? title,
-                state: state
-            )
-        case "memory.used":
-            // Trace retains the redacted usage ledger for diagnostics. Core
-            // projects user-visible memory evidence as SourcePart so it has a
-            // single stable lifecycle and cannot duplicate or flicker here.
-            return
+            if let (title, state) = mapped {
+                presentation.upsertStatus(externalID: "validation-diagnostic", title: title, detail: validation.summary ?? validation.nextAction ?? title, state: state)
+            }
+        case "memory.used": return
         case "run.completed":
-            presentation.removeStatus(externalID: "context-compaction")
-            presentation.finish()
+            presentation.removeStatus(externalID: "context-compaction"); presentation.finish()
         case "run.failed", "run.cancelled":
             presentation.removeStatus(externalID: "context-compaction")
-            presentation.upsertStatus(
-                externalID: "run-status",
-                title: String(localized: "Nola"),
-                detail: event.payload.reason
-                    ?? event.payload.summary
-                    ?? String(localized: "Stopped"),
-                state: .failed
-            )
+            presentation.upsertStatus(externalID: "run-status", title: String(localized: "Nola"),
+                detail: event.payload.reason ?? event.payload.summary ?? String(localized: "Stopped"), state: .failed)
             presentation.finish()
-        default:
-            break
+        default: break
         }
     }
 
-    private mutating func applyTool(
-        _ event: MacAgentTraceEnvelope,
-        to presentation: inout MacAssistantPresentation
-    ) {
-        if event.kind == "tool.progress", event.payload.toolName == nil, event.payload.callID == nil {
-            return
-        }
-        let toolName = event.payload.toolName?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased() ?? ""
+    private mutating func applyTool(_ event: MacAgentTraceEnvelope, to presentation: inout MacAssistantPresentation) {
+        if event.kind == "tool.progress", event.payload.toolName == nil, event.payload.callID == nil { return }
+        let toolName = event.payload.toolName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         guard !Self.internalControlTools.contains(toolName) else { return }
         let projectionID = event.spanID ?? event.payload.callID ?? event.eventID
         if event.kind == "tool.progress" {
-            guard let progress = meaningfulToolProgress(event, projectionID: projectionID) else {
-                return
-            }
+            guard let progress = meaningfulToolProgress(event, projectionID: projectionID) else { return }
             projectedToolProgress[projectionID] = progress
         } else if event.kind == "tool.completed" {
             projectedToolProgress[projectionID] = nil
         }
         let arguments = event.payload.arguments?.displayString
         let result = event.payload.result?.displayString
-        let detail = event.payload.summary
-            ?? event.payload.detail
-            ?? (event.kind == "tool.completed" ? result : arguments)
-            ?? ""
-        let recoverableProtocolCorrection = event.isError
-            && [event.payload.summary, event.payload.detail, result]
-                .compactMap { $0 }
-                .contains {
-                    $0.contains("tool_execution_skipped")
-                }
-        let state: MacAssistantTrace.State
-        if event.kind == "tool.permission.requested" {
-            state = .waiting
-        } else if event.kind == "tool.completed" {
-            state = event.isError && !recoverableProtocolCorrection ? .failed : .completed
-        } else if event.kind == "tool.permission.resolved",
-                  event.isError || event.payload.permissionDecision == "deny" {
-            state = .failed
-        } else {
-            state = .running
-        }
-        presentation.upsertTool(
-            externalID: projectionID,
-            // Keep the protocol identity stable in persisted traces. Views own
-            // localization and can therefore render restored history in the
-            // user's current language instead of freezing the launch language.
-            title: event.payload.toolName ?? String(localized: "Tool"),
-            detail: detail,
-            state: state,
-            arguments: arguments,
-            result: result,
-            affectedFiles: event.affectedFiles
-        )
+        let detail = event.payload.summary ?? event.payload.detail ?? (event.kind == "tool.completed" ? result : arguments) ?? ""
+        let recoverable = event.isError && [event.payload.summary, event.payload.detail, result].compactMap { $0 }.contains { $0.contains("tool_execution_skipped") }
+        let state: MacAssistantTrace.State = if event.kind == "tool.permission.requested" { .waiting }
+            else if event.kind == "tool.completed" { event.isError && !recoverable ? .failed : .completed }
+            else if event.kind == "tool.permission.resolved", event.isError || event.payload.permissionDecision == "deny" { .failed }
+            else { .running }
+        presentation.upsertTool(externalID: projectionID, title: event.payload.toolName ?? String(localized: "Tool"),
+            detail: detail, state: state, arguments: arguments, result: result, affectedFiles: event.affectedFiles)
     }
 
-    /// A provider can stream a tool's JSON arguments one character at a time.
-    /// Those transport fragments are useful to the protocol journal, but they
-    /// are not presentation events. Project only an actual human-readable
-    /// progress sentence, at semantic boundaries, and keep the canonical tool
-    /// row stable for the rest of the run.
-    private func meaningfulToolProgress(
-        _ event: MacAgentTraceEnvelope,
-        projectionID: String
-    ) -> String? {
-        let candidate = (event.payload.summary ?? event.payload.detail ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if candidate == "model_retry" {
-            return Bundle.main.localizedString(
-                forKey: "mac.memory.retry",
-                value: "Retry",
-                table: nil
-            )
-        }
+    private func meaningfulToolProgress(_ event: MacAgentTraceEnvelope, projectionID: String) -> String? {
+        let candidate = (event.payload.summary ?? event.payload.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if candidate == "model_retry" { return Bundle.main.localizedString(forKey: "mac.memory.retry", value: "Retry", table: nil) }
         guard candidate.count >= 12 else { return nil }
-
-        let arguments = event.payload.arguments?.displayString
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let result = event.payload.result?.displayString
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let arguments = event.payload.arguments?.displayString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let result = event.payload.result?.displayString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard candidate != arguments, candidate != result else { return nil }
-
-        if (candidate.hasPrefix("{") && !candidate.hasSuffix("}"))
-            || (candidate.hasPrefix("[") && !candidate.hasSuffix("]")) {
-            return nil
-        }
+        if (candidate.hasPrefix("{") && !candidate.hasSuffix("}")) || (candidate.hasPrefix("[") && !candidate.hasSuffix("]")) { return nil }
         if let previous = projectedToolProgress[projectionID] {
             guard previous != candidate else { return nil }
-            let growth = abs(candidate.count - previous.count)
-            let endsAtBoundary = candidate.last.map {
-                "\n。！？；：.!?;:".contains($0)
-            } ?? false
-            guard growth >= 48 || endsAtBoundary else { return nil }
+            let endsAtBoundary = candidate.last.map { "\n。！？；：.!?;:".contains($0) } ?? false
+            guard abs(candidate.count - previous.count) >= 48 || endsAtBoundary else { return nil }
         }
         return candidate
     }
 
-    private static let internalControlTools: Set<String> = [
-        "agent_task_status",
-        "goal_complete",
-        "set_thinking_mode",
-    ]
+    private static let internalControlTools: Set<String> = ["agent_task_status", "goal_complete", "set_thinking_mode"]
 }
 
 nonisolated struct MacAssistantTrace: Identifiable, Codable, Hashable, Sendable {
@@ -1761,131 +1196,61 @@ nonisolated enum MacToolTraceDisplayPolicy {
     static func fullResult(for trace: MacAssistantTrace) -> String? {
         guard !isProtocolPlumbingTool(trace.capabilityID) else { return nil }
         if let tool = trace.tool { return tool.resultText }
-        guard let raw = trace.result?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return nil
-        }
-
+        guard let raw = trace.result?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if let object = jsonObject(from: raw) as? [String: Any] {
-            if let display = (object["display"] ?? object["_nola_display"]) as? String,
-               let summary = normalized(display),
-               !summary.isEmpty {
-                return summary
-            }
-            if isFileRead(trace) {
-                return safeFileOperationSummary(trace)
-            }
-            if let preview = object["output_preview"] as? String,
-               let summary = humanReadablePayload(preview),
-               !summary.isEmpty {
-                return summary
-            }
-            if let text = object["text"] as? String {
-                return humanReadablePayload(text)
-            }
-            if let error = object["error"] as? String {
-                return normalized(error)
-            }
-            // JSON envelopes are protocol data. If none of the explicitly
-            // user-facing fields above are present, do not leak transport
-            // metadata such as `_nola_control` or continuation hints.
+            if let display = (object["display"] ?? object["_nola_display"]) as? String, let summary = normalized(display), !summary.isEmpty { return summary }
+            if isFileRead(trace) { return safeFileOperationSummary(trace) }
+            if let preview = object["output_preview"] as? String, let summary = humanReadablePayload(preview), !summary.isEmpty { return summary }
+            if let text = object["text"] as? String { return humanReadablePayload(text) }
+            if let error = object["error"] as? String { return normalized(error) }
             return nil
         }
-
-        if isFileRead(trace) {
-            return safeFileOperationSummary(trace)
-        }
-        return normalized(raw)
+        return isFileRead(trace) ? safeFileOperationSummary(trace) : normalized(raw)
     }
 
     static func persistedResult(toolName: String, raw: String?) -> String? {
-        guard !isProtocolPlumbingTool(toolName) else { return nil }
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return nil
-        }
-        let maximumCharacters = 8_000
-        guard let object = jsonObject(from: raw) as? [String: Any] else {
-            return concise(raw, maximumCharacters: maximumCharacters, maximumLines: 120)
-        }
-
-        let retainedKeys = [
-            "display", "error", "output_preview", "full_output_ref", "artifacts",
-            "path", "file_path", "target_path", "start_line", "line_start",
-            "end_line", "line_end", "line_count", "lines",
-        ]
-        var retained = retainedKeys.reduce(into: [String: Any]()) { partial, key in
-            if let value = object[key] {
-                partial[key] = value
-            }
-        }
-        if retained["display"] == nil, let display = object["_nola_display"] {
-            retained["display"] = display
-        }
-        if retained["display"] == nil,
-           retained["output_preview"] == nil,
-           let text = object["text"] as? String {
-            retained["output_preview"] = concise(
-                text,
-                maximumCharacters: 4_000,
-                maximumLines: 80
-            )
+        guard !isProtocolPlumbingTool(toolName), let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let maxChars = 8_000
+        guard let object = jsonObject(from: raw) as? [String: Any] else { return concise(raw, maximumCharacters: maxChars, maximumLines: 120) }
+        let retainedKeys = ["display", "error", "output_preview", "full_output_ref", "artifacts",
+                            "path", "file_path", "target_path", "start_line", "line_start", "end_line", "line_end", "line_count", "lines"]
+        var retained = retainedKeys.reduce(into: [String: Any]()) { if let v = object[$1] { $0[$1] = v } }
+        if retained["display"] == nil, let display = object["_nola_display"] { retained["display"] = display }
+        if retained["display"] == nil, retained["output_preview"] == nil, let text = object["text"] as? String {
+            retained["output_preview"] = concise(text, maximumCharacters: 4_000, maximumLines: 80)
         }
         if retained.isEmpty {
-            if object.keys.contains(where: { $0.hasPrefix("_nola_") })
-                || object["continuation_hint"] != nil {
-                return nil
-            }
-            return concise(raw, maximumCharacters: maximumCharacters, maximumLines: 120)
+            if object.keys.contains(where: { $0.hasPrefix("_nola_") }) || object["continuation_hint"] != nil { return nil }
+            return concise(raw, maximumCharacters: maxChars, maximumLines: 120)
         }
         guard JSONSerialization.isValidJSONObject(retained),
-              let data = try? JSONSerialization.data(
-                withJSONObject: retained,
-                options: [.sortedKeys, .withoutEscapingSlashes]
-              ),
+              let data = try? JSONSerialization.data(withJSONObject: retained, options: [.sortedKeys, .withoutEscapingSlashes]),
               let value = String(data: data, encoding: .utf8) else {
-            return concise(raw, maximumCharacters: maximumCharacters, maximumLines: 120)
+            return concise(raw, maximumCharacters: maxChars, maximumLines: 120)
         }
         return value
     }
 
     static func isProtocolPlumbingTool(_ rawTitle: String) -> Bool {
-        if let meta = appleCoreToolPresentationMeta(rawTitle) {
-            return meta.isPlumbing
-        }
-        let title = rawTitle
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "-", with: "_")
-            .replacingOccurrences(of: " ", with: "_")
-            .lowercased()
+        if let meta = appleCoreToolPresentationMeta(rawTitle) { return meta.isPlumbing }
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_").lowercased()
         return title == "tool_search" || title == "tool_output" || title.hasPrefix("tool_output_")
     }
 
     static func fileReadOperation(for trace: MacAssistantTrace) -> MacToolFileOperation? {
-        // Rich canonical rows own their exact title and artifacts. The legacy
-        // file-read header must not replace that title with inferred text.
-        guard trace.tool == nil else { return nil }
-        guard isFileRead(trace) else { return nil }
+        guard trace.tool == nil, isFileRead(trace) else { return nil }
         let arguments = trace.arguments.flatMap(jsonObject(from:)) as? [String: Any]
         let result = trace.result.flatMap(jsonObject(from:)) as? [String: Any]
         let pathKeys = ["path", "file_path", "target_path"]
-        let path = pathKeys.compactMap { arguments?[$0] as? String }.first
-            ?? pathKeys.compactMap { result?[$0] as? String }.first
-            ?? trace.affectedFiles?.first
-        guard let path, !path.isEmpty else { return nil }
-
-        let start = integer(in: arguments, keys: ["start_line", "line_start"])
-            ?? integer(in: result, keys: ["start_line", "line_start"])
-        var end = integer(in: arguments, keys: ["end_line", "line_end"])
-            ?? integer(in: result, keys: ["end_line", "line_end"])
-        let count = integer(in: arguments, keys: ["line_count", "limit"])
-            ?? integer(in: result, keys: ["line_count"])
+        guard let path = pathKeys.compactMap({ arguments?[$0] as? String }).first
+                ?? pathKeys.compactMap({ result?[$0] as? String }).first
+                ?? trace.affectedFiles?.first, !path.isEmpty else { return nil }
+        let start = integer(in: arguments, keys: ["start_line", "line_start"]) ?? integer(in: result, keys: ["start_line", "line_start"])
+        var end = integer(in: arguments, keys: ["end_line", "line_end"]) ?? integer(in: result, keys: ["end_line", "line_end"])
+        let count = integer(in: arguments, keys: ["line_count", "limit"]) ?? integer(in: result, keys: ["line_count"])
         let normalizedStart = start ?? (count == nil ? nil : 1)
-        if end == nil, let normalizedStart, let count, count > 0 {
-            end = normalizedStart + count - 1
-        }
-        if (normalizedStart == nil || end == nil),
-           let range = lineRange(in: trace.result ?? trace.detail) {
+        if end == nil, let normalizedStart, let count, count > 0 { end = normalizedStart + count - 1 }
+        if (normalizedStart == nil || end == nil), let range = lineRange(in: trace.result ?? trace.detail) {
             return MacToolFileOperation(path: path, startLine: range.0, endLine: range.1)
         }
         return MacToolFileOperation(path: path, startLine: normalizedStart, endLine: end)
@@ -1893,175 +1258,101 @@ nonisolated enum MacToolTraceDisplayPolicy {
 
     private static func integer(in object: [String: Any]?, keys: [String]) -> Int? {
         for key in keys {
-            if let value = object?[key] as? Int { return value }
-            if let value = object?[key] as? NSNumber { return value.intValue }
-            if let value = object?[key] as? String, let number = Int(value) { return number }
+            if let v = object?[key] as? Int { return v }
+            if let v = object?[key] as? NSNumber { return v.intValue }
+            if let v = object?[key] as? String, let n = Int(v) { return n }
         }
         return nil
     }
 
     private static func lineRange(in value: String) -> (Int, Int)? {
-        guard let expression = try? NSRegularExpression(
-            pattern: #"(?:lines?|行)\s*[:：]?\s*(\d+)\s*(?:-|–|—|to|到)\s*(\d+)"#,
-            options: [.caseInsensitive]
-        ) else {
-            return nil
-        }
-        let range = NSRange(value.startIndex..<value.endIndex, in: value)
-        guard let match = expression.firstMatch(in: value, range: range),
-              let startRange = Range(match.range(at: 1), in: value),
-              let endRange = Range(match.range(at: 2), in: value),
-              let start = Int(value[startRange]),
-              let end = Int(value[endRange]) else {
-            return nil
-        }
+        guard let expression = try? NSRegularExpression(pattern: #"(?:lines?|行)\s*[:：]?\s*(\d+)\s*(?:-|–|—|to|到)\s*(\d+)"#, options: [.caseInsensitive]),
+              let match = expression.firstMatch(in: value, range: NSRange(value.startIndex..<value.endIndex, in: value)),
+              let startRange = Range(match.range(at: 1), in: value), let endRange = Range(match.range(at: 2), in: value),
+              let start = Int(value[startRange]), let end = Int(value[endRange]) else { return nil }
         return (start, end)
     }
 
     private static func isFileRead(_ trace: MacAssistantTrace) -> Bool {
         let title = trace.title.lowercased()
-        return title.contains("read")
-            || title.contains("cat")
-            || title.contains("读取")
-            || title.contains("阅读文件")
+        return title.contains("read") || title.contains("cat") || title.contains("读取") || title.contains("阅读文件")
     }
 
     private static func safeFileOperationSummary(_ trace: MacAssistantTrace) -> String? {
         let arguments = trace.arguments.flatMap(jsonObject(from:)) as? [String: Any]
-        let start = integer(in: arguments, keys: ["start_line", "line_start"])
-        let end = integer(in: arguments, keys: ["end_line", "line_end"])
-        if let start, let end {
-            return String(
-                format: String(localized: "Lines %lld–%lld", table: "Chat"),
-                Int64(start),
-                Int64(end)
-            )
-        }
-        if let start,
-           let count = integer(in: arguments, keys: ["line_count", "limit"]),
-           count > 0 {
-            return String(
-                format: String(localized: "Lines %lld–%lld", table: "Chat"),
-                Int64(start),
-                Int64(start + count - 1)
-            )
+        if let start = integer(in: arguments, keys: ["start_line", "line_start"]) {
+            if let end = integer(in: arguments, keys: ["end_line", "line_end"]) {
+                return String(format: String(localized: "Lines %lld–%lld", table: "Chat"), Int64(start), Int64(end))
+            }
+            if let count = integer(in: arguments, keys: ["line_count", "limit"]), count > 0 {
+                return String(format: String(localized: "Lines %lld–%lld", table: "Chat"), Int64(start), Int64(start + count - 1))
+            }
         }
         let detail = trace.detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !detail.isEmpty,
-           detail != "{",
-           detail != "[",
-           jsonObject(from: detail) == nil,
-           !looksLikeFileBody(detail) {
+        if !detail.isEmpty, detail != "{", detail != "[", jsonObject(from: detail) == nil, !looksLikeFileBody(detail) {
             return concise(detail, maximumCharacters: 360, maximumLines: 3)
         }
         return trace.affectedFiles?.first.map { URL(fileURLWithPath: $0).lastPathComponent }
     }
 
     private static func humanReadablePayload(_ value: String) -> String? {
-        let normalizedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedValue.isEmpty else { return nil }
-        guard let object = jsonObject(from: normalizedValue) as? [String: Any] else {
-            return normalized(normalizedValue)
-        }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let object = jsonObject(from: trimmed) as? [String: Any] else { return normalized(trimmed) }
         for key in ["display", "summary", "text", "error"] {
-            if let candidate = object[key] as? String,
-               let result = normalized(candidate),
-               !result.isEmpty {
-                return result
-            }
+            if let candidate = object[key] as? String, let result = normalized(candidate), !result.isEmpty { return result }
         }
         return nil
     }
 
     private static func looksLikeFileBody(_ value: String) -> Bool {
-        value.contains("\n   1 |")
-            || value.contains("\n  1 |")
-            || value.contains("\nlines:")
-            || value.split(whereSeparator: \.isNewline).count > 8
+        value.contains("\n   1 |") || value.contains("\n  1 |") || value.contains("\nlines:") || value.split(whereSeparator: \.isNewline).count > 8
     }
 
     private static func payloadByteCount(_ value: Any) -> Int? {
         if let value = value as? String { return value.utf8.count }
-        guard JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value) else {
-            return nil
-        }
+        guard JSONSerialization.isValidJSONObject(value), let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
         return data.count
     }
 
     private static func compactValue(_ value: Any) -> String? {
-        if let value = value as? String {
-            return normalized(value)
-        }
-        if let value = value as? NSNumber {
-            return value.stringValue
-        }
+        if let value = value as? String { return normalized(value) }
+        if let value = value as? NSNumber { return value.stringValue }
         guard JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(
-                withJSONObject: value,
-                options: [.sortedKeys, .withoutEscapingSlashes]
-              ) else {
-            return nil
-        }
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
         return normalized(String(decoding: data, as: UTF8.self))
     }
 
     private static func jsonObject(from value: String) -> Any? {
-        guard let data = value.data(using: .utf8) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data)
+        value.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }
     }
 
     private static func displayLabel(for key: String) -> String {
         switch key.replacingOccurrences(of: "-", with: "_").lowercased() {
-        case "path", "file_path", "target_path", "root", "directory":
-            return String(localized: "Path")
-        case "offset", "start", "start_line", "line_start":
-            return String(localized: "Offset")
-        case "limit", "count", "max_results", "end_line", "line_end":
-            return String(localized: "Limit")
-        case "pattern", "regex":
-            return String(localized: "Pattern")
-        case "query", "search_query":
-            return String(localized: "Query")
-        case "command", "cmd":
-            return String(localized: "Command")
-        case "url", "uri":
-            return String(localized: "URL")
-        case "timeout", "timeout_ms", "timeout_seconds":
-            return String(localized: "Timeout")
-        default:
-            return key.replacingOccurrences(of: "_", with: " ")
-                .replacingOccurrences(of: "-", with: " ")
-                .capitalized
+        case "path", "file_path", "target_path", "root", "directory": String(localized: "Path")
+        case "offset", "start", "start_line", "line_start": String(localized: "Offset")
+        case "limit", "count", "max_results", "end_line", "line_end": String(localized: "Limit")
+        case "pattern", "regex": String(localized: "Pattern")
+        case "query", "search_query": String(localized: "Query")
+        case "command", "cmd": String(localized: "Command")
+        case "url", "uri": String(localized: "URL")
+        case "timeout", "timeout_ms", "timeout_seconds": String(localized: "Timeout")
+        default: key.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ").capitalized
         }
     }
 
-    private static func concise(
-        _ value: String,
-        maximumCharacters: Int,
-        maximumLines: Int
-    ) -> String? {
-        let normalized = value
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return nil }
+    private static func concise(_ value: String, maximumCharacters: Int, maximumLines: Int) -> String? {
+        guard let normalized = normalized(value) else { return nil }
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
         var preview = lines.prefix(maximumLines).joined(separator: "\n")
         var wasTruncated = lines.count > maximumLines
-        if preview.count > maximumCharacters {
-            preview = String(preview.prefix(maximumCharacters))
-            wasTruncated = true
-        }
+        if preview.count > maximumCharacters { preview = String(preview.prefix(maximumCharacters)); wasTruncated = true }
         return wasTruncated ? "\(preview)\n…" : preview
     }
 
     private static func normalized(_ value: String) -> String? {
-        let normalized = value
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return normalized.isEmpty ? nil : normalized
+        let result = value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return result.isEmpty ? nil : result
     }
 }
 
@@ -2257,118 +1548,50 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
         establishedTable = false
     }
 
-    private mutating func makeNode(
-        kind: MacAssistantTextNode.Kind,
-        text: String
-    ) -> MacAssistantTextNode {
-        let node = MacAssistantTextNode(
-            id: mutableTailID,
-            blockID: currentBlockID,
-            kind: kind,
-            text: text
-        )
+    private mutating func makeNode(kind: MacAssistantTextNode.Kind, text: String) -> MacAssistantTextNode {
+        let node = MacAssistantTextNode(id: mutableTailID, blockID: currentBlockID, kind: kind, text: text)
         nextNodeOrdinal += 1
-        mutableTailID = Self.identity(
-            seed: identitySeed,
-            component: "node:\(nextNodeOrdinal)"
-        )
+        mutableTailID = Self.identity(seed: identitySeed, component: "node:\(nextNodeOrdinal)")
         return node
     }
 
     private mutating func advanceBlock() {
         nextBlockOrdinal += 1
-        currentBlockID = Self.identity(
-            seed: identitySeed,
-            component: "block:\(nextBlockOrdinal)"
-        )
+        currentBlockID = Self.identity(seed: identitySeed, component: "block:\(nextBlockOrdinal)")
     }
 
     private static func identity(seed: String?, component: String) -> UUID {
-        guard let seed,
-              let stable = MacCanonicalMessageIdentity.stableID("\(seed):\(component)") else {
-            return UUID()
-        }
-        return stable
+        seed.flatMap { MacCanonicalMessageIdentity.stableID("\($0):\(component)") } ?? UUID()
     }
 
     private mutating func refreshMutableTail() {
-        if isPartialCodeFenceHeader() {
-            mutableTail = nil
-            return
-        }
+        if isPartialCodeFenceHeader() { mutableTail = nil; return }
         if let opening = codeFenceOpening() {
-            let body = visibleCodeBody(
-                String(pending[opening.contentStart...]),
-                marker: opening.marker,
-                minimumCount: opening.count
-            )
-            mutableTail = MacAssistantTextNode(
-                id: mutableTailID,
-                blockID: currentBlockID,
-                kind: opening.language.lowercased() == "mermaid"
-                    ? .mermaid
-                    : .code(language: opening.language),
-                text: body
-            )
+            let body = visibleCodeBody(String(pending[opening.contentStart...]), marker: opening.marker, minimumCount: opening.count)
+            mutableTail = MacAssistantTextNode(id: mutableTailID, blockID: currentBlockID,
+                kind: opening.language.lowercased() == "mermaid" ? .mermaid : .code(language: opening.language), text: body)
             return
         }
-
         let visibleText = pending.trimmingCharacters(in: .newlines)
-        guard !visibleText.isEmpty else {
-            mutableTail = nil
-            return
-        }
+        guard !visibleText.isEmpty else { mutableTail = nil; return }
         if isPendingTablePrefix() {
-            // A header row is not a table until its divider is complete.
-            // Exposing the mutable prefix sooner makes `| Header |` and the
-            // growing `| ---` control syntax flash as ordinary prose. Keep
-            // that transport tail hidden, then reveal the native table as
-            // soon as the divider establishes the block grammar.
-            guard hasRecognizableTablePrefix() else {
-                mutableTail = nil
-                return
-            }
-            mutableTail = MacAssistantTextNode(
-                id: mutableTailID,
-                blockID: currentBlockID,
-                kind: .markdownBlock,
-                text: visibleText
-            )
+            guard hasRecognizableTablePrefix() else { mutableTail = nil; return }
+            mutableTail = MacAssistantTextNode(id: mutableTailID, blockID: currentBlockID, kind: .markdownBlock, text: visibleText)
             return
         }
-        if beginsStructuredMarkdownBlock() {
-            mutableTail = MacAssistantTextNode(
-                id: mutableTailID,
-                blockID: currentBlockID,
-                kind: .markdownBlock,
-                text: visibleText
-            )
-            return
-        }
-        mutableTail = MacAssistantTextNode(
-            id: mutableTailID,
-            blockID: currentBlockID,
-            kind: .phrase,
-            text: visibleText
-        )
+        let kind: MacAssistantTextNode.Kind = beginsStructuredMarkdownBlock() ? .markdownBlock : .phrase
+        mutableTail = MacAssistantTextNode(id: mutableTailID, blockID: currentBlockID, kind: kind, text: visibleText)
     }
 
-    private struct CodeFenceOpening {
-        let marker: Character
-        let count: Int
-        let language: String
-        let contentStart: String.Index
-    }
+    private struct CodeFenceOpening { let marker: Character, count: Int, language: String, contentStart: String.Index }
 
     private func codeFenceOpening() -> CodeFenceOpening? {
         if let cachedFence {
-            return CodeFenceOpening(marker: cachedFence.marker, count: cachedFence.count,
-                language: cachedFence.language, contentStart: pending.utf8.index(
-                    pending.utf8.startIndex, offsetBy: cachedFence.contentStartBytes))
+            return CodeFenceOpening(marker: cachedFence.marker, count: cachedFence.count, language: cachedFence.language,
+                contentStart: pending.utf8.index(pending.utf8.startIndex, offsetBy: cachedFence.contentStartBytes))
         }
         let prefix = pending.prefix(4).drop { $0 == " " }
-        guard prefix.first == "`" || prefix.first == "~" else { return nil }
-        guard let lineEnd = pending.utf8.firstIndex(of: 10) else { return nil }
+        guard prefix.first == "`" || prefix.first == "~", let lineEnd = pending.utf8.firstIndex(of: 10) else { return nil }
         let line = pending[..<lineEnd]
         let indentation = line.prefix { $0 == " " }
         guard indentation.count <= 3 else { return nil }
@@ -2376,51 +1599,27 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
         guard let marker = content.first, marker == "`" || marker == "~" else { return nil }
         let run = content.prefix { $0 == marker }
         guard run.count >= 3 else { return nil }
-        let language = content.dropFirst(run.count)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return CodeFenceOpening(
-            marker: marker,
-            count: run.count,
-            language: language,
-            contentStart: pending.utf8.index(after: lineEnd)
-        )
+        let language = content.dropFirst(run.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        return CodeFenceOpening(marker: marker, count: run.count, language: language, contentStart: pending.utf8.index(after: lineEnd))
     }
 
     private func isPartialCodeFenceHeader() -> Bool {
-        if cachedFence != nil || establishedTable { return false }
-        guard !pending.contains("\n") else { return false }
+        if cachedFence != nil || establishedTable || pending.contains("\n") { return false }
         let line = pending.drop { $0 == " " }
         guard pending.distance(from: pending.startIndex, to: line.startIndex) <= 3,
-              let marker = line.first,
-              marker == "`" || marker == "~" else {
-            return false
-        }
+              let marker = line.first, marker == "`" || marker == "~" else { return false }
         let run = line.prefix { $0 == marker }
         return run.count >= 3 || run.count == line.count
     }
 
-    private func visibleCodeBody(
-        _ value: String,
-        marker: Character,
-        minimumCount: Int
-    ) -> String {
+    private func visibleCodeBody(_ value: String, marker: Character, minimumCount: Int) -> String {
         if let cachedFence, let tailScanner {
             guard let partialStart = tailScanner.partialFenceLineStart else { return value }
             return String(pending[stringRange(cachedFence.contentStartBytes..<partialStart)])
         }
-        let lastLineStart: String.Index
-        if let newline = value.lastIndex(of: "\n") {
-            lastLineStart = value.index(after: newline)
-        } else {
-            lastLineStart = value.startIndex
-        }
-        let lastLine = value[lastLineStart...]
-        let trimmed = lastLine.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty,
-              trimmed.count < minimumCount,
-              trimmed.allSatisfy({ $0 == marker }) else {
-            return value
-        }
+        let lastLineStart = value.lastIndex(of: "\n").map { value.index(after: $0) } ?? value.startIndex
+        let trimmed = value[lastLineStart...].trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.count < minimumCount, trimmed.allSatisfy({ $0 == marker }) else { return value }
         return String(value[..<lastLineStart])
     }
 
@@ -2428,36 +1627,22 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
         guard pendingMayContainTable else { return false }
         if establishedTable { return true }
         let lines = pending.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false).lazy.map(String.init)
-        guard let header = lines.first, looksLikeTableRow(header) else { return false }
+        guard let header = lines.first, MacMarkdownTableSyntax.isRow(header) else { return false }
         guard lines.count > 1 else { return true }
-        if lines.count > 2 {
-            // Once the divider line ends, a width mismatch is ordinary prose,
-            // not a partial table that may hide all subsequent streamed text.
-            return MacMarkdownTableSyntax.hasHeader(header, divider: lines[1])
-        }
+        if lines.count > 2 { return MacMarkdownTableSyntax.hasHeader(header, divider: lines[1]) }
         let divider = lines[1].trimmingCharacters(in: .whitespaces)
-        if divider.isEmpty { return true }
-        return isPotentialTableDivider(divider) || MacMarkdownTableSyntax.isDivider(divider)
+        return divider.isEmpty || isPotentialTableDivider(divider) || MacMarkdownTableSyntax.isDivider(divider)
     }
 
     private func hasRecognizableTablePrefix() -> Bool {
         guard pendingMayContainTable else { return false }
         if establishedTable { return true }
         let lines = pending.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false).lazy.map(String.init)
-        // A syntactically valid prefix can still gain another column. Wait for
-        // the delimiter line's newline before publishing a live table.
         return lines.count > 2 && MacMarkdownTableSyntax.hasHeader(lines[0], divider: lines[1])
     }
 
-    private func looksLikeTableRow(_ line: String) -> Bool {
-        MacMarkdownTableSyntax.isRow(line)
-    }
-
     private func isPotentialTableDivider(_ line: String) -> Bool {
-        guard !line.isEmpty else { return true }
-        return line.allSatisfy { character in
-            character == "|" || character == ":" || character == "-" || character.isWhitespace
-        }
+        line.allSatisfy { $0 == "|" || $0 == ":" || $0 == "-" || $0.isWhitespace }
     }
 
     private func phraseBoundary(force: Bool) -> String.Index? {
@@ -2465,26 +1650,17 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
         var softBoundary: String.Index?
         for index in pending.indices {
             count += 1
-            let character = pending[index]
+            let ch = pending[index]
             let end = pending.index(after: index)
             let candidate = String(pending[..<end])
-            if character == "\n", inlineMarkdownIsBalanced(candidate) {
-                return end
-            }
-            if "。！？；：.!?;:".contains(character), count >= 20, inlineMarkdownIsBalanced(candidate) {
-                return end
-            }
-            if "，、,".contains(character), count >= 30, inlineMarkdownIsBalanced(candidate) {
-                return end
-            }
-            if character.isWhitespace, count >= 36, inlineMarkdownIsBalanced(candidate) {
-                softBoundary = end
-            }
+            if ch == "\n", inlineMarkdownIsBalanced(candidate) { return end }
+            if "。！？；：.!?;:".contains(ch), count >= 20, inlineMarkdownIsBalanced(candidate) { return end }
+            if "，、,".contains(ch), count >= 30, inlineMarkdownIsBalanced(candidate) { return end }
+            if ch.isWhitespace, count >= 36, inlineMarkdownIsBalanced(candidate) { softBoundary = end }
             if count >= 52, let softBoundary { return softBoundary }
             if count >= 72, inlineMarkdownIsBalanced(candidate) { return end }
         }
-        if force { return pending.endIndex }
-        return nil
+        return force ? pending.endIndex : nil
     }
 
     private func inlineMarkdownIsBalanced(_ value: String) -> Bool {
@@ -2494,23 +1670,13 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
               delimiterCount("__", in: unescaped).isMultiple(of: 2),
               delimiterCount("~~", in: unescaped).isMultiple(of: 2),
               singleAsteriskCount(in: unescaped).isMultiple(of: 2),
-              unescaped.filter({ $0 == "[" }).count == unescaped.filter({ $0 == "]" }).count else {
-            return false
-        }
-
-        // Parentheses only affect streaming safety when they form a Markdown
-        // link destination. Ordinary prose and function calls must not hold an
-        // otherwise complete semantic phrase until the end of the response.
+              unescaped.filter({ $0 == "[" }).count == unescaped.filter({ $0 == "]" }).count else { return false }
         var searchStart = unescaped.startIndex
         while let destination = unescaped.range(of: "](", range: searchStart..<unescaped.endIndex) {
             var depth = 1
             var index = destination.upperBound
             while index < unescaped.endIndex, depth > 0 {
-                switch unescaped[index] {
-                case "(": depth += 1
-                case ")": depth -= 1
-                default: break
-                }
+                if unescaped[index] == "(" { depth += 1 } else if unescaped[index] == ")" { depth -= 1 }
                 index = unescaped.index(after: index)
             }
             guard depth == 0 else { return false }
@@ -2520,93 +1686,57 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
     }
 
     private func removingEscapedMarkdownCharacters(in value: String) -> String {
-        var result = ""
-        var escaping = false
-        for character in value {
-            if escaping {
-                escaping = false
-                continue
-            }
-            if character == "\\" {
-                escaping = true
-            } else {
-                result.append(character)
-            }
+        var result = ""; var escaping = false
+        for ch in value {
+            if escaping { escaping = false; continue }
+            if ch == "\\" { escaping = true } else { result.append(ch) }
         }
         return result
     }
 
     private func delimiterCount(_ delimiter: String, in value: String) -> Int {
-        var count = 0
-        var searchStart = value.startIndex
-        while let range = value.range(of: delimiter, range: searchStart..<value.endIndex) {
-            count += 1
-            searchStart = range.upperBound
-        }
+        var count = 0; var start = value.startIndex
+        while let range = value.range(of: delimiter, range: start..<value.endIndex) { count += 1; start = range.upperBound }
         return count
     }
 
     private func singleAsteriskCount(in value: String) -> Int {
-        var count = 0
-        var index = value.startIndex
+        var count = 0; var index = value.startIndex
         while index < value.endIndex {
-            guard value[index] == "*" else {
-                index = value.index(after: index)
-                continue
-            }
+            guard value[index] == "*" else { index = value.index(after: index); continue }
             let next = value.index(after: index)
-            if next < value.endIndex, value[next] == "*" {
-                index = value.index(after: next)
-            } else {
-                count += 1
-                index = next
-            }
+            if next < value.endIndex, value[next] == "*" { index = value.index(after: next) } else { count += 1; index = next }
         }
         return count
     }
 
-    private enum StructuredMarkdownLineKind: Equatable {
-        case heading
-        case quote
-        case list
-        case thematicBreak
-    }
+    private enum StructuredMarkdownLineKind: Equatable { case heading, quote, list, thematicBreak }
 
-    private mutating func consumeStructuredMarkdownBlock(
-        force: Bool
-    ) -> MacAssistantTextNode? {
+    private mutating func consumeStructuredMarkdownBlock(force: Bool) -> MacAssistantTextNode? {
         guard mayBeginStructuredMarkdown else { return nil }
         let firstLineEnd = pending.firstIndex(of: "\n")
         let firstLine = firstLineEnd.map { String(pending[..<$0]) } ?? pending
         guard let kind = structuredMarkdownLineKind(firstLine) else { return nil }
-
         switch kind {
         case .heading, .thematicBreak:
             guard let firstLineEnd else {
                 guard force else { return nil }
-                let value = pending
-                removePending(through: pending.endIndex)
+                let value = pending; removePending(through: pending.endIndex)
                 return makeNode(kind: .markdownBlock, text: value)
             }
-            let consumedEnd = pending.index(after: firstLineEnd)
-            removePending(through: consumedEnd)
+            removePending(through: pending.index(after: firstLineEnd))
             return makeNode(kind: .markdownBlock, text: firstLine)
         case .quote, .list:
             if let paragraphEnd = containerBoundary(kind: kind, force: force) {
-                let value = String(pending[..<paragraphEnd.lowerBound])
-                removePending(through: paragraphEnd.upperBound)
+                let value = String(pending[..<paragraphEnd.lowerBound]); removePending(through: paragraphEnd.upperBound)
                 return makeNode(kind: .markdownBlock, text: value)
             }
             guard force else { return nil }
-            let value = pending.trimmingCharacters(in: .newlines)
-            removePending(through: pending.endIndex)
+            let value = pending.trimmingCharacters(in: .newlines); removePending(through: pending.endIndex)
             return makeNode(kind: .markdownBlock, text: value)
         }
     }
 
-    /// Blank lines separate paragraphs, not necessarily block containers.
-    /// Keep a list item's continuation/code or a quoted paragraph with its
-    /// parent until a complete next line establishes an outside block.
     private func containerBoundary(kind: StructuredMarkdownLineKind, force: Bool) -> Range<String.Index>? {
         var cursor = pending.startIndex
         while let boundary = pending.range(of: "\n\n", range: cursor..<pending.endIndex) {
@@ -2616,14 +1746,10 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
             let lineEnd = pending[next...].firstIndex(of: "\n")
             guard lineEnd != nil || force else { return nil }
             let line = String(pending[next..<(lineEnd ?? pending.endIndex)])
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let continues: Bool
-            switch kind {
-            case .quote: continues = trimmed.hasPrefix(">")
-            case .list:
-                continues = line.first == " " || line.first == "\t"
-                    || structuredMarkdownLineKind(line) == .list
-            default: continues = false
+            let continues = switch kind {
+            case .quote: line.trimmingCharacters(in: .whitespaces).hasPrefix(">")
+            case .list: line.first == " " || line.first == "\t" || structuredMarkdownLineKind(line) == .list
+            default: false
             }
             if !continues { return boundary }
             cursor = boundary.upperBound
@@ -2633,35 +1759,19 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
 
     private func beginsStructuredMarkdownBlock() -> Bool {
         guard mayBeginStructuredMarkdown else { return false }
-        let firstLine = pending.firstIndex(of: "\n")
-            .map { String(pending[..<$0]) } ?? pending
+        let firstLine = pending.firstIndex(of: "\n").map { String(pending[..<$0]) } ?? pending
         return structuredMarkdownLineKind(firstLine) != nil
     }
 
-    private func structuredMarkdownLineKind(
-        _ line: String
-    ) -> StructuredMarkdownLineKind? {
+    private func structuredMarkdownLineKind(_ line: String) -> StructuredMarkdownLineKind? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         let headingPrefix = trimmed.prefix { $0 == "#" }
-        if (1...6).contains(headingPrefix.count),
-           trimmed.dropFirst(headingPrefix.count).first == " " {
-            return .heading
-        }
-        if trimmed.hasPrefix("> ") {
-            return .quote
-        }
-        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
-            return .list
-        }
-        if let first = trimmed.first, first.isNumber,
-           trimmed.range(of: #"^\d+[.)]\s"#, options: .regularExpression) != nil {
-            return .list
-        }
+        if (1...6).contains(headingPrefix.count), trimmed.dropFirst(headingPrefix.count).first == " " { return .heading }
+        if trimmed.hasPrefix("> ") { return .quote }
+        if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") { return .list }
+        if let first = trimmed.first, first.isNumber, trimmed.range(of: #"^\d+[.)]\s"#, options: .regularExpression) != nil { return .list }
         let compact = trimmed.filter { !$0.isWhitespace }
-        if compact.count >= 3,
-           compact.allSatisfy({ $0 == "-" || $0 == "*" || $0 == "_" }) {
-            return .thematicBreak
-        }
+        if compact.count >= 3, compact.allSatisfy({ $0 == "-" || $0 == "*" || $0 == "_" }) { return .thematicBreak }
         return nil
     }
 
@@ -2670,24 +1780,14 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
         guard !pending.contains("\n") else { return false }
         let trimmed = pending.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return false }
-
-        if trimmed.hasPrefix("|") || trimmed.hasPrefix(">") {
-            return true
-        }
-
+        if trimmed.hasPrefix("|") || trimmed.hasPrefix(">") { return true }
         let headingPrefix = trimmed.prefix { $0 == "#" }
         if !headingPrefix.isEmpty, headingPrefix.count <= 6 {
-            return trimmed.count == headingPrefix.count
-                || trimmed.dropFirst(headingPrefix.count).first == " "
+            return trimmed.count == headingPrefix.count || trimmed.dropFirst(headingPrefix.count).first == " "
         }
-
         if let marker = trimmed.first, "-*+".contains(marker) {
-            if trimmed.count == 1 { return true }
-            let next = trimmed[trimmed.index(after: trimmed.startIndex)]
-            if next.isWhitespace { return true }
-            if trimmed.allSatisfy({ $0 == marker }) { return true }
+            return trimmed.count == 1 || trimmed[trimmed.index(after: trimmed.startIndex)].isWhitespace || trimmed.allSatisfy({ $0 == marker })
         }
-
         return trimmed.range(of: #"^\d+[.)](?:\s|$)"#, options: .regularExpression) != nil
     }
 
@@ -2695,25 +1795,12 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
         guard let first = pending.drop(while: { $0.isWhitespace && $0 != "\n" }).first else { return false }
         return "#>-*+_".contains(first) || first.isNumber
     }
-
 }
 
-/// Buffers the many tiny deltas produced by SSE until a readable phrase is ready.
-/// Without cross-event state, SwiftUI coalesces token-sized mutations into a large
-/// visual jump even though the transport itself is streaming correctly.
 nonisolated struct MacPacedStreamBuffer {
-    private static let semanticBoundaries: Set<Character> = [
-        "。", "！", "？", "；", "：", "，",
-        ".", "!", "?", ";", ":", ",", "\n"
-    ]
-
-    private let minimumLength: Int
-    private let maximumLength: Int
+    private static let semanticBoundaries: Set<Character> = ["。", "！", "？", "；", "：", "，", ".", "!", "?", ";", ":", ",", "\n"]
+    private let minimumLength: Int, maximumLength: Int
     private var pending = ""
-
-    /// Text accepted from the transport but not yet revealed by the paced UI.
-    /// Authoritative cumulative snapshots must include this suffix when
-    /// calculating their next delta or the suffix will be enqueued twice.
     var bufferedText: String { pending }
 
     init(minimumLength: Int = 8, maximumLength: Int = 24) {
@@ -2727,33 +1814,18 @@ nonisolated struct MacPacedStreamBuffer {
         return drain(force: false)
     }
 
-    mutating func finish() -> [String] {
-        drain(force: true)
-    }
+    mutating func finish() -> [String] { drain(force: true) }
 
     private mutating func drain(force: Bool) -> [String] {
-        var result: [String] = []
-        var buffer = ""
-        var bufferedCount = 0
-
-        // Traverse once without repeatedly mutating the source string or
-        // recounting extended grapheme clusters in the current phrase.
-        for character in pending {
-            buffer.append(character)
-            bufferedCount += 1
-            if character == "\n"
-                || bufferedCount >= maximumLength
-                || (character.isWhitespace && bufferedCount >= minimumLength)
-                || (bufferedCount >= minimumLength && Self.semanticBoundaries.contains(character)) {
-                result.append(buffer)
-                buffer.removeAll(keepingCapacity: true)
-                bufferedCount = 0
+        var result: [String] = []; var buffer = ""; var count = 0
+        for ch in pending {
+            buffer.append(ch); count += 1
+            if ch == "\n" || count >= maximumLength || (ch.isWhitespace && count >= minimumLength)
+                || (count >= minimumLength && Self.semanticBoundaries.contains(ch)) {
+                result.append(buffer); buffer.removeAll(keepingCapacity: true); count = 0
             }
         }
-
-        if force && !buffer.isEmpty {
-            result.append(buffer)
-        }
+        if force && !buffer.isEmpty { result.append(buffer) }
         pending = force ? "" : buffer
         return result
     }

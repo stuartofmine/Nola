@@ -35,11 +35,13 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nola.R
@@ -52,19 +54,8 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private data class TableColumnSpec(
-    val key: String,
-    val label: String,
-    val align: String,
-    val sortable: Boolean,
-)
-
-private data class ChartPoint(
-    val label: String,
-    val value: Double,
-    val color: Color,
-)
-
+private data class TableColumnSpec(val key: String, val label: String, val align: String, val sortable: Boolean)
+private data class ChartPoint(val label: String, val value: Double, val color: Color)
 private data class SemanticTonePalette(
     val accent: Color,
     val fill: Color,
@@ -76,21 +67,12 @@ private data class SemanticTonePalette(
 
 // Unified Editorial Muted 6-Color Data Palette
 private val chartPaletteLight = listOf(
-    Color(0xFF4F6BED), // Indigo Slate
-    Color(0xFF2A9D8F), // Sage Teal
-    Color(0xFFD98A2B), // Warm Amber
-    Color(0xFF8B6CE0), // Dusty Plum
-    Color(0xFFD4666A), // Terracotta Rose
-    Color(0xFF64748B), // Cool Steel
+    Color(0xFF4F6BED), Color(0xFF2A9D8F), Color(0xFFD98A2B),
+    Color(0xFF8B6CE0), Color(0xFFD4666A), Color(0xFF64748B),
 )
-
 private val chartPaletteDark = listOf(
-    Color(0xFF7C9BFF), // Soft Periwinkle
-    Color(0xFF5CCBB8), // Soft Mint Teal
-    Color(0xFFEDB361), // Soft Honey Amber
-    Color(0xFFB296FF), // Soft Lavender
-    Color(0xFFEE8C90), // Soft Coral Rose
-    Color(0xFF94A3B8), // Soft Slate
+    Color(0xFF7C9BFF), Color(0xFF5CCBB8), Color(0xFFEDB361),
+    Color(0xFFB296FF), Color(0xFFEE8C90), Color(0xFF94A3B8),
 )
 
 private fun JsonElement?.asDisplayString(): String = when (this) {
@@ -101,18 +83,15 @@ private fun JsonElement?.asDisplayString(): String = when (this) {
 
 private fun JsonElement?.asFiniteDoubleOrNull(): Double? {
     val primitive = this as? JsonPrimitive ?: return null
-    val parsed = primitive.doubleOrNull ?: primitive.contentOrNull?.trim()?.toDoubleOrNull()
-    return parsed?.takeIf { it.isFinite() }
+    return (primitive.doubleOrNull ?: primitive.contentOrNull?.trim()?.toDoubleOrNull())?.takeIf(Double::isFinite)
 }
 
-private fun UiNodeSnapshot.richText(name: String): String =
-    (props[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
+private fun JsonObject.firstString(vararg keys: String): String? =
+    keys.firstNotNullOfOrNull { (this[it] as? JsonPrimitive)?.contentOrNull }
 
-private fun UiNodeSnapshot.richFlag(name: String, default: Boolean): Boolean =
-    (props[name] as? JsonPrimitive)?.booleanOrNull ?: default
-
-private fun UiNodeSnapshot.richNumber(name: String, default: Double): Double =
-    props[name].asFiniteDoubleOrNull() ?: default
+private fun UiNodeSnapshot.richText(name: String): String = (props[name] as? JsonPrimitive)?.contentOrNull.orEmpty()
+private fun UiNodeSnapshot.richFlag(name: String, default: Boolean): Boolean = (props[name] as? JsonPrimitive)?.booleanOrNull ?: default
+private fun UiNodeSnapshot.richNumber(name: String, default: Double): Double = props[name].asFiniteDoubleOrNull() ?: default
 
 private fun parseHexColorOrNull(raw: String?): Color? {
     val trimmed = raw?.trim().orEmpty()
@@ -127,132 +106,66 @@ private fun parseHexColorOrNull(raw: String?): Color? {
 
 private fun formatChartValue(value: Double, unit: String): String {
     if (!value.isFinite()) return "0$unit"
-    val formatted = if (abs(value - value.roundToInt()) < 1e-6 && abs(value) < 1e12) {
-        value.roundToInt().toString()
-    } else if (abs(value) >= 100.0) {
-        String.format(Locale.US, "%.1f", value)
-    } else {
-        String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+    val formatted = when {
+        abs(value - value.roundToInt()) < 1e-6 && abs(value) < 1e12 -> value.roundToInt().toString()
+        abs(value) >= 100.0 -> String.format(Locale.US, "%.1f", value)
+        else -> String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
     }
     return if (unit.isEmpty()) formatted else "$formatted$unit"
 }
 
+private fun tonePalette(
+    accent: Color, fillAlpha: Float, borderAlpha: Float, ink: Color,
+    gradientStart: Color = accent, gradientEnd: Color = accent,
+) = SemanticTonePalette(accent, accent.copy(alpha = fillAlpha), accent.copy(alpha = borderAlpha), ink, gradientStart, gradientEnd)
+
 @Composable
 private fun resolveSemanticTone(tone: String): SemanticTonePalette {
-    val isDark = NolaColors.isDark
+    val dark = NolaColors.isDark
     return when (tone.lowercase(Locale.ROOT)) {
-        "accent", "info" -> if (isDark) {
-            val accent = Color(0xFF7C9BFF) // Soft Periwinkle
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.13f),
-                border = accent.copy(alpha = 0.28f),
-                ink = Color(0xFFA6BCFF),
-                gradientStart = Color(0xFF6482F5),
-                gradientEnd = accent,
-            )
-        } else {
-            val accent = Color(0xFF4F6BED) // Indigo Slate
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.085f),
-                border = accent.copy(alpha = 0.24f),
-                ink = Color(0xFF3950B8),
-                gradientStart = accent,
-                gradientEnd = Color(0xFF6B84F5),
-            )
-        }
-        "success" -> if (isDark) {
-            val accent = Color(0xFF5CCBB8) // Soft Mint Teal
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.13f),
-                border = accent.copy(alpha = 0.28f),
-                ink = Color(0xFF8BE0D1),
-                gradientStart = Color(0xFF42B8A4),
-                gradientEnd = accent,
-            )
-        } else {
-            val accent = Color(0xFF2A9D8F) // Sage Teal
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.085f),
-                border = accent.copy(alpha = 0.24f),
-                ink = Color(0xFF1E7368),
-                gradientStart = accent,
-                gradientEnd = Color(0xFF45B7A8),
-            )
-        }
-        "warning" -> if (isDark) {
-            val accent = Color(0xFFEDB361) // Soft Honey Amber
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.13f),
-                border = accent.copy(alpha = 0.28f),
-                ink = Color(0xFFF5CC8E),
-                gradientStart = Color(0xFFDC9E48),
-                gradientEnd = accent,
-            )
-        } else {
-            val accent = Color(0xFFD98A2B) // Warm Amber
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.09f),
-                border = accent.copy(alpha = 0.26f),
-                ink = Color(0xFF9A5C12),
-                gradientStart = accent,
-                gradientEnd = Color(0xFFE7A24C),
-            )
-        }
-        "danger", "error" -> if (isDark) {
-            val accent = Color(0xFFEE8C90) // Soft Coral Rose
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.13f),
-                border = accent.copy(alpha = 0.28f),
-                ink = Color(0xFFF6B0B3),
-                gradientStart = Color(0xFFD97276),
-                gradientEnd = accent,
-            )
-        } else {
-            val accent = Color(0xFFD4666A) // Terracotta Rose
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.085f),
-                border = accent.copy(alpha = 0.24f),
-                ink = Color(0xFFA83E43),
-                gradientStart = accent,
-                gradientEnd = Color(0xFFE38387),
-            )
-        }
-        else -> if (isDark) {
-            val accent = Color(0xFF94A3B8) // Soft Slate
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.12f),
-                border = accent.copy(alpha = 0.26f),
-                ink = MaterialTheme.colorScheme.onSurfaceVariant,
-                gradientStart = Color(0xFF6482F5),
-                gradientEnd = Color(0xFF7C9BFF),
-            )
-        } else {
-            val accent = Color(0xFF64748B) // Cool Steel
-            SemanticTonePalette(
-                accent = accent,
-                fill = accent.copy(alpha = 0.08f),
-                border = accent.copy(alpha = 0.22f),
-                ink = MaterialTheme.colorScheme.onSurfaceVariant,
-                gradientStart = Color(0xFF4F6BED),
-                gradientEnd = Color(0xFF6B84F5),
-            )
+        "accent", "info" -> if (dark) tonePalette(Color(0xFF7C9BFF), 0.13f, 0.28f, Color(0xFFA6BCFF), Color(0xFF6482F5), Color(0xFF7C9BFF))
+        else tonePalette(Color(0xFF4F6BED), 0.085f, 0.24f, Color(0xFF3950B8), Color(0xFF4F6BED), Color(0xFF6B84F5))
+        "success" -> if (dark) tonePalette(Color(0xFF5CCBB8), 0.13f, 0.28f, Color(0xFF8BE0D1), Color(0xFF42B8A4), Color(0xFF5CCBB8))
+        else tonePalette(Color(0xFF2A9D8F), 0.085f, 0.24f, Color(0xFF1E7368), Color(0xFF2A9D8F), Color(0xFF45B7A8))
+        "warning" -> if (dark) tonePalette(Color(0xFFEDB361), 0.13f, 0.28f, Color(0xFFF5CC8E), Color(0xFFDC9E48), Color(0xFFEDB361))
+        else tonePalette(Color(0xFFD98A2B), 0.09f, 0.26f, Color(0xFF9A5C12), Color(0xFFD98A2B), Color(0xFFE7A24C))
+        "danger", "error" -> if (dark) tonePalette(Color(0xFFEE8C90), 0.13f, 0.28f, Color(0xFFF6B0B3), Color(0xFFD97276), Color(0xFFEE8C90))
+        else tonePalette(Color(0xFFD4666A), 0.085f, 0.24f, Color(0xFFA83E43), Color(0xFFD4666A), Color(0xFFE38387))
+        else -> {
+            val ink = MaterialTheme.colorScheme.onSurfaceVariant
+            if (dark) tonePalette(Color(0xFF94A3B8), 0.12f, 0.26f, ink, Color(0xFF6482F5), Color(0xFF7C9BFF))
+            else tonePalette(Color(0xFF64748B), 0.08f, 0.22f, ink, Color(0xFF4F6BED), Color(0xFF6B84F5))
         }
     }
 }
 
 @Composable
-private fun cardHairlineBorder(): BorderStroke {
-    val alpha = if (NolaColors.isDark) 0.72f else 0.85f
-    return BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = alpha))
+private fun RichCard(
+    color: Color = MaterialTheme.colorScheme.surface,
+    border: BorderStroke = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (NolaColors.isDark) 0.72f else 0.85f)),
+    content: @Composable () -> Unit,
+) {
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = color, border = border, content = content)
+}
+
+@Composable
+private fun TonePill(
+    text: String,
+    palette: SemanticTonePalette,
+    horizontalPadding: Dp = 10.dp,
+    verticalPadding: Dp = 3.5.dp,
+    letterSpacing: Boolean = false,
+) {
+    Surface(shape = CircleShape, color = palette.fill, border = BorderStroke(1.dp, palette.border)) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = if (letterSpacing) 0.15.sp else MaterialTheme.typography.labelSmall.letterSpacing,
+            color = palette.ink,
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        )
+    }
 }
 
 @Composable
@@ -260,44 +173,37 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
     val tableSortable = node.richFlag("sortable", true)
     val searchable = node.richFlag("searchable", false)
     val compact = node.richFlag("compact", false)
-    val caption = node.richText("caption")
+    val caption = node.richText("caption").ifBlank { node.richText("title") }
+    val rawColumns = node.props["columns"] ?: node.props["headers"] ?: node.props["header"] ?: node.props["cols"]
 
-    val columns = remember(node.props["columns"], tableSortable) {
-        (node.props["columns"] as? JsonArray).orEmpty().mapIndexedNotNull { index, item ->
+    val columns = remember(rawColumns, node.props["rows"], tableSortable) {
+        val parsed = (rawColumns as? JsonArray).orEmpty().mapIndexedNotNull { index, item ->
             when (item) {
                 is JsonObject -> {
-                    val key = (item["key"] as? JsonPrimitive)?.contentOrNull
-                        ?: (item["label"] as? JsonPrimitive)?.contentOrNull
-                        ?: index.toString()
-                    val label = (item["label"] as? JsonPrimitive)?.contentOrNull ?: key
-                    val align = (item["align"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val key = item.firstString("key", "dataIndex", "accessorKey", "accessor", "field", "id", "name", "label", "title", "header") ?: index.toString()
+                    val label = item.firstString("label", "title", "header", "name") ?: key
+                    val align = item.firstString("align").orEmpty()
                     val colSortable = (item["sortable"] as? JsonPrimitive)?.booleanOrNull ?: true
-                    TableColumnSpec(
-                        key = key,
-                        label = label,
-                        align = align,
-                        sortable = tableSortable && colSortable,
-                    )
+                    TableColumnSpec(key, label, align, tableSortable && colSortable)
                 }
                 is JsonPrimitive -> {
                     val text = item.contentOrNull.orEmpty()
-                    TableColumnSpec(
-                        key = text.ifEmpty { index.toString() },
-                        label = text,
-                        align = "left",
-                        sortable = tableSortable,
-                    )
+                    TableColumnSpec(text.ifEmpty { index.toString() }, text, "left", tableSortable)
                 }
                 else -> null
             }
         }
+        parsed.ifEmpty {
+            ((node.props["rows"] as? JsonArray)?.firstOrNull() as? JsonObject)?.keys
+                ?.map { TableColumnSpec(it, it, "left", tableSortable) }.orEmpty()
+        }
     }
 
     val rawRows = remember(node.props["rows"], columns) {
-        (node.props["rows"] as? JsonArray).orEmpty().map { rowElement ->
-            when (rowElement) {
-                is JsonObject -> columns.map { col -> rowElement[col.key] }
-                is JsonArray -> columns.indices.map { idx -> rowElement.getOrNull(idx) }
+        (node.props["rows"] as? JsonArray).orEmpty().map { row ->
+            when (row) {
+                is JsonObject -> columns.map { row[it.key] }
+                is JsonArray -> columns.indices.map { row.getOrNull(it) }
                 else -> List(columns.size) { null }
             }
         }
@@ -307,41 +213,25 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
     var sortColumnIndex by remember(node.instance_id) { mutableStateOf<Int?>(null) }
     var sortAscending by remember(node.instance_id) { mutableStateOf(true) }
     var searchQuery by remember(node.instance_id) { mutableStateOf("") }
-
     val activeSortIndex = sortColumnIndex?.takeIf { it in columns.indices && columns[it].sortable }
 
     val displayedRows = remember(rawRows, searchQuery, activeSortIndex, sortAscending) {
         val needle = searchQuery.trim().lowercase(Locale.ROOT)
-        val filtered = if (needle.isEmpty()) {
-            rawRows
-        } else {
-            rawRows.filter { row ->
-                row.any { cell -> cell.asDisplayString().lowercase(Locale.ROOT).contains(needle) }
-            }
+        val filtered = if (needle.isEmpty()) rawRows else rawRows.filter { row ->
+            row.any { it.asDisplayString().lowercase(Locale.ROOT).contains(needle) }
         }
-        if (activeSortIndex == null) {
-            filtered
-        } else {
-            filtered.sortedWith { leftRow, rightRow ->
-                val leftCell = leftRow.getOrNull(activeSortIndex)
-                val rightCell = rightRow.getOrNull(activeSortIndex)
-                val leftNum = leftCell.asFiniteDoubleOrNull()
-                val rightNum = rightCell.asFiniteDoubleOrNull()
-                val cmp = if (leftNum != null && rightNum != null) {
-                    leftNum.compareTo(rightNum)
-                } else {
-                    leftCell.asDisplayString().lowercase(Locale.ROOT)
-                        .compareTo(rightCell.asDisplayString().lowercase(Locale.ROOT))
-                }
-                if (sortAscending) cmp else -cmp
-            }
+        if (activeSortIndex == null) filtered else filtered.sortedWith { left, right ->
+            val l = left.getOrNull(activeSortIndex)
+            val r = right.getOrNull(activeSortIndex)
+            val lNum = l.asFiniteDoubleOrNull()
+            val rNum = r.asFiniteDoubleOrNull()
+            val cmp = if (lNum != null && rNum != null) lNum.compareTo(rNum)
+            else l.asDisplayString().lowercase(Locale.ROOT).compareTo(r.asDisplayString().lowercase(Locale.ROOT))
+            if (sortAscending) cmp else -cmp
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (searchable) {
             OutlinedTextField(
                 value = searchQuery,
@@ -349,53 +239,32 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.common_search)) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                trailingIcon = if (searchQuery.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.notifications_clear_search),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(18.dp)) },
+                trailingIcon = if (searchQuery.isNotEmpty()) ({
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Filled.Close, stringResource(R.string.notifications_clear_search), Modifier.size(18.dp))
                     }
-                } else null,
+                }) else null,
             )
         }
 
         if (columns.isNotEmpty()) {
             val isDark = NolaColors.isDark
-            val headerVerticalPadding = if (compact) 7.dp else 9.dp
-            val rowVerticalPadding = if (compact) 8.dp else 11.dp
-            val horizontalPadding = if (compact) 10.dp else 12.dp
+            val headerVPad = if (compact) 7.dp else 9.dp
+            val rowVPad = if (compact) 8.dp else 11.dp
+            val hPad = if (compact) 10.dp else 12.dp
             val minColWidth = if (compact) 104.dp else 128.dp
             val headerBg = MaterialTheme.colorScheme.surfaceContainerLow
             val stripeBg = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.035f else 0.022f)
             val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.65f)
             val accentTone = resolveSemanticTone("accent")
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = cardHairlineBorder(),
-            ) {
+            RichCard {
                 BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                     val colWidth = maxOf(minColWidth, maxWidth / columns.size)
-                    val scrollState = rememberScrollState()
-                    Box(modifier = Modifier.fillMaxWidth().horizontalScroll(scrollState)) {
+                    Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                         Column {
-                            Row(
-                                modifier = Modifier.background(headerBg),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            Row(modifier = Modifier.background(headerBg), verticalAlignment = Alignment.CenterVertically) {
                                 columns.forEachIndexed { colIndex, column ->
                                     val isSorted = activeSortIndex == colIndex
                                     val arrangement = when (column.align.lowercase(Locale.ROOT)) {
@@ -404,23 +273,12 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
                                         else -> Arrangement.Start
                                     }
                                     Row(
-                                        modifier = Modifier
-                                            .width(colWidth)
-                                            .then(
-                                                if (column.sortable) {
-                                                    Modifier.clickable {
-                                                        if (sortColumnIndex == colIndex) {
-                                                            sortAscending = !sortAscending
-                                                        } else {
-                                                            sortColumnIndex = colIndex
-                                                            sortAscending = true
-                                                        }
-                                                    }
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                            .padding(horizontal = horizontalPadding, vertical = headerVerticalPadding),
+                                        modifier = Modifier.width(colWidth)
+                                            .then(if (column.sortable) Modifier.clickable {
+                                                if (sortColumnIndex == colIndex) sortAscending = !sortAscending
+                                                else { sortColumnIndex = colIndex; sortAscending = true }
+                                            } else Modifier)
+                                            .padding(horizontal = hPad, vertical = headerVPad),
                                         horizontalArrangement = arrangement,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -437,9 +295,7 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
                                             Spacer(Modifier.width(4.dp))
                                             Icon(
                                                 imageVector = if (sortAscending) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                                                contentDescription = null,
-                                                tint = accentTone.accent,
-                                                modifier = Modifier.size(15.dp),
+                                                contentDescription = null, tint = accentTone.accent, modifier = Modifier.size(15.dp),
                                             )
                                         }
                                     }
@@ -448,23 +304,15 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
                             HorizontalDivider(thickness = 1.dp, color = dividerColor)
                             if (displayedRows.isEmpty()) {
                                 Box(
-                                    modifier = Modifier
-                                        .width(colWidth * columns.size)
-                                        .padding(horizontal = horizontalPadding, vertical = 16.dp),
+                                    modifier = Modifier.width(colWidth * columns.size).padding(horizontal = hPad, vertical = 16.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = stringResource(R.string.chat_no_search_results),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Text(stringResource(R.string.chat_no_search_results), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             } else {
                                 displayedRows.forEachIndexed { rowIndex, row ->
                                     Row(
-                                        modifier = Modifier.background(
-                                            if (rowIndex % 2 == 1) stripeBg else Color.Transparent
-                                        ),
+                                        modifier = Modifier.background(if (rowIndex % 2 == 1) stripeBg else Color.Transparent),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         columns.forEachIndexed { colIndex, column ->
@@ -478,17 +326,12 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
                                                 style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 textAlign = textAlign,
-                                                modifier = Modifier
-                                                    .width(colWidth)
-                                                    .padding(horizontal = horizontalPadding, vertical = rowVerticalPadding),
+                                                modifier = Modifier.width(colWidth).padding(horizontal = hPad, vertical = rowVPad),
                                             )
                                         }
                                     }
                                     if (rowIndex < displayedRows.lastIndex) {
-                                        HorizontalDivider(
-                                            thickness = 1.dp,
-                                            color = dividerColor.copy(alpha = if (isDark) 0.35f else 0.45f),
-                                        )
+                                        HorizontalDivider(thickness = 1.dp, color = dividerColor.copy(alpha = if (isDark) 0.35f else 0.45f))
                                     }
                                 }
                             }
@@ -499,16 +342,11 @@ internal fun GenerativeUiTable(node: UiNodeSnapshot) {
         }
 
         if (caption.isNotBlank()) {
-            Text(
-                text = caption,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GenerativeUiChart(node: UiNodeSnapshot) {
     val chartType = node.richText("chartType").ifEmpty { node.richText("type") }.lowercase(Locale.ROOT).ifEmpty { "bar" }
@@ -521,63 +359,74 @@ internal fun GenerativeUiChart(node: UiNodeSnapshot) {
     val points = remember(node.props["series"], node.props["labels"], node.props["values"], isDark) {
         val fromSeries = (node.props["series"] as? JsonArray).orEmpty().mapIndexedNotNull { index, item ->
             val obj = item as? JsonObject ?: return@mapIndexedNotNull null
-            val label = (obj["label"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val value = obj["value"].asFiniteDoubleOrNull() ?: return@mapIndexedNotNull null
-            val explicitColor = parseHexColorOrNull((obj["color"] as? JsonPrimitive)?.contentOrNull)
-            ChartPoint(
-                label = label.ifEmpty { "#${index + 1}" },
-                value = value,
-                color = explicitColor ?: palette[index % palette.size],
-            )
+            val label = obj.firstString("label").orEmpty().ifEmpty { "#${index + 1}" }
+            ChartPoint(label, value, parseHexColorOrNull(obj.firstString("color")) ?: palette[index % palette.size])
         }
-        if (fromSeries.isNotEmpty()) {
-            fromSeries
-        } else {
+        fromSeries.ifEmpty {
             val rawLabels = (node.props["labels"] as? JsonArray).orEmpty()
-            val rawValues = (node.props["values"] as? JsonArray).orEmpty()
-            rawValues.mapIndexedNotNull { index, item ->
+            (node.props["values"] as? JsonArray).orEmpty().mapIndexedNotNull { index, item ->
                 val value = item.asFiniteDoubleOrNull() ?: return@mapIndexedNotNull null
-                val label = (rawLabels.getOrNull(index) as? JsonPrimitive)?.contentOrNull.orEmpty()
-                ChartPoint(
-                    label = label.ifEmpty { "#${index + 1}" },
-                    value = value,
-                    color = palette[index % palette.size],
-                )
+                val label = (rawLabels.getOrNull(index) as? JsonPrimitive)?.contentOrNull.orEmpty().ifEmpty { "#${index + 1}" }
+                ChartPoint(label, value, palette[index % palette.size])
             }
         }
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = cardHairlineBorder(),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    RichCard {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (title.isNotBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
             }
-
             if (points.isNotEmpty()) {
                 when (chartType) {
-                    "line" -> LineChartBody(points = points, unit = unit)
-                    "pie" -> PieDonutChartBody(points = points, unit = unit, isDonut = false)
-                    "donut" -> PieDonutChartBody(points = points, unit = unit, isDonut = true)
-                    else -> BarChartBody(points = points, unit = unit)
+                    "line" -> LineChartBody(points, unit)
+                    "pie" -> PieDonutChartBody(points, unit, isDonut = false)
+                    "donut" -> PieDonutChartBody(points, unit, isDonut = true)
+                    else -> BarChartBody(points, unit)
                 }
-
                 if (showLegend && chartType != "pie" && chartType != "donut") {
-                    ChartLegend(points = points, unit = unit, includePercent = false)
+                    ChartLegend(points, unit, includePercent = false)
                 }
             }
+        }
+    }
+}
+
+private fun DrawScope.drawChartGridLines(
+    steps: Int, topY: Float, plotHeight: Float, startX: Float, endX: Float,
+    gridColor: Color, solidLast: Boolean = false,
+) {
+    val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()), 0f)
+    for (step in 0..steps) {
+        val y = topY + plotHeight * (step / steps.toFloat())
+        drawLine(
+            color = gridColor,
+            start = Offset(startX, y),
+            end = Offset(endX, y),
+            strokeWidth = 1.dp.toPx(),
+            pathEffect = if (solidLast && step == steps) null else dash,
+        )
+    }
+}
+
+@Composable
+private fun ChartAxisLabels(
+    points: List<ChartPoint>,
+    modifier: Modifier = Modifier,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.SpaceBetween,
+) {
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = horizontalArrangement) {
+        points.forEach { point ->
+            Text(
+                text = point.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -590,40 +439,17 @@ private fun BarChartBody(points: List<ChartPoint>, unit: String) {
     val baselineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.65f else 0.78f)
     val barShape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(172.dp),
-        ) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(modifier = Modifier.fillMaxWidth().height(172.dp)) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val topInset = 22.dp.toPx()
                 val plotHeight = (size.height - topInset).coerceAtLeast(1f)
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()), 0f)
-                for (step in 0..2) {
-                    val y = topInset + plotHeight * (step / 3f)
-                    drawLine(
-                        color = gridColor,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 1.dp.toPx(),
-                        pathEffect = dashEffect,
-                    )
-                }
-                drawLine(
-                    color = baselineColor,
-                    start = Offset(0f, size.height - 0.5.dp.toPx()),
-                    end = Offset(size.width, size.height - 0.5.dp.toPx()),
-                    strokeWidth = 1.dp.toPx(),
-                )
+                drawChartGridLines(steps = 3, topY = topInset, plotHeight = plotHeight, startX = 0f, endX = size.width, gridColor = gridColor)
+                val baseY = size.height - 0.5.dp.toPx()
+                drawLine(baselineColor, Offset(0f, baseY), Offset(size.width, baseY), strokeWidth = 1.dp.toPx())
             }
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp),
+                modifier = Modifier.fillMaxSize().padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
@@ -631,9 +457,7 @@ private fun BarChartBody(points: List<ChartPoint>, unit: String) {
                     val fraction = (point.value.coerceAtLeast(0.0) / maxVal).toFloat().coerceIn(0f, 1f)
                     val barFraction = fraction.coerceAtLeast(if (point.value > 0.0) 0.04f else 0f)
                     Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom,
                     ) {
@@ -647,49 +471,18 @@ private fun BarChartBody(points: List<ChartPoint>, unit: String) {
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(4.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.BottomCenter,
-                        ) {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomCenter) {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.72f)
-                                    .fillMaxHeight(barFraction)
-                                    .clip(barShape)
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(
-                                                point.color,
-                                                point.color.copy(alpha = if (isDark) 0.60f else 0.72f),
-                                            ),
-                                        ),
-                                    ),
+                                modifier = Modifier.fillMaxWidth(0.72f).fillMaxHeight(barFraction).clip(barShape).background(
+                                    Brush.verticalGradient(listOf(point.color, point.color.copy(alpha = if (isDark) 0.60f else 0.72f))),
+                                ),
                             )
                         }
                     }
                 }
             }
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            points.forEach { point ->
-                Text(
-                    text = point.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+        ChartAxisLabels(points, modifier = Modifier.padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp))
     }
 }
 
@@ -703,64 +496,29 @@ private fun LineChartBody(points: List<ChartPoint>, unit: String) {
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.55f)
     val surfaceColor = MaterialTheme.colorScheme.surface
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = formatChartValue(maxVal, unit),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = formatChartValue(minVal, unit),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatChartValue(maxVal, unit), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(formatChartValue(minVal, unit), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(160.dp),
-        ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(160.dp)) {
             val padX = 12.dp.toPx()
             val padY = 12.dp.toPx()
             val chartWidth = (size.width - padX * 2f).coerceAtLeast(1f)
             val chartHeight = (size.height - padY * 2f).coerceAtLeast(1f)
-            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()), 0f)
-
-            for (step in 0..3) {
-                val y = padY + chartHeight * (step / 3f)
-                drawLine(
-                    color = gridColor,
-                    start = Offset(padX, y),
-                    end = Offset(size.width - padX, y),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = if (step < 3) dashEffect else null,
-                )
-            }
+            drawChartGridLines(steps = 3, topY = padY, plotHeight = chartHeight, startX = padX, endX = size.width - padX, gridColor = gridColor, solidLast = true)
 
             val coords = points.mapIndexed { index, point ->
-                val x = if (points.size == 1) {
-                    padX + chartWidth / 2f
-                } else {
-                    padX + chartWidth * (index.toFloat() / (points.size - 1).toFloat())
-                }
+                val x = if (points.size == 1) padX + chartWidth / 2f else padX + chartWidth * (index.toFloat() / (points.size - 1))
                 val normalizedY = if (maxVal == minVal) 0.5f else ((point.value - minVal) / range).toFloat()
-                val y = padY + chartHeight * (1f - normalizedY)
-                Offset(x, y)
+                Offset(x, padY + chartHeight * (1f - normalizedY))
             }
 
             if (coords.size >= 2) {
                 val linePath = Path().apply {
                     moveTo(coords.first().x, coords.first().y)
                     for (i in 1 until coords.size) {
-                        val prev = coords[i - 1]
-                        val curr = coords[i]
+                        val prev = coords[i - 1]; val curr = coords[i]
                         val midX = (prev.x + curr.x) / 2f
                         cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
                     }
@@ -774,54 +532,24 @@ private fun LineChartBody(points: List<ChartPoint>, unit: String) {
                 drawPath(
                     path = fillPath,
                     brush = Brush.verticalGradient(
-                        colors = listOf(
-                            lineColor.copy(alpha = if (isDark) 0.24f else 0.18f),
-                            lineColor.copy(alpha = if (isDark) 0.06f else 0.03f),
-                            Color.Transparent,
-                        ),
-                        startY = padY,
-                        endY = padY + chartHeight,
+                        colors = listOf(lineColor.copy(alpha = if (isDark) 0.24f else 0.18f), lineColor.copy(alpha = if (isDark) 0.06f else 0.03f), Color.Transparent),
+                        startY = padY, endY = padY + chartHeight,
                     ),
                 )
-                drawPath(
-                    path = linePath,
-                    color = lineColor,
-                    style = Stroke(
-                        width = 2.5.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-                )
+                drawPath(linePath, lineColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
 
             val outerRadius = 4.5.dp.toPx()
             val innerRadius = 2.dp.toPx()
             coords.forEachIndexed { index, center ->
-                val dotColor = points[index].color
-                drawCircle(color = dotColor, radius = outerRadius, center = center)
-                drawCircle(color = surfaceColor, radius = innerRadius, center = center)
+                drawCircle(points[index].color, outerRadius, center)
+                drawCircle(surfaceColor, innerRadius, center)
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            points.forEach { point ->
-                Text(
-                    text = point.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+        ChartAxisLabels(points)
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PieDonutChartBody(points: List<ChartPoint>, unit: String, isDonut: Boolean) {
     val positivePoints = points.filter { it.value > 0.0 }
@@ -833,10 +561,7 @@ private fun PieDonutChartBody(points: List<ChartPoint>, unit: String, isDonut: B
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier.size(164.dp),
-            contentAlignment = Alignment.Center,
-        ) {
+        Box(modifier = Modifier.size(164.dp), contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val diameter = size.minDimension
                 val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
@@ -845,42 +570,20 @@ private fun PieDonutChartBody(points: List<ChartPoint>, unit: String, isDonut: B
                 var startAngle = -90f
                 positivePoints.forEach { point ->
                     val sweep = ((point.value / total) * 360.0).toFloat()
-                    drawArc(
-                        color = point.color,
-                        startAngle = startAngle,
-                        sweepAngle = sweep,
-                        useCenter = true,
-                        topLeft = topLeft,
-                        size = arcSize,
-                    )
+                    drawArc(point.color, startAngle, sweep, useCenter = true, topLeft = topLeft, size = arcSize)
                     startAngle += sweep
                 }
                 if (positivePoints.size > 1) {
-                    val separatorRadius = diameter / 2f + 1.dp.toPx()
-                    val separatorStroke = 2.dp.toPx()
-                    var boundaryAngle = -90f
+                    val radius = diameter / 2f + 1.dp.toPx()
+                    val stroke = 2.dp.toPx()
+                    var angle = -90f
                     positivePoints.forEach { point ->
-                        val radians = Math.toRadians(boundaryAngle.toDouble())
-                        val edgePoint = Offset(
-                            x = center.x + (separatorRadius * cos(radians)).toFloat(),
-                            y = center.y + (separatorRadius * sin(radians)).toFloat(),
-                        )
-                        drawLine(
-                            color = surfaceColor,
-                            start = center,
-                            end = edgePoint,
-                            strokeWidth = separatorStroke,
-                        )
-                        boundaryAngle += ((point.value / total) * 360.0).toFloat()
+                        val rad = Math.toRadians(angle.toDouble())
+                        drawLine(surfaceColor, center, Offset(center.x + (radius * cos(rad)).toFloat(), center.y + (radius * sin(rad)).toFloat()), stroke)
+                        angle += ((point.value / total) * 360.0).toFloat()
                     }
                 }
-                if (isDonut) {
-                    drawCircle(
-                        color = surfaceColor,
-                        radius = diameter * 0.31f,
-                        center = center,
-                    )
-                }
+                if (isDonut) drawCircle(surfaceColor, diameter * 0.31f, center)
             }
             if (isDonut) {
                 Text(
@@ -893,7 +596,7 @@ private fun PieDonutChartBody(points: List<ChartPoint>, unit: String, isDonut: B
                 )
             }
         }
-        ChartLegend(points = points, unit = unit, includePercent = true)
+        ChartLegend(points, unit, includePercent = true)
     }
 }
 
@@ -907,26 +610,10 @@ private fun ChartLegend(points: List<ChartPoint>, unit: String, includePercent: 
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         points.forEach { point ->
-            val pct = if (includePercent && point.value > 0.0) {
-                " (${((point.value / total) * 100.0).roundToInt()}%)"
-            } else {
-                ""
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(point.color),
-                )
-                Text(
-                    text = "${point.label}: ${formatChartValue(point.value, unit)}$pct",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            val pct = if (includePercent && point.value > 0.0) " (${((point.value / total) * 100.0).roundToInt()}%)" else ""
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(point.color))
+                Text("${point.label}: ${formatChartValue(point.value, unit)}$pct", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -940,80 +627,23 @@ internal fun GenerativeUiMetric(node: UiNodeSnapshot) {
     val delta = node.richText("delta")
     val trend = node.richText("trend").lowercase(Locale.ROOT)
     val caption = node.richText("caption")
+    val trendTone = resolveSemanticTone(when (trend) { "up" -> "success"; "down" -> "danger"; else -> "neutral" })
+    val trendPrefix = when (trend) { "up" -> "↑ "; "down" -> "↓ "; else -> "" }
 
-    val trendTone = resolveSemanticTone(
-        when (trend) {
-            "up" -> "success"
-            "down" -> "danger"
-            else -> "neutral"
-        }
-    )
-    val trendPrefix = when (trend) {
-        "up" -> "↑ "
-        "down" -> "↓ "
-        else -> ""
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = cardHairlineBorder(),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+    RichCard {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (label.isNotBlank()) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.2.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = value,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 if (unit.isNotBlank()) {
-                    Text(
-                        text = unit,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(unit, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (delta.isNotBlank()) {
-                    Surface(
-                        shape = CircleShape,
-                        color = trendTone.fill,
-                        border = BorderStroke(1.dp, trendTone.border),
-                    ) {
-                        Text(
-                            text = "$trendPrefix$delta",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = trendTone.ink,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
-                }
+                if (delta.isNotBlank()) TonePill("$trendPrefix$delta", trendTone, horizontalPadding = 8.dp, verticalPadding = 3.dp)
             }
             if (caption.isNotBlank()) {
-                Text(
-                    text = caption,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -1021,24 +651,8 @@ internal fun GenerativeUiMetric(node: UiNodeSnapshot) {
 
 @Composable
 internal fun GenerativeUiBadge(node: UiNodeSnapshot) {
-    val text = node.richText("text")
     val tone = node.richText("tone").lowercase(Locale.ROOT).ifEmpty { "neutral" }
-    val tonePalette = resolveSemanticTone(tone)
-
-    Surface(
-        shape = CircleShape,
-        color = tonePalette.fill,
-        border = BorderStroke(1.dp, tonePalette.border),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.15.sp,
-            color = tonePalette.ink,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.5.dp),
-        )
-    }
+    TonePill(node.richText("text"), resolveSemanticTone(tone), letterSpacing = true)
 }
 
 @Composable
@@ -1047,150 +661,60 @@ internal fun GenerativeUiProgress(node: UiNodeSnapshot) {
     val max = node.richNumber("max", 100.0)
     val label = node.richText("label")
     val showPercent = node.richFlag("showPercent", true)
-    val tone = node.richText("tone").lowercase(Locale.ROOT).ifEmpty { "accent" }
-
-    val targetFraction = if (max > 0.0 && value.isFinite() && max.isFinite()) {
-        (value / max).toFloat().coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val animatedFraction by animateFloatAsState(
-        targetValue = targetFraction,
-        animationSpec = tween(durationMillis = 350),
-        label = "generative_ui_progress",
-    )
-    val tonePalette = resolveSemanticTone(tone)
+    val tonePalette = resolveSemanticTone(node.richText("tone").lowercase(Locale.ROOT).ifEmpty { "accent" })
+    val targetFraction = if (max > 0.0 && value.isFinite() && max.isFinite()) (value / max).toFloat().coerceIn(0f, 1f) else 0f
+    val animatedFraction by animateFloatAsState(targetFraction, tween(350), label = "generative_ui_progress")
     val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (NolaColors.isDark) 0.10f else 0.08f)
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         if (label.isNotBlank() || showPercent) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 if (label.isNotBlank()) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
+                    Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                } else Spacer(Modifier.weight(1f))
                 if (showPercent) {
-                    Text(
-                        text = "${(targetFraction * 100f).roundToInt()}%",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tonePalette.ink,
-                    )
+                    Text("${(targetFraction * 100f).roundToInt()}%", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tonePalette.ink)
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(7.dp)
-                .clip(CircleShape)
-                .background(trackColor),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape).background(trackColor)) {
             Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(animatedFraction)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(tonePalette.gradientStart, tonePalette.gradientEnd),
-                        ),
-                    ),
+                modifier = Modifier.fillMaxHeight().fillMaxWidth(animatedFraction).clip(CircleShape)
+                    .background(Brush.horizontalGradient(listOf(tonePalette.gradientStart, tonePalette.gradientEnd))),
             )
         }
     }
 }
 
 @Composable
-internal fun GenerativeUiAccordion(
-    node: UiNodeSnapshot,
-    content: @Composable () -> Unit,
-) {
+internal fun GenerativeUiAccordion(node: UiNodeSnapshot, content: @Composable () -> Unit) {
     val title = node.richText("title")
     val subtitle = node.richText("subtitle")
     val defaultExpanded = node.richFlag("defaultExpanded", false)
     // Preserve expanded state across streaming revisions (Anti Snap-back).
     var expanded by remember(node.instance_id) { mutableStateOf(defaultExpanded) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 220),
-        label = "generative_ui_accordion_chevron",
-    )
-    val headerBg = if (expanded) {
-        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f)
-    } else {
-        Color.Transparent
-    }
+    val chevronRotation by animateFloatAsState(if (expanded) 180f else 0f, tween(220), label = "generative_ui_accordion_chevron")
+    val headerBg = if (expanded) MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.72f) else Color.Transparent
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = cardHairlineBorder(),
-    ) {
+    RichCard {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(headerBg)
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                modifier = Modifier.fillMaxWidth().background(headerBg).clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                Icon(
-                    imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp).rotate(chevronRotation),
-                )
+                Icon(Icons.Filled.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp).rotate(chevronRotation))
             }
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(
-                            alpha = if (NolaColors.isDark) 0.50f else 0.60f,
-                        ),
-                    )
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        content()
-                    }
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (NolaColors.isDark) 0.50f else 0.60f))
+                    Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
                 }
             }
         }
@@ -1210,53 +734,20 @@ internal fun GenerativeUiCallout(node: UiNodeSnapshot) {
         else -> Icons.Filled.Info
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = tonePalette.fill,
-        border = BorderStroke(1.dp, tonePalette.border),
-    ) {
+    RichCard(color = tonePalette.fill, border = BorderStroke(1.dp, tonePalette.border)) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(tonePalette.accent),
-            )
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tonePalette.accent,
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .size(19.dp),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+            Box(modifier = Modifier.width(3.dp).fillMaxHeight().clip(CircleShape).background(tonePalette.accent))
+            Icon(icon, null, tint = tonePalette.accent, modifier = Modifier.padding(top = 1.dp).size(19.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (title.isNotBlank()) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 }
                 if (text.isNotBlank()) {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

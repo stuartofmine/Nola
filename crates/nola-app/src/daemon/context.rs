@@ -475,40 +475,61 @@ pub(crate) fn context_usage_with_preloaded(
         conv_id,
         rev,
         preloaded_cfg,
+        None,
+        None,
         preloaded_session,
         None,
         history_tokens,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn context_usage_with_preloaded_state(
     store: &Store,
     conv_id: &str,
     rev: i64,
     preloaded_cfg: Option<&crate::config::AppliedConfig>,
+    preloaded_default_route: Option<Option<&nola_types::ModelRouteConfig>>,
+    preloaded_auto_compact_percent: Option<Option<u8>>,
     preloaded_session: Option<&nola_types::Session>,
     preloaded_session_state: Option<Option<&Value>>,
     history_tokens: impl FnOnce() -> u64,
 ) -> Value {
-    let mut cfg = preloaded_cfg
-        .cloned()
-        .unwrap_or_else(|| crate::config::load_active_config(store));
     let owned_sess = if preloaded_session.is_none() {
         store.get_session(conv_id).ok().flatten()
     } else {
         None
     };
-    if let Some(sess) = preloaded_session.or(owned_sess.as_ref()) {
-        if let (Some(conn), Some(model)) = (sess.model_connection.as_ref(), sess.model_id.as_ref()) {
-            if !conn.trim().is_empty() && !model.trim().is_empty() {
-                cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
-                    connection: conn.clone(),
-                    model: model.clone(),
-                });
+    let effective_sess = preloaded_session.or(owned_sess.as_ref());
+    let sess_override = effective_sess.and_then(|sess| {
+        let conn = sess.model_connection.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        let model = sess.model_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        Some((conn, model))
+    });
+    let owned_route: Option<nola_types::ModelRouteConfig>;
+    let route: Option<&nola_types::ModelRouteConfig> = match sess_override {
+        None => {
+            if let Some(pre) = preloaded_default_route {
+                pre
+            } else {
+                owned_route = preloaded_cfg
+                    .map(|c| crate::config::resolve_model_route(c).ok())
+                    .unwrap_or_else(|| crate::config::resolve_model_route(&crate::config::load_active_config(store)).ok());
+                owned_route.as_ref()
             }
         }
-    }
-    let route = crate::config::resolve_model_route(&cfg).ok();
+        Some((conn, model)) => {
+            let mut cfg = preloaded_cfg
+                .cloned()
+                .unwrap_or_else(|| crate::config::load_active_config(store));
+            cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
+                connection: conn.to_owned(),
+                model: model.to_owned(),
+            });
+            owned_route = crate::config::resolve_model_route(&cfg).ok();
+            owned_route.as_ref()
+        }
+    };
     let owned_state;
     let state: &Value = match preloaded_session_state {
         Some(Some(s)) => s,
@@ -522,11 +543,30 @@ pub(crate) fn context_usage_with_preloaded_state(
             &owned_state
         }
     };
-    let usage: nola_types::TokenUsage = serde_json::from_value(state["usage"].clone()).unwrap_or_default();
-    let budget = nola_engine::loop_runner::session_budget(
-        store, route.as_ref(), state["effective_context_window"].as_u64().map(|w| w as usize),
-        state["effective_context_model"].as_str(),
-    );
+    let usage: nola_types::TokenUsage = state
+        .get("usage")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let percent = preloaded_auto_compact_percent
+        .unwrap_or_else(|| store.get_auto_compact_percent());
+    let saved_window = state.get("effective_context_window").and_then(Value::as_u64).map(|w| w as usize);
+    let saved_model = state.get("effective_context_model").and_then(Value::as_str);
+    let budget = if let Some(r) = route {
+        let configured = nola_types::resolve_context_window(Some(r.context_window));
+        let learned = saved_window
+            .filter(|&w| w >= nola_types::MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS && w < configured)
+            .filter(|_| saved_model.is_none_or(|m| m == r.model));
+        nola_types::ContextBudget::for_window(learned.unwrap_or(configured), r.capabilities.reasoning)
+            .with_explicit_output_limit(r.max_output_tokens)
+            .with_auto_compact_percent(percent)
+            .with_explicit_compact_threshold(r.compact_threshold_tokens)
+    } else {
+        let window = saved_window
+            .filter(|&w| w >= nola_types::MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS)
+            .unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS);
+        nola_types::ContextBudget::for_window(window, false).with_auto_compact_percent(percent)
+    };
     let context_window_tokens = (budget.context_window_tokens as u64).max(1);
     let prompt_token_limit = (budget.prompt_token_limit() as u64).max(1);
     let auto_compact_threshold = budget.auto_compact_threshold() as u64;
@@ -534,8 +574,11 @@ pub(crate) fn context_usage_with_preloaded_state(
 
     // Cumulative usage is for billing and cache statistics only. Each model call
     // resends its prefix, including intermediate calls within the same turn.
-    let stats: nola_engine::loop_runner::SessionAccounting =
-        serde_json::from_value(state["accounting"].clone()).unwrap_or_default();
+    let stats: nola_engine::loop_runner::SessionAccounting = state
+        .get("accounting")
+        .filter(|v| !v.is_null())
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
     let last = stats.last.as_ref().filter(|last| route.as_ref().is_some_and(|r| r.model == last.model));
     let measured = last.and_then(|last| last.input).filter(|&input| input <= context_window_tokens);
     let counts = last.map(|last| last.components).unwrap_or_else(|| {

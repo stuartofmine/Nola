@@ -266,34 +266,16 @@
 
         <div class="subtab-bar" role="tablist" aria-label={t($locale, 'securityPolicy.title')}>
             {#each (['data_boundary', 'tool_permissions', 'saved_rules'] as const) as tab}
-                <button
-                    type="button"
-                    role="tab"
-                    id={`security-subtab-${tab}`}
-                    aria-selected={activeSubTab === tab}
-                    class:active={activeSubTab === tab}
-                    onclick={() => (activeSubTab = tab)}
-                >
+                <button type="button" role="tab" id={`security-subtab-${tab}`} aria-selected={activeSubTab === tab} class:active={activeSubTab === tab} onclick={() => (activeSubTab = tab)}>
                     {t($locale, `securityPolicy.tab.${tab}`)}
-                    {#if tab === 'saved_rules' && policy && policy.permission_rules.length > 0}
-                        <span class="subtab-count">{policy.permission_rules.length}</span>
-                    {/if}
+                    {#if tab === 'saved_rules' && policy && policy.permission_rules.length > 0}<span class="subtab-count">{policy.permission_rules.length}</span>{/if}
                 </button>
             {/each}
         </div>
-
-        {#if loading && !policy}
-            <p class="status-line" role="status">{t($locale, 'securityPolicy.loading')}</p>
-        {/if}
-        {#if saving}
-            <p class="status-line" role="status">{t($locale, 'securityPolicy.saving')}</p>
-        {/if}
-        {#if noticeText}
-            <p class="notice-banner success" role="status">{noticeText}</p>
-        {/if}
-        {#if errorText}
-            <p class="notice-banner error" role="alert">{errorText}</p>
-        {/if}
+        {#if loading && !policy}<p class="status-line" role="status">{t($locale, 'securityPolicy.loading')}</p>{/if}
+        {#if saving}<p class="status-line" role="status">{t($locale, 'securityPolicy.saving')}</p>{/if}
+        {#if noticeText}<p class="notice-banner success" role="status">{noticeText}</p>{/if}
+        {#if errorText}<p class="notice-banner error" role="alert">{errorText}</p>{/if}
     </header>
 
     {#if policy}
@@ -331,17 +313,8 @@
                                         </div>
                                         <span class="muted small">{t($locale, badge.descriptionKey)}</span>
                                     </div>
-                                    <select
-                                        aria-label={conn.name}
-                                        value={conn.trust_tier}
-                                        disabled={busy}
-                                        onchange={e => policy && void applyPatch({ connection_trust_tiers: { [conn.id]: e.currentTarget.value as DataTrustTier } })}
-                                    >
-                                        {#each DATA_TRUST_TIERS as tier}
-                                            <option value={tier}>
-                                                {t($locale, `securityPolicy.trustTier.${tier}`)}
-                                            </option>
-                                        {/each}
+                                    <select aria-label={conn.name} value={conn.trust_tier} disabled={busy} onchange={e => policy && void applyPatch({ connection_trust_tiers: { [conn.id]: e.currentTarget.value as DataTrustTier } })}>
+                                        {#each DATA_TRUST_TIERS as tier}<option value={tier}>{t($locale, `securityPolicy.trustTier.${tier}`)}</option>{/each}
                                     </select>
                                 </li>
                             {/each}
@@ -355,40 +328,18 @@
 
                 <label class="pref-row">
                     <span>{t($locale, 'securityPolicy.pii.label')}</span>
-                    <select
-                        value={policy.pii_redaction_mode}
-                        disabled={busy}
-                        onchange={e => void applyPatch({ pii_redaction_mode: e.currentTarget.value as PiiRedactionMode })}
-                    >
-                        {#each PII_REDACTION_MODES as mode}
-                            <option value={mode}>{t($locale, `securityPolicy.pii.${mode}`)}</option>
-                        {/each}
+                    <select value={policy.pii_redaction_mode} disabled={busy} onchange={e => void applyPatch({ pii_redaction_mode: e.currentTarget.value as PiiRedactionMode })}>
+                        {#each PII_REDACTION_MODES as mode}<option value={mode}>{t($locale, `securityPolicy.pii.${mode}`)}</option>{/each}
                     </select>
                 </label>
                 <p class="muted small">{t($locale, 'securityPolicy.pii.hint')}</p>
-
                 <label class="toggle-row">
-                    <input
-                        type="checkbox"
-                        role="switch"
-                        checked={policy.auto_recall_memory}
-                        disabled={busy || (!policy.memory_host_allowed && !policy.auto_recall_memory)}
-                        onchange={e => { const on = e.currentTarget.checked; if (!(policy && on && !policy.memory_host_allowed)) void applyPatch({ auto_recall_memory_default: on }); }}
-                    />
+                    <input type="checkbox" role="switch" checked={policy.auto_recall_memory} disabled={busy || (!policy.memory_host_allowed && !policy.auto_recall_memory)} onchange={e => { const on = e.currentTarget.checked; if (!(policy && on && !policy.memory_host_allowed)) void applyPatch({ auto_recall_memory_default: on }); }} />
                     <span>{t($locale, 'securityPolicy.memoryDefault')}</span>
                 </label>
-                {#if !policy.memory_host_allowed}
-                    <p class="muted small" role="status">{t($locale, 'settings.memory.denied')}</p>
-                {/if}
-
+                {#if !policy.memory_host_allowed}<p class="muted small" role="status">{t($locale, 'settings.memory.denied')}</p>{/if}
                 <label class="toggle-row">
-                    <input
-                        type="checkbox"
-                        role="switch"
-                        checked={policy.retrieval_default}
-                        disabled={busy}
-                        onchange={e => void applyPatch({ retrieval_default: { mode: e.currentTarget.checked ? 'auto' : 'off' } })}
-                    />
+                    <input type="checkbox" role="switch" checked={policy.retrieval_default} disabled={busy} onchange={e => void applyPatch({ retrieval_default: { mode: e.currentTarget.checked ? 'auto' : 'off' } })} />
                     <span>{t($locale, 'securityPolicy.retrievalDefault')}</span>
                 </label>
             </section>
@@ -428,16 +379,7 @@
                 <h3 id="sec-mode-title">{t($locale, 'securityPolicy.mode.title')}</h3>
                 <div class="mode-grid" role="radiogroup" aria-labelledby="sec-mode-title">
                     {#each PERMISSION_PROFILE_MODES as mode}
-                        <button
-                            type="button"
-                            role="radio"
-                            aria-checked={policy.permission_profile === mode}
-                            class="mode-card"
-                            class:selected={policy.permission_profile === mode}
-                            class:danger-mode={mode === 'allow_all'}
-                            disabled={busy}
-                            onclick={() => handlePermissionProfileChange(mode)}
-                        >
+                        <button type="button" role="radio" aria-checked={policy.permission_profile === mode} class="mode-card" class:selected={policy.permission_profile === mode} class:danger-mode={mode === 'allow_all'} disabled={busy} onclick={() => handlePermissionProfileChange(mode)}>
                             <strong>{t($locale, `securityPolicy.mode.${mode}`)}</strong>
                             <span class="muted small">{t($locale, `securityPolicy.modeDesc.${mode}`)}</span>
                         </button>
@@ -448,7 +390,6 @@
             <section class="card policy-section" aria-labelledby="sec-matrix-title">
                 <h3 id="sec-matrix-title">{t($locale, 'securityPolicy.matrix.title')}</h3>
                 <p class="muted">{t($locale, 'securityPolicy.matrix.subtitle')}</p>
-
                 <ul class="policy-list">
                     {#each TOOL_DOMAINS as domain}
                         <li class="policy-list-row">
@@ -456,19 +397,9 @@
                                 <strong>{t($locale, `securityPolicy.domain.${domain}`)}</strong>
                                 <span class="muted small">{t($locale, `securityPolicy.domainDesc.${domain}`)}</span>
                             </div>
-                            <div
-                                class="segmented"
-                                role="group"
-                                aria-label={t($locale, `securityPolicy.domain.${domain}`)}
-                            >
+                            <div class="segmented" role="group" aria-label={t($locale, `securityPolicy.domain.${domain}`)}>
                                 {#each TOOL_DOMAIN_DECISIONS as decision}
-                                    <button
-                                        type="button"
-                                        class:selected={policy.tool_domains[domain] === decision}
-                                        data-decision={decision}
-                                        disabled={busy}
-                                        onclick={() => policy && policy.tool_domains[domain] !== decision && void applyPatch({ domain_policies: { [domain]: decision } })}
-                                    >
+                                    <button type="button" class:selected={policy.tool_domains[domain] === decision} data-decision={decision} disabled={busy} onclick={() => policy && policy.tool_domains[domain] !== decision && void applyPatch({ domain_policies: { [domain]: decision } })}>
                                         {t($locale, `securityPolicy.decision.${decision}`)}
                                     </button>
                                 {/each}
@@ -480,58 +411,22 @@
 
             <section class="card policy-section" aria-labelledby="sec-workspace-title">
                 <h3 id="sec-workspace-title">{t($locale, 'securityPolicy.workspace.title')}</h3>
-
                 <label class="toggle-row">
-                    <input
-                        type="checkbox"
-                        role="switch"
-                        checked={policy.enable_local_dev_tools}
-                        disabled={busy}
-                        onchange={e => void applyPatch({ enable_local_dev_tools: e.currentTarget.checked })}
-                    />
+                    <input type="checkbox" role="switch" checked={policy.enable_local_dev_tools} disabled={busy} onchange={e => void applyPatch({ enable_local_dev_tools: e.currentTarget.checked })} />
                     <span>{t($locale, 'agentAccess.enableDevTools')}</span>
                 </label>
                 <p class="muted small">{t($locale, 'agentAccess.devHint')}</p>
-
                 <div class="field-group">
                     <div class="field-label-row">
-                        <label for="sec-default-workspace-dir">
-                            {t($locale, 'agentAccess.defaultWorkspaceDir')}
-                        </label>
-                        {#if isUsingSandboxDefault}
-                            <span class="sandbox-badge">
-                                {t($locale, 'chatWorkspace.sandboxBadge')}
-                            </span>
-                        {/if}
+                        <label for="sec-default-workspace-dir">{t($locale, 'agentAccess.defaultWorkspaceDir')}</label>
+                        {#if isUsingSandboxDefault}<span class="sandbox-badge">{t($locale, 'chatWorkspace.sandboxBadge')}</span>{/if}
                     </div>
                     <div class="dir-input-row">
-                        <input
-                            id="sec-default-workspace-dir"
-                            type="text"
-                            spellcheck="false"
-                            bind:value={defaultWorkspaceDraft}
-                            disabled={busy}
-                            placeholder={t($locale, 'agentAccess.defaultWorkspacePlaceholder')}
-                        />
-                        <button
-                            type="button"
-                            class="dir-action-btn"
-                            disabled={busy}
-                            onclick={() => openDirectoryPicker('default')}
-                        >
-                            {t($locale, 'agentAccess.browseDirs')}
-                        </button>
-                        <button
-                            type="button"
-                            class="dir-action-btn"
-                            disabled={busy || isUsingSandboxDefault}
-                            onclick={() => (defaultWorkspaceDraft = '')}
-                        >
-                            {t($locale, 'agentAccess.useSandboxDefault')}
-                        </button>
+                        <input id="sec-default-workspace-dir" type="text" spellcheck="false" bind:value={defaultWorkspaceDraft} disabled={busy} placeholder={t($locale, 'agentAccess.defaultWorkspacePlaceholder')} />
+                        <button type="button" class="dir-action-btn" disabled={busy} onclick={() => openDirectoryPicker('default')}>{t($locale, 'agentAccess.browseDirs')}</button>
+                        <button type="button" class="dir-action-btn" disabled={busy || isUsingSandboxDefault} onclick={() => (defaultWorkspaceDraft = '')}>{t($locale, 'agentAccess.useSandboxDefault')}</button>
                     </div>
                 </div>
-
                 <div class="field-group">
                     <label for="sec-new-shared-root">{t($locale, 'agentAccess.sharedRootsLabel')}</label>
                     {#if sharedRootsDraft.length > 0}
@@ -539,15 +434,7 @@
                             {#each sharedRootsDraft as dir (dir)}
                                 <li class="dir-chip-row">
                                     <code class="dir-chip-path">{dir}</code>
-                                    <button
-                                        type="button"
-                                        class="dir-chip-remove"
-                                        aria-label={`${t($locale, 'agentAccess.removeDirectory')}: ${dir}`}
-                                        disabled={busy}
-                                        onclick={() => (sharedRootsDraft = sharedRootsDraft.filter(item => item !== dir))}
-                                    >
-                                        ×
-                                    </button>
+                                    <button type="button" class="dir-chip-remove" aria-label={`${t($locale, 'agentAccess.removeDirectory')}: ${dir}`} disabled={busy} onclick={() => (sharedRootsDraft = sharedRootsDraft.filter(item => item !== dir))}>×</button>
                                 </li>
                             {/each}
                         </ul>
@@ -555,53 +442,14 @@
                         <p class="muted small">{t($locale, 'agentAccess.sharedRootsEmpty')}</p>
                     {/if}
                     <div class="dir-input-row">
-                        <input
-                            id="sec-new-shared-root"
-                            type="text"
-                            spellcheck="false"
-                            bind:value={newRootDir}
-                            disabled={busy}
-                            placeholder={t($locale, 'agentAccess.addDirectoryPlaceholder')}
-                            oncompositionend={() => {
-                                newRootCompositionEndMs = Date.now();
-                            }}
-                            onkeydown={e => {
-                                if (isImeComposingKeyEvent(e, newRootCompositionEndMs)) return;
-                                if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    addSharedRoot(newRootDir);
-                                }
-                            }}
-                        />
-                        <button
-                            type="button"
-                            class="dir-action-btn"
-                            disabled={busy || !newRootDir.trim()}
-                            onclick={() => addSharedRoot(newRootDir)}
-                        >
-                            {t($locale, 'agentAccess.addDirectory')}
-                        </button>
-                        <button
-                            type="button"
-                            class="dir-action-btn"
-                            disabled={busy}
-                            onclick={() => openDirectoryPicker('shared_root')}
-                        >
-                            {t($locale, 'agentAccess.browseDirs')}
-                        </button>
+                        <input id="sec-new-shared-root" type="text" spellcheck="false" bind:value={newRootDir} disabled={busy} placeholder={t($locale, 'agentAccess.addDirectoryPlaceholder')} oncompositionend={() => { newRootCompositionEndMs = Date.now(); }} onkeydown={e => { if (isImeComposingKeyEvent(e, newRootCompositionEndMs)) return; if (e.key === 'Enter') { e.preventDefault(); addSharedRoot(newRootDir); } }} />
+                        <button type="button" class="dir-action-btn" disabled={busy || !newRootDir.trim()} onclick={() => addSharedRoot(newRootDir)}>{t($locale, 'agentAccess.addDirectory')}</button>
+                        <button type="button" class="dir-action-btn" disabled={busy} onclick={() => openDirectoryPicker('shared_root')}>{t($locale, 'agentAccess.browseDirs')}</button>
                     </div>
                     <p class="muted small">{t($locale, 'agentAccess.directoriesHint')}</p>
                 </div>
-
                 <div class="actions">
-                    <button
-                        type="button"
-                        class="primary"
-                        disabled={busy || !workspaceDirty}
-                        onclick={saveWorkspaceSettings}
-                    >
-                        {t($locale, 'securityPolicy.workspace.save')}
-                    </button>
+                    <button type="button" class="primary" disabled={busy || !workspaceDirty} onclick={saveWorkspaceSettings}>{t($locale, 'securityPolicy.workspace.save')}</button>
                 </div>
             </section>
         {/if}
@@ -615,17 +463,9 @@
                         <p class="muted">{t($locale, 'securityPolicy.rules.subtitle')}</p>
                     </div>
                     {#if policy.permission_rules.length > 0}
-                        <button
-                            type="button"
-                            class="danger"
-                            disabled={busy}
-                            onclick={() => void revokeRules()}
-                        >
-                            {t($locale, 'securityPolicy.rules.clearAll')}
-                        </button>
+                        <button type="button" class="danger" disabled={busy} onclick={() => void revokeRules()}>{t($locale, 'securityPolicy.rules.clearAll')}</button>
                     {/if}
                 </div>
-
                 {#if policy.permission_rules.length === 0}
                     <p class="muted">{t($locale, 'securityPolicy.rules.empty')}</p>
                 {:else}
@@ -639,14 +479,7 @@
                                     </div>
                                     <code class="rule-resource">{rule.resource_pattern}</code>
                                 </div>
-                                <button
-                                    type="button"
-                                    class="danger-subtle"
-                                    disabled={busy}
-                                    onclick={() => void revokeRules(rule.id)}
-                                >
-                                    {t($locale, 'securityPolicy.rules.revoke')}
-                                </button>
+                                <button type="button" class="danger-subtle" disabled={busy} onclick={() => void revokeRules(rule.id)}>{t($locale, 'securityPolicy.rules.revoke')}</button>
                             </li>
                         {/each}
                     </ul>
@@ -656,22 +489,9 @@
             <section class="card policy-section" aria-labelledby="sec-prefixes-title">
                 <h3 id="sec-prefixes-title">{t($locale, 'securityPolicy.prefixes.title')}</h3>
                 <p class="muted">{t($locale, 'agentAccess.prefixHint')}</p>
-                <textarea
-                    rows="4"
-                    spellcheck="false"
-                    bind:value={bashPrefixesDraft}
-                    disabled={busy}
-                    placeholder={t($locale, 'securityPolicy.prefixes.placeholder')}
-                ></textarea>
+                <textarea rows="4" spellcheck="false" bind:value={bashPrefixesDraft} disabled={busy} placeholder={t($locale, 'securityPolicy.prefixes.placeholder')}></textarea>
                 <div class="actions">
-                    <button
-                        type="button"
-                        class="primary"
-                        disabled={busy || !prefixesDirty}
-                        onclick={() => void applyPatch({ bash_prefixes: parseUniqueLines(bashPrefixesDraft) })}
-                    >
-                        {t($locale, 'securityPolicy.prefixes.save')}
-                    </button>
+                    <button type="button" class="primary" disabled={busy || !prefixesDirty} onclick={() => void applyPatch({ bash_prefixes: parseUniqueLines(bashPrefixesDraft) })}>{t($locale, 'securityPolicy.prefixes.save')}</button>
                 </div>
             </section>
         {/if}
@@ -679,58 +499,21 @@
 </section>
 
 <!-- Directory Picker Modal -->
-<dialog
-    bind:this={pickerDialog}
-    use:ownDialog
-    class="dir-picker-dialog"
-    aria-label={t($locale, 'agentAccess.browseModalTitle')}
-    oncancel={e => {
-        e.preventDefault();
-        closeDirectoryPicker();
-    }}
-    use:dialogBackdropDismiss={closeDirectoryPicker}
->
+<dialog bind:this={pickerDialog} use:ownDialog class="dir-picker-dialog" aria-label={t($locale, 'agentAccess.browseModalTitle')} oncancel={e => { e.preventDefault(); closeDirectoryPicker(); }} use:dialogBackdropDismiss={closeDirectoryPicker}>
     {#if pickerTarget !== null}
         <div class="dir-picker-modal">
             <header class="dir-picker-header">
                 <h3>{t($locale, 'agentAccess.browseModalTitle')}</h3>
-                <button type="button" class="dir-action-btn" onclick={closeDirectoryPicker}>
-                    {t($locale, 'chatWorkspace.close')}
-                </button>
+                <button type="button" class="dir-action-btn" onclick={closeDirectoryPicker}>{t($locale, 'chatWorkspace.close')}</button>
             </header>
-            {#if pickerError}
-                <p class="notice-banner error" role="alert">{pickerError}</p>
-            {/if}
+            {#if pickerError}<p class="notice-banner error" role="alert">{pickerError}</p>{/if}
             {#if pickerListing}
                 {#if pickerListing.path}
-                    <div class="dir-picker-path">
-                        <code>{pickerListing.path}</code>
-                    </div>
+                    <div class="dir-picker-path"><code>{pickerListing.path}</code></div>
                     <div class="dir-picker-nav">
-                        <button
-                            type="button"
-                            class="dir-action-btn"
-                            disabled={pickerLoading || !pickerListing.parent}
-                            onclick={() => void loadDirectoryPicker(pickerListing?.parent)}
-                        >
-                            ↑ {t($locale, 'chatWorkspace.parentDir')}
-                        </button>
-                        <button
-                            type="button"
-                            class="dir-action-btn"
-                            disabled={pickerLoading}
-                            onclick={() => void loadDirectoryPicker()}
-                        >
-                            {t($locale, 'chatWorkspace.sharedRoots')}
-                        </button>
-                        <button
-                            type="button"
-                            class="primary"
-                            disabled={pickerLoading}
-                            onclick={() => applyPickedDirectory(pickerListing?.path ?? '')}
-                        >
-                            {t($locale, 'chatWorkspace.useCurrentDir')}
-                        </button>
+                        <button type="button" class="dir-action-btn" disabled={pickerLoading || !pickerListing.parent} onclick={() => void loadDirectoryPicker(pickerListing?.parent)}>↑ {t($locale, 'chatWorkspace.parentDir')}</button>
+                        <button type="button" class="dir-action-btn" disabled={pickerLoading} onclick={() => void loadDirectoryPicker()}>{t($locale, 'chatWorkspace.sharedRoots')}</button>
+                        <button type="button" class="primary" disabled={pickerLoading} onclick={() => applyPickedDirectory(pickerListing?.path ?? '')}>{t($locale, 'chatWorkspace.useCurrentDir')}</button>
                     </div>
                 {:else}
                     <span class="muted">{t($locale, 'chatWorkspace.sharedRoots')}</span>
@@ -741,23 +524,11 @@
                     {:else}
                         {#each pickerListing.entries as entry (entry.path)}
                             <div class="dir-picker-row-wrap">
-                                <button
-                                    type="button"
-                                    class="dir-picker-row"
-                                    disabled={pickerLoading}
-                                    onclick={() => void loadDirectoryPicker(entry.path)}
-                                >
+                                <button type="button" class="dir-picker-row" disabled={pickerLoading} onclick={() => void loadDirectoryPicker(entry.path)}>
                                     <span class="dir-entry-label">{entry.name}</span>
                                     <span class="muted small dir-picker-row-path">{entry.path}</span>
                                 </button>
-                                <button
-                                    type="button"
-                                    class="dir-action-btn"
-                                    disabled={pickerLoading}
-                                    onclick={() => applyPickedDirectory(entry.path)}
-                                >
-                                    {t($locale, 'agentAccess.selectDirectory')}
-                                </button>
+                                <button type="button" class="dir-action-btn" disabled={pickerLoading} onclick={() => applyPickedDirectory(entry.path)}>{t($locale, 'agentAccess.selectDirectory')}</button>
                             </div>
                         {/each}
                     {/if}

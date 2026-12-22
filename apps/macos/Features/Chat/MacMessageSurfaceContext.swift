@@ -52,6 +52,93 @@ extension MacUISurfaceContext {
     }
 }
 
+@MainActor
+private final class MacMessageSurfaceContextBox {
+    var scope: MacMessageSurfaceScope?
+    var context: MacUISurfaceContext?
+    var isCurrent: (() -> Bool)?
+    var isMounted = false
+    private var cachedScoped: MacUISurfaceContext?
+
+    func update(
+        scope: MacMessageSurfaceScope,
+        context: MacUISurfaceContext,
+        isCurrent: @escaping () -> Bool,
+        isMounted: Bool
+    ) {
+        self.scope = scope
+        self.context = context
+        self.isCurrent = isCurrent
+        self.isMounted = isMounted
+    }
+
+    func stableScopedContext() -> MacUISurfaceContext? {
+        guard let scope, let context else { return nil }
+        if let cached = cachedScoped,
+           cached.scope == scope,
+           cached.permitsFollowupActions == context.permitsFollowupActions {
+            return cached
+        }
+        let box = self
+        func validate(_ identity: AppleUISurfaceIdentity) throws {
+            guard box.isMounted,
+                  box.isCurrent?() == true,
+                  box.scope?.contains(identity) == true else {
+                throw MacApplicationPortError.invalidResponse
+            }
+        }
+        let scoped = MacUISurfaceContext(
+            readChanges: { identity, revision in
+                try validate(identity)
+                guard let current = box.context else { throw MacApplicationPortError.invalidResponse }
+                let value = try await current.readChanges(identity, revision)
+                try validate(identity)
+                return value
+            },
+            preview: { input in
+                try validate(input.identity)
+                guard let current = box.context else { throw MacApplicationPortError.invalidResponse }
+                let value = try await current.preview(input)
+                try validate(input.identity)
+                return value
+            },
+            readRevision: { reference in
+                try validate(reference.identity)
+                guard let current = box.context else { throw MacApplicationPortError.invalidResponse }
+                let value = try await current.readRevision(reference)
+                try validate(reference.identity)
+                return value
+            },
+            pendingSubmission: { identity in
+                try validate(identity)
+                guard let current = box.context else { throw MacApplicationPortError.invalidResponse }
+                return try current.pendingSubmission(identity)
+            },
+            submit: { input in
+                guard let current = box.context, current.permitsFollowupActions else {
+                    return .rejected(String(localized: "Expert form follow-up is not available yet."))
+                }
+                do { try validate(input.interaction.identity) }
+                catch { return .rejected(error.localizedDescription) }
+                // Once dispatched, preserve the real receipt/unknown outcome even
+                // if the reader navigates away. The original Host settles it.
+                return await current.submit(input)
+            },
+            permitsFollowupActions: context.permitsFollowupActions,
+            readLocalSource: {
+                guard box.isMounted, box.isCurrent?() == true, let current = box.context else {
+                    throw MacApplicationPortError.invalidResponse
+                }
+                return try current.readLocalSource()
+            },
+            identityToken: ObjectIdentifier(box),
+            scope: scope
+        )
+        cachedScoped = scoped
+        return scoped
+    }
+}
+
 /// One ordinary/expert wrapper binds journal, fallback and historical cards to
 /// the same message owner, Host callbacks and native layout.
 struct MacMessageSurfaceContent<Content: View>: View {
@@ -60,13 +147,21 @@ struct MacMessageSurfaceContent<Content: View>: View {
     let isCurrent: () -> Bool
     @ViewBuilder var content: () -> Content
     @State private var isMounted = false
+    @State private var box = MacMessageSurfaceContextBox()
     var body: some View {
-        let scoped = context.scoped(to: scope, isCurrent: { isMounted && isCurrent() })
+        let _ = box.update(scope: scope, context: context, isCurrent: isCurrent, isMounted: isMounted)
+        let activeContext = isMounted && isCurrent() ? box.stableScopedContext() : nil
         VStack(alignment: .leading, spacing: 12) {
-            content().environment(\.uiSurfaceContext, isMounted && isCurrent() ? scoped : nil)
+            content().environment(\.uiSurfaceContext, activeContext)
         }
-        .onAppear { isMounted = true }
-        .onDisappear { isMounted = false }
+        .onAppear {
+            isMounted = true
+            box.isMounted = true
+        }
+        .onDisappear {
+            isMounted = false
+            box.isMounted = false
+        }
     }
 }
 

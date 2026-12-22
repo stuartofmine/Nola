@@ -12,8 +12,7 @@ typealias NotificationCenterView = AppleNotificationCenterView
 
 nonisolated private func appleNotifText(_ key: String, _ fallback: String) -> String {
     let keyed = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
-    guard keyed == key else { return keyed }
-    return Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil)
+    return keyed == key ? Bundle.main.localizedString(forKey: fallback, value: fallback, table: nil) : keyed
 }
 
 nonisolated private enum AppleNotificationDateFormat {
@@ -24,42 +23,25 @@ nonisolated private enum AppleNotificationDateFormat {
 
 #if os(macOS)
 enum MacNotificationCenterLayoutPolicy {
-    static func usesCompactNavigation(availableWidth: CGFloat) -> Bool {
-        availableWidth < 760
-    }
+    static func usesCompactNavigation(availableWidth: CGFloat) -> Bool { availableWidth < 760 }
 }
 #elseif os(iOS)
 enum FilterMode: String {
-    case all
-    case unread
-
-    var title: String {
-        switch self {
-        case .all: return L10n.notificationsFilterAll
-        case .unread: return L10n.notificationsFilterUnread
-        }
-    }
+    case all, unread
+    var title: String { self == .all ? L10n.notificationsFilterAll : L10n.notificationsFilterUnread }
 }
 
 struct NotificationHistoryPages {
-    struct Scope: Equatable, Hashable {
-        let filter: FilterMode
-        let query: String
-    }
-
+    struct Scope: Equatable, Hashable { let filter: FilterMode; let query: String }
     private(set) var scope: Scope?
     private(set) var items: [NotificationEntity] = []
     private(set) var hasMore = false
     private(set) var retryMore = false
     private var offset = 0
     var nextOffset: Int { offset }
-
     mutating func read(scope next: Scope, more: Bool, limit: Int, fetch: (Int) throws -> [NotificationEntity]) throws {
         if more && (next != scope || !hasMore) { return }
-        if scope != next {
-            self = NotificationHistoryPages()
-            scope = next
-        }
+        if scope != next { self = NotificationHistoryPages(); scope = next }
         let start = more ? offset : 0
         do {
             let page = try fetch(start)
@@ -69,31 +51,19 @@ struct NotificationHistoryPages {
             offset = start + page.count
             hasMore = page.count == limit
             retryMore = false
-        } catch {
-            retryMore = more
-            throw error
-        }
+        } catch { retryMore = more; throw error }
     }
 }
 
-@MainActor
-private enum IOSNotificationHistoryCache {
+@MainActor private enum IOSNotificationHistoryCache {
     static var byScope: [NotificationHistoryPages.Scope: NotificationHistoryPages] = [:]
 }
 
 private struct NotificationCenterRoute: Hashable {
     let entityId: String?
     let lookupKey: String
-
-    init(entity: NotificationEntity) {
-        self.entityId = entity.id
-        self.lookupKey = entity.dedupeKey ?? entity.id
-    }
-
-    init(lookupKey: String) {
-        self.entityId = nil
-        self.lookupKey = lookupKey
-    }
+    init(entity: NotificationEntity) { entityId = entity.id; lookupKey = entity.dedupeKey ?? entity.id }
+    init(lookupKey: String) { entityId = nil; self.lookupKey = lookupKey }
 }
 #endif
 
@@ -110,7 +80,6 @@ struct AppleNotificationCenterView: View {
             }
         }
     }
-
     @Environment(\.openWindow) private var openWindow
     @State private var store = MacNotificationCenterStore()
     @State private var selection: String?
@@ -120,21 +89,17 @@ struct AppleNotificationCenterView: View {
     @State private var confirmsClearHistory = false
     @State private var pendingRemoval: MacNotificationInboxItem?
     @State private var compactDetailIsPresented = false
-
     var body: some View {
         VStack(spacing: 0) {
             macHeader
             if let errorMessage = store.errorMessage {
                 MacInlineNotice(
                     title: appleNotifText("mac.notifications.error.title", "Notifications Could Not Be Updated"),
-                    message: errorMessage,
-                    kind: .failure,
+                    message: errorMessage, kind: .failure,
                     actionTitle: appleNotifText("mac.notifications.refresh", "Refresh"),
-                    action: { Task { await store.refresh() } },
-                    dismiss: { store.errorMessage = nil }
+                    action: { Task { await store.refresh() } }, dismiss: { store.errorMessage = nil }
                 )
-                .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
-                .padding(.vertical, MacDesignTokens.Spacing.sm)
+                .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.vertical, MacDesignTokens.Spacing.sm)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
             Divider().opacity(0.55)
@@ -143,10 +108,8 @@ struct AppleNotificationCenterView: View {
                     macCompactContent
                 } else {
                     HSplitView {
-                        macSidebar(showsEmptyState: false)
-                            .frame(minWidth: 280, idealWidth: 320, maxWidth: 390)
-                        macDetail
-                            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                        macSidebar(showsEmptyState: false).frame(minWidth: 280, idealWidth: 320, maxWidth: 390)
+                        macDetail.frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
             }
@@ -157,14 +120,10 @@ struct AppleNotificationCenterView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await store.refresh() } }
         .onChange(of: filter) { _, _ in selection = nil; compactDetailIsPresented = false }
         .onChange(of: query) { _, _ in
-            if let selection, !matchingItems.contains(where: { $0.id == selection }) {
-                self.selection = nil; compactDetailIsPresented = false
-            }
+            if let selection, !matchingItems.contains(where: { $0.id == selection }) { self.selection = nil; compactDetailIsPresented = false }
         }
         .onChange(of: store.items.map(\.id)) { _, ids in
-            if let selection, !ids.contains(selection) {
-                self.selection = nil; compactDetailIsPresented = false
-            }
+            if let selection, !ids.contains(selection) { self.selection = nil; compactDetailIsPresented = false }
         }
         .confirmationDialog(appleNotifText("mac.notifications.clear.confirm.title", "Clear Notification History?"), isPresented: $confirmsClearHistory, titleVisibility: .visible) {
             Button(appleNotifText("base.js.confirm.cancel", "Cancel"), role: .cancel) {}
@@ -179,15 +138,10 @@ struct AppleNotificationCenterView: View {
                 ? appleNotifText("mac.notifications.cancel.confirm.title", "Cancel Scheduled Notification?")
                 : appleNotifText("mac.notifications.remove.confirm.title", "Remove Notification?"),
             isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingRemoval
+            titleVisibility: .visible, presenting: pendingRemoval
         ) { item in
-            Button(item.deliveryState == .scheduled ? appleNotifText("mac.notifications.cancel", "Cancel Notification") : appleNotifText("mac.notifications.remove", "Remove"), role: .destructive) {
-                Task {
-                    await store.remove(item)
-                    if selection == item.id { selection = nil }
-                    pendingRemoval = nil
-                }
+            Button(removeActionTitle(for: item), role: .destructive) {
+                Task { await store.remove(item); if selection == item.id { selection = nil }; pendingRemoval = nil }
             }
             Button(appleNotifText("base.js.confirm.cancel", "Cancel"), role: .cancel) { pendingRemoval = nil }
         } message: { item in
@@ -198,36 +152,27 @@ struct AppleNotificationCenterView: View {
         .animation(.easeOut(duration: 0.18), value: store.errorMessage)
         .animation(MacDesignTokens.Motion.disclosureAnimation, value: compactDetailIsPresented)
     }
-
-    @ViewBuilder
-    private var macCompactContent: some View {
+    @ViewBuilder private var macCompactContent: some View {
         if compactDetailIsPresented, selectedItem != nil {
             VStack(spacing: 0) {
                 HStack {
                     Button { compactDetailIsPresented = false } label: {
                         Label(appleNotifText("mac.notifications.title", "Notifications"), systemImage: "chevron.left")
-                    }
-                    .buttonStyle(.borderless)
+                    }.buttonStyle(.borderless)
                     Spacer()
                 }
-                .padding(.horizontal, MacDesignTokens.Spacing.lg)
-                .padding(.vertical, MacDesignTokens.Spacing.sm)
-                .background(MacDesignColor.chrome.opacity(0.96))
-                .overlay(alignment: .bottom) { Divider().opacity(0.55) }
+                .padding(.horizontal, MacDesignTokens.Spacing.lg).padding(.vertical, MacDesignTokens.Spacing.sm)
+                .background(MacDesignColor.chrome.opacity(0.96)).overlay(alignment: .bottom) { Divider().opacity(0.55) }
                 macDetail
-            }
-            .transition(.move(edge: .trailing).combined(with: .opacity))
+            }.transition(.move(edge: .trailing).combined(with: .opacity))
         } else {
             macSidebar(showsEmptyState: true).transition(.move(edge: .leading).combined(with: .opacity))
         }
     }
-
     private var macHeader: some View {
         HStack(spacing: 10) {
-            Image(systemName: "bell.badge")
-                .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.accentColor)
-                .frame(width: 28, height: 28)
-                .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            Image(systemName: "bell.badge").font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.accentColor)
+                .frame(width: 28, height: 28).background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
             Text(appleNotifText("mac.notifications.title", "Notifications")).font(.headline)
             Spacer(minLength: 16)
             if store.isLoading && store.items.isEmpty { ProgressView().controlSize(.small) }
@@ -236,8 +181,7 @@ struct AppleNotificationCenterView: View {
                 .help(appleNotifText("mac.notifications.refresh", "Refresh"))
                 .accessibilityLabel(appleNotifText("mac.notifications.refresh", "Refresh"))
             Menu {
-                Button(appleNotifText("mac.notifications.mark_all_read", "Mark All Read")) { Task { await store.markAllRead() } }
-                    .disabled(store.unreadCount == 0)
+                Button(appleNotifText("mac.notifications.mark_all_read", "Mark All Read")) { Task { await store.markAllRead() } }.disabled(store.unreadCount == 0)
                 Divider()
                 Button(appleNotifText("mac.notifications.clear_history", "Clear History"), role: .destructive) { confirmsClearHistory = true }
                     .disabled(store.items.allSatisfy { $0.deliveryState == .scheduled })
@@ -246,64 +190,40 @@ struct AppleNotificationCenterView: View {
                 .help(appleNotifText("mac.notifications.actions", "Actions"))
                 .accessibilityLabel(appleNotifText("mac.notifications.actions", "Actions"))
         }
-        .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
-        .frame(height: MacDesignTokens.Control.pageHeader)
-        .background(MacDesignColor.chrome)
+        .padding(.horizontal, MacDesignTokens.Layout.pageGutter).frame(height: MacDesignTokens.Control.pageHeader).background(MacDesignColor.chrome)
     }
-
     private func macSidebar(showsEmptyState: Bool) -> some View {
         VStack(spacing: 10) {
             Picker(appleNotifText("mac.notifications.filter.label", "Filter"), selection: $filter) {
                 ForEach(Filter.allCases) { Text(filterTitle($0)).tag($0) }
-            }
-            .pickerStyle(.segmented).labelsHidden()
-
+            }.pickerStyle(.segmented).labelsHidden()
             HStack(spacing: 6) {
                 TextField(appleNotifText("mac.notifications.search", "Search notifications"), text: $query)
-                    .textFieldStyle(.roundedBorder).focused($searchFocused)
-                    .accessibilityIdentifier("mac.notifications.search")
+                    .textFieldStyle(.roundedBorder).focused($searchFocused).accessibilityIdentifier("mac.notifications.search")
                 if !query.isEmpty {
-                    Button { query = ""; searchFocused = true } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(MacInlineIconButtonStyle(size: 24))
-                    .accessibilityIdentifier("mac.notifications.search.clear")
-                    .accessibilityLabel(String(localized: "Clear Search"))
+                    Button { query = ""; searchFocused = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+                        .buttonStyle(MacInlineIconButtonStyle(size: 24))
+                        .accessibilityIdentifier("mac.notifications.search.clear")
+                        .accessibilityLabel(String(localized: "Clear Search"))
                 }
             }
-
             List {
                 if needsAuthorizationAttention { authorizationSection }
-                if !inboxItems.isEmpty {
-                    Section(appleNotifText("mac.notifications.inbox", "Inbox")) {
-                        ForEach(inboxItems) { selectableRow($0) }
-                    }
-                }
-                if !scheduledItems.isEmpty {
-                    Section(appleNotifText("mac.notifications.scheduled", "Scheduled")) {
-                        ForEach(scheduledItems) { selectableRow($0) }
-                    }
-                }
+                if !inboxItems.isEmpty { Section(appleNotifText("mac.notifications.inbox", "Inbox")) { ForEach(inboxItems) { selectableRow($0) } } }
+                if !scheduledItems.isEmpty { Section(appleNotifText("mac.notifications.scheduled", "Scheduled")) { ForEach(scheduledItems) { selectableRow($0) } } }
                 if matchingItems.isEmpty, !store.isLoading {
-                    (showsEmptyState ? AnyView(macEmptyState) : AnyView(macCompactEmptyState))
-                        .listRowBackground(Color.clear)
+                    (showsEmptyState ? AnyView(macEmptyState) : AnyView(macCompactEmptyState)).listRowBackground(Color.clear)
                 }
-            }
-            .listStyle(.sidebar).scrollContentBackground(.hidden)
-        }
-        .padding(12)
-        .background(MacDesignColor.sidebar)
+            }.listStyle(.sidebar).scrollContentBackground(.hidden)
+        }.padding(12).background(MacDesignColor.sidebar)
     }
-
     private var authorizationSection: some View {
-        let (title, symbol, color): (String, String, Color) = {
-            switch store.authorizationStatus {
-            case .authorized, .provisional, .ephemeral: return (appleNotifText("mac.notifications.status.enabled", "Notifications enabled"), "checkmark.circle.fill", .green)
-            case .denied: return (appleNotifText("mac.notifications.status.disabled", "Notifications disabled"), "xmark.circle.fill", .red)
-            case .notDetermined: return (appleNotifText("mac.notifications.status.unconfigured", "Notifications not configured"), "questionmark.circle.fill", .orange)
-            @unknown default: return (appleNotifText("mac.notifications.status.unavailable", "Notification status unavailable"), "exclamationmark.circle.fill", .secondary)
-            }
-        }()
+        let (title, symbol, color): (String, String, Color) = switch store.authorizationStatus {
+        case .authorized, .provisional, .ephemeral: (appleNotifText("mac.notifications.status.enabled", "Notifications enabled"), "checkmark.circle.fill", .green)
+        case .denied: (appleNotifText("mac.notifications.status.disabled", "Notifications disabled"), "xmark.circle.fill", .red)
+        case .notDetermined: (appleNotifText("mac.notifications.status.unconfigured", "Notifications not configured"), "questionmark.circle.fill", .orange)
+        @unknown default: (appleNotifText("mac.notifications.status.unavailable", "Notification status unavailable"), "exclamationmark.circle.fill", .secondary)
+        }
         return Section {
             HStack(spacing: 9) {
                 Image(systemName: symbol).foregroundStyle(color).frame(width: 18)
@@ -318,16 +238,12 @@ struct AppleNotificationCenterView: View {
                 } else if store.authorizationStatus == .denied {
                     Button(appleNotifText("mac.notifications.permission.settings", "Open Settings")) {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
-                    }
-                    .buttonStyle(MacActionButtonStyle()).controlSize(.small)
+                    }.buttonStyle(MacActionButtonStyle()).controlSize(.small)
                 }
-            }
-            .padding(.vertical, 4)
+            }.padding(.vertical, 4)
         }
     }
-
-    @ViewBuilder
-    private var macDetail: some View {
+    @ViewBuilder private var macDetail: some View {
         if store.isLoading && store.items.isEmpty {
             MacLoadingState(appleNotifText("mac.notifications.loading", "Loading notifications…"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(MacPageBackground())
@@ -335,39 +251,30 @@ struct AppleNotificationCenterView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .top, spacing: 16) {
-                            notificationIdentity(item); Spacer(minLength: 18); detailActions(item)
-                        }
-                        VStack(alignment: .leading, spacing: 16) {
-                            notificationIdentity(item); detailActions(item)
-                        }
+                        HStack(alignment: .top, spacing: 16) { notificationIdentity(item); Spacer(minLength: 18); detailActions(item) }
+                        VStack(alignment: .leading, spacing: 16) { notificationIdentity(item); detailActions(item) }
                     }
                     Text(item.body.isEmpty ? appleNotifText("mac.notifications.no_details", "No additional details") : item.body)
                         .font(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-                        .macPanel(cornerRadius: MacDesignTokens.Radius.floating)
-                }
-                .padding(34).frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(MacPageBackground())
+                        .padding(18).frame(maxWidth: .infinity, alignment: .leading).macPanel(cornerRadius: MacDesignTokens.Radius.floating)
+                }.padding(34).frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity, alignment: .topLeading)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(MacPageBackground())
         } else if matchingItems.isEmpty && !store.isLoading {
             macEmptyState
         } else {
             ContentUnavailableView(appleNotifText("mac.notifications.select", "Select a Notification"), systemImage: "bell")
         }
     }
-
-    @ViewBuilder
-    private var macEmptyState: some View {
-        if store.items.isEmpty && filter == .all && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    private var isUnfilteredEmpty: Bool { store.items.isEmpty && filter == .all && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    @ViewBuilder private var macEmptyState: some View {
+        if isUnfilteredEmpty {
             VStack(spacing: MacDesignTokens.Spacing.lg) {
                 Image(systemName: "bell.slash").font(.system(size: 21, weight: .medium)).foregroundStyle(Color.accentColor)
                     .frame(width: 48, height: 48).background(Color.accentColor.opacity(0.085), in: RoundedRectangle(cornerRadius: 13))
                 Text(appleNotifText("mac.notifications.empty.title", "No Notifications")).font(.title3.weight(.semibold))
                 Text(appleNotifText("mac.notifications.empty.detail", "Agent completions and scheduled notifications will appear here."))
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ContentUnavailableView {
                 Label(appleNotifText("mac.notifications.empty.filtered.title", "No Matching Notifications"), systemImage: "line.3.horizontal.decrease.circle")
@@ -376,38 +283,26 @@ struct AppleNotificationCenterView: View {
             } actions: {
                 Button(appleNotifText("mac.notifications.empty.filtered.reset", "Reset Filters")) {
                     query = ""; filter = .all; searchFocused = true
-                }
-                .buttonStyle(.nolaProminent).accessibilityIdentifier("mac.notifications.resetFilters")
+                }.buttonStyle(.nolaProminent).accessibilityIdentifier("mac.notifications.resetFilters")
             }
         }
     }
-
     private var macCompactEmptyState: some View {
-        let isUnfiltered = store.items.isEmpty && filter == .all && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return VStack(spacing: 6) {
-            Image(systemName: isUnfiltered ? "bell.slash" : "line.3.horizontal.decrease.circle").font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary)
-            Text(isUnfiltered ? appleNotifText("mac.notifications.empty.title", "No Notifications") : appleNotifText("mac.notifications.empty.filtered.title", "No Matching Notifications"))
+        VStack(spacing: 6) {
+            Image(systemName: isUnfilteredEmpty ? "bell.slash" : "line.3.horizontal.decrease.circle").font(.system(size: 16, weight: .medium)).foregroundStyle(.secondary)
+            Text(isUnfilteredEmpty ? appleNotifText("mac.notifications.empty.title", "No Notifications") : appleNotifText("mac.notifications.empty.filtered.title", "No Matching Notifications"))
                 .font(.callout.weight(.medium)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity).padding(.vertical, 24)
+        }.frame(maxWidth: .infinity).padding(.vertical, 24)
     }
-
     private func deliveryStatusLabel(_ item: MacNotificationInboxItem, colorForDelivered: Color) -> some View {
         let scheduled = item.deliveryState == .scheduled
-        return Label(
-            scheduled ? appleNotifText("mac.notifications.status.scheduled", "Scheduled") : appleNotifText("mac.notifications.status.delivered", "Delivered"),
-            systemImage: scheduled ? "clock" : "checkmark.circle"
-        )
-        .font(.caption.weight(.medium))
-        .foregroundStyle(scheduled ? MacDesignColor.warning : colorForDelivered)
+        return Label(scheduled ? appleNotifText("mac.notifications.status.scheduled", "Scheduled") : appleNotifText("mac.notifications.status.delivered", "Delivered"),
+                     systemImage: scheduled ? "clock" : "checkmark.circle")
+            .font(.caption.weight(.medium)).foregroundStyle(scheduled ? MacDesignColor.warning : colorForDelivered)
     }
-
     private func removeActionTitle(for item: MacNotificationInboxItem) -> String {
-        item.deliveryState == .scheduled
-            ? appleNotifText("mac.notifications.cancel", "Cancel Notification")
-            : appleNotifText("mac.notifications.remove", "Remove")
+        item.deliveryState == .scheduled ? appleNotifText("mac.notifications.cancel", "Cancel Notification") : appleNotifText("mac.notifications.remove", "Remove")
     }
-
     private func notificationIdentity(_ item: MacNotificationInboxItem) -> some View {
         HStack(alignment: .top, spacing: 16) {
             Image(systemName: item.deliveryState == .scheduled ? "clock.badge.fill" : "bell.badge.fill")
@@ -421,39 +316,34 @@ struct AppleNotificationCenterView: View {
             }
         }
     }
-
     private func detailActions(_ item: MacNotificationInboxItem) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { detailActionButtons(item) }
-            VStack(alignment: .leading, spacing: 8) { detailActionButtons(item) }
+            HStack(spacing: 8) { itemActionButtons(item, prominentOpen: true) }
+            VStack(alignment: .leading, spacing: 8) { itemActionButtons(item, prominentOpen: true) }
         }
     }
-
-    @ViewBuilder
-    private func detailActionButtons(_ item: MacNotificationInboxItem) -> some View {
+    @ViewBuilder private func itemActionButtons(_ item: MacNotificationInboxItem, prominentOpen: Bool) -> some View {
         if let conversationID = item.conversationID {
-            Button { openConversation(conversationID, from: item) } label: {
+            let button = Button { openConversation(conversationID, from: item) } label: {
                 Label(appleNotifText("mac.notifications.open_conversation", "Open Conversation"), systemImage: "arrow.up.forward")
-            }.buttonStyle(.nolaProminent)
+            }
+            if prominentOpen { button.buttonStyle(.nolaProminent) } else { button; Divider() }
         }
         if !item.isRead, item.deliveryState != .scheduled {
             Button(appleNotifText("mac.notifications.mark_read", "Mark Read")) { Task { await store.markRead(item) } }
         }
         Button(removeActionTitle(for: item), role: .destructive) { pendingRemoval = item }
     }
-
     private func row(_ item: MacNotificationInboxItem) -> some View {
         HStack(alignment: .top, spacing: 10) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: item.deliveryState == .scheduled ? "clock.fill" : "bell.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(item.deliveryState == .scheduled ? MacDesignColor.warning : Color.accentColor)
-                    .frame(width: 30, height: 30)
-                    .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .frame(width: 30, height: 30).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 if !item.isRead, item.deliveryState != .scheduled {
                     Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-                        .overlay { Circle().stroke(MacDesignColor.panel, lineWidth: 1.5) }
-                        .offset(x: 2, y: -2)
+                        .overlay { Circle().stroke(MacDesignColor.panel, lineWidth: 1.5) }.offset(x: 2, y: -2)
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -473,34 +363,15 @@ struct AppleNotificationCenterView: View {
         }
         .padding(.vertical, 6)
         .onTapGesture(count: 2) { if let id = item.conversationID { openConversation(id, from: item) } }
-        .contextMenu {
-            if let conversationID = item.conversationID {
-                Button { openConversation(conversationID, from: item) } label: {
-                    Label(appleNotifText("mac.notifications.open_conversation", "Open Conversation"), systemImage: "arrow.up.forward")
-                }
-                Divider()
-            }
-            if !item.isRead, item.deliveryState != .scheduled {
-                Button(appleNotifText("mac.notifications.mark_read", "Mark Read")) { Task { await store.markRead(item) } }
-            }
-            Button(removeActionTitle(for: item), role: .destructive) { pendingRemoval = item }
-        }
+        .contextMenu { itemActionButtons(item, prominentOpen: false) }
     }
-
     private func markOpened(_ item: MacNotificationInboxItem) {
         guard !item.isRead, item.deliveryState != .scheduled else { return }
         Task { await store.markRead(item) }
     }
-
-    private func openConversation(_ id: String, from item: MacNotificationInboxItem) {
-        markOpened(item)
-        openWindow(value: id)
-    }
-
+    private func openConversation(_ id: String, from item: MacNotificationInboxItem) { markOpened(item); openWindow(value: id) }
     private func selectableRow(_ item: MacNotificationInboxItem) -> some View {
-        Button {
-            selection = item.id; compactDetailIsPresented = true; markOpened(item)
-        } label: {
+        Button { selection = item.id; compactDetailIsPresented = true; markOpened(item) } label: {
             row(item).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -508,7 +379,6 @@ struct AppleNotificationCenterView: View {
         .accessibilityAddTraits(selection == item.id ? .isSelected : [])
         .accessibilityIdentifier("mac.notification.item.\(item.id)")
     }
-
     private var selectedItem: MacNotificationInboxItem? { selection.flatMap { id in store.items.first { $0.id == id } } }
     private var matchingItems: [MacNotificationInboxItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -539,7 +409,6 @@ struct AppleNotificationCenterView: View {
         }
         return "\(filter.title) (\(count))"
     }
-
     #elseif os(iOS)
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var container: ServiceContainer
@@ -557,17 +426,12 @@ struct AppleNotificationCenterView: View {
     @State private var loadError: String?
     @State private var operationError: String?
     @State private var isMarkingAllRead = false
-
     private let pageSize = 25
     let initialDeepLinkKey: String?
     let ownsNavigationStack: Bool
     let deepLinkRequestID: UUID?
-
-    private var scope: NotificationHistoryPages.Scope {
-        .init(filter: filter, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
+    private var scope: NotificationHistoryPages.Scope { .init(filter: filter, query: query.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var items: [NotificationEntity] { history.items }
-
     init(initialDeepLinkKey: String? = nil, ownsNavigationStack: Bool = true, deepLinkRequestID: UUID? = nil) {
         self.initialDeepLinkKey = initialDeepLinkKey
         self.ownsNavigationStack = ownsNavigationStack
@@ -576,17 +440,15 @@ struct AppleNotificationCenterView: View {
         _history = State(initialValue: cached ?? NotificationHistoryPages())
         _isLoading = State(initialValue: cached == nil)
     }
-
     var body: some View {
         if ownsNavigationStack {
             NavigationStack(path: $navPath) {
-                iosContent.navigationDestination(for: NotificationCenterRoute.self) { detailDestination(for: $0) }
+                iosContent.navigationDestination(for: NotificationCenterRoute.self) { route in detailDestination(for: route) }
             }
         } else {
-            iosContent.navigationDestination(item: $embeddedDeepLink) { detailDestination(for: $0) }
+            iosContent.navigationDestination(item: $embeddedDeepLink) { route in detailDestination(for: route) }
         }
     }
-
     private var iosContent: some View {
         Group {
             if let loadError, items.isEmpty {
@@ -600,8 +462,7 @@ struct AppleNotificationCenterView: View {
                     )
                     .padding(.horizontal, DesignTokens.spacing_lg).padding(.top, DesignTokens.spacing_lg)
                     Spacer()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading)
             } else if history.scope == nil || (isLoading && items.isEmpty) {
                 ProgressView().controlSize(.regular).tint(DesignTokens.primaryColor).padding(18)
                     .background(DesignTokens.primaryColor.opacity(0.07), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
@@ -619,17 +480,12 @@ struct AppleNotificationCenterView: View {
                                 if loadError != nil {
                                     Button(NSLocalizedString("common.retry", value: "Retry", comment: "Retry")) {
                                         Task { if history.retryMore { await loadMore() } else { await loadHistory(showLoading: false) } }
-                                    }
-                                    .buttonStyle(.borderless).frame(minHeight: 44)
+                                    }.buttonStyle(.borderless).frame(minHeight: 44)
                                 } else {
-                                    Button { operationError = nil } label: {
-                                        Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
+                                    Button { operationError = nil } label: { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle()) }
+                                        .buttonStyle(.borderless).accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
                                 }
-                            }
-                            .listRowBackground(DesignTokens.surfaceColor)
+                            }.listRowBackground(DesignTokens.surfaceColor)
                         }
                     }
                     ForEach(groupedByDay(items.sorted(by: { $0.createdAt > $1.createdAt })), id: \.0) { day, list in
@@ -640,28 +496,18 @@ struct AppleNotificationCenterView: View {
                                     .listRowSeparator(.hidden).listRowBackground(Color.clear)
                                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                         if !item.isRead {
-                                            Button(L10n.notificationsMarkRead) { Task { await markRead(item) } }
-                                                .tint(DesignTokens.choiceSelectedFillColor)
+                                            Button(L10n.notificationsMarkRead) { Task { await markRead(item) } }.tint(DesignTokens.choiceSelectedFillColor)
                                         }
                                     }
-                                    .contextMenu {
-                                        if !item.isRead {
-                                            Button(L10n.notificationsMarkRead) { Task { await markRead(item) } }
-                                        }
-                                    }
+                                    .contextMenu { if !item.isRead { Button(L10n.notificationsMarkRead) { Task { await markRead(item) } } } }
                             }
                         }
                     }
                     if history.hasMore && loadError == nil {
                         Button { Task { await loadMore() } } label: {
-                            HStack {
-                                Spacer()
-                                if isLoadingMore { ProgressView() } else { Text(L10n.notificationsLoadMore) }
-                                Spacer()
-                            }
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                        }
-                        .disabled(isLoadingMore).listRowBackground(DesignTokens.backgroundColor)
+                            HStack { Spacer(); if isLoadingMore { ProgressView() } else { Text(L10n.notificationsLoadMore) }; Spacer() }
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }.disabled(isLoadingMore).listRowBackground(DesignTokens.backgroundColor)
                     }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden)
@@ -673,9 +519,7 @@ struct AppleNotificationCenterView: View {
         .toolbarBackground(DesignTokens.backgroundColor, for: .navigationBar)
         .navigationTitle(L10n.notificationsTitle)
         .toolbar {
-            if ownsNavigationStack {
-                ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } }
-            }
+            if ownsNavigationStack { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } } }
             ToolbarItem(placement: .navigationBarTrailing) {
                 if !items.isEmpty || filter != .all || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Menu {
@@ -688,12 +532,9 @@ struct AppleNotificationCenterView: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 if isMarkingAllRead || items.contains(where: { !$0.isRead }) {
-                    Button {
-                        Task { isMarkingAllRead = true; await markAllRead(); isMarkingAllRead = false }
-                    } label: {
+                    Button { Task { isMarkingAllRead = true; await markAllRead(); isMarkingAllRead = false } } label: {
                         if isMarkingAllRead { ProgressView() } else { Label(L10n.notificationsMarkAllRead, systemImage: "checkmark.circle") }
-                    }
-                    .disabled(isMarkingAllRead)
+                    }.disabled(isMarkingAllRead)
                 }
             }
         }
@@ -707,9 +548,7 @@ struct AppleNotificationCenterView: View {
             if ownsNavigationStack { navPath.append(route) } else { embeddedDeepLink = route }
         }
         .onChange(of: filter) { _, _ in
-            if let cached = IOSNotificationHistoryCache.byScope[scope] {
-                history = cached
-            }
+            if let cached = IOSNotificationHistoryCache.byScope[scope] { history = cached }
             Task { await loadHistory(showLoading: false) }
         }
         .onChange(of: query) { _, _ in
@@ -726,7 +565,6 @@ struct AppleNotificationCenterView: View {
         }
         .onDisappear { queryRefreshTask?.cancel(); queryRefreshTask = nil }
     }
-
     private var iosEmptyState: some View {
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack {
@@ -750,13 +588,9 @@ struct AppleNotificationCenterView: View {
                 )
             }
             Spacer()
-        }
-        .padding(.horizontal, DesignTokens.spacing_lg).padding(.top, DesignTokens.spacing_lg)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.horizontal, DesignTokens.spacing_lg).padding(.top, DesignTokens.spacing_lg).frame(maxWidth: .infinity, alignment: .leading)
     }
-
-    @ViewBuilder
-    private func notificationLink(for item: NotificationEntity) -> some View {
+    @ViewBuilder private func notificationLink(for item: NotificationEntity) -> some View {
         let route = NotificationCenterRoute(entity: item)
         if ownsNavigationStack {
             NavigationLink(value: route) { NotificationCenterRow(entity: item).id(item.id) }
@@ -764,16 +598,12 @@ struct AppleNotificationCenterView: View {
             NavigationLink { detailDestination(for: route) } label: { NotificationCenterRow(entity: item).id(item.id) }
         }
     }
-
     private func detailDestination(for route: NotificationCenterRoute) -> some View {
         let initial = route.entityId.flatMap { id in items.first { $0.id == id } }
             ?? items.first { $0.id == route.lookupKey || $0.dedupeKey == route.lookupKey }
-        return NotificationDetailView(dedupeKey: route.lookupKey, notificationId: route.entityId, initialEntity: initial)
-            .environmentObject(container)
+        return NotificationDetailView(dedupeKey: route.lookupKey, notificationId: route.entityId, initialEntity: initial).environmentObject(container)
     }
-
-    @MainActor
-    private func loadHistory(showLoading: Bool = true) async {
+    @MainActor private func loadHistory(showLoading: Bool = true) async {
         if showLoading { isLoading = true }
         do { loadError = nil; try await readPage(more: false) }
         catch {
@@ -782,39 +612,26 @@ struct AppleNotificationCenterView: View {
         }
         if showLoading { isLoading = false }
     }
-
-    @MainActor
-    private func markRead(_ item: NotificationEntity, refreshList: Bool = true) async {
+    @MainActor private func runReadMutation(logMessage: String, _ mutation: (NotificationManager) throws -> Void) async {
         operationError = nil
         if let manager = container.notificationManager {
             suppressNextNotificationRefresh = true
-            do { try manager.markAsRead(id: item.id) }
+            do { try mutation(manager) }
             catch {
-                suppressNextNotificationRefresh = false
-                operationError = error.localizedDescription
-                container.logger.log(.error, "NotificationCenter", "Failed to mark local notification read", metadata: ["error": error.localizedDescription])
+                suppressNextNotificationRefresh = false; operationError = error.localizedDescription
+                container.logger.log(.error, "NotificationCenter", logMessage, metadata: ["error": error.localizedDescription])
             }
         }
+    }
+    @MainActor private func markRead(_ item: NotificationEntity, refreshList: Bool = true) async {
+        await runReadMutation(logMessage: "Failed to mark local notification read") { try $0.markAsRead(id: item.id) }
         if refreshList { await loadHistory(showLoading: false) }
     }
-
-    @MainActor
-    private func markAllRead() async {
-        operationError = nil
-        if let manager = container.notificationManager {
-            suppressNextNotificationRefresh = true
-            do { try manager.markAllRead() }
-            catch {
-                suppressNextNotificationRefresh = false
-                operationError = error.localizedDescription
-                container.logger.log(.error, "NotificationCenter", "Failed to mark local notifications read", metadata: ["error": error.localizedDescription])
-            }
-        }
+    @MainActor private func markAllRead() async {
+        await runReadMutation(logMessage: "Failed to mark local notifications read") { try $0.markAllRead() }
         await loadHistory(showLoading: false)
     }
-
-    @MainActor
-    private func loadMore() async {
+    @MainActor private func loadMore() async {
         guard !isLoadingMore, history.scope == scope, history.hasMore else { return }
         isLoadingMore = true
         do { try await readPage(more: true); loadError = nil }
@@ -824,9 +641,7 @@ struct AppleNotificationCenterView: View {
         }
         isLoadingMore = false
     }
-
-    @MainActor
-    private func readPage(more: Bool) async throws {
+    @MainActor private func readPage(more: Bool) async throws {
         let current = scope
         guard let manager = container.notificationManager else { throw CocoaError(.fileReadUnknown) }
         if more && (history.scope != current || !history.hasMore) { return }
@@ -837,7 +652,6 @@ struct AppleNotificationCenterView: View {
         try history.read(scope: current, more: more, limit: pageSize) { _ in page }
         IOSNotificationHistoryCache.byScope[current] = history
     }
-
     private func groupedByDay(_ list: [NotificationEntity]) -> [(String, [NotificationEntity])] {
         let df = DateFormatter(); df.dateStyle = .medium
         let map = Dictionary(grouping: list) { df.string(from: $0.createdAt) }
@@ -846,15 +660,14 @@ struct AppleNotificationCenterView: View {
             return a.key > b.key
         }
     }
-
     struct NotificationCenterRow: View {
         let entity: NotificationEntity
-
         var body: some View {
+            let style = sourceStyle
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(sourceColor.opacity(0.12)).frame(width: 40, height: 40)
-                    Image(systemName: sourceIcon).font(.system(size: 16, weight: .semibold)).foregroundStyle(sourceColor)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(style.color.opacity(0.12)).frame(width: 40, height: 40)
+                    Image(systemName: style.icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(style.color)
                 }
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -869,7 +682,7 @@ struct AppleNotificationCenterView: View {
                         Text(NSLocalizedString(body, value: body, comment: "Notification body")).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
                     HStack(spacing: 8) {
-                        Text(sourceLabel).font(.caption.weight(.semibold)).foregroundStyle(sourceColor)
+                        Text(style.label).font(.caption.weight(.semibold)).foregroundStyle(style.color)
                         Spacer(minLength: 8)
                         Text(AppleNotificationDateFormat.relative(entity.createdAt)).font(.caption).foregroundStyle(.secondary)
                     }
@@ -882,28 +695,25 @@ struct AppleNotificationCenterView: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(entity.isRead ? L10n.notificationsRead : L10n.notificationsFilterUnread)
         }
-
         private var sourceStyle: (icon: String, color: Color, label: String) {
-            switch entity.source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "calendar": return ("calendar", .indigo, NSLocalizedString("notifications.source.calendar", value: "Calendar", comment: ""))
-            case "reminder": return ("checkmark.circle", DesignTokens.primaryColor, NSLocalizedString("notifications.source.reminder", value: "Reminder", comment: ""))
-            case "url", "web": return ("globe", .cyan, NSLocalizedString("notifications.source.web", value: "Web", comment: ""))
-            case "health": return ("heart.fill", .pink, NSLocalizedString("notifications.source.health", value: "Health", comment: ""))
-            case "contact": return ("person.crop.circle", .teal, NSLocalizedString("notifications.source.contact", value: "Contacts", comment: ""))
-            case "agent", "assistant": return ("bell.fill", .secondary, NSLocalizedString("activity.agent", value: "Agent", comment: ""))
-            case "automation", "scheduled", "plan": return ("bell.fill", .secondary, NSLocalizedString("activity.plan", value: "Scheduled", comment: ""))
-            case "chat", "conversation": return ("bell.fill", .secondary, NSLocalizedString("tab.chat", value: "Chat", comment: ""))
-            case "memory": return ("bell.fill", .secondary, NSLocalizedString("memory.title", value: "Memory", comment: ""))
-            case "system", "", nil: return ("bell.fill", .secondary, NSLocalizedString("notifications.source.system", value: "System", comment: ""))
+            let key = entity.source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let loc: (String, String) -> String = { NSLocalizedString($0, value: $1, comment: "") }
+            switch key {
+            case "calendar": return ("calendar", .indigo, loc("notifications.source.calendar", "Calendar"))
+            case "reminder": return ("checkmark.circle", DesignTokens.primaryColor, loc("notifications.source.reminder", "Reminder"))
+            case "url", "web": return ("globe", .cyan, loc("notifications.source.web", "Web"))
+            case "health": return ("heart.fill", .pink, loc("notifications.source.health", "Health"))
+            case "contact": return ("person.crop.circle", .teal, loc("notifications.source.contact", "Contacts"))
+            case "agent", "assistant": return ("bell.fill", .secondary, loc("activity.agent", "Agent"))
+            case "automation", "scheduled", "plan": return ("bell.fill", .secondary, loc("activity.plan", "Scheduled"))
+            case "chat", "conversation": return ("bell.fill", .secondary, loc("tab.chat", "Chat"))
+            case "memory": return ("bell.fill", .secondary, loc("memory.title", "Memory"))
+            case "system", "": return ("bell.fill", .secondary, loc("notifications.source.system", "System"))
             default:
-                let raw = entity.source ?? ""
-                let localized = NSLocalizedString(raw, value: raw, comment: "")
-                return ("bell.fill", .secondary, localized.isEmpty ? NSLocalizedString("notifications.source.system", value: "System", comment: "") : localized)
+                let raw = entity.source ?? "", localized = loc(raw, raw)
+                return ("bell.fill", .secondary, localized.isEmpty ? loc("notifications.source.system", "System") : localized)
             }
         }
-        private var sourceIcon: String { sourceStyle.icon }
-        private var sourceColor: Color { sourceStyle.color }
-        private var sourceLabel: String { sourceStyle.label }
     }
     #endif
 }

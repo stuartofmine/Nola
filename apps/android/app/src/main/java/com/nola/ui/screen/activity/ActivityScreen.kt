@@ -130,7 +130,7 @@ internal fun ActivityScreen(
         LazyColumn(Modifier.widthIn(max = 720.dp).weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = gutter, end = gutter, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
+            item(key = "activity_controls", contentType = "controls") {
                 NolaListSearch(
                     searchDraft, stringResource(R.string.activity_search_title), { searchDraft = it },
                     onSearch = { submitSearch() },
@@ -144,7 +144,7 @@ internal fun ActivityScreen(
                         { selectedTab = "background" }, tabWeight = 2.4f)
                 }
             }
-            if (state.hasLoaded && !state.loading && !state.failed && state.entries.isEmpty()) item {
+            if (state.hasLoaded && !state.loading && !state.failed && state.entries.isEmpty()) item(key = "activity_empty", contentType = "empty") {
                 val filtered = selectedTab != "all" || search.isNotBlank()
                 NolaEmptyState(
                     icon = if (filtered) Icons.Filled.Search else Icons.Filled.History,
@@ -157,13 +157,13 @@ internal fun ActivityScreen(
                 )
             }
             if (attentionEntries.isNotEmpty()) {
-                item(key = "sec_attention") {
+                item(key = "sec_attention", contentType = "section_header") {
                     ActivitySectionHeader(
                         title = stringResource(R.string.activity_section_attention),
                         dotColor = NolaColors.warning,
                     )
                 }
-                items(attentionEntries, key = { "att_${it.run_id}" }) { entry ->
+                items(attentionEntries, key = { "att_${it.run_id}" }, contentType = { "activity_card" }) { entry ->
                     ActivityGlassCard(
                         entry = entry,
                         fallbackTitle = fallbackTitle,
@@ -175,13 +175,13 @@ internal fun ActivityScreen(
                 }
             }
             if (runningEntries.isNotEmpty()) {
-                item(key = "sec_running") {
+                item(key = "sec_running", contentType = "section_header") {
                     ActivitySectionHeader(
                         title = stringResource(R.string.activity_section_running),
                         dotColor = MaterialTheme.colorScheme.primary,
                     )
                 }
-                items(runningEntries, key = { "run_${it.run_id}" }) { entry ->
+                items(runningEntries, key = { "run_${it.run_id}" }, contentType = { "activity_card" }) { entry ->
                     ActivityGlassCard(
                         entry = entry,
                         fallbackTitle = fallbackTitle,
@@ -193,13 +193,13 @@ internal fun ActivityScreen(
                 }
             }
             if (outcomeEntries.isNotEmpty()) {
-                item(key = "sec_outcome") {
+                item(key = "sec_outcome", contentType = "section_header") {
                     ActivitySectionHeader(
                         title = stringResource(R.string.activity_section_outcomes),
                         dotColor = NolaColors.success,
                     )
                 }
-                items(outcomeEntries, key = { "out_${it.run_id}" }) { entry ->
+                items(outcomeEntries, key = { "out_${it.run_id}" }, contentType = { "activity_card" }) { entry ->
                     ActivityGlassCard(
                         entry = entry,
                         fallbackTitle = fallbackTitle,
@@ -210,12 +210,12 @@ internal fun ActivityScreen(
                     )
                 }
             }
-            if (state.failed) item {
+            if (state.failed) item(key = "activity_error", contentType = "error") {
                 Text(stringResource(R.string.activity_read_failed), color = MaterialTheme.colorScheme.error)
                 TextButton(onClick = viewModel::retry) { Text(stringResource(R.string.common_retry)) }
             }
-            if ((!state.hasLoaded && !state.failed) || state.loadingMore) item { CircularProgressIndicator(Modifier.size(24.dp)) }
-            if (state.cursor != null && !state.loading && !state.loadingMore && !state.failed) item {
+            if ((!state.hasLoaded && !state.failed) || state.loadingMore) item(key = "activity_loading", contentType = "loading") { CircularProgressIndicator(Modifier.size(24.dp)) }
+            if (state.cursor != null && !state.loading && !state.loadingMore && !state.failed) item(key = "activity_load_more", contentType = "load_more") {
                 TextButton(onClick = viewModel::loadMore) { Text(stringResource(R.string.activity_load_more)) }
             }
         }

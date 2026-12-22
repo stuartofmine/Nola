@@ -1,54 +1,38 @@
 package com.nola.data.local.datastore
 
-import com.nola.core.NolaJson
 import android.content.Context
-import com.nola.data.local.AndroidApplicationRuntime
-import com.nola.data.local.AndroidModelConfiguration
-import com.nola.domain.model.ChatMemoryProfile
-import com.nola.domain.model.ModelExecutionCapabilities
-import com.nola.domain.model.CustomDataSourceConfig
-import com.nola.domain.model.DataSourceUsageRecord
-import com.nola.domain.model.McpServerConfig
-import com.nola.domain.model.StructuredMemoryRecord
-import com.nola.domain.model.UploadedContent
+import com.nola.core.*
+import com.nola.data.local.*
 import com.nola.data.local.security.SecureTokenStore
+import com.nola.domain.model.*
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
-import com.nola.core.AgentCoreNative
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.Serializable
+import java.io.File
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
+
+private val PROFILE_OWNER = buildJsonObject { put("kind", "profile"); put("profile_id", "local") }
 
 @Singleton
 class MemoryProfileDataStore @Inject constructor(
     @ApplicationContext private val context: Context,
     private val secureTokenStore: SecureTokenStore,
-    private val applicationRuntime: AndroidApplicationRuntime
+    private val applicationRuntime: AndroidApplicationRuntime,
 ) {
     private val json = NolaJson.Strict
     private val revision = MutableStateFlow(0L)
     private val modelConfiguration = AndroidModelConfiguration(applicationRuntime)
 
-    fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> =
-        applicationRuntime.recallProfileMemories(query, limit)
+    private fun bumpRevision() { revision.update { it + 1 } }
+    private fun <T> revisionFlow(block: () -> T): Flow<T> = revision.map { block() }.flowOn(Dispatchers.IO)
+
+    fun recallProfileMemories(query: String, limit: Int): List<StructuredMemoryRecord> = applicationRuntime.recallProfileMemories(query, limit)
 
     companion object {
         private const val MEMORY_ENABLED_SETTING_KEY = "assistant.memory.enabled"
@@ -59,103 +43,69 @@ class MemoryProfileDataStore @Inject constructor(
         private const val CURRENT_SETTING_SCHEMA_VERSION = 1
     }
 
-    val profile: Flow<ChatMemoryProfile> = revision.map { readProfile() }.flowOn(Dispatchers.IO)
-
-    suspend fun contextProfile(blockedKinds: Set<String>): ChatMemoryProfile = withContext(Dispatchers.IO) {
-        readProfile(blockedKinds, sourceContentIds = emptySet())
-    }
-
+    val profile: Flow<ChatMemoryProfile> = revisionFlow { readProfile() }
+    suspend fun contextProfile(blockedKinds: Set<String>): ChatMemoryProfile = withContext(Dispatchers.IO) { readProfile(blockedKinds, emptySet()) }
     fun dataSources(contentIds: Set<String>) = applicationRuntime.listDataSources(contentIds)
 
     private fun readProfile(blockedKinds: Set<String> = emptySet(), sourceContentIds: Set<String>? = null): ChatMemoryProfile {
-        val memorySnapshot = if ("user_preference" in blockedKinds && "personal_intelligence" in blockedKinds) null
-            else applicationRuntime.memorySnapshot()
-        val canonicalRecords = memorySnapshot?.records.orEmpty()
-        val canonicalSources = applicationRuntime.listDataSources(sourceContentIds)
-        val canonicalUsage = applicationRuntime.listDataSourceUsage()
-        val canonicalSkills = applicationRuntime.listSkills()
-        val canonicalMcpServers = applicationRuntime.listMcpServers()
+        val snap = if ("user_preference" in blockedKinds && "personal_intelligence" in blockedKinds) null else applicationRuntime.memorySnapshot()
+        val records = snap?.records.orEmpty()
         return ChatMemoryProfile(
-            canonicalMemorySnapshot = memorySnapshot?.canonical,
-            longTermMemory = memoryLines(canonicalRecords, "long_term"),
-            memoryRecords = canonicalRecords,
-            userPreferences = memoryLines(canonicalRecords, "user_preferences"),
-            mcpServers = canonicalMcpServers,
-            uploadedSkills = canonicalSkills,
+            canonicalMemorySnapshot = snap?.canonical, longTermMemory = memoryLines(records, "long_term"),
+            memoryRecords = records, userPreferences = memoryLines(records, "user_preferences"),
+            mcpServers = applicationRuntime.listMcpServers(), uploadedSkills = applicationRuntime.listSkills(),
             uploadedDocuments = if ("document" in blockedKinds) emptyList() else productSetting(UPLOADED_DOCUMENTS_SETTING_KEY, emptyList()),
-            customDataSources = canonicalSources,
-            dataSourceUsageRecords = canonicalUsage
+            customDataSources = applicationRuntime.listDataSources(sourceContentIds),
+            dataSourceUsageRecords = applicationRuntime.listDataSourceUsage(),
         )
     }
 
-    val agentLlmEndpoint: Flow<String> = revision.map { modelConfiguration.load()?.endpoint.orEmpty() }.flowOn(Dispatchers.IO)
-
-    val agentLlmApiKey: Flow<String> = revision.map {
-        runCatching {
-            configuredApiModelProfiles()
-                .let { all -> all.firstOrNull { it.selected } ?: all.firstOrNull() }
-                ?.let(::readConfiguredProfileApiKey)
-                .orEmpty()
-        }.getOrDefault("")
-    }.flowOn(Dispatchers.IO)
-
-    val agentLlmModel: Flow<String> = revision.map { modelConfiguration.load()?.model.orEmpty() }.flowOn(Dispatchers.IO)
-
+    val agentLlmEndpoint: Flow<String> = revisionFlow { modelConfiguration.load()?.endpoint.orEmpty() }
+    val agentLlmApiKey: Flow<String> = revisionFlow {
+        runCatching { configuredApiModelProfiles().let { all -> all.firstOrNull { it.selected } ?: all.firstOrNull() }?.let(::readConfiguredProfileApiKey).orEmpty() }.getOrDefault("")
+    }
+    val agentLlmModel: Flow<String> = revisionFlow { modelConfiguration.load()?.model.orEmpty() }
     fun agentLlmConfiguration(): AndroidModelConfiguration.Snapshot? = modelConfiguration.load()
+    fun configuredApiModelProfiles(): List<CanonicalModelProfile> = modelConfiguration.configuredProfiles()
 
-    fun configuredApiModelProfiles(): List<com.nola.data.local.CanonicalModelProfile> =
-        modelConfiguration.configuredProfiles()
+    suspend fun updateModelExecutionCapabilities(profileId: String, expectedRevision: Long, capabilities: ModelExecutionCapabilities) = withContext(Dispatchers.IO) {
+        modelConfiguration.updateExecutionCapabilities(profileId, expectedRevision, capabilities); bumpRevision()
+    }
 
-    suspend fun updateModelExecutionCapabilities(profileId: String, expectedRevision: Long, capabilities: ModelExecutionCapabilities) =
-        withContext(Dispatchers.IO) {
-            modelConfiguration.updateExecutionCapabilities(profileId, expectedRevision, capabilities)
-            revision.update { it + 1 }
-        }
-
-    fun resolveApiProfile(profile: com.nola.data.local.CanonicalModelProfile, parameters: com.nola.domain.model.ModelParameters? = null): Pair<kotlinx.serialization.json.JsonObject,String> {
-        val response=applicationRuntime.execute(kotlinx.serialization.json.buildJsonObject {
-            put("type","resolve_remote_model_profile"); put("profile_id",profile.id); put("expected_revision",profile.revision)
-            put("request",kotlinx.serialization.json.buildJsonObject {
-                val selectedPref = parameters?.reasoningPreference
-                if (selectedPref != null) {
-                    when (selectedPref) {
-                        "automatic" -> put("reasoning_selection", kotlinx.serialization.json.JsonNull)
-                        "concise", "balanced", "detailed" -> put("reasoning_tier", selectedPref)
-                        else -> put("reasoning_selection", kotlinx.serialization.json.buildJsonObject { put("kind", "effort"); put("value", selectedPref) })
-                    }
-                } else parameters?.reasoningTier?.let { put("reasoning_tier",it) }
-            })
+    fun resolveApiProfile(profile: CanonicalModelProfile, parameters: ModelParameters? = null): Pair<JsonObject, String> {
+        val response = applicationRuntime.execute(buildJsonObject {
+            put("type", "resolve_remote_model_profile"); put("profile_id", profile.id); put("expected_revision", profile.revision)
+            putJsonObject("request") {
+                val pref = parameters?.reasoningPreference
+                if (pref != null) when (pref) {
+                    "automatic" -> put("reasoning_selection", JsonNull)
+                    "concise", "balanced", "detailed" -> put("reasoning_tier", pref)
+                    else -> putJsonObject("reasoning_selection") { put("kind", "effort"); put("value", pref) }
+                } else parameters?.reasoningTier?.let { put("reasoning_tier", it) }
+            }
         }).jsonObject
-        val reference=response["credential_ref"]?.jsonPrimitive?.contentOrNull
-        val secret=if (reference!=null) secureTokenStore.readModelAccountSecret(reference)
-            ?: error("Model account credential is unavailable; reconnect this account")
-        else { check(response["credential_required"]?.jsonPrimitive?.boolean==false) {"Model account needs reconnection"}; "" }
+        val ref = response.str("credential_ref")
+        val secret = if (ref != null) secureTokenStore.readModelAccountSecret(ref) ?: error("Model account credential is unavailable; reconnect this account")
+        else { check(response.bool("credential_required") == false) { "Model account needs reconnection" }; "" }
         return response.getValue("resolved").jsonObject to secret
     }
 
-    private fun readConfiguredProfileApiKey(profile: com.nola.data.local.CanonicalModelProfile): String {
+    private fun readConfiguredProfileApiKey(profile: CanonicalModelProfile): String {
         runCatching { return resolveApiProfile(profile).second }
         val source = json.parseToJsonElement(profile.sourceJson).jsonObject
-        if (source["connectionID"]?.jsonPrimitive?.contentOrNull != null) return ""
-        val reference = source["credentialRef"]?.jsonPrimitive?.contentOrNull ?: return ""
-        return secureTokenStore.readModelAccountSecret(reference).orEmpty()
+        if (source.str("connectionID") != null) return ""
+        return source.str("credentialRef")?.let(secureTokenStore::readModelAccountSecret).orEmpty()
     }
 
-    val responseStyle: Flow<String> = revision.map { productSetting(RESPONSE_STYLE_SETTING_KEY, "casual") }.flowOn(Dispatchers.IO)
-
-    val memoryEnabled: Flow<Boolean> = revision.map { productSetting(MEMORY_ENABLED_SETTING_KEY, true) }.flowOn(Dispatchers.IO)
-
-    val autoCompactTriggerPercent: Flow<Int> = revision.map {
-        val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@map 85
-        val preferences = json.decodeFromString<ChatPreferences>(setting.valueJson)
-        require(preferences.schemaVersion == 1) {
-            "Unsupported chat preferences schema version: ${preferences.schemaVersion}"
-        }
-        require(preferences.autoCompactTriggerPercent in 50..95) {
-            "Invalid auto-compact trigger percentage: ${preferences.autoCompactTriggerPercent}"
-        }
-        preferences.autoCompactTriggerPercent
-    }.flowOn(Dispatchers.IO)
+    val responseStyle: Flow<String> = revisionFlow { productSetting(RESPONSE_STYLE_SETTING_KEY, "casual") }
+    val memoryEnabled: Flow<Boolean> = revisionFlow { productSetting(MEMORY_ENABLED_SETTING_KEY, true) }
+    val autoCompactTriggerPercent: Flow<Int> = revisionFlow {
+        val setting = applicationRuntime.productSetting(CHAT_PREFERENCES_SETTING_KEY) ?: return@revisionFlow 85
+        val prefs = json.decodeFromString<ChatPreferences>(setting.valueJson)
+        require(prefs.schemaVersion == 1) { "Unsupported chat preferences schema version: ${prefs.schemaVersion}" }
+        require(prefs.autoCompactTriggerPercent in 50..95) { "Invalid auto-compact trigger percentage: ${prefs.autoCompactTriggerPercent}" }
+        prefs.autoCompactTriggerPercent
+    }
 
     suspend fun skillEditor(id: String): AndroidApplicationRuntime.SkillEditorSnapshot = withContext(Dispatchers.IO) {
         requireNotNull(applicationRuntime.skillEditor(id)) { "Skill no longer exists" }
@@ -163,46 +113,31 @@ class MemoryProfileDataStore @Inject constructor(
 
     fun skillEditor(displayed: UploadedContent): AndroidApplicationRuntime.SkillEditorSnapshot {
         val record = requireNotNull(displayed.canonicalSkillRecord) { "Reload the Skill before editing" }
-        val revision = requireNotNull(displayed.canonicalRevision) { "Reload the Skill before editing" }
-        require(revision > 0 && record["id"] == kotlinx.serialization.json.JsonPrimitive(displayed.resourceId)) {
-            "Skill editor identity or revision is invalid"
-        }
-        return AndroidApplicationRuntime.SkillEditorSnapshot(record, revision)
+        val rev = requireNotNull(displayed.canonicalRevision) { "Reload the Skill before editing" }
+        require(rev > 0 && record["id"] == JsonPrimitive(displayed.resourceId)) { "Skill editor identity or revision is invalid" }
+        return AndroidApplicationRuntime.SkillEditorSnapshot(record, rev)
     }
 
-    internal val githubSkillPackages: java.io.File
-        get() = applicationRuntime.databaseFile.let { java.io.File(it.parentFile, "${it.nameWithoutExtension}.skill-packages") }
+    internal val githubSkillPackages: File get() = applicationRuntime.databaseFile.let { File(it.parentFile, "${it.nameWithoutExtension}.skill-packages") }
 
-    internal suspend fun githubSkillPackage(operation: String, vararg arguments: Pair<String, String>): JsonObject =
-        withContext(Dispatchers.IO) {
-            val body = buildJsonObject {
-                put("operation", operation)
-                arguments.forEach { (key, value) -> put(key, value) }
-            }
-            val result = requireNotNull(AgentCoreNative.nativeGithubSkillPackage(
-                githubSkillPackages.absolutePath.encodeToByteArray(),
-                body.toString().encodeToByteArray(),
-            )) { "The GitHub Skill package service is unavailable" }
-            val response = Json.parseToJsonElement(result.decodeToString()).jsonObject
-            check(response["ok"]?.jsonPrimitive?.content == "true") {
-                response["error"]?.jsonPrimitive?.contentOrNull ?: "GitHub Skill package request failed"
-            }
-            response.getValue("value").jsonObject
+    internal suspend fun githubSkillPackage(operation: String, vararg arguments: Pair<String, String>): JsonObject = withContext(Dispatchers.IO) {
+        val body = buildJsonObject { put("operation", operation); arguments.forEach { (k, v) -> put(k, v) } }
+        val result = requireNotNull(AgentCoreNative.nativeGithubSkillPackage(githubSkillPackages.absolutePath.encodeToByteArray(), body.toString().encodeToByteArray())) {
+            "The GitHub Skill package service is unavailable"
         }
-
-    internal suspend fun registerGithubSkill(prepared: kotlinx.serialization.json.JsonObject) = withContext(Dispatchers.IO) {
-        applicationRuntime.registerGithubSkill(prepared)
-        revision.update { it + 1 }
+        val response = NolaJson.Default.parseToJsonElement(result.decodeToString()).jsonObject
+        check(response.str("ok") == "true") { response.str("error") ?: "GitHub Skill package request failed" }
+        response.getValue("value").jsonObject
     }
 
-    val skillCatalog: Flow<List<UploadedContent>> = revision.map { applicationRuntime.listSkills() }.flowOn(Dispatchers.IO)
+    internal suspend fun registerGithubSkill(prepared: JsonObject) = withContext(Dispatchers.IO) { applicationRuntime.registerGithubSkill(prepared); bumpRevision() }
+    val skillCatalog: Flow<List<UploadedContent>> = revisionFlow { applicationRuntime.listSkills() }
     suspend fun skills(): List<UploadedContent> = withContext(Dispatchers.IO) { applicationRuntime.listSkills() }
 
     data class DocumentEditorSnapshot(val documents: List<UploadedContent>, val revision: Long?)
 
     suspend fun documentEditor(): DocumentEditorSnapshot = withContext(Dispatchers.IO) {
-        val setting = applicationRuntime.productSetting(UPLOADED_DOCUMENTS_SETTING_KEY)
-            ?: return@withContext DocumentEditorSnapshot(emptyList(), null)
+        val setting = applicationRuntime.productSetting(UPLOADED_DOCUMENTS_SETTING_KEY) ?: return@withContext DocumentEditorSnapshot(emptyList(), null)
         val decoded = json.decodeFromString<Setting<List<UploadedContent>>>(setting.valueJson)
         require(decoded.schemaVersion == CURRENT_SETTING_SCHEMA_VERSION)
         DocumentEditorSnapshot(decoded.value, setting.revision)
@@ -212,213 +147,93 @@ class MemoryProfileDataStore @Inject constructor(
         val ids = documents.map { requireNotNull(it.resourceId) { "Document identity is required" } }
         require(ids.all(String::isNotBlank) && ids.toSet().size == ids.size) { "Document identities must be unique" }
         val saved = applicationRuntime.submitMutation(buildJsonObject {
-            put("type", "put_product_setting_checked")
-            put("key", UPLOADED_DOCUMENTS_SETTING_KEY)
-            put("value_json", json.encodeToString(Setting(schemaVersion = 1, value = documents)))
-            if (expected.revision == null) put("expected_revision", JsonNull)
-            else put("expected_revision", expected.revision)
+            put("type", "put_product_setting_checked"); put("key", UPLOADED_DOCUMENTS_SETTING_KEY)
+            put("value_json", json.encodeToString(Setting(1, documents)))
+            if (expected.revision == null) put("expected_revision", JsonNull) else put("expected_revision", expected.revision)
             put("updated_at_ms", System.currentTimeMillis())
         }).jsonObject
-        revision.update { it + 1 }
+        bumpRevision()
         DocumentEditorSnapshot(documents, saved.getValue("revision").jsonPrimitive.content.toLong())
     }
 
     suspend fun saveSkill(original: AndroidApplicationRuntime.SkillEditorSnapshot?, edited: UploadedContent) = withContext(Dispatchers.IO) {
-        if (original == null) {
-            applicationRuntime.createUserSkill(edited.copy(resourceId = edited.resourceId ?: UUID.randomUUID().toString()))
-        } else {
-            applicationRuntime.configureUserSkill(original, edited.name, edited.content, edited.description)
-        }
-        revision.update { it + 1 }
+        if (original == null) applicationRuntime.createUserSkill(edited.copy(resourceId = edited.resourceId ?: UUID.randomUUID().toString()))
+        else applicationRuntime.configureUserSkill(original, edited.name, edited.content, edited.description)
+        bumpRevision()
     }
-
-    suspend fun setSkillEnabled(original: AndroidApplicationRuntime.SkillEditorSnapshot, enabled: Boolean) = withContext(Dispatchers.IO) {
-        applicationRuntime.setSkillEnabled(original, enabled)
-        revision.update { it + 1 }
-    }
-
-    suspend fun deleteSkill(original: AndroidApplicationRuntime.SkillEditorSnapshot) = withContext(Dispatchers.IO) {
-        applicationRuntime.deleteUserSkill(original)
-        revision.update { it + 1 }
-    }
+    suspend fun setSkillEnabled(original: AndroidApplicationRuntime.SkillEditorSnapshot, enabled: Boolean) = withContext(Dispatchers.IO) { applicationRuntime.setSkillEnabled(original, enabled); bumpRevision() }
+    suspend fun deleteSkill(original: AndroidApplicationRuntime.SkillEditorSnapshot) = withContext(Dispatchers.IO) { applicationRuntime.deleteUserSkill(original); bumpRevision() }
 
     suspend fun saveMcpServer(original: McpServerConfig?, edited: McpServerConfig) = withContext(Dispatchers.IO) {
-        if (original == null) {
-            applicationRuntime.createMcpServer(edited.copy(serverId = UUID.randomUUID().toString()))
-        } else {
-            applicationRuntime.configureMcpServer(
-                AndroidApplicationRuntime.McpEditorSnapshot(
-                    original, requireNotNull(original.canonicalRevision) { "Reload the MCP server before editing" }
-                ), edited
-            )
-        }
-        revision.update { it + 1 }
+        if (original == null) applicationRuntime.createMcpServer(edited.copy(serverId = UUID.randomUUID().toString()))
+        else applicationRuntime.configureMcpServer(AndroidApplicationRuntime.McpEditorSnapshot(original, requireNotNull(original.canonicalRevision) { "Reload the MCP server before editing" }), edited)
+        bumpRevision()
     }
-
     suspend fun deleteMcpServer(original: McpServerConfig) = withContext(Dispatchers.IO) {
-        applicationRuntime.deleteMcpServer(AndroidApplicationRuntime.McpEditorSnapshot(
-            original, requireNotNull(original.canonicalRevision) { "Reload the MCP server before deleting" }
-        ))
-        revision.update { it + 1 }
+        applicationRuntime.deleteMcpServer(AndroidApplicationRuntime.McpEditorSnapshot(original, requireNotNull(original.canonicalRevision) { "Reload the MCP server before deleting" }))
+        bumpRevision()
     }
 
     suspend fun saveMemoryText(profile: ChatMemoryProfile): ChatMemoryProfile = withContext(Dispatchers.IO) {
-        val committed = applicationRuntime.replaceMemories(
-            requireNotNull(profile.canonicalMemorySnapshot) { "Reload the memory profile before saving" },
-            reconciledProfileMemories(profile)
-        )
-        revision.update { it + 1 }
-        profile.copy(
-            canonicalMemorySnapshot = committed.canonical,
-            memoryRecords = committed.records,
-            longTermMemory = memoryLines(committed.records, "long_term"),
-            userPreferences = memoryLines(committed.records, "user_preferences")
-        )
+        val committed = applicationRuntime.replaceMemories(requireNotNull(profile.canonicalMemorySnapshot) { "Reload the memory profile before saving" }, reconciledProfileMemories(profile))
+        bumpRevision()
+        profile.copy(canonicalMemorySnapshot = committed.canonical, memoryRecords = committed.records,
+            longTermMemory = memoryLines(committed.records, "long_term"), userPreferences = memoryLines(committed.records, "user_preferences"))
     }
 
-    internal fun resolveDataSources(conversationId: String, disclosesToCloud: Boolean): List<com.nola.data.local.CanonicalDataSourceSelection> =
-        com.nola.data.local.CanonicalDataSourceOverrides { command ->
-            applicationRuntime.execute(command as kotlinx.serialization.json.JsonObject)
-        }.resolve(conversationId, System.currentTimeMillis(), disclosesToCloud)
+    internal fun resolveDataSources(conversationId: String, disclosesToCloud: Boolean): List<CanonicalDataSourceSelection> =
+        CanonicalDataSourceOverrides { applicationRuntime.execute(it as JsonObject) }.resolve(conversationId, System.currentTimeMillis(), disclosesToCloud)
 
-    fun recordDataSourceUsage(records: List<DataSourceUsageRecord>) {
-        if (records.isEmpty()) return
-        try {
-            records.forEach(applicationRuntime::appendDataSourceUsage)
-        } finally {
-            // Earlier records may have committed even if a later command fails.
-            revision.update { it + 1 }
-        }
-    }
-
-    fun saveDataSource(source: CustomDataSourceConfig) {
-        try { applicationRuntime.saveDataSource(source) } finally { revision.update { it + 1 } }
-    }
-
+    fun recordDataSourceUsage(records: List<DataSourceUsageRecord>) { if (records.isNotEmpty()) try { records.forEach(applicationRuntime::appendDataSourceUsage) } finally { bumpRevision() } }
+    fun saveDataSource(source: CustomDataSourceConfig) { try { applicationRuntime.saveDataSource(source) } finally { bumpRevision() } }
     suspend fun refreshDataSource(source: CustomDataSourceConfig, read: suspend () -> CustomDataSourceConfig): CustomDataSourceConfig =
-        withContext(Dispatchers.IO) {
-            try { applicationRuntime.refreshDataSource(source, read) } finally { revision.update { it + 1 } }
-        }
-
-    fun deleteDataSource(id: String) {
-        applicationRuntime.deleteDataSource(id)
-        revision.update { it + 1 }
-    }
-
-    fun setDataSourceEnabled(id: String, enabled: Boolean) {
-        applicationRuntime.setDataSourceEnabled(id, enabled)
-        revision.update { it + 1 }
-    }
+        withContext(Dispatchers.IO) { try { applicationRuntime.refreshDataSource(source, read) } finally { bumpRevision() } }
+    fun deleteDataSource(id: String) { applicationRuntime.deleteDataSource(id); bumpRevision() }
+    fun setDataSourceEnabled(id: String, enabled: Boolean) { applicationRuntime.setDataSourceEnabled(id, enabled); bumpRevision() }
 
     fun pruneOrphanedModelSecrets() {
-        val referenced = applicationRuntime.listModelProfiles()
-            .filter { it.deletedAtMs == null }
-            .mapNotNull { profile ->
-                runCatching {
-                    json.parseToJsonElement(profile.sourceJson).jsonObject["credentialRef"]?.jsonPrimitive?.contentOrNull
-                }.getOrNull()
-            }
-            .filter { it.startsWith("android-model:") }
-            .toSet()
+        val referenced = applicationRuntime.listModelProfiles().filter { it.deletedAtMs == null }
+            .mapNotNull { runCatching { json.parseToJsonElement(it.sourceJson).jsonObject.str("credentialRef") }.getOrNull() }
+            .filter { it.startsWith("android-model:") }.toSet()
         secureTokenStore.pruneModelAccountSecrets(referenced)
     }
+    fun deleteApiModelProfile(profileId: String) { modelConfiguration.delete(profileId); pruneOrphanedModelSecrets(); bumpRevision() }
 
-    fun deleteApiModelProfile(profileId: String) {
-        modelConfiguration.delete(profileId)
-        pruneOrphanedModelSecrets()
-        revision.update { it + 1 }
+    private suspend fun persistLlmConfig(endpoint: String, apiKey: String, model: String, wireProtocol: String, action: (String, String, String, String?) -> Unit) = withContext(Dispatchers.IO) {
+        modelConfiguration.validateInput(endpoint, model)
+        val trimmedKey = apiKey.trim()
+        val ref = trimmedKey.takeIf { it.isNotEmpty() }?.let { "android-model:${UUID.randomUUID()}" }
+        if (ref != null) check(secureTokenStore.saveModelAccountSecret(ref, trimmedKey)) { "Unable to store model account credential" }
+        try { action(endpoint, model, wireProtocol, ref) } catch (error: Throwable) { if (ref != null) secureTokenStore.deleteModelAccountSecret(ref); throw error }
+        pruneOrphanedModelSecrets(); bumpRevision()
     }
 
-    suspend fun addAgentLlmConfig(endpoint: String, apiKey: String, model: String, wireProtocol: String = "chat_completions") =
-        withContext(Dispatchers.IO) {
-            modelConfiguration.validateInput(endpoint, model)
-            val reference = apiKey.trim().takeIf { it.isNotEmpty() }?.let { "android-model:" + java.util.UUID.randomUUID() }
-            if (reference != null) check(secureTokenStore.saveModelAccountSecret(reference, apiKey.trim())) {
-                "Unable to store model account credential"
-            }
-            try {
-                modelConfiguration.add(endpoint, model, wireProtocol, reference)
-            } catch (error: Throwable) {
-                if (reference != null) secureTokenStore.deleteModelAccountSecret(reference)
-                throw error
-            }
-            pruneOrphanedModelSecrets()
-            revision.update { it + 1 }
-        }
-
-    suspend fun saveAgentLlmConfig(endpoint: String, apiKey: String, model: String, wireProtocol: String = "chat_completions") =
-        withContext(Dispatchers.IO) {
-            modelConfiguration.validateInput(endpoint, model)
-            val reference = apiKey.trim().takeIf { it.isNotEmpty() }?.let { "android-model:" + java.util.UUID.randomUUID() }
-            if (reference != null) check(secureTokenStore.saveModelAccountSecret(reference, apiKey.trim())) {
-                "Unable to store model account credential"
-            }
-            try {
-                modelConfiguration.save(endpoint, model, wireProtocol, reference)
-            } catch (error: Throwable) {
-                if (reference != null) secureTokenStore.deleteModelAccountSecret(reference)
-                throw error
-            }
-            pruneOrphanedModelSecrets()
-            revision.update { it + 1 }
-        }
-
-    suspend fun saveResponseStyle(style: String) = withContext(Dispatchers.IO) {
-        putProductSetting(RESPONSE_STYLE_SETTING_KEY, style)
-        revision.update { it + 1 }
-    }
-
-    suspend fun saveMemoryEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
-        applicationRuntime.putProductSetting(
-            MEMORY_ENABLED_SETTING_KEY,
-            json.encodeToString(Setting(schemaVersion = 1, value = enabled)),
-            System.currentTimeMillis(),
-        )
-        revision.update { it + 1 }
-    }
-
+    suspend fun addAgentLlmConfig(endpoint: String, apiKey: String, model: String, wireProtocol: String = "chat_completions") = persistLlmConfig(endpoint, apiKey, model, wireProtocol, modelConfiguration::add)
+    suspend fun saveAgentLlmConfig(endpoint: String, apiKey: String, model: String, wireProtocol: String = "chat_completions") = persistLlmConfig(endpoint, apiKey, model, wireProtocol, modelConfiguration::save)
+    suspend fun saveResponseStyle(style: String) = withContext(Dispatchers.IO) { putProductSetting(RESPONSE_STYLE_SETTING_KEY, style); bumpRevision() }
+    suspend fun saveMemoryEnabled(enabled: Boolean) = withContext(Dispatchers.IO) { putProductSetting(MEMORY_ENABLED_SETTING_KEY, enabled); bumpRevision() }
     suspend fun saveAutoCompactTriggerPercent(percent: Int) = withContext(Dispatchers.IO) {
         require(percent in 50..95) { "Invalid auto-compact trigger percentage: $percent" }
-        applicationRuntime.putProductSetting(
-            CHAT_PREFERENCES_SETTING_KEY,
-            json.encodeToString(ChatPreferences(autoCompactTriggerPercent = percent)),
-            System.currentTimeMillis(),
-        )
-        revision.update { it + 1 }
+        applicationRuntime.putProductSetting(CHAT_PREFERENCES_SETTING_KEY, json.encodeToString(ChatPreferences(autoCompactTriggerPercent = percent)), System.currentTimeMillis())
+        bumpRevision()
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
-        modelConfiguration.clearAll()
-        secureTokenStore.clearModelAccountSecrets()
-        secureTokenStore.deleteLocalModelApiKey()
-        listOf(
-            MEMORY_ENABLED_SETTING_KEY, UPLOADED_DOCUMENTS_SETTING_KEY,
-            RESOURCE_PRINCIPAL_SETTING_KEY, RESPONSE_STYLE_SETTING_KEY,
-            CHAT_PREFERENCES_SETTING_KEY,
-        ).forEach { applicationRuntime.deleteProductSetting(it) }
-        revision.update { it + 1 }
+        modelConfiguration.clearAll(); secureTokenStore.clearModelAccountSecrets(); secureTokenStore.deleteLocalModelApiKey()
+        listOf(MEMORY_ENABLED_SETTING_KEY, UPLOADED_DOCUMENTS_SETTING_KEY, RESOURCE_PRINCIPAL_SETTING_KEY, RESPONSE_STYLE_SETTING_KEY, CHAT_PREFERENCES_SETTING_KEY)
+            .forEach(applicationRuntime::deleteProductSetting)
+        bumpRevision()
     }
 
     suspend fun getSnapshot(): ChatMemoryProfile = profile.first()
-
-    private fun memoryLines(
-        records: List<StructuredMemoryRecord>,
-        namespace: String,
-    ): List<String> = records.filter { it.isProfileEntry(namespace) }.map { it.content }
+    private fun memoryLines(records: List<StructuredMemoryRecord>, namespace: String) = records.filter { it.isProfileEntry(namespace) }.map { it.content }
 
     private fun reconciledProfileMemories(profile: ChatMemoryProfile): List<StructuredMemoryRecord> {
-        val remaining = mapOf(
-            "long_term" to profile.longTermMemory,
-            "user_preferences" to profile.userPreferences,
-        ).mapValues { (_, lines) -> lines.map(String::trim).toMutableList() }
-        // Match each occurrence once, preserving existing IDs and unrelated records.
-        val records = profile.memoryRecords.filter { record ->
-            val lines = remaining[record.namespace]
-            lines == null || !record.isProfileEntry(record.namespace) || lines.remove(record.content.trim())
-        }.toMutableList()
-        remaining.forEach { (namespace, lines) ->
-            val kind = if (namespace == "long_term") "reference" else "preference"
-            lines.filter(String::isNotEmpty).forEach { records.add(profileMemoryRecord(namespace, kind, it)) }
+        val remaining = mapOf("long_term" to profile.longTermMemory, "user_preferences" to profile.userPreferences).mapValues { (_, l) -> l.map(String::trim).toMutableList() }
+        val records = profile.memoryRecords.filter { r -> val lines = remaining[r.namespace]; lines == null || !r.isProfileEntry(r.namespace) || lines.remove(r.content.trim()) }.toMutableList()
+        remaining.forEach { (ns, lines) ->
+            val kind = if (ns == "long_term") "reference" else "preference"
+            lines.filter(String::isNotEmpty).forEach { records.add(profileMemoryRecord(ns, kind, it)) }
         }
         return records
     }
@@ -426,60 +241,23 @@ class MemoryProfileDataStore @Inject constructor(
     suspend fun getOrCreateResourcePrincipalId(): String = withContext(Dispatchers.IO) {
         val existing: String = productSetting(RESOURCE_PRINCIPAL_SETTING_KEY, "")
         if (existing.isNotBlank()) return@withContext existing
-        val principalId = UUID.randomUUID().toString().lowercase()
-        putProductSetting(RESOURCE_PRINCIPAL_SETTING_KEY, principalId)
-        revision.update { it + 1 }
-        principalId
+        UUID.randomUUID().toString().lowercase().also { putProductSetting(RESOURCE_PRINCIPAL_SETTING_KEY, it); bumpRevision() }
     }
 
     private inline fun <reified T> productSetting(key: String, default: T): T {
         val setting = applicationRuntime.productSetting(key) ?: return default
         val decoded = json.decodeFromString<Setting<T>>(setting.valueJson)
-        require(decoded.schemaVersion == CURRENT_SETTING_SCHEMA_VERSION) {
-            "Unsupported product setting schema version ${decoded.schemaVersion} for $key"
-        }
+        require(decoded.schemaVersion == CURRENT_SETTING_SCHEMA_VERSION) { "Unsupported product setting schema version ${decoded.schemaVersion} for $key" }
         return decoded.value
     }
-
-    private inline fun <reified T> putProductSetting(key: String, value: T) {
-        applicationRuntime.putProductSetting(
-            key,
-            json.encodeToString(Setting(schemaVersion = 1, value = value)),
-            System.currentTimeMillis(),
-        )
-    }
-
+    private inline fun <reified T> putProductSetting(key: String, value: T) =
+        applicationRuntime.putProductSetting(key, json.encodeToString(Setting(1, value)), System.currentTimeMillis())
 }
 
-@Serializable
-private data class Setting<T>(val schemaVersion: Int, val value: T)
+@Serializable private data class Setting<T>(val schemaVersion: Int, val value: T)
+@Serializable private data class ChatPreferences(val schemaVersion: Int = 1, val autoCompactTriggerPercent: Int)
 
-@Serializable
-private data class ChatPreferences(
-    val schemaVersion: Int = 1,
-    val autoCompactTriggerPercent: Int,
-)
+internal fun StructuredMemoryRecord.isProfileEntry(target: String): Boolean = namespace == target && scope == "global" && owner == PROFILE_OWNER
 
-internal fun StructuredMemoryRecord.isProfileEntry(target: String): Boolean =
-    namespace == target && scope == "global" && owner == buildJsonObject {
-        put("kind", "profile")
-        put("profile_id", "local")
-    }
-
-private fun profileMemoryRecord(
-    namespace: String,
-    kind: String,
-    content: String,
-    provenanceKind: String = "explicit_user",
-): StructuredMemoryRecord {
-    return StructuredMemoryRecord(
-        id = UUID.randomUUID().toString(),
-        owner = kotlinx.serialization.json.buildJsonObject { put("kind", kotlinx.serialization.json.JsonPrimitive("profile")); put("profile_id", kotlinx.serialization.json.JsonPrimitive("local")) },
-        namespace = namespace,
-        kind = kind,
-        content = content,
-        confidence = 0.8,
-        provenanceKind = provenanceKind,
-        sourceReference = "profile://android",
-    )
-}
+private fun profileMemoryRecord(namespace: String, kind: String, content: String, provenanceKind: String = "explicit_user") =
+    StructuredMemoryRecord(UUID.randomUUID().toString(), PROFILE_OWNER, namespace, kind = kind, content = content, confidence = 0.8, provenanceKind = provenanceKind, sourceReference = "profile://android")

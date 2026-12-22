@@ -70,23 +70,30 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
         case .system:
             return NSFont.systemFont(ofSize: size)
         case .serif:
-            let base = NSFont(name: "TimesNewRomanPSMT", size: size + 0.5)
-                ?? NSFont(name: "Georgia", size: size)
-                ?? NSFont.systemFont(ofSize: size)
+            let targetSize = size + 0.5
             let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
-            let cjkName: String
+            let cjkNames: [String]
             if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") {
-                cjkName = "STSongti-TC-Regular"
+                cjkNames = ["STSongti-TC-Regular", "HiraMinProN-W3", "AppleMyungjo"]
             } else if lang.hasPrefix("ja") {
-                cjkName = "HiraMinProN-W3"
+                cjkNames = ["HiraMinProN-W3", "STSongti-SC-Regular", "AppleMyungjo"]
             } else if lang.hasPrefix("ko") {
-                cjkName = "NanumMyeongjo"
+                cjkNames = ["NanumMyeongjo", "AppleMyungjo", "STSongti-SC-Regular"]
             } else {
-                cjkName = "STSongti-SC-Regular"
+                cjkNames = ["STSongti-SC-Regular", "HiraMinProN-W3", "AppleMyungjo"]
             }
-            let cascade = NSFontDescriptor(name: cjkName, size: size + 0.5)
-            let descriptor = base.fontDescriptor.addingAttributes([.cascadeList: [cascade]])
-            return NSFont(descriptor: descriptor, size: size + 0.5) ?? base
+            let cascade = cjkNames.compactMap { NSFont(name: $0, size: targetSize)?.fontDescriptor }
+            if let base = NSFont(name: "TimesNewRomanPSMT", size: targetSize)
+                ?? NSFont(name: "Georgia", size: targetSize) {
+                let descriptor = cascade.isEmpty
+                    ? base.fontDescriptor
+                    : base.fontDescriptor.addingAttributes([.cascadeList: cascade])
+                return NSFont(descriptor: descriptor, size: targetSize) ?? base
+            }
+            if let cjkFallback = cjkNames.lazy.compactMap({ NSFont(name: $0, size: targetSize) }).first {
+                return cjkFallback
+            }
+            return NSFont.systemFont(ofSize: size)
         case .mono:
             return NSFont.monospacedSystemFont(ofSize: max(12, size - 1), weight: .regular)
         }
@@ -100,6 +107,82 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
         case .serif: .serif
         case .mono: .monospaced
         }
+    }
+
+    func uiFont(
+        size: CGFloat,
+        weight: UIFont.Weight = .regular,
+        traits: UIFontDescriptor.SymbolicTraits = []
+    ) -> UIFont {
+        switch self {
+        case .system:
+            let base = UIFont.systemFont(ofSize: size, weight: weight)
+            guard !traits.isEmpty else { return base }
+            var combined = base.fontDescriptor.symbolicTraits
+            combined.formUnion(traits)
+            if let desc = base.fontDescriptor.withSymbolicTraits(combined) {
+                return UIFont(descriptor: desc, size: size)
+            }
+            return base
+        case .serif:
+            let targetSize = size + 0.5
+            let isBold = weight.rawValue >= UIFont.Weight.semibold.rawValue || traits.contains(.traitBold)
+            let isItalic = traits.contains(.traitItalic)
+            let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
+            let cjkNames: [String]
+            if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") {
+                cjkNames = isBold
+                    ? ["STSongti-TC-Bold", "STSongti-TC-Regular", "HiraMinProN-W6", "HiraMinProN-W3", "AppleMyungjo"]
+                    : ["STSongti-TC-Regular", "HiraMinProN-W3", "AppleMyungjo"]
+            } else if lang.hasPrefix("ja") {
+                cjkNames = isBold
+                    ? ["HiraMinProN-W6", "HiraMinProN-W3", "STSongti-SC-Bold", "STSongti-SC-Regular", "AppleMyungjo"]
+                    : ["HiraMinProN-W3", "STSongti-SC-Regular", "AppleMyungjo"]
+            } else if lang.hasPrefix("ko") {
+                cjkNames = isBold
+                    ? ["AppleMyungjo", "STSongti-SC-Bold", "STSongti-SC-Regular"]
+                    : ["AppleMyungjo", "STSongti-SC-Regular", "HiraMinProN-W3"]
+            } else {
+                cjkNames = isBold
+                    ? ["STSongti-SC-Bold", "STSongti-SC-Regular", "HiraMinProN-W6", "HiraMinProN-W3", "AppleMyungjo"]
+                    : ["STSongti-SC-Regular", "HiraMinProN-W3", "AppleMyungjo"]
+            }
+            let cascade = cjkNames.compactMap { UIFont(name: $0, size: targetSize)?.fontDescriptor }
+            let latinCandidates: [String]
+            if isBold && isItalic {
+                latinCandidates = ["TimesNewRomanPS-BoldItalicMT", "Georgia-BoldItalic", "TimesNewRomanPS-BoldMT", "Georgia-Bold", "TimesNewRomanPSMT", "Georgia"]
+            } else if isBold {
+                latinCandidates = ["TimesNewRomanPS-BoldMT", "Georgia-Bold", "TimesNewRomanPSMT", "Georgia"]
+            } else if isItalic {
+                latinCandidates = ["TimesNewRomanPS-ItalicMT", "Georgia-Italic", "TimesNewRomanPSMT", "Georgia"]
+            } else {
+                latinCandidates = ["TimesNewRomanPSMT", "Georgia"]
+            }
+            if let base = latinCandidates.lazy.compactMap({ UIFont(name: $0, size: targetSize) }).first {
+                let descriptor = cascade.isEmpty
+                    ? base.fontDescriptor
+                    : base.fontDescriptor.addingAttributes([.cascadeList: cascade])
+                return UIFont(descriptor: descriptor, size: targetSize)
+            }
+            if let cjkFallback = cjkNames.lazy.compactMap({ UIFont(name: $0, size: targetSize) }).first {
+                return cjkFallback
+            }
+            return UIFont.systemFont(ofSize: size, weight: weight)
+        case .mono:
+            let targetSize = max(12, size - 1)
+            let base = UIFont.monospacedSystemFont(ofSize: targetSize, weight: weight)
+            guard !traits.isEmpty else { return base }
+            var combined = base.fontDescriptor.symbolicTraits
+            combined.formUnion(traits)
+            if let desc = base.fontDescriptor.withSymbolicTraits(combined) {
+                return UIFont(descriptor: desc, size: targetSize)
+            }
+            return base
+        }
+    }
+
+    func swiftUIFont(size: CGFloat, weight: UIFont.Weight = .regular) -> Font {
+        Font(uiFont(size: size, weight: weight))
     }
     #endif
 

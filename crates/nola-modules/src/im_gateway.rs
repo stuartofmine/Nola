@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ use nola_store::{Store, Vault, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{SandboxMode, ToolContext};
 use nola_types::{
     new_id, now_ms, FrozenSystemBlock, HostCapabilities, MediaAttachment, MessagingChannel,
-    ModelRouteConfig,
+    ModelProtocol, ModelRouteConfig, ResourceEffect, ResourceOperation,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
@@ -60,20 +60,13 @@ struct ImTurnGuard;
 impl ImTurnGuard {
     fn try_acquire() -> Option<Self> {
         let mut cur = ACTIVE_IM_TURNS.load(Ordering::Acquire);
-        loop {
-            if cur >= MAX_CONCURRENT_IM_TURNS {
-                return None;
-            }
-            match ACTIVE_IM_TURNS.compare_exchange_weak(
-                cur,
-                cur + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
+        while cur < MAX_CONCURRENT_IM_TURNS {
+            match ACTIVE_IM_TURNS.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
                 Ok(_) => return Some(Self),
                 Err(next) => cur = next,
             }
         }
+        None
     }
 }
 
@@ -83,39 +76,70 @@ impl Drop for ImTurnGuard {
     }
 }
 
-fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            let is_cgnat = a == 100 && (64..=127).contains(&b);
-            let is_benchmark = a == 198 && (18..=19).contains(&b);
-            !v4.is_loopback()
-                && !v4.is_private()
-                && !v4.is_link_local()
-                && !v4.is_unspecified()
-                && !v4.is_broadcast()
-                && !v4.is_multicast()
-                && !v4.is_documentation()
-                && !is_cgnat
-                && !is_benchmark
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_public_ip(IpAddr::V4(mapped));
-            }
-            let seg0 = v6.segments()[0];
-            let is_ula = (seg0 & 0xfe00) == 0xfc00;
-            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                && !v6.is_multicast()
-                && !is_ula
-                && !is_link_local
-        }
-    }
+// ----------------------------------------------------------------------------
+// Shared HTTP, URL, KV, Environment, JSON, and Media Helpers
+// ----------------------------------------------------------------------------
+
+fn im_http_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())
 }
 
-fn validate_public_http_url(raw: &str) -> Result<Url, String> {
+fn url_encode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().and_then(|v| {
+        let t = v.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    })
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+fn load_kv_json<T: serde::de::DeserializeOwned>(store: &Store, key: &str) -> Option<T> {
+    store.get_kv(key).ok().flatten().and_then(|v| serde_json::from_value(v).ok())
+}
+
+fn save_kv_json<T: Serialize>(store: &Store, key: &str, val: &T) -> Result<(), String> {
+    let v = serde_json::to_value(val).map_err(|e| e.to_string())?;
+    store.set_kv(key, &v).map_err(|e| e.to_string())
+}
+
+fn first_str<'a>(v: &'a Value, paths: &[&str]) -> Option<&'a str> {
+    paths.iter().find_map(|p| {
+        let val = if p.starts_with('/') { v.pointer(p) } else { v.get(*p) };
+        val.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    })
+}
+
+fn val_id_str(v: Option<&Value>) -> Option<String> {
+    v.and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(ToString::to_string)))
+}
+
+fn read_bounded_bytes(resp: &mut reqwest::blocking::Response, max_bytes: usize) -> Option<Vec<u8>> {
+    if !resp.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    resp.by_ref().take((max_bytes + 1) as u64).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn image_download_failed_notice(store: &Store, channel: &MessagingChannel, thread_id: &str) -> &'static str {
+    let binding = load_im_thread_binding(store, &channel.id, thread_id);
+    im_image_download_failed_text(resolve_im_locale(binding.as_ref(), &channel.kind))
+}
+
+fn parse_http_url_no_creds(raw: &str) -> Result<Url, String> {
     let parsed = Url::parse(raw).map_err(|e| format!("invalid url: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("unsupported url scheme".into());
@@ -123,10 +147,40 @@ fn validate_public_http_url(raw: &str) -> Result<Url, String> {
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("embedded credentials are not allowed".into());
     }
-    let host = parsed
-        .host_str()
-        .filter(|h| !h.is_empty())
-        .ok_or_else(|| "missing url host".to_string())?;
+    Ok(parsed)
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !v4.is_loopback()
+                && !v4.is_private()
+                && !v4.is_link_local()
+                && !v4.is_unspecified()
+                && !v4.is_broadcast()
+                && !v4.is_multicast()
+                && !v4.is_documentation()
+                && !(a == 100 && (64..=127).contains(&b))
+                && !(a == 198 && (18..=19).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && (seg0 & 0xfe00) != 0xfc00
+                && (seg0 & 0xffc0) != 0xfe80
+        }
+    }
+}
+
+fn validate_public_http_url(raw: &str) -> Result<Url, String> {
+    let parsed = parse_http_url_no_creds(raw)?;
+    let host = parsed.host_str().filter(|h| !h.is_empty()).ok_or("missing url host")?;
     let port = parsed.port_or_known_default().unwrap_or(443);
     let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
@@ -146,8 +200,310 @@ fn is_safe_path_segment(s: &str) -> bool {
         && s != "."
         && s != ".."
         && !s.contains("..")
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+fn is_safe_telegram_file_path(path: &str) -> bool {
+    let t = path.trim();
+    !t.is_empty()
+        && !t.starts_with('/')
+        && !["..", "\\", "@", "://", "?", "#"].iter().any(|bad| t.contains(bad))
+        && !t.bytes().any(|b| b < 0x20 || b == 0x7f)
+}
+
+fn is_loopback_http_url(raw: &str) -> bool {
+    let Ok(parsed) = parse_http_url_no_creds(raw) else {
+        return false;
+    };
+    match parsed.host_str() {
+        Some(h) if h.eq_ignore_ascii_case("localhost") => true,
+        Some(h) => h
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
+}
+
+fn validate_weixin_url_origin(raw: &str, saved_base_url: Option<&str>) -> Result<Url, String> {
+    let parsed = parse_http_url_no_creds(raw)?;
+    if let Some(saved_raw) = saved_base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if is_loopback_http_url(saved_raw) {
+            if let Ok(saved) = Url::parse(saved_raw) {
+                if parsed.scheme() == saved.scheme()
+                    && parsed.host_str() == saved.host_str()
+                    && parsed.port_or_known_default() == saved.port_or_known_default()
+                {
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+    validate_public_http_url(raw)
+}
+
+fn truncate_upstream_error(raw: &str) -> String {
+    truncate_preview(raw, 160)
+}
+
+// ----------------------------------------------------------------------------
+// Pure-Rust AES-128-ECB + PKCS#7, RFC 1321 MD5, and multipart/form-data builder
+// (Zero extra Cargo dependencies to preserve `--locked` builds.)
+// ----------------------------------------------------------------------------
+
+const AES_SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+];
+
+const AES_INV_SBOX: [u8; 256] = [
+    0x52, 0x09, 0x6a, 0xd5, 0x30, 0x36, 0xa5, 0x38, 0xbf, 0x40, 0xa3, 0x9e, 0x81, 0xf3, 0xd7, 0xfb,
+    0x7c, 0xe3, 0x39, 0x82, 0x9b, 0x2f, 0xff, 0x87, 0x34, 0x8e, 0x43, 0x44, 0xc4, 0xde, 0xe9, 0xcb,
+    0x54, 0x7b, 0x94, 0x32, 0xa6, 0xc2, 0x23, 0x3d, 0xee, 0x4c, 0x95, 0x0b, 0x42, 0xfa, 0xc3, 0x4e,
+    0x08, 0x2e, 0xa1, 0x66, 0x28, 0xd9, 0x24, 0xb2, 0x76, 0x5b, 0xa2, 0x49, 0x6d, 0x8b, 0xd1, 0x25,
+    0x72, 0xf8, 0xf6, 0x64, 0x86, 0x68, 0x98, 0x16, 0xd4, 0xa4, 0x5c, 0xcc, 0x5d, 0x65, 0xb6, 0x92,
+    0x6c, 0x70, 0x48, 0x50, 0xfd, 0xed, 0xb9, 0xda, 0x5e, 0x15, 0x46, 0x57, 0xa7, 0x8d, 0x9d, 0x84,
+    0x90, 0xd8, 0xab, 0x00, 0x8c, 0xbc, 0xd3, 0x0a, 0xf7, 0xe4, 0x58, 0x05, 0xb8, 0xb3, 0x45, 0x06,
+    0xd0, 0x2c, 0x1e, 0x8f, 0xca, 0x3f, 0x0f, 0x02, 0xc1, 0xaf, 0xbd, 0x03, 0x01, 0x13, 0x8a, 0x6b,
+    0x3a, 0x91, 0x11, 0x41, 0x4f, 0x67, 0xdc, 0xea, 0x97, 0xf2, 0xcf, 0xce, 0xf0, 0xb4, 0xe6, 0x73,
+    0x96, 0xac, 0x74, 0x22, 0xe7, 0xad, 0x35, 0x85, 0xe2, 0xf9, 0x37, 0xe8, 0x1c, 0x75, 0xdf, 0x6e,
+    0x47, 0xf1, 0x1a, 0x71, 0x1d, 0x29, 0xc5, 0x89, 0x6f, 0xb7, 0x62, 0x0e, 0xaa, 0x18, 0xbe, 0x1b,
+    0xfc, 0x56, 0x3e, 0x4b, 0xc6, 0xd2, 0x79, 0x20, 0x9a, 0xdb, 0xc0, 0xfe, 0x78, 0xcd, 0x5a, 0xf4,
+    0x1f, 0xdd, 0xa8, 0x33, 0x88, 0x07, 0xc7, 0x31, 0xb1, 0x12, 0x10, 0x59, 0x27, 0x80, 0xec, 0x5f,
+    0x60, 0x51, 0x7f, 0xa9, 0x19, 0xb5, 0x4a, 0x0d, 0x2d, 0xe5, 0x7a, 0x9f, 0x93, 0xc9, 0x9c, 0xef,
+    0xa0, 0xe0, 0x3b, 0x4d, 0xae, 0x2a, 0xf5, 0xb0, 0xc8, 0xeb, 0xbb, 0x3c, 0x83, 0x53, 0x99, 0x61,
+    0x17, 0x2b, 0x04, 0x7e, 0xba, 0x77, 0xd6, 0x26, 0xe1, 0x69, 0x14, 0x63, 0x55, 0x21, 0x0c, 0x7d,
+];
+
+const AES_RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+const AES_SHIFT_PERM: [usize; 16] = [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11];
+const AES_INV_SHIFT_PERM: [usize; 16] = [0, 13, 10, 7, 4, 1, 14, 11, 8, 5, 2, 15, 12, 9, 6, 3];
+
+fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut p = 0u8;
+    for _ in 0..8 {
+        if (b & 1) != 0 { p ^= a; }
+        let hi = a & 0x80;
+        a <<= 1;
+        if hi != 0 { a ^= 0x1b; }
+        b >>= 1;
+    }
+    p
+}
+
+fn aes128_expand_key(key: &[u8; 16]) -> [[u8; 16]; 11] {
+    let mut w = [[0u8; 4]; 44];
+    for i in 0..4 {
+        w[i].copy_from_slice(&key[4 * i..4 * i + 4]);
+    }
+    for i in 4..44 {
+        let mut temp = w[i - 1];
+        if i % 4 == 0 {
+            temp = [
+                AES_SBOX[temp[1] as usize] ^ AES_RCON[i / 4 - 1],
+                AES_SBOX[temp[2] as usize],
+                AES_SBOX[temp[3] as usize],
+                AES_SBOX[temp[0] as usize],
+            ];
+        }
+        for j in 0..4 { w[i][j] = w[i - 4][j] ^ temp[j]; }
+    }
+    let mut rks = [[0u8; 16]; 11];
+    for r in 0..11 {
+        for c in 0..4 { rks[r][4 * c..4 * c + 4].copy_from_slice(&w[4 * r + c]); }
+    }
+    rks
+}
+
+fn aes_xor_rk(s: &mut [u8; 16], rk: &[u8; 16]) {
+    for i in 0..16 { s[i] ^= rk[i]; }
+}
+
+fn aes_permute(s: &mut [u8; 16], perm: &[usize; 16]) {
+    let t = *s;
+    for i in 0..16 { s[i] = t[perm[i]]; }
+}
+
+fn aes128_encrypt_block(block: &[u8; 16], rks: &[[u8; 16]; 11]) -> [u8; 16] {
+    let mut s = *block;
+    aes_xor_rk(&mut s, &rks[0]);
+    for round in 1..=10 {
+        for b in &mut s { *b = AES_SBOX[*b as usize]; }
+        aes_permute(&mut s, &AES_SHIFT_PERM);
+        if round < 10 {
+            for c in 0..4 {
+                let i = 4 * c;
+                let (a0, a1, a2, a3) = (s[i], s[i + 1], s[i + 2], s[i + 3]);
+                s[i] = gf_mul(a0, 2) ^ gf_mul(a1, 3) ^ a2 ^ a3;
+                s[i + 1] = a0 ^ gf_mul(a1, 2) ^ gf_mul(a2, 3) ^ a3;
+                s[i + 2] = a0 ^ a1 ^ gf_mul(a2, 2) ^ gf_mul(a3, 3);
+                s[i + 3] = gf_mul(a0, 3) ^ a1 ^ a2 ^ gf_mul(a3, 2);
+            }
+        }
+        aes_xor_rk(&mut s, &rks[round]);
+    }
+    s
+}
+
+fn aes128_decrypt_block(block: &[u8; 16], rks: &[[u8; 16]; 11]) -> [u8; 16] {
+    let mut s = *block;
+    aes_xor_rk(&mut s, &rks[10]);
+    for round in (0..10).rev() {
+        aes_permute(&mut s, &AES_INV_SHIFT_PERM);
+        for b in &mut s { *b = AES_INV_SBOX[*b as usize]; }
+        aes_xor_rk(&mut s, &rks[round]);
+        if round > 0 {
+            for c in 0..4 {
+                let i = 4 * c;
+                let (a0, a1, a2, a3) = (s[i], s[i + 1], s[i + 2], s[i + 3]);
+                s[i] = gf_mul(a0, 14) ^ gf_mul(a1, 11) ^ gf_mul(a2, 13) ^ gf_mul(a3, 9);
+                s[i + 1] = gf_mul(a0, 9) ^ gf_mul(a1, 14) ^ gf_mul(a2, 11) ^ gf_mul(a3, 13);
+                s[i + 2] = gf_mul(a0, 13) ^ gf_mul(a1, 9) ^ gf_mul(a2, 14) ^ gf_mul(a3, 11);
+                s[i + 3] = gf_mul(a0, 11) ^ gf_mul(a1, 13) ^ gf_mul(a2, 9) ^ gf_mul(a3, 14);
+            }
+        }
+    }
+    s
+}
+
+pub fn aes128_ecb_pkcs7_encrypt(plain: &[u8], key: &[u8; 16]) -> Vec<u8> {
+    let rks = aes128_expand_key(key);
+    let pad_len = 16 - (plain.len() % 16);
+    let mut padded = Vec::with_capacity(plain.len() + pad_len);
+    padded.extend_from_slice(plain);
+    padded.resize(plain.len() + pad_len, pad_len as u8);
+    let mut out = Vec::with_capacity(padded.len());
+    for chunk in padded.chunks_exact(16) {
+        out.extend_from_slice(&aes128_encrypt_block(chunk.try_into().unwrap(), &rks));
+    }
+    out
+}
+
+pub fn aes128_ecb_pkcs7_decrypt(cipher: &[u8], key: &[u8; 16]) -> Result<Vec<u8>, String> {
+    if cipher.is_empty() || cipher.len() % 16 != 0 {
+        return Err("invalid AES-128-ECB ciphertext length".into());
+    }
+    let rks = aes128_expand_key(key);
+    let mut out = Vec::with_capacity(cipher.len());
+    for chunk in cipher.chunks_exact(16) {
+        out.extend_from_slice(&aes128_decrypt_block(chunk.try_into().unwrap(), &rks));
+    }
+    let pad_len = *out.last().unwrap_or(&0) as usize;
+    if pad_len == 0 || pad_len > 16 || pad_len > out.len() {
+        return Err("invalid PKCS#7 padding".into());
+    }
+    if !out[out.len() - pad_len..].iter().all(|&b| b as usize == pad_len) {
+        return Err("corrupted PKCS#7 padding".into());
+    }
+    out.truncate(out.len() - pad_len);
+    Ok(out)
+}
+
+fn decode_hex_key16(raw: &[u8]) -> Option<[u8; 16]> {
+    (raw.len() == 32 && raw.iter().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hex::decode(raw).ok().and_then(|b| b.try_into().ok()))
+        .flatten()
+}
+
+fn decode_weixin_aes_key(raw: &str) -> Option<[u8; 16]> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(k) = decode_hex_key16(trimmed.as_bytes()) {
+        return Some(k);
+    }
+    let decoded = BASE64.decode(trimmed).ok()?;
+    decoded.as_slice().try_into().ok().or_else(|| decode_hex_key16(&decoded))
+}
+
+fn md5_hex(data: &[u8]) -> String {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
+        0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
+        0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
+        0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
+        0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
+        0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
+        0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
+        0xeb86d391,
+    ];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 { msg.push(0); }
+    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_le_bytes());
+
+    let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+    for chunk in msg.chunks_exact(64) {
+        let mut m = [0u32; 16];
+        for i in 0..16 {
+            m[i] = u32::from_le_bytes(chunk[4 * i..4 * i + 4].try_into().unwrap());
+        }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i {
+                0..=15 => ((b & c) | ((!b) & d), i),
+                16..=31 => ((d & b) | ((!d) & c), (5 * i + 1) % 16),
+                32..=47 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | (!d)), (7 * i) % 16),
+            };
+            let f = f.wrapping_add(a).wrapping_add(K[i]).wrapping_add(m[g]);
+            a = d; d = c; c = b;
+            b = b.wrapping_add(f.rotate_left(S[i]));
+        }
+        a0 = a0.wrapping_add(a); b0 = b0.wrapping_add(b);
+        c0 = c0.wrapping_add(c); d0 = d0.wrapping_add(d);
+    }
+    let mut digest = [0u8; 16];
+    for (i, w) in [a0, b0, c0, d0].iter().enumerate() {
+        digest[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    hex::encode(digest)
+}
+
+fn build_multipart_form_data(
+    fields: &[(&str, &str)],
+    file_field: &str,
+    filename: &str,
+    mime_type: &str,
+    file_bytes: &[u8],
+) -> (String, Vec<u8>) {
+    let boundary = format!("----NolaBoundary{}", new_id().replace('-', ""));
+    let safe_name: String = filename.chars().filter(|&c| !matches!(c, '\r' | '\n' | '"')).collect();
+    let safe_name = if safe_name.is_empty() { "image.png" } else { &safe_name };
+    let mut body = Vec::with_capacity(file_bytes.len() + 512);
+    for (k, v) in fields {
+        let _ = write!(body, "--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n");
+    }
+    let _ = write!(
+        body,
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; filename=\"{safe_name}\"\r\nContent-Type: {mime_type}\r\n\r\n"
+    );
+    body.extend_from_slice(file_bytes);
+    let _ = write!(body, "\r\n--{boundary}--\r\n");
+    (format!("multipart/form-data; boundary={boundary}"), body)
 }
 
 // ============================================================================
@@ -187,65 +543,36 @@ pub enum ImAccessDecision {
 }
 
 pub fn load_im_channel_config(store: &Store, channel_id: &str) -> ImChannelConfig {
-    let key = format!("{IM_CONFIG_KV_PREFIX}{channel_id}");
-    store
-        .get_kv(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+    load_kv_json(store, &format!("{IM_CONFIG_KV_PREFIX}{channel_id}")).unwrap_or_default()
 }
 
-pub fn save_im_channel_config(
-    store: &Store,
-    channel_id: &str,
-    cfg: &ImChannelConfig,
-) -> Result<(), String> {
-    let key = format!("{IM_CONFIG_KV_PREFIX}{channel_id}");
-    let val = serde_json::to_value(cfg).map_err(|e| e.to_string())?;
-    store.set_kv(&key, &val).map_err(|e| e.to_string())
+pub fn save_im_channel_config(store: &Store, channel_id: &str, cfg: &ImChannelConfig) -> Result<(), String> {
+    save_kv_json(store, &format!("{IM_CONFIG_KV_PREFIX}{channel_id}"), cfg)
 }
 
 fn load_pairing_codes(store: &Store, channel_id: &str) -> Vec<PairingCodeRecord> {
-    let key = format!("{IM_PAIRING_KV_PREFIX}{channel_id}");
     let now = now_ms();
-    store
-        .get_kv(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_value::<Vec<PairingCodeRecord>>(v).ok())
+    load_kv_json::<Vec<PairingCodeRecord>>(store, &format!("{IM_PAIRING_KV_PREFIX}{channel_id}"))
         .unwrap_or_default()
         .into_iter()
         .filter(|r| r.expires_at_ms > now)
         .collect()
 }
 
-fn save_pairing_codes(
-    store: &Store,
-    channel_id: &str,
-    codes: &[PairingCodeRecord],
-) -> Result<(), String> {
-    let key = format!("{IM_PAIRING_KV_PREFIX}{channel_id}");
-    let val = serde_json::to_value(codes).map_err(|e| e.to_string())?;
-    store.set_kv(&key, &val).map_err(|e| e.to_string())
+fn save_pairing_codes(store: &Store, channel_id: &str, codes: &[PairingCodeRecord]) -> Result<(), String> {
+    save_kv_json(store, &format!("{IM_PAIRING_KV_PREFIX}{channel_id}"), &codes)
 }
 
 fn generate_pairing_code() -> String {
-    let rng = SystemRandom::new();
     let mut bytes = [0u8; 4];
-    let _ = rng.fill(&mut bytes);
-    let n = u32::from_be_bytes(bytes) % 1_000_000;
-    format!("{n:06}")
+    let _ = SystemRandom::new().fill(&mut bytes);
+    format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000)
 }
 
 /// Evaluate whether `sender_id` is authorized to trigger an agent turn on `channel_id`.
 /// Deny-by-default unless `open_dm == true` or `sender_id` is in `allowed_users`.
 /// For unknown senders, issues (or reuses) a 6-digit pairing code valid for 1 hour.
-pub fn evaluate_sender_access(
-    store: &Store,
-    channel_id: &str,
-    sender_id: &str,
-) -> ImAccessDecision {
+pub fn evaluate_sender_access(store: &Store, channel_id: &str, sender_id: &str) -> ImAccessDecision {
     let cfg = load_im_channel_config(store, channel_id);
     if cfg.open_dm {
         return ImAccessDecision::Allowed;
@@ -256,9 +583,7 @@ pub fn evaluate_sender_access(
     }
     let mut codes = load_pairing_codes(store, channel_id);
     if let Some(existing) = codes.iter().find(|c| c.sender_id == trimmed) {
-        return ImAccessDecision::PairingRequired {
-            code: existing.code.clone(),
-        };
+        return ImAccessDecision::PairingRequired { code: existing.code.clone() };
     }
     let now = now_ms();
     let code = generate_pairing_code();
@@ -280,11 +605,7 @@ pub fn list_pending_pairings(store: &Store, channel_id: &str) -> Vec<PairingCode
 }
 
 /// Approve either a pending 6-digit pairing code OR directly allow a `sender_id`.
-pub fn approve_pairing_or_sender(
-    store: &Store,
-    channel_id: &str,
-    code_or_sender: &str,
-) -> Result<String, String> {
+pub fn approve_pairing_or_sender(store: &Store, channel_id: &str, code_or_sender: &str) -> Result<String, String> {
     let input = code_or_sender.trim();
     if input.is_empty() {
         return Err("pairing code or sender id must not be empty".into());
@@ -305,49 +626,335 @@ pub fn approve_pairing_or_sender(
     Ok(sender)
 }
 
-fn pairing_notice_text(channel_id: &str, sender_id: &str, code: &str) -> String {
-    format!(
-        "Access pending approval.\nPairing code: {code}\nSender ID: {sender_id}\n\nApprove on your Nola host:\n  nola channel approve {channel_id} {code}"
-    )
+pub fn pairing_notice_text(channel_id: &str, sender_id: &str, code: &str) -> String {
+    pairing_notice_text_for_locale("en", channel_id, sender_id, code)
+}
+
+pub fn pairing_notice_text_for_channel(channel_kind: &str, channel_id: &str, sender_id: &str, code: &str) -> String {
+    pairing_notice_text_for_locale(resolve_im_locale(None, channel_kind), channel_id, sender_id, code)
+}
+
+pub fn pairing_notice_text_for_locale(locale: &str, channel_id: &str, sender_id: &str, code: &str) -> String {
+    im_fmt(locale, ["访问等待审批。\n配对码：{code}\n发送者 ID：{sender_id}\n\n请在 Nola 主机上批准：\n  nola channel approve {channel_id} {code}", "存取等待核准。\n配對碼：{code}\n傳送者 ID：{sender_id}\n\n請在 Nola 主機上核准：\n  nola channel approve {channel_id} {code}", "アクセスは承認待ちです。\nペアリングコード：{code}\n送信者 ID：{sender_id}\n\nNola ホストで承認してください：\n  nola channel approve {channel_id} {code}", "접근 승인 대기 중입니다.\n페어링 코드: {code}\n발신자 ID: {sender_id}\n\nNola 호스트에서 승인하세요:\n  nola channel approve {channel_id} {code}", "Zugriff wartet auf Freigabe.\nKopplungscode: {code}\nAbsender-ID: {sender_id}\n\nAuf dem Nola-Host freigeben:\n  nola channel approve {channel_id} {code}", "Acceso pendiente de aprobación.\nCódigo de vinculación: {code}\nID del remitente: {sender_id}\n\nAprobar en tu host de Nola:\n  nola channel approve {channel_id} {code}", "Accès en attente d'approbation.\nCode d'appairage : {code}\nID expéditeur : {sender_id}\n\nApprouver sur votre hôte Nola :\n  nola channel approve {channel_id} {code}", "Доступ ожидает подтверждения.\nКод сопряжения: {code}\nID отправителя: {sender_id}\n\nПодтвердите на хосте Nola:\n  nola channel approve {channel_id} {code}", "Access pending approval.\nPairing code: {code}\nSender ID: {sender_id}\n\nApprove on your Nola host:\n  nola channel approve {channel_id} {code}"], &[("code", code), ("sender_id", sender_id), ("channel_id", channel_id)])
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImChannelConversationSummary {
+    pub session_id: String,
+    pub title: String,
+    pub chat_id: String,
+    pub sender: String,
+    pub workspace_root: String,
+    pub message_count: usize,
+    pub last_message_preview: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImChannelAttachment {
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: usize,
+    pub sha256: String,
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImOutboundImage {
+    pub path: PathBuf,
+    pub filename: String,
+    pub mime_type: String,
+    pub bytes_len: usize,
+    pub sha256: String,
+    pub uri: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImTurnOutput {
+    pub text: String,
+    pub outbound_images: Vec<ImOutboundImage>,
+}
+
+pub type ExtraToolsHook = Arc<dyn Fn(&Store, &mut nola_tools::ToolRegistry) + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ImChannelMessageItem {
+    pub seq: i64,
+    pub direction: String,
+    pub sender: String,
+    pub chat_id: String,
+    pub text: String,
+    pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ImChannelAttachment>,
+}
+
+fn sanitize_thread_segment_compat(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if clean.is_empty() { "default".into() } else { clean }
+}
+
+fn channel_session_prefixes(channel_id: &str) -> Vec<String> {
+    let p1 = format!("channel_{}_", sanitize_session_segment(channel_id));
+    let p2 = format!("channel_{}_", sanitize_thread_segment_compat(channel_id));
+    if p1 == p2 { vec![p1] } else { vec![p1, p2] }
+}
+
+fn binding_kv_prefix(channel_id: &str) -> String {
+    format!("{IM_BINDING_KV_PREFIX}{}:", sanitize_session_segment(channel_id))
+}
+
+fn truncate_preview(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() { format!("{head}…") } else { head }
+}
+
+fn read_recent_session_events(store: &Store, session_id: &str, max_events: usize) -> Vec<nola_store::StoredEvent> {
+    let max_seq = store.latest_event_sequence(session_id).unwrap_or(0);
+    if max_seq <= 0 {
+        return Vec::new();
+    }
+    let from_seq = max_seq.saturating_sub(max_events as i64).max(1);
+    store.read_event_range(session_id, from_seq, max_events.saturating_add(16)).unwrap_or_default()
+}
+
+fn parse_event_attachments(payload: &Value) -> Vec<ImChannelAttachment> {
+    payload
+        .get("attachments")
+        .and_then(|v| serde_json::from_value::<Vec<ImChannelAttachment>>(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+fn extract_channel_messages_from_events(
+    events: &[nola_store::StoredEvent],
+    channel_id: &str,
+) -> Vec<ImChannelMessageItem> {
+    let build_item = |ev: &nola_store::StoredEvent, dir: &str, text_keys: &[&str], sender: String, with_att: bool| {
+        let text = text_keys
+            .iter()
+            .find_map(|k| ev.payload.get(*k).and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+        let chat_id = ev.payload.get("chat_id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        ImChannelMessageItem {
+            seq: ev.seq,
+            direction: dir.to_string(),
+            sender,
+            chat_id,
+            text,
+            created_at_ms: ev.created_at_ms,
+            attachments: if with_att { parse_event_attachments(&ev.payload) } else { Vec::new() },
+        }
+    };
+
+    let mut messaging_items = Vec::new();
+    for ev in events {
+        if !matches!(ev.kind.as_str(), "messaging_inbound" | "messaging_outbound") {
+            continue;
+        }
+        if ev.payload.get("channel_id").and_then(Value::as_str).is_some_and(|c| c != channel_id) {
+            continue;
+        }
+        if ev.kind == "messaging_inbound" {
+            let sender = ev.payload.get("sender").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            messaging_items.push(build_item(ev, "inbound", &["text", "content"], sender, true));
+        } else {
+            messaging_items.push(build_item(ev, "outbound", &["text", "reply", "content"], "assistant".into(), true));
+        }
+    }
+    if !messaging_items.is_empty() {
+        return messaging_items;
+    }
+
+    let mut fallback_items = Vec::new();
+    for ev in events {
+        match ev.kind.as_str() {
+            "user_message" | "chat_user" => {
+                let sender = ev.payload.get("sender").and_then(Value::as_str).unwrap_or("user").trim().to_string();
+                fallback_items.push(build_item(ev, "inbound", &["text", "content"], sender, false));
+            }
+            "assistant_message" | "chat_assistant" => {
+                fallback_items.push(build_item(ev, "outbound", &["text", "content"], "assistant".into(), false));
+            }
+            _ => {}
+        }
+    }
+    fallback_items
+}
+
+/// List conversations belonging to a messaging channel, sorted descending by `updated_at_ms`.
+pub fn list_channel_conversations(
+    store: &Store,
+    channel_id: &str,
+    limit: usize,
+) -> Result<Vec<ImChannelConversationSummary>, String> {
+    let channel_id = channel_id.trim();
+    if channel_id.is_empty() {
+        return Err("channel_id must not be empty".into());
+    }
+    let cap = limit.clamp(1, 200);
+    let prefixes = channel_session_prefixes(channel_id);
+    let mut session_ids = std::collections::BTreeSet::<String>::new();
+    let mut binding_meta: HashMap<String, (String, Option<String>, i64)> = HashMap::new();
+
+    for sess in store.list_sessions(500).map_err(|e| e.to_string())? {
+        if prefixes.iter().any(|p| sess.id.starts_with(p)) {
+            session_ids.insert(sess.id);
+        }
+    }
+
+    let binding_prefix = binding_kv_prefix(channel_id);
+    for (kv_key, kv_val) in store.list_kv_prefix(&binding_prefix).map_err(|e| e.to_string())? {
+        if let Ok(binding) = serde_json::from_value::<ImThreadBinding>(kv_val) {
+            let sid = binding.session_id.trim().to_string();
+            if !sid.is_empty() {
+                let thread_id = kv_key.strip_prefix(&binding_prefix).unwrap_or("").to_string();
+                binding_meta.insert(sid.clone(), (thread_id, binding.workspace_root, binding.updated_at_ms));
+                session_ids.insert(sid);
+            }
+        }
+    }
+
+    if let Ok(events) = store.search_events_fts(None, channel_id, 500) {
+        for ev in events {
+            if matches!(ev.kind.as_str(), "messaging_inbound" | "messaging_outbound")
+                && ev.payload.get("channel_id").and_then(Value::as_str) == Some(channel_id)
+                && !ev.scope.trim().is_empty()
+            {
+                session_ids.insert(ev.scope);
+            }
+        }
+    }
+
+    let mut summaries = Vec::with_capacity(session_ids.len());
+    for session_id in session_ids {
+        let sess_opt = store.get_session(&session_id).ok().flatten();
+        let events = read_recent_session_events(store, &session_id, 2000);
+        let messages = extract_channel_messages_from_events(&events, channel_id);
+        let bind = binding_meta.get(&session_id);
+
+        let chat_id = messages
+            .iter()
+            .rev()
+            .find_map(|m| (!m.chat_id.is_empty()).then(|| m.chat_id.clone()))
+            .or_else(|| bind.and_then(|(tid, _, _)| (!tid.is_empty()).then(|| tid.clone())))
+            .or_else(|| prefixes.iter().find_map(|p| session_id.strip_prefix(p).map(ToString::to_string)))
+            .unwrap_or_default();
+        let sender = messages
+            .iter()
+            .rev()
+            .find_map(|m| (m.direction == "inbound" && !m.sender.is_empty()).then(|| m.sender.clone()))
+            .unwrap_or_default();
+        let last_message_preview = messages
+            .last()
+            .map(|m| nola_types::strip_markdown_preview(&m.text, 160))
+            .unwrap_or_default();
+        let title = sess_opt
+            .as_ref()
+            .map(|s| s.title.trim())
+            .filter(|t| !t.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                messages
+                    .iter()
+                    .find(|m| m.direction == "inbound" && !m.text.trim().is_empty())
+                    .map(|m| truncate_preview(&m.text, 64))
+            })
+            .or_else(|| (!chat_id.is_empty()).then(|| chat_id.clone()))
+            .unwrap_or_else(|| session_id.clone());
+        let workspace_root = sess_opt
+            .as_ref()
+            .map(|s| s.workspace_root.trim())
+            .filter(|w| !w.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| bind.and_then(|(_, ws, _)| ws.clone()))
+            .unwrap_or_default();
+
+        let first_msg_ts = messages.first().map_or(0, |m| m.created_at_ms);
+        let last_msg_ts = messages.last().map_or(0, |m| m.created_at_ms);
+        let bind_ts = bind.map_or(0, |(_, _, ts)| *ts);
+        let sess_created = sess_opt.as_ref().map_or(0, |s| s.created_at_ms);
+        let sess_updated = sess_opt.as_ref().map_or(0, |s| s.updated_at_ms);
+        let created_at_ms = if sess_created > 0 { sess_created } else if first_msg_ts > 0 { first_msg_ts } else { bind_ts };
+        let updated_at_ms = sess_updated.max(last_msg_ts).max(bind_ts).max(created_at_ms);
+
+        summaries.push(ImChannelConversationSummary {
+            session_id,
+            title,
+            chat_id,
+            sender,
+            workspace_root,
+            message_count: messages.len(),
+            last_message_preview,
+            created_at_ms,
+            updated_at_ms,
+        });
+    }
+
+    summaries.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.session_id.cmp(&b.session_id)));
+    summaries.truncate(cap);
+    Ok(summaries)
+}
+
+/// List chronological messages for a specific conversation owned by `channel_id`.
+pub fn list_channel_conversation_messages(
+    store: &Store,
+    channel_id: &str,
+    session_id: &str,
+    limit: usize,
+) -> Result<Vec<ImChannelMessageItem>, String> {
+    let (channel_id, session_id) = (channel_id.trim(), session_id.trim());
+    if channel_id.is_empty() || session_id.is_empty() {
+        return Err("channel_id and session_id must not be empty".into());
+    }
+    let cap = limit.clamp(1, 500);
+    let prefixes = channel_session_prefixes(channel_id);
+    let events = read_recent_session_events(store, session_id, 2000);
+
+    let owned = prefixes.iter().any(|p| session_id.starts_with(p))
+        || store
+            .list_kv_prefix(&binding_kv_prefix(channel_id))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, v)| serde_json::from_value::<ImThreadBinding>(v).ok())
+            .any(|b| b.session_id.trim() == session_id)
+        || events.iter().any(|ev| {
+            matches!(ev.kind.as_str(), "messaging_inbound" | "messaging_outbound")
+                && ev.payload.get("channel_id").and_then(Value::as_str) == Some(channel_id)
+        });
+    if !owned {
+        return Err(format!("session '{session_id}' does not belong to channel '{channel_id}'"));
+    }
+
+    let mut items = extract_channel_messages_from_events(&events, channel_id);
+    if items.len() > cap {
+        items.drain(..items.len() - cap);
+    }
+    Ok(items)
 }
 
 fn sanitize_session_segment(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(64)
         .collect();
-    if cleaned.is_empty() {
-        "default".into()
-    } else {
-        cleaned.chars().take(64).collect()
-    }
+    if cleaned.is_empty() { "default".into() } else { cleaned }
 }
 
 fn split_text_chunks(text: &str, max_chars: usize) -> Vec<String> {
-    if text.chars().count() <= max_chars {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
         return vec![text.to_string()];
     }
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut count = 0usize;
-    for ch in text.chars() {
-        if count >= max_chars {
-            chunks.push(std::mem::take(&mut current));
-            count = 0;
-        }
-        current.push(ch);
-        count += 1;
-    }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    chunks
+    chars.chunks(max_chars).map(|c| c.iter().collect()).collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -356,23 +963,580 @@ pub struct ImThreadBinding {
     #[serde(default)]
     pub workspace_root: Option<String>,
     #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default)]
+    pub model_override: Option<String>,
+    #[serde(default)]
     pub updated_at_ms: i64,
 }
 
-fn binding_kv_key(channel_id: &str, thread_id: &str) -> String {
-    format!(
-        "{IM_BINDING_KV_PREFIX}{}:{}",
-        sanitize_session_segment(channel_id),
-        sanitize_session_segment(thread_id)
+pub const SUPPORTED_IM_LOCALES: [&str; 9] = [
+    "zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru",
+];
+
+fn im_locale_idx(locale: &str) -> usize {
+    match locale {
+        "zh-Hans" => 0, "zh-Hant" => 1, "ja" => 2, "ko" => 3,
+        "de" => 4, "es" => 5, "fr" => 6, "ru" => 7, _ => 8,
+    }
+}
+
+fn im_t<T: Copy>(locale: &str, table: [T; 9]) -> T {
+    table[im_locale_idx(locale)]
+}
+
+fn im_fmt(locale: &str, templates: [&str; 9], args: &[(&str, &str)]) -> String {
+    let tpl = templates[im_locale_idx(locale)];
+    let mut out = String::with_capacity(tpl.len() + 32);
+    let mut rest = tpl;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        rest = &rest[open + 1..];
+        if let Some(close) = rest.find('}') {
+            let key = &rest[..close];
+            if let Some((_, val)) = args.iter().find(|(k, _)| *k == key) {
+                out.push_str(val);
+            } else {
+                out.push('{');
+                out.push_str(key);
+                out.push('}');
+            }
+            rest = &rest[close + 1..];
+        } else {
+            out.push('{');
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn normalize_im_locale(raw: &str) -> Option<&'static str> {
+    let norm = raw.trim().to_ascii_lowercase().replace('_', "-");
+    if norm.is_empty() {
+        return None;
+    }
+    match norm.as_str() {
+        "zh-hans" | "zh-cn" | "zh-sg" | "zh" | "cn" | "chinese" | "中文" | "简体" | "简体中文" => Some("zh-Hans"),
+        "zh-hant" | "zh-tw" | "zh-hk" | "zh-mo" | "tw" | "hk" | "繁体" | "繁體" | "繁体中文" | "繁體中文" => Some("zh-Hant"),
+        "en" | "en-us" | "en-gb" | "english" | "英文" | "英语" => Some("en"),
+        "ja" | "jp" | "ja-jp" | "japanese" | "日本語" | "日语" | "日文" => Some("ja"),
+        "ko" | "kr" | "ko-kr" | "korean" | "한국어" | "韩语" | "韩文" => Some("ko"),
+        "de" | "de-de" | "german" | "deutsch" | "德语" => Some("de"),
+        "es" | "es-es" | "spanish" | "español" | "espanol" | "西班牙语" => Some("es"),
+        "fr" | "fr-fr" | "french" | "français" | "francais" | "法语" => Some("fr"),
+        "ru" | "ru-ru" | "russian" | "русский" | "俄语" => Some("ru"),
+        _ => [
+            ("zh-tw", "zh-Hant"), ("zh-hk", "zh-Hant"), ("zh-mo", "zh-Hant"), ("zh-hant", "zh-Hant"),
+            ("zh", "zh-Hans"), ("en", "en"), ("ja", "ja"), ("ko", "ko"),
+            ("de", "de"), ("es", "es"), ("fr", "fr"), ("ru", "ru"),
+        ]
+        .iter()
+        .find_map(|&(pfx, loc)| norm.starts_with(pfx).then_some(loc)),
+    }
+}
+
+pub fn im_locale_display_name(locale: &str) -> &'static str {
+    im_t(locale, ["简体中文", "繁體中文", "日本語", "한국어", "Deutsch", "Español", "Français", "Русский", "English"])
+}
+
+pub fn resolve_im_locale(binding: Option<&ImThreadBinding>, channel_kind: &str) -> &'static str {
+    if let Some(loc) = binding.and_then(|b| b.locale.as_deref()).and_then(normalize_im_locale) {
+        return loc;
+    }
+    if matches!(
+        channel_kind.trim().to_ascii_lowercase().as_str(),
+        "weixin" | "wechat" | "wechat_official" | "wecom" | "we_com" | "dingtalk" | "feishu"
+    ) {
+        return "zh-Hans";
+    }
+    for env_key in ["LC_ALL", "LANG"] {
+        if let Some(val) = non_empty_env(env_key) {
+            if val.eq_ignore_ascii_case("C") || val.eq_ignore_ascii_case("POSIX") {
+                continue;
+            }
+            if let Some(loc) = normalize_im_locale(val.split('.').next().unwrap_or(&val)) {
+                return loc;
+            }
+        }
+    }
+    "en"
+}
+
+fn is_reset_keyword(arg: &str) -> bool {
+    matches!(
+        arg.trim().to_ascii_lowercase().as_str(),
+        "default" | "reset" | "auto" | "clear" | "默认" | "預設" | "重置"
     )
 }
 
+#[derive(Debug, Clone)]
+pub struct ImAvailableModel {
+    pub id: String,
+    pub display_name: String,
+    pub provider: String,
+    pub model_id: String,
+    pub base_url: String,
+    pub protocol: nola_types::ModelProtocol,
+    pub connection_id: String,
+    pub context_window: Option<usize>,
+    pub compact_threshold_tokens: Option<usize>,
+    pub max_output_tokens: Option<usize>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+}
+
+fn parse_im_model_protocol(raw: &str) -> nola_types::ModelProtocol {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "responses" | "openai_responses" | "open_ai_responses" => ModelProtocol::OpenAiResponses,
+        "anthropic" | "anthropic_messages" => ModelProtocol::AnthropicMessages,
+        "siwc_responses" | "siwc" | "chatgpt" => ModelProtocol::SiwcResponses,
+        "gemini" | "google_gemini" | "google" => ModelProtocol::Gemini,
+        "antigravity_acp" | "antigravity" | "agy_acp" | "agy" => ModelProtocol::AntigravityAcp,
+        _ => ModelProtocol::OpenAiChat,
+    }
+}
+
+fn applied_config_connections(store: &Store) -> Vec<Value> {
+    store
+        .get_kv(crate::tool_policy::KV_APPLIED_CONFIG)
+        .ok()
+        .flatten()
+        .and_then(|v| v.pointer("/llm/connections").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+}
+
+fn load_im_disabled_connections_and_models(
+    store: &Store,
+) -> (std::collections::HashSet<String>, std::collections::HashSet<(String, String)>) {
+    let mut disabled_conns = std::collections::HashSet::new();
+    let mut disabled_models = std::collections::HashSet::new();
+    for rec in store.list_module_records::<Value>("model_connection").unwrap_or_default() {
+        if rec.get("enabled").and_then(Value::as_bool) == Some(false) {
+            if let Some(id) = first_str(&rec, &["id"]) {
+                disabled_conns.insert(id.to_string());
+            }
+        }
+    }
+    if let Ok(Some(Value::Array(arr))) = store.get_kv("model_disabled_connections") {
+        for item in arr {
+            if let Some(id) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                disabled_conns.insert(id.to_string());
+            }
+        }
+    }
+    if let Ok(Some(Value::Array(arr))) = store.get_kv("model_disabled_models") {
+        for item in arr {
+            if let Some((cid, mid)) = item.as_str().and_then(|s| s.trim().split_once(':')) {
+                let (c, m) = (cid.trim(), mid.trim());
+                if !c.is_empty() && !m.is_empty() {
+                    disabled_models.insert((c.to_string(), m.to_string()));
+                }
+            } else if let (Some(c), Some(m)) = (
+                first_str(&item, &["connection_id", "connection"]),
+                first_str(&item, &["model_id", "model"]),
+            ) {
+                disabled_models.insert((c.to_string(), m.to_string()));
+            }
+        }
+    }
+    if let Ok(Some(Value::Array(profiles))) = store.get_kv("web_model_profiles") {
+        for prof in profiles {
+            let ep_id = first_str(&prof, &["/endpoint/id"]);
+            if prof.pointer("/endpoint/enabled").and_then(Value::as_bool) == Some(false) {
+                if let Some(id) = ep_id {
+                    disabled_conns.insert(id.to_string());
+                }
+            }
+            if prof.get("enabled").and_then(Value::as_bool) == Some(false) {
+                if let (Some(c), Some(m)) = (ep_id, first_str(&prof, &["modelName", "model_name", "modelId"])) {
+                    disabled_models.insert((c.to_string(), m.to_string()));
+                }
+            }
+        }
+    }
+    (disabled_conns, disabled_models)
+}
+
+struct ParsedModelParams {
+    context_window: Option<usize>,
+    compact_threshold_tokens: Option<usize>,
+    max_output_tokens: Option<usize>,
+    temperature: Option<f64>,
+    top_p: Option<f64>,
+    top_k: Option<u32>,
+}
+
+fn parse_model_params(v: Option<&Value>) -> ParsedModelParams {
+    let u = |keys: &[&str]| v.and_then(|o| keys.iter().find_map(|k| o.get(*k)).and_then(Value::as_u64));
+    let f = |keys: &[&str]| v.and_then(|o| keys.iter().find_map(|k| o.get(*k)).and_then(Value::as_f64));
+    ParsedModelParams {
+        context_window: u(&["maxContextLength", "context_window"]).map(|n| n as usize),
+        compact_threshold_tokens: u(&["compactThresholdTokens", "compact_threshold_tokens"]).map(|n| n as usize),
+        max_output_tokens: u(&["maxOutputTokens", "max_output_tokens"]).map(|n| n as usize),
+        temperature: f(&["temperature"]),
+        top_p: f(&["topP", "top_p"]),
+        top_k: u(&["topK", "top_k"]).and_then(|n| u32::try_from(n).ok()),
+    }
+}
+
+pub fn list_im_available_models(store: &Store, default_route: &ModelRouteConfig) -> Vec<ImAvailableModel> {
+    let (disabled_conns, disabled_models) = load_im_disabled_connections_and_models(store);
+    let conns = applied_config_connections(store);
+    let conn_map: HashMap<&str, &Value> = conns
+        .iter()
+        .filter_map(|c| first_str(c, &["id"]).map(|id| (id, c)))
+        .collect();
+
+    let mut out = Vec::new();
+    let mut seen_pairs = std::collections::HashSet::new();
+
+    if let Ok(Some(Value::Array(profiles))) = store.get_kv("web_model_profiles") {
+        for prof in profiles {
+            if prof.get("enabled").and_then(Value::as_bool) == Some(false)
+                || prof.pointer("/endpoint/enabled").and_then(Value::as_bool) == Some(false)
+            {
+                continue;
+            }
+            if let Some(caps) = prof.get("capabilities").and_then(Value::as_array) {
+                if !caps.is_empty() && !caps.iter().any(|c| c.as_str() == Some("chat")) {
+                    continue;
+                }
+            }
+            let Some(model_id) = first_str(&prof, &["modelName", "model_name", "modelId"]) else {
+                continue;
+            };
+            let connection_id = first_str(&prof, &["/endpoint/id", "connectionId"])
+                .unwrap_or(&default_route.connection_id)
+                .to_string();
+            if disabled_conns.contains(&connection_id)
+                || disabled_models.contains(&(connection_id.clone(), model_id.to_string()))
+            {
+                continue;
+            }
+            let conn_val = conn_map.get(connection_id.as_str()).copied();
+            let base_url = first_str(&prof, &["/endpoint/baseURL", "/endpoint/url"])
+                .or_else(|| conn_val.and_then(|c| first_str(c, &["endpoint"])))
+                .unwrap_or("")
+                .to_string();
+            if connection_id != default_route.connection_id && base_url.is_empty() {
+                continue;
+            }
+            if !seen_pairs.insert((connection_id.clone(), model_id.to_string())) {
+                continue;
+            }
+            let id = first_str(&prof, &["id", "profile_id"])
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("{connection_id}:{model_id}"));
+            let display_name = first_str(&prof, &["displayName", "display_name"]).unwrap_or(model_id).to_string();
+            let provider = first_str(&prof, &["/endpoint/name", "provider"])
+                .or_else(|| conn_val.and_then(|c| first_str(c, &["provider"])))
+                .unwrap_or(&connection_id)
+                .to_string();
+            let proto_str = first_str(&prof, &["protocol", "/endpoint/wireProtocol", "/endpoint/protocol"])
+                .or_else(|| conn_val.and_then(|c| first_str(c, &["protocol"])))
+                .unwrap_or("chat_completions");
+            let p = parse_model_params(prof.get("parameters"));
+            out.push(ImAvailableModel {
+                id,
+                display_name,
+                provider,
+                model_id: model_id.to_string(),
+                base_url,
+                protocol: parse_im_model_protocol(proto_str),
+                connection_id,
+                context_window: p.context_window,
+                compact_threshold_tokens: p.compact_threshold_tokens,
+                max_output_tokens: p.max_output_tokens,
+                temperature: p.temperature,
+                top_p: p.top_p,
+                top_k: p.top_k,
+            });
+        }
+    }
+
+    for conn in &conns {
+        let Some(conn_id) = first_str(conn, &["id"]) else { continue; };
+        if disabled_conns.contains(conn_id) {
+            continue;
+        }
+        let base_url = first_str(conn, &["endpoint"]).unwrap_or("").to_string();
+        if conn_id != default_route.connection_id && base_url.is_empty() {
+            continue;
+        }
+        let provider = first_str(conn, &["provider"]).unwrap_or(conn_id).to_string();
+        let protocol = parse_im_model_protocol(first_str(conn, &["protocol"]).unwrap_or("chat_completions"));
+        if let Some(models) = conn.get("models").and_then(Value::as_array) {
+            for m in models {
+                let Some(mid) = first_str(m, &["id"]) else { continue; };
+                let pair = (conn_id.to_string(), mid.to_string());
+                if disabled_models.contains(&pair) || !seen_pairs.insert(pair) {
+                    continue;
+                }
+                let display_name = first_str(m, &["display_name", "displayName"]).unwrap_or(mid).to_string();
+                let p = parse_model_params(Some(m));
+                out.push(ImAvailableModel {
+                    id: format!("{conn_id}:{mid}"),
+                    display_name,
+                    provider: provider.clone(),
+                    model_id: mid.to_string(),
+                    base_url: base_url.clone(),
+                    protocol,
+                    connection_id: conn_id.to_string(),
+                    context_window: p.context_window,
+                    compact_threshold_tokens: p.compact_threshold_tokens,
+                    max_output_tokens: p.max_output_tokens,
+                    temperature: p.temperature,
+                    top_p: p.top_p,
+                    top_k: p.top_k,
+                });
+            }
+        }
+    }
+
+    if out.is_empty() && !default_route.model.trim().is_empty() {
+        out.push(ImAvailableModel {
+            id: format!("{}:{}", default_route.connection_id, default_route.model),
+            display_name: default_route.model.clone(),
+            provider: default_route.connection_id.clone(),
+            model_id: default_route.model.clone(),
+            base_url: default_route.endpoint.clone(),
+            protocol: default_route.protocol,
+            connection_id: default_route.connection_id.clone(),
+            context_window: Some(default_route.context_window),
+            compact_threshold_tokens: default_route.compact_threshold_tokens,
+            max_output_tokens: default_route.max_output_tokens,
+            temperature: default_route.temperature,
+            top_p: default_route.top_p,
+            top_k: default_route.top_k,
+        });
+    }
+    out
+}
+
+enum ImModelMatch {
+    Found(ImAvailableModel),
+    Ambiguous(usize),
+    NotFound,
+}
+
+fn match_im_model_selector(models: &[ImAvailableModel], selector: &str) -> ImModelMatch {
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        return ImModelMatch::NotFound;
+    }
+    if let Ok(idx) = trimmed.parse::<usize>() {
+        if (1..=models.len()).contains(&idx) {
+            return ImModelMatch::Found(models[idx - 1].clone());
+        }
+    }
+    if let Some(m) = models
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(trimmed) || format!("{}:{}", m.connection_id, m.model_id).eq_ignore_ascii_case(trimmed))
+    {
+        return ImModelMatch::Found(m.clone());
+    }
+    let pick = |pred: &dyn Fn(&ImAvailableModel) -> bool| -> Option<ImModelMatch> {
+        let hits: Vec<_> = models.iter().filter(|m| pred(m)).collect();
+        match hits.len() {
+            0 => None,
+            1 => Some(ImModelMatch::Found(hits[0].clone())),
+            n => Some(ImModelMatch::Ambiguous(n)),
+        }
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    pick(&|m| m.model_id.eq_ignore_ascii_case(trimmed))
+        .or_else(|| pick(&|m| m.display_name.eq_ignore_ascii_case(trimmed)))
+        .or_else(|| {
+            pick(&|m| {
+                m.id.to_ascii_lowercase().starts_with(&lower)
+                    || m.model_id.to_ascii_lowercase().starts_with(&lower)
+                    || m.display_name.to_ascii_lowercase().starts_with(&lower)
+            })
+        })
+        .or_else(|| {
+            pick(&|m| {
+                m.id.to_ascii_lowercase().contains(&lower)
+                    || m.model_id.to_ascii_lowercase().contains(&lower)
+                    || m.display_name.to_ascii_lowercase().contains(&lower)
+            })
+        })
+        .unwrap_or(ImModelMatch::NotFound)
+}
+
+fn open_vault_fallback(store: &Store) -> Option<Arc<Vault>> {
+    let candidates = [
+        store
+            .get_kv("nola_vault_path")
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)),
+        non_empty_env("NOLA_VAULT_PATH").map(PathBuf::from),
+        user_home_dir().map(|h| h.join(".nola").join("vault.json")).filter(|p| p.is_file()),
+    ];
+    candidates.into_iter().flatten().find_map(|p| Vault::open_shared(&p).ok())
+}
+
+fn lookup_vault_secret_ref(vault: &Vault, cred_ref: &str) -> Option<String> {
+    let trimmed = cred_ref.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(env_name) = trimmed.strip_prefix("env:") {
+        return non_empty_env(env_name.trim());
+    }
+    [trimmed.to_string(), format!("credential:{trimmed}")]
+        .iter()
+        .find_map(|k| vault.get_secret(k).ok().flatten().filter(|s| !s.trim().is_empty()))
+}
+
+fn resolve_connection_key_for_im(
+    store: &Store,
+    vault: Option<&Vault>,
+    conn_val: Option<&Value>,
+    conn_id: &str,
+    endpoint: &str,
+    protocol: ModelProtocol,
+) -> Option<String> {
+    let fallback_vault = vault.is_none().then(|| open_vault_fallback(store)).flatten();
+    let effective_vault = vault.or(fallback_vault.as_deref());
+
+    if let Some(c) = conn_val {
+        if let Some(cred_ref) = first_str(c, &["credential_ref", "credentialRef"]) {
+            if let Some(env_name) = cred_ref.strip_prefix("env:") {
+                if let Some(v) = non_empty_env(env_name.trim()) {
+                    return Some(v);
+                }
+            } else if let Some(sec) = effective_vault.and_then(|v| lookup_vault_secret_ref(v, cred_ref)) {
+                return Some(sec);
+            }
+        }
+        if let Some(v) = first_str(c, &["api_key_env"]).and_then(non_empty_env) {
+            return Some(v);
+        }
+        if let Some(raw_key) = first_str(c, &["api_key"]) {
+            if let Some(env_name) = raw_key.strip_prefix("env:") {
+                if let Some(v) = non_empty_env(env_name.trim()) {
+                    return Some(v);
+                }
+            } else {
+                return Some(raw_key.to_string());
+            }
+        }
+    }
+    if let Some(sec) = effective_vault
+        .and_then(|v| v.get_secret(&format!("model_conn_key:{conn_id}")).ok().flatten())
+        .filter(|s| !s.trim().is_empty())
+    {
+        return Some(sec);
+    }
+    let parsed_url = Url::parse(endpoint).ok();
+    let https_host = parsed_url
+        .as_ref()
+        .filter(|u| u.scheme() == "https" && u.port_or_known_default() == Some(443))
+        .and_then(Url::host_str);
+    if https_host == Some("api.openai.com") {
+        if let Some(v) = non_empty_env("OPENAI_API_KEY") {
+            return Some(v);
+        }
+    }
+    if protocol == ModelProtocol::AnthropicMessages || https_host == Some("api.anthropic.com") {
+        if let Some(v) = non_empty_env("ANTHROPIC_API_KEY") {
+            return Some(v);
+        }
+    }
+    if protocol == ModelProtocol::Gemini || https_host == Some("generativelanguage.googleapis.com") {
+        if let Some(v) = non_empty_env("GEMINI_API_KEY") {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Resolve the effective `ModelRouteConfig` for an IM turn, applying `model_override`
+/// from `ImThreadBinding` when present and resolvable.
+/// Returns `(effective_route, matched_model_opt, is_override_active)`.
+pub fn resolve_im_effective_model_route(
+    store: &Store,
+    vault: Option<&Vault>,
+    default_route: &ModelRouteConfig,
+    model_override: Option<&str>,
+) -> (ModelRouteConfig, Option<ImAvailableModel>, bool) {
+    let models = list_im_available_models(store, default_route);
+    let default_match = || {
+        models
+            .iter()
+            .find(|m| m.connection_id == default_route.connection_id && m.model_id == default_route.model)
+            .cloned()
+    };
+    let Some(sel) = model_override.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (default_route.clone(), default_match(), false);
+    };
+    let ImModelMatch::Found(matched) = match_im_model_selector(&models, sel) else {
+        return (default_route.clone(), default_match(), false);
+    };
+    if matched.connection_id == default_route.connection_id && matched.model_id == default_route.model {
+        return (default_route.clone(), Some(matched), true);
+    }
+    if matched.connection_id != default_route.connection_id && matched.base_url.trim().is_empty() {
+        return (default_route.clone(), default_match(), false);
+    }
+
+    let mut effective = default_route.clone();
+    effective.connection_id = matched.connection_id.clone();
+    effective.model = matched.model_id.clone();
+    if !matched.base_url.trim().is_empty() {
+        effective.endpoint = matched.base_url.clone();
+    }
+    effective.protocol = matched.protocol;
+    if let Some(cw) = matched.context_window {
+        effective.context_window = cw;
+    }
+    effective.compact_threshold_tokens = matched.compact_threshold_tokens;
+    effective.max_output_tokens = matched.max_output_tokens;
+    effective.temperature = matched.temperature;
+    effective.top_p = matched.top_p;
+    effective.top_k = matched.top_k;
+    effective.reasoning_effort = None;
+
+    let conns = applied_config_connections(store);
+    let conn_val = conns.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(matched.connection_id.as_str()));
+    let same_conn = matched.connection_id == default_route.connection_id;
+    if !same_conn {
+        effective.headers.clear();
+    }
+    if let Some(hdrs) = conn_val.and_then(|c| c.get("headers")).and_then(Value::as_object) {
+        effective.headers.clear();
+        for (k, v) in hdrs {
+            if let Some(vs) = v.as_str() {
+                effective.headers.insert(k.clone(), vs.to_string());
+            }
+        }
+    }
+    if !same_conn || effective.api_key.trim().is_empty() {
+        let resolved = resolve_connection_key_for_im(
+            store, vault, conn_val, &matched.connection_id, &effective.endpoint, effective.protocol,
+        );
+        if !same_conn {
+            effective.api_key = resolved.unwrap_or_default();
+        } else if let Some(k) = resolved {
+            effective.api_key = k;
+        }
+    }
+    (effective, Some(matched), true)
+}
+
+fn binding_kv_key(channel_id: &str, thread_id: &str) -> String {
+    format!("{}{}", binding_kv_prefix(channel_id), sanitize_session_segment(thread_id))
+}
+
 fn default_channel_session_id(channel_id: &str, thread_id: &str) -> String {
-    format!(
-        "channel_{}_{}",
-        sanitize_session_segment(channel_id),
-        sanitize_session_segment(thread_id)
-    )
+    format!("channel_{}_{}", sanitize_session_segment(channel_id), sanitize_session_segment(thread_id))
+}
+
+pub fn load_im_thread_binding(store: &Store, channel_id: &str, thread_id: &str) -> Option<ImThreadBinding> {
+    load_kv_json(store, &binding_kv_key(channel_id, thread_id))
 }
 
 pub fn resolve_im_thread_binding(
@@ -380,28 +1544,22 @@ pub fn resolve_im_thread_binding(
     channel_id: &str,
     thread_id: &str,
     default_workspace: &Path,
-) -> (String, std::path::PathBuf) {
-    let key = binding_kv_key(channel_id, thread_id);
-    if let Ok(Some(val)) = store.get_kv(&key) {
-        if let Ok(binding) = serde_json::from_value::<ImThreadBinding>(val) {
-            let sid = if binding.session_id.trim().is_empty() {
-                default_channel_session_id(channel_id, thread_id)
-            } else {
-                binding.session_id
-            };
-            let ws = binding
-                .workspace_root
-                .as_deref()
-                .map(std::path::PathBuf::from)
-                .filter(|p| p.is_dir())
-                .unwrap_or_else(|| default_workspace.to_path_buf());
-            return (sid, ws);
-        }
+) -> (String, PathBuf) {
+    if let Some(binding) = load_im_thread_binding(store, channel_id, thread_id) {
+        let sid = if binding.session_id.trim().is_empty() {
+            default_channel_session_id(channel_id, thread_id)
+        } else {
+            binding.session_id
+        };
+        let ws = binding
+            .workspace_root
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| default_workspace.to_path_buf());
+        return (sid, ws);
     }
-    (
-        default_channel_session_id(channel_id, thread_id),
-        default_workspace.to_path_buf(),
-    )
+    (default_channel_session_id(channel_id, thread_id), default_workspace.to_path_buf())
 }
 
 fn save_im_thread_binding(
@@ -410,198 +1568,453 @@ fn save_im_thread_binding(
     thread_id: &str,
     binding: &ImThreadBinding,
 ) -> Result<(), String> {
-    let key = binding_kv_key(channel_id, thread_id);
-    let val = serde_json::to_value(binding).map_err(|e| e.to_string())?;
-    store.set_kv(&key, &val).map_err(|e| e.to_string())
+    save_kv_json(store, &binding_kv_key(channel_id, thread_id), binding)
 }
 
-fn expand_tilde_path(raw: &str) -> std::path::PathBuf {
+fn expand_tilde_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            return std::path::PathBuf::from(home).join(rest);
+        if let Some(home) = user_home_dir() {
+            return home.join(rest);
         }
     } else if trimmed == "~" {
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            return std::path::PathBuf::from(home);
+        if let Some(home) = user_home_dir() {
+            return home;
         }
     }
-    std::path::PathBuf::from(trimmed)
+    PathBuf::from(trimmed)
 }
 
-/// Handle built-in IM slash commands (`/new`, `/sessions`, `/use`, `/workspace`, `/status`, `/help`)
-/// directly in the gateway without invoking an LLM turn.
+fn im_slash_command_menu(locale: &str) -> String {
+    im_t(locale, ["Nola IM 命令列表：\n/command [命令] [参数] — 显示此菜单或执行命令（别名：/cmd、/commands、/help）\n/status — 查看当前渠道、会话、模型、语言与工作区\n/model [编号|模型ID] — 查看当前模型或切换模型（/model default 恢复默认）\n/lang [语言代码] — 查看或切换回复语言（/lang default 恢复默认）\n/new — 为当前聊天开启新会话（别名：/clear）\n/sessions — 列出最近的 Nola 会话\n/use <id> — 切换到已有会话（完整 ID 或前缀）\n/history [n] — 查看当前会话最近 N 条消息（默认 10，最多 30）\n/compact — 立即压缩当前会话上下文\n/workspace [路径] — 查看或切换当前聊天的工作区目录\n/skills — 列出已安装的技能\n/memory [关键词] — 搜索或列出最近的记忆\n/goals — 列出活跃目标\n/mcp — 列出已配置的 MCP 服务器\n/tools [关键词] — 列出可用工具", "Nola IM 指令清單：\n/command [指令] [參數] — 顯示此選單或執行指令（別名：/cmd、/commands、/help）\n/status — 檢視目前頻道、工作階段、模型、語言與工作區\n/model [編號|模型ID] — 檢視目前模型或切換模型（/model default 恢復預設）\n/lang [語言代碼] — 檢視或切換回覆語言（/lang default 恢復預設）\n/new — 為目前聊天開啟新工作階段（別名：/clear）\n/sessions — 列出最近的 Nola 工作階段\n/use <id> — 切換至既有工作階段（完整 ID 或前綴）\n/history [n] — 檢視目前工作階段最近 N 則訊息（預設 10，最多 30）\n/compact — 立即壓縮目前工作階段上下文\n/workspace [路徑] — 檢視或切換目前聊天的工作區目錄\n/skills — 列出已安裝的技能\n/memory [關鍵字] — 搜尋或列出最近的記憶\n/goals — 列出進行中目標\n/mcp — 列出已設定的 MCP 伺服器\n/tools [關鍵字] — 列出可用工具", "Nola IM コマンド一覧：\n/command [名前] [引数] — このメニューを表示またはコマンドを実行（別名: /cmd, /commands, /help）\n/status — 現在のチャンネル・セッション・モデル・言語・ワークスペースを表示\n/model [番号|モデルID] — 現在のモデルを確認または切替（/model default で既定に戻す）\n/lang [言語コード] — 言語を確認または切替（/lang default で既定に戻す）\n/new — このチャットで新しいセッションを開始（別名: /clear）\n/sessions — 最近の Nola セッションを一覧表示\n/use <id> — 既存のセッションに切替（完全 ID または先頭一致）\n/history [n] — 現在のセッションの直近 N 件のメッセージを表示（既定 10、最大 30）\n/compact — 現在のセッションコンテキストを圧縮\n/workspace [パス] — ワークスペースディレクトリを表示または切替\n/skills — インストール済みスキルを一覧表示\n/memory [クエリ] — 最近の記憶を検索または一覧表示\n/goals — アクティブな目標を一覧表示\n/mcp — 設定済み MCP サーバーを一覧表示\n/tools [クエリ] — 利用可能なツールを一覧表示", "Nola IM 명령어 목록:\n/command [이름] [인수] — 이 메뉴 표시 또는 명령 실행 (별칭: /cmd, /commands, /help)\n/status — 현재 채널, 세션, 모델, 언어 및 워크스페이스 표시\n/model [번호|모델ID] — 현재 모델 확인 또는 전환 (/model default 로 기본값 복원)\n/lang [언어코드] — 응답 언어 확인 또는 전환 (/lang default 로 기본값 복원)\n/new — 이 채팅에서 새 세션 시작 (별칭: /clear)\n/sessions — 최근 Nola 세션 목록\n/use <id> — 기존 세션으로 전환 (전체 ID 또는 접두사)\n/history [n] — 현재 세션의 최근 N개 메시지 표시 (기본 10, 최대 30)\n/compact — 현재 세션 컨텍스트 즉시 압축\n/workspace [경로] — 워크스페이스 디렉터리 표시 또는 전환\n/skills — 설치된 스킬 목록\n/memory [검색어] — 최근 메모리 검색 또는 목록\n/goals — 활성 목표 목록\n/mcp — 구성된 MCP 서버 목록\n/tools [검색어] — 사용 가능한 도구 목록", "Nola IM-Befehle:\n/command [Name] [Args] — Dieses Menü anzeigen oder Befehl ausführen (Alias: /cmd, /commands, /help)\n/status — Kanal, Sitzung, Modell, Sprache & Arbeitsbereich anzeigen\n/model [Nr|Modell-ID] — Aktives Modell anzeigen oder wechseln (/model default für Standard)\n/lang [Code] — Sprache anzeigen oder wechseln (/lang default für Standard)\n/new — Neue Sitzung für diesen Chat starten (Alias: /clear)\n/sessions — Letzte Nola-Sitzungen auflisten\n/use <id> — Zu vorhandener Sitzung wechseln (volle ID oder Präfix)\n/history [n] — Letzte N Nachrichten dieser Sitzung anzeigen (Standard 10, max. 30)\n/compact — Aktuellen Sitzungskontext jetzt komprimieren\n/workspace [Pfad] — Arbeitsverzeichnis anzeigen oder wechseln\n/skills — Installierte Skills auflisten\n/memory [Suche] — Erinnerungen durchsuchen oder auflisten\n/goals — Aktive Ziele auflisten\n/mcp — Konfigurierte MCP-Server auflisten\n/tools [Suche] — Verfügbare Werkzeuge auflisten", "Comandos IM de Nola:\n/command [nombre] [args] — Mostrar este menú o ejecutar un comando (alias: /cmd, /commands, /help)\n/status — Ver canal, sesión, modelo, idioma y espacio de trabajo\n/model [nº|ID] — Ver modelo activo o cambiarlo (/model default para restablecer)\n/lang [código] — Ver o cambiar idioma (/lang default para restablecer)\n/new — Iniciar una nueva sesión para este chat (alias: /clear)\n/sessions — Listar sesiones recientes de Nola\n/use <id> — Cambiar a una sesión existente (ID completo o prefijo)\n/history [n] — Mostrar los últimos N mensajes de esta sesión (predeterminado 10, máx. 30)\n/compact — Compactar ahora el contexto de la sesión actual\n/workspace [ruta] — Ver o cambiar el directorio de trabajo\n/skills — Listar habilidades instaladas\n/memory [consulta] — Buscar o listar memorias recientes\n/goals — Listar objetivos activos\n/mcp — Listar servidores MCP configurados\n/tools [consulta] — Listar herramientas disponibles", "Commandes IM Nola :\n/command [nom] [args] — Afficher ce menu ou exécuter une commande (alias : /cmd, /commands, /help)\n/status — Afficher le canal, la session, le modèle, la langue et l'espace de travail\n/model [n°|ID] — Afficher ou changer le modèle actif (/model default pour réinitialiser)\n/lang [code] — Afficher ou changer la langue (/lang default pour réinitialiser)\n/new — Démarrer une nouvelle session pour ce chat (alias : /clear)\n/sessions — Lister les sessions Nola récentes\n/use <id> — Basculer vers une session existante (ID complet ou préfixe)\n/history [n] — Afficher les N derniers messages (par défaut 10, max 30)\n/compact — Compacter le contexte de la session maintenant\n/workspace [chemin] — Afficher ou changer le répertoire de travail\n/skills — Lister les compétences installées\n/memory [requête] — Rechercher ou lister les mémoires récentes\n/goals — Lister les objectifs actifs\n/mcp — Lister les serveurs MCP configurés\n/tools [requête] — Lister les outils disponibles", "Команды Nola IM:\n/command [имя] [арг] — Показать меню или выполнить команду (синонимы: /cmd, /commands, /help)\n/status — Показать канал, сессию, модель, язык и рабочую папку\n/model [№|ID] — Показать активную модель или переключить (/model default для сброса)\n/lang [код] — Показать или сменить язык (/lang default для сброса)\n/new — Начать новую сессию для этого чата (синоним: /clear)\n/sessions — Список недавних сессий Nola\n/use <id> — Переключиться на существующую сессию (полный ID или префикс)\n/history [n] — Показать последние N сообщений сессии (по умолч. 10, макс. 30)\n/compact — Сжать контекст текущей сессии\n/workspace [путь] — Показать или сменить рабочую папку\n/skills — Список установленных навыков\n/memory [запрос] — Поиск или список недавних воспоминаний\n/goals — Список активных целей\n/mcp — Список настроенных серверов MCP\n/tools [запрос] — Список доступных инструментов", "Nola IM Commands:\n/command [name] [args] — Show this menu or run a command (alias: /cmd, /commands, /help)\n/status — Show current channel, session, model, language & workspace\n/model [index|id] — Show active model or switch model (/model default to reset)\n/lang [code] — Show or switch reply language (/lang default to reset)\n/new — Start a fresh session for this chat (alias: /clear)\n/sessions — List recent Nola sessions\n/use <id> — Bind this chat to an existing session (full ID or prefix)\n/history [n] — Show last N (default 10, max 30) messages in this session\n/compact — Compact current session context now\n/workspace [path] — Show or switch workspace directory for this chat\n/skills — List installed skills\n/memory [query] — Search or list recent memories\n/goals — List active goals\n/mcp — List configured MCP servers\n/tools [query] — List available tools"]).to_string()
+}
+
+fn im_unknown_command_text(locale: &str, cmd_display: &str) -> String {
+    im_fmt(locale, ["未知命令「{cmd_display}」。发送 /command 或 /help 查看可用命令。", "未知指令「{cmd_display}」。傳送 /command 或 /help 檢視可用指令。", "不明なコマンド「{cmd_display}」です。/command または /help で利用可能なコマンドを確認してください。", "알 수 없는 명령어 '{cmd_display}'입니다. /command 또는 /help 로 사용 가능한 명령어를 확인하세요.", "Unbekannter Befehl '{cmd_display}'. Sende /command oder /help für verfügbare Befehle.", "Comando desconocido '{cmd_display}'. Envía /command o /help para ver los comandos disponibles.", "Commande inconnue « {cmd_display} ». Envoyez /command ou /help pour la liste des commandes.", "Неизвестная команда «{cmd_display}». Отправьте /command или /help для списка команд.", "Unknown command '{cmd_display}'. Send /command or /help to list available commands."], &[("cmd_display", &format!("{}", cmd_display))])
+}
+
+fn im_untitled_label(locale: &str) -> &'static str {
+    im_t(locale, ["(无标题)", "(無標題)", "(無題)", "(제목 없음)", "(ohne Titel)", "(sin título)", "(sans titre)", "(без названия)", "(untitled)"])
+}
+
+fn im_model_source_tag(locale: &str, is_override: bool) -> &'static str {
+    let (ov, def) = im_t(locale, [("当前会话切换", "全局默认"), ("目前工作階段切換", "全域預設"), ("セッション切替", "既定"), ("세션 재정의", "전역 기본값"), ("Sitzungsauswahl", "Standard"), ("selección de sesión", "predeterminado"), ("choix de session", "par défaut"), ("выбрано для сессии", "по умолчанию"), ("session override", "default")]);
+    if is_override { ov } else { def }
+}
+
+fn im_format_status(
+    locale: &str,
+    channel_name: &str,
+    channel_kind: &str,
+    cur_sid: &str,
+    model_label: &str,
+    model_tag: &str,
+    ws_display: &str,
+) -> String {
+    let lang_name = im_locale_display_name(locale);
+    im_fmt(locale, ["渠道：{channel_name} ({channel_kind})\n会话：{cur_sid}\n模型：{model_label}（{model_tag}）\n语言：{lang_name} ({locale})\n工作区：{ws_display}", "頻道：{channel_name} ({channel_kind})\n工作階段：{cur_sid}\n模型：{model_label}（{model_tag}）\n語言：{lang_name} ({locale})\n工作區：{ws_display}", "チャンネル：{channel_name} ({channel_kind})\nセッション：{cur_sid}\nモデル：{model_label}（{model_tag}）\n言語：{lang_name} ({locale})\nワークスペース：{ws_display}", "채널: {channel_name} ({channel_kind})\n세션: {cur_sid}\n모델: {model_label} ({model_tag})\n언어: {lang_name} ({locale})\n워크스페이스: {ws_display}", "Kanal: {channel_name} ({channel_kind})\nSitzung: {cur_sid}\nModell: {model_label} ({model_tag})\nSprache: {lang_name} ({locale})\nArbeitsbereich: {ws_display}", "Canal: {channel_name} ({channel_kind})\nSesión: {cur_sid}\nModelo: {model_label} ({model_tag})\nIdioma: {lang_name} ({locale})\nEspacio de trabajo: {ws_display}", "Canal : {channel_name} ({channel_kind})\nSession : {cur_sid}\nModèle : {model_label} ({model_tag})\nLangue : {lang_name} ({locale})\nEspace de travail : {ws_display}", "Канал: {channel_name} ({channel_kind})\nСессия: {cur_sid}\nМодель: {model_label} ({model_tag})\nЯзык: {lang_name} ({locale})\nРабочая папка: {ws_display}", "Channel: {channel_name} ({channel_kind})\nSession: {cur_sid}\nModel: {model_label} ({model_tag})\nLanguage: {lang_name} ({locale})\nWorkspace: {ws_display}"], &[("channel_name", channel_name), ("channel_kind", channel_kind), ("cur_sid", cur_sid), ("model_label", model_label), ("model_tag", model_tag), ("lang_name", lang_name), ("locale", locale), ("ws_display", ws_display)])
+}
+
+fn im_format_lang_info(locale: &str) -> String {
+    let (lang_name, supported) = (im_locale_display_name(locale), SUPPORTED_IM_LOCALES.join(", "));
+    im_fmt(locale, ["当前语言：{lang_name} ({locale})\n支持语言：{supported}\n用法：/lang <语言代码>（例如 /lang en、/lang ja）或 /lang default 恢复默认", "目前語言：{lang_name} ({locale})\n支援語言：{supported}\n用法：/lang <語言代碼>（例如 /lang en、/lang ja）或 /lang default 恢復預設", "現在の言語：{lang_name} ({locale})\n対応言語：{supported}\n使い方：/lang <言語コード>（例：/lang en、/lang zh-Hans）または /lang default で既定に戻す", "현재 언어: {lang_name} ({locale})\n지원 언어: {supported}\n사용법: /lang <언어코드> (예: /lang en, /lang zh-Hans) 또는 /lang default 로 기본값 복원", "Aktuelle Sprache: {lang_name} ({locale})\nUnterstützte Sprachen: {supported}\nVerwendung: /lang <Code> (z. B. /lang en, /lang zh-Hans) oder /lang default zum Zurücksetzen", "Idioma actual: {lang_name} ({locale})\nIdiomas admitidos: {supported}\nUso: /lang <código> (p. ej. /lang en, /lang zh-Hans) o /lang default para restablecer", "Langue actuelle : {lang_name} ({locale})\nLangues prises en charge : {supported}\nUtilisation : /lang <code> (ex. /lang en, /lang zh-Hans) ou /lang default pour réinitialiser", "Текущий язык: {lang_name} ({locale})\nПоддерживаемые языки: {supported}\nИспользование: /lang <код> (напр. /lang en, /lang zh-Hans) или /lang default для сброса", "Current language: {lang_name} ({locale})\nSupported languages: {supported}\nUsage: /lang <code> (e.g. /lang zh-Hans, /lang ja) or /lang default to reset"], &[("lang_name", lang_name), ("locale", locale), ("supported", &supported)])
+}
+
+fn im_format_lang_switched(new_locale: &str, is_reset: bool) -> String {
+    let templates = if is_reset {
+        ["已恢复默认语言：{lang_name} ({new_locale})", "已恢復預設語言：{lang_name} ({new_locale})", "既定の言語に戻しました：{lang_name} ({new_locale})", "기본 언어로 복원했습니다: {lang_name} ({new_locale})", "Auf Standardsprache zurückgesetzt: {lang_name} ({new_locale})", "Idioma restablecido al predeterminado: {lang_name} ({new_locale})", "Langue réinitialisée par défaut : {lang_name} ({new_locale})", "Язык сброшен по умолчанию: {lang_name} ({new_locale})", "Reset language to default: {lang_name} ({new_locale})"]
+    } else {
+        ["已切换语言为：{lang_name} ({new_locale})", "已切換語言為：{lang_name} ({new_locale})", "言語を切り替えました：{lang_name} ({new_locale})", "언어가 전환되었습니다: {lang_name} ({new_locale})", "Sprache gewechselt zu: {lang_name} ({new_locale})", "Idioma cambiado a: {lang_name} ({new_locale})", "Langue changée pour : {lang_name} ({new_locale})", "Язык переключён на: {lang_name} ({new_locale})", "Switched language to: {lang_name} ({new_locale})"]
+    };
+    im_fmt(new_locale, templates, &[("lang_name", im_locale_display_name(new_locale)), ("new_locale", new_locale)])
+}
+
+fn im_format_lang_invalid(locale: &str, arg: &str) -> String {
+    let supported = SUPPORTED_IM_LOCALES.join(", ");
+    im_fmt(locale, ["不支持的语言「{arg}」。可选：{supported}（或 default）", "不支援的語言「{arg}」。可選：{supported}（或 default）", "未対応の言語「{arg}」です。指定可能：{supported}（または default）", "지원하지 않는 언어 '{arg}'입니다. 사용 가능: {supported} (또는 default)", "Nicht unterstützte Sprache '{arg}'. Verfügbar: {supported} (oder default)", "Idioma no admitido '{arg}'. Opciones: {supported} (o default)", "Langue non prise en charge « {arg} ». Options : {supported} (ou default)", "Неподдерживаемый язык «{arg}». Доступно: {supported} (или default)", "Unsupported language '{arg}'. Available: {supported} (or default)"], &[("arg", arg), ("supported", &supported)])
+}
+
+fn im_format_model_list(
+    locale: &str,
+    active_route: &ModelRouteConfig,
+    active_matched: Option<&ImAvailableModel>,
+    is_override: bool,
+    models: &[ImAvailableModel],
+) -> String {
+    let active_name = active_matched.map_or(active_route.model.as_str(), |m| m.display_name.as_str());
+    let active_provider = active_matched.map_or(active_route.connection_id.as_str(), |m| m.provider.as_str());
+    let tag = im_model_source_tag(locale, is_override);
+    let mut lines = vec![im_fmt(locale, ["当前模型：{active_name}（{active_provider} · {tag}）", "目前模型：{active_name}（{active_provider} · {tag}）", "現在のモデル：{active_name}（{active_provider} · {tag}）", "현재 모델: {active_name} ({active_provider} · {tag})", "Aktives Modell: {active_name} ({active_provider} · {tag})", "Modelo activo: {active_name} ({active_provider} · {tag})", "Modèle actif : {active_name} ({active_provider} · {tag})", "Активная модель: {active_name} ({active_provider} · {tag})", "Active model: {active_name} ({active_provider} · {tag})"], &[("active_name", active_name), ("active_provider", active_provider), ("tag", tag)])];
+    if !models.is_empty() {
+        lines.push(im_t(locale, ["可用模型：", "可用模型：", "利用可能なモデル：", "사용 가능한 모델:", "Verfügbare Modelle:", "Modelos disponibles:", "Modèles disponibles :", "Доступные модели:", "Available models:"]).to_string());
+    }
+    for (i, m) in models.iter().take(25).enumerate() {
+        let marker = if m.connection_id == active_route.connection_id && m.model_id == active_route.model { "* " } else { "  " };
+        if m.display_name == m.model_id {
+            lines.push(format!("{marker}{}. {} ({})", i + 1, m.model_id, m.provider));
+        } else {
+            lines.push(format!("{marker}{}. {} [{}] ({})", i + 1, m.display_name, m.model_id, m.provider));
+        }
+    }
+    if models.len() > 25 {
+        lines.push(im_more_items_text(locale, models.len() - 25));
+    }
+    lines.push(im_t(locale, ["用法：/model <编号|模型ID> 切换模型，或 /model default 恢复默认", "用法：/model <編號|模型ID> 切換模型，或 /model default 恢復預設", "使い方：/model <番号|モデルID> で切替、または /model default で既定に戻す", "사용법: /model <번호|모델ID> 로 전환 또는 /model default 로 기본값 복원", "Verwendung: /model <Nr|Modell-ID> zum Wechseln oder /model default zum Zurücksetzen", "Uso: /model <nº|ID> para cambiar o /model default para restablecer", "Utilisation : /model <n°|ID> pour changer ou /model default pour réinitialiser", "Использование: /model <№|ID> для переключения или /model default для сброса", "Usage: /model <index|model_id> to switch, or /model default to reset"]).to_string());
+    lines.join("\n")
+}
+
+fn im_more_items_text(locale: &str, more: usize) -> String {
+    im_fmt(locale, ["… 还有 {more} 项。", "… 還有 {more} 項。", "… 他 {more} 件。", "… 외 {more}개.", "… und {more} weitere.", "… y {more} más.", "… et {more} autres.", "… и ещё {more}.", "… and {more} more."], &[("more", &more.to_string())])
+}
+
+fn is_ascii_command_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// Handle built-in IM slash commands (`/`, `/command`, `/help`, `/status`, `/model`, `/lang`,
+/// `/new`, `/clear`, `/sessions`, `/use`, `/history`, `/compact`, `/workspace`, `/skills`,
+/// `/memory`, `/goals`, `/mcp`, `/tools`) directly in the gateway without invoking an LLM turn.
 pub fn try_handle_im_slash_command(
     store: &Store,
     channel: &MessagingChannel,
     thread_id: &str,
     default_workspace: &Path,
+    current_route: &ModelRouteConfig,
     text: &str,
 ) -> Option<String> {
+    try_handle_im_slash_command_inner(store, channel, thread_id, default_workspace, current_route, text, 0)
+}
+
+fn try_handle_im_slash_command_inner(
+    store: &Store,
+    channel: &MessagingChannel,
+    thread_id: &str,
+    default_workspace: &Path,
+    current_route: &ModelRouteConfig,
+    text: &str,
+    depth: u8,
+) -> Option<String> {
     let trimmed = text.trim();
-    if !trimmed.starts_with('/') {
+    let after_slash = trimmed.strip_prefix('/').or_else(|| trimmed.strip_prefix('／'))?;
+    let existing_binding = load_im_thread_binding(store, &channel.id, thread_id);
+    let locale = resolve_im_locale(existing_binding.as_ref(), &channel.kind);
+
+    let rest_trimmed = after_slash.trim_start();
+    if rest_trimmed.is_empty() {
+        return Some(im_slash_command_menu(locale));
+    }
+    let mut parts = rest_trimmed.splitn(2, char::is_whitespace);
+    let raw_cmd = parts.next().unwrap_or("");
+    if raw_cmd.contains('/') || raw_cmd.contains('／') {
         return None;
     }
-    let mut parts = trimmed.splitn(2, char::is_whitespace);
-    let raw_cmd = parts.next().unwrap_or("");
-    // Strip optional Telegram bot mention suffix like `/new@MyBot`
-    let cmd = raw_cmd.split('@').next().unwrap_or(raw_cmd).to_ascii_lowercase();
+    let cmd_name = raw_cmd.split('@').next().unwrap_or(raw_cmd).to_ascii_lowercase();
     let arg = parts.next().map(str::trim).unwrap_or("");
+    let cmd = format!("/{cmd_name}");
 
     let (cur_sid, cur_ws) = resolve_im_thread_binding(store, &channel.id, thread_id, default_workspace);
+    let cur_locale_override = existing_binding.as_ref().and_then(|b| b.locale.clone());
+    let cur_model_override = existing_binding.as_ref().and_then(|b| b.model_override.clone());
+    let save_binding = |sid: String, ws: String, loc: Option<String>, model: Option<String>| {
+        let binding = ImThreadBinding {
+            session_id: sid,
+            workspace_root: Some(ws),
+            locale: loc,
+            model_override: model,
+            updated_at_ms: now_ms(),
+        };
+        save_im_thread_binding(store, &channel.id, thread_id, &binding).map(|()| binding)
+    };
+    let cur_ws_str = || cur_ws.to_string_lossy().into_owned();
 
     match cmd.as_str() {
-        "/help" => Some(
-            "Nola IM Commands:\n\
-             /new — Start a fresh session for this chat\n\
-             /sessions — List recent Nola sessions\n\
-             /use <id> — Bind this chat to an existing session (full ID or prefix)\n\
-             /workspace <path> — Switch workspace directory for this chat\n\
-             /status — Show current bound session & workspace"
-                .to_string(),
-        ),
-        "/status" => Some(format!(
-            "Channel: {} ({})\nSession: {}\nWorkspace: {}",
-            channel.name,
-            channel.kind,
-            cur_sid,
-            cur_ws.display()
-        )),
-        "/new" => {
-            let short: String = new_id().chars().take(8).collect();
-            let next_sid = format!(
-                "{}_{}",
-                default_channel_session_id(&channel.id, thread_id),
-                short
-            );
-            let binding = ImThreadBinding {
-                session_id: next_sid.clone(),
-                workspace_root: Some(cur_ws.to_string_lossy().into_owned()),
-                updated_at_ms: now_ms(),
+        "/help" => Some(im_slash_command_menu(locale)),
+        "/command" | "/commands" | "/cmd" => {
+            if arg.is_empty() || depth >= 2 {
+                Some(im_slash_command_menu(locale))
+            } else {
+                let unwrapped = if arg.starts_with('/') || arg.starts_with('／') { arg.to_string() } else { format!("/{arg}") };
+                try_handle_im_slash_command_inner(store, channel, thread_id, default_workspace, current_route, &unwrapped, depth + 1)
+                    .or_else(|| Some(im_unknown_command_text(locale, arg)))
+            }
+        }
+        "/status" => {
+            let (eff_route, matched, is_override) = resolve_im_effective_model_route(store, None, current_route, cur_model_override.as_deref());
+            let model_label = match matched {
+                Some(ref m) => format!("{} ({})", m.display_name, m.provider),
+                None => format!("{} ({})", eff_route.model, eff_route.connection_id),
             };
-            match save_im_thread_binding(store, &channel.id, thread_id, &binding) {
-                Ok(()) => Some(format!(
-                    "Started new session: {next_sid}\nWorkspace: {}",
-                    cur_ws.display()
-                )),
-                Err(e) => Some(format!("Failed to start new session: {e}")),
+            Some(im_format_status(locale, &channel.name, &channel.kind, &cur_sid, &model_label, im_model_source_tag(locale, is_override), &cur_ws.display().to_string()))
+        }
+        "/lang" => {
+            if arg.is_empty() {
+                return Some(im_format_lang_info(locale));
+            }
+            let (next_loc, is_reset) = if is_reset_keyword(arg) {
+                (None, true)
+            } else if let Some(loc) = normalize_im_locale(arg) {
+                (Some(loc.to_string()), false)
+            } else {
+                return Some(im_format_lang_invalid(locale, arg));
+            };
+            match save_binding(cur_sid, cur_ws_str(), next_loc, cur_model_override) {
+                Ok(binding) => {
+                    let resolved = resolve_im_locale(Some(&binding), &channel.kind);
+                    Some(im_format_lang_switched(resolved, is_reset))
+                }
+                Err(e) => Some(im_fmt(locale, ["保存语言设置失败：{e}", "儲存語言設定失敗：{e}", "言語設定の保存に失敗しました：{e}", "언어 설정 저장 실패: {e}", "Spracheinstellung konnte nicht gespeichert werden: {e}", "Error al guardar el idioma: {e}", "Échec de l'enregistrement de la langue : {e}", "Не удалось сохранить язык: {e}", "Failed to save language setting: {e}"], &[("e", &e)])),
+            }
+        }
+        "/model" => {
+            let models = list_im_available_models(store, current_route);
+            if arg.is_empty() {
+                let (eff_route, matched, is_override) = resolve_im_effective_model_route(store, None, current_route, cur_model_override.as_deref());
+                return Some(im_format_model_list(locale, &eff_route, matched.as_ref(), is_override, &models));
+            }
+            if is_reset_keyword(arg) {
+                return match save_binding(cur_sid, cur_ws_str(), cur_locale_override, None) {
+                    Ok(_) => Some(im_fmt(locale, ["已恢复默认模型：{def_model}（{def_prov}）", "已恢復預設模型：{def_model}（{def_prov}）", "既定のモデルに戻しました：{def_model}（{def_prov}）", "기본 모델로 복원했습니다: {def_model} ({def_prov})", "Auf Standardmodell zurückgesetzt: {def_model} ({def_prov})", "Restablecido al modelo predeterminado: {def_model} ({def_prov})", "Modèle réinitialisé par défaut : {def_model} ({def_prov})", "Модель сброшена по умолчанию: {def_model} ({def_prov})", "Reverted to default model: {def_model} ({def_prov})"], &[("def_model", &current_route.model), ("def_prov", &current_route.connection_id)])),
+                    Err(e) => Some(im_fmt(locale, ["重置模型失败：{e}", "重設模型失敗：{e}", "モデルのリセットに失敗しました：{e}", "모델 초기화 실패: {e}", "Modell konnte nicht zurückgesetzt werden: {e}", "Error al restablecer el modelo: {e}", "Échec de la réinitialisation du modèle : {e}", "Не удалось сбросить модель: {e}", "Failed to reset model: {e}"], &[("e", &e)])),
+                };
+            }
+            match match_im_model_selector(&models, arg) {
+                ImModelMatch::Found(chosen) => match save_binding(cur_sid, cur_ws_str(), cur_locale_override, Some(chosen.id.clone())) {
+                    Ok(_) => Some(im_fmt(locale, ["已切换模型为：{0}（{1}）", "已切換模型為：{0}（{1}）", "モデルを切り替えました：{0}（{1}）", "모델이 전환되었습니다: {0} ({1})", "Modell gewechselt zu: {0} ({1})", "Modelo cambiado a: {0} ({1})", "Modèle changé pour : {0} ({1})", "Модель переключена на: {0} ({1})", "Switched model to: {0} ({1})"], &[("0", &chosen.display_name), ("1", &chosen.provider)])),
+                    Err(e) => Some(im_fmt(locale, ["切换模型失败：{e}", "切換模型失敗：{e}", "モデルの切替に失敗しました：{e}", "모델 전환 실패: {e}", "Modellwechsel fehlgeschlagen: {e}", "Error al cambiar de modelo: {e}", "Échec du changement de modèle : {e}", "Не удалось переключить модель: {e}", "Failed to switch model: {e}"], &[("e", &e)])),
+                },
+                ImModelMatch::Ambiguous(n) => Some(im_fmt(locale, ["「{arg}」匹配到 {n} 个模型，请输入更完整的模型 ID 或直接发送 /model 查看编号。", "「{arg}」符合 {n} 個模型，請輸入更完整的模型 ID 或執行 /model 檢視編號。", "「{arg}」は {n} 件のモデルに一致しました。より詳しい ID または /model の番号を指定してください。", "'{arg}'에 {n}개의 모델이 일치합니다. 더 정확한 ID나 /model 의 번호를 입력하세요.", "'{arg}' passt auf {n} Modelle. Bitte genauer angeben oder Nummer aus /model nutzen.", "'{arg}' coincide con {n} modelos. Sé más específico o usa el número de /model.", "« {arg} » correspond à {n} modèles. Précisez l'ID ou utilisez le numéro de /model.", "«{arg}» соответствует {n} моделям. Уточните ID или укажите номер из /model.", "Ambiguous model '{arg}' matched {n} models. Provide a more specific ID or use the number from /model."], &[("arg", arg), ("n", &n.to_string())])),
+                ImModelMatch::NotFound => Some(im_fmt(locale, ["未找到模型「{arg}」。请发送 /model 查看可用模型列表。", "找不到模型「{arg}」。請傳送 /model 檢視可用模型清單。", "モデル「{arg}」が見つかりません。/model で利用可能なモデル一覧を確認してください。", "모델 '{arg}'을(를) 찾을 수 없습니다. /model 로 사용 가능한 모델 목록을 확인하세요.", "Modell '{arg}' nicht gefunden. Nutze /model für verfügbare Modelle.", "Modelo '{arg}' no encontrado. Usa /model para ver los modelos disponibles.", "Modèle « {arg} » introuvable. Utilisez /model pour lister les modèles disponibles.", "Модель «{arg}» не найдена. Отправьте /model для списка доступных моделей.", "Model '{arg}' not found. Run /model to list available models."], &[("arg", arg)])),
+            }
+        }
+        "/new" | "/clear" => {
+            let short: String = new_id().chars().take(8).collect();
+            let next_sid = format!("{}_{}", default_channel_session_id(&channel.id, thread_id), short);
+            match save_binding(next_sid.clone(), cur_ws_str(), cur_locale_override, cur_model_override) {
+                Ok(_) => Some(im_fmt(locale, ["已开启新会话：{next_sid}\n工作区：{0}", "已開啟新工作階段：{next_sid}\n工作區：{0}", "新しいセッションを開始しました：{next_sid}\nワークスペース：{0}", "새 세션을 시작했습니다: {next_sid}\n워크스페이스: {0}", "Neue Sitzung gestartet: {next_sid}\nArbeitsbereich: {0}", "Nueva sesión iniciada: {next_sid}\nEspacio de trabajo: {0}", "Nouvelle session démarrée : {next_sid}\nEspace de travail : {0}", "Начата новая сессия: {next_sid}\nРабочая папка: {0}", "Started new session: {next_sid}\nWorkspace: {0}"], &[("next_sid", &next_sid), ("0", &cur_ws.display().to_string())])),
+                Err(e) => Some(im_fmt(locale, ["开启新会话失败：{e}", "開啟新工作階段失敗：{e}", "新しいセッションの開始に失敗しました：{e}", "새 세션 시작 실패: {e}", "Neue Sitzung konnte nicht gestartet werden: {e}", "Error al iniciar nueva sesión: {e}", "Échec du démarrage d'une nouvelle session : {e}", "Не удалось начать новую сессию: {e}", "Failed to start new session: {e}"], &[("e", &e)])),
             }
         }
         "/sessions" => {
             let sessions = store.list_sessions(10).unwrap_or_default();
             if sessions.is_empty() {
-                return Some("No saved sessions yet. Send a message or run /new.".into());
+                return Some(im_t(locale, ["暂无已保存的会话。发送消息或运行 /new 开启新会话。", "尚無已儲存的工作階段。傳送訊息或執行 /new 開啟新工作階段。", "保存されたセッションはまだありません。メッセージを送信するか /new を実行してください。", "저장된 세션이 없습니다. 메시지를 보내거나 /new 를 실행하세요.", "Noch keine gespeicherten Sitzungen. Sende eine Nachricht oder /new.", "Aún no hay sesiones guardadas. Envía un mensaje o ejecuta /new.", "Aucune session enregistrée. Envoyez un message ou exécutez /new.", "Сохранённых сессий пока нет. Отправьте сообщение или выполните /new.", "No saved sessions yet. Send a message or run /new."]).to_string());
             }
-            let mut lines = vec!["Recent sessions (use `/use <id>` to switch):".to_string()];
+            let mut lines = vec![im_t(locale, ["最近会话（使用 /use <id> 切换）：", "最近工作階段（使用 /use <id> 切換）：", "最近のセッション（/use <id> で切替）：", "최근 세션 (/use <id> 로 전환):", "Letzte Sitzungen (/use <id> zum Wechseln):", "Sesiones recientes (usa /use <id> para cambiar):", "Sessions récentes (utilisez /use <id> pour basculer) :", "Недавние сессии (/use <id> для переключения):", "Recent sessions (use `/use <id>` to switch):"]).to_string()];
+            let untitled = im_untitled_label(locale);
             for s in sessions {
                 let marker = if s.id == cur_sid { "* " } else { "  " };
-                let title = if s.title.trim().is_empty() {
-                    "(untitled)"
-                } else {
-                    s.title.trim()
-                };
-                let short_id: String = s.id.chars().take(12).collect();
-                lines.push(format!("{marker}{short_id} · {title}"));
+                let title = if s.title.trim().is_empty() { untitled } else { s.title.trim() };
+                lines.push(format!("{marker}{} · {title}", s.id.chars().take(12).collect::<String>()));
             }
             Some(lines.join("\n"))
         }
         "/use" => {
             if arg.is_empty() {
-                return Some("Usage: /use <session_id_or_prefix>".into());
+                return Some(im_t(locale, ["用法：/use <会话ID或前缀>", "用法：/use <工作階段ID或前綴>", "使い方：/use <セッションIDまたは先頭文字>", "사용법: /use <세션_ID_또는_접두사>", "Verwendung: /use <Sitzungs-ID_oder_Präfix>", "Uso: /use <id_de_sesión_o_prefijo>", "Utilisation : /use <id_de_session_ou_préfixe>", "Использование: /use <ID_сессии_или_префикс>", "Usage: /use <session_id_or_prefix>"]).to_string());
             }
-            let exact = store.get_session(arg).ok().flatten();
-            let target = if let Some(s) = exact {
-                Some(s)
-            } else {
-                let matches: Vec<_> = store
-                    .list_sessions(50)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|s| s.id.starts_with(arg))
-                    .collect();
-                if matches.len() == 1 {
+            let target = match store.get_session(arg).ok().flatten() {
+                Some(s) => Some(s),
+                None => {
+                    let matches: Vec<_> = store.list_sessions(50).unwrap_or_default().into_iter().filter(|s| s.id.starts_with(arg)).collect();
+                    if matches.len() > 1 {
+                        return Some(im_fmt(locale, ["前缀「{arg}」匹配到 {n} 个会话，请提供更多字符。", "前綴「{arg}」符合 {n} 個工作階段，請提供更多字元。", "先頭「{arg}」は {n} 件のセッションに一致しました。もう少し長く指定してください。", "접두사 '{arg}'에 {n}개의 세션이 일치합니다. 더 많은 문자를 입력하세요.", "Präfix '{arg}' passt auf {n} Sitzungen. Bitte mehr Zeichen angeben.", "El prefijo '{arg}' coincide con {n} sesiones. Proporciona más caracteres.", "Le préfixe « {arg} » correspond à {n} sessions. Veuillez préciser.", "Префикс «{arg}» соответствует {n} сессиям. Укажите больше символов.", "Ambiguous prefix '{arg}' matched {n} sessions. Please provide more characters."], &[("arg", arg), ("n", &matches.len().to_string())]));
+                    }
                     matches.into_iter().next()
-                } else if matches.len() > 1 {
-                    return Some(format!(
-                        "Ambiguous prefix '{arg}' matched {} sessions. Please provide more characters.",
-                        matches.len()
-                    ));
-                } else {
-                    None
                 }
             };
             let Some(sess) = target else {
-                return Some(format!("Session '{arg}' not found. Run /sessions to list available sessions."));
+                return Some(im_fmt(locale, ["未找到会话「{arg}」。请运行 /sessions 查看可用会话。", "找不到工作階段「{arg}」。請執行 /sessions 檢視可用工作階段。", "セッション「{arg}」が見つかりません。/sessions で一覧を確認してください。", "세션 '{arg}'을(를) 찾을 수 없습니다. /sessions 로 목록을 확인하세요.", "Sitzung '{arg}' nicht gefunden. Nutze /sessions für verfügbare Sitzungen.", "Sesión '{arg}' no encontrada. Ejecuta /sessions para listar sesiones.", "Session « {arg} » introuvable. Exécutez /sessions pour la liste.", "Сессия «{arg}» не найдена. Выполните /sessions для списка сессий.", "Session '{arg}' not found. Run /sessions to list available sessions."], &[("arg", arg)]));
             };
-            let next_ws = if !sess.workspace_root.trim().is_empty()
-                && Path::new(&sess.workspace_root).is_dir()
-            {
+            let next_ws = if !sess.workspace_root.trim().is_empty() && Path::new(&sess.workspace_root).is_dir() {
                 sess.workspace_root.clone()
             } else {
-                cur_ws.to_string_lossy().into_owned()
+                cur_ws_str()
             };
-            let binding = ImThreadBinding {
-                session_id: sess.id.clone(),
-                workspace_root: Some(next_ws.clone()),
-                updated_at_ms: now_ms(),
-            };
-            match save_im_thread_binding(store, &channel.id, thread_id, &binding) {
-                Ok(()) => Some(format!(
-                    "Switched to session: {} ({})\nWorkspace: {}",
-                    sess.id,
-                    if sess.title.trim().is_empty() { "(untitled)" } else { sess.title.trim() },
-                    next_ws
-                )),
-                Err(e) => Some(format!("Failed to switch session: {e}")),
+            let title = if sess.title.trim().is_empty() { im_untitled_label(locale) } else { sess.title.trim() };
+            match save_binding(sess.id.clone(), next_ws.clone(), cur_locale_override, cur_model_override) {
+                Ok(_) => Some(im_fmt(locale, ["已切换会话：{0}（{title}）\n工作区：{next_ws}", "已切換工作階段：{0}（{title}）\n工作區：{next_ws}", "セッションを切り替えました：{0}（{title}）\nワークスペース：{next_ws}", "세션 전환됨: {0} ({title})\n워크스페이스: {next_ws}", "Zu Sitzung gewechselt: {0} ({title})\nArbeitsbereich: {next_ws}", "Cambiado a sesión: {0} ({title})\nEspacio de trabajo: {next_ws}", "Basculé vers la session : {0} ({title})\nEspace de travail : {next_ws}", "Переключено на сессию: {0} ({title})\nРабочая папка: {next_ws}", "Switched to session: {0} ({title})\nWorkspace: {next_ws}"], &[("0", &sess.id), ("title", title), ("next_ws", &next_ws)])),
+                Err(e) => Some(im_fmt(locale, ["切换会话失败：{e}", "切換工作階段失敗：{e}", "セッションの切替に失敗しました：{e}", "세션 전환 실패: {e}", "Sitzungswechsel fehlgeschlagen: {e}", "Error al cambiar de sesión: {e}", "Échec du changement de session : {e}", "Не удалось переключить сессию: {e}", "Failed to switch session: {e}"], &[("e", &e)])),
             }
         }
+        "/history" => {
+            let count = arg.split_whitespace().next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(10).clamp(1, 30);
+            let events = read_recent_session_events(store, &cur_sid, 2000);
+            let mut items = extract_channel_messages_from_events(&events, &channel.id);
+            if items.is_empty() {
+                return Some(im_fmt(locale, ["当前会话（{cur_sid}）暂无消息记录。", "目前工作階段（{cur_sid}）尚無訊息記錄。", "現在のセッション（{cur_sid}）にはまだメッセージがありません。", "현재 세션({cur_sid})에 메시지가 아직 없습니다.", "Noch keine Nachrichten in der aktuellen Sitzung ({cur_sid}).", "Aún no hay mensajes en la sesión actual ({cur_sid}).", "Aucun message dans la session actuelle ({cur_sid}) pour l'instant.", "В текущей сессии ({cur_sid}) пока нет сообщений.", "No messages in current session ({cur_sid}) yet."], &[("cur_sid", &cur_sid)]));
+            }
+            if items.len() > count {
+                items.drain(..items.len() - count);
+            }
+            let user_fallback = im_t(locale, ["用户", "用户", "ユーザー", "사용자", "Benutzer", "Usuario", "Utilisateur", "Пользователь", "User"]);
+            let mut lines = vec![im_fmt(locale, ["会话 {cur_sid} 最近 {n} 条消息：", "工作階段 {cur_sid} 最近 {n} 則訊息：", "{cur_sid} の直近 {n} 件のメッセージ：", "{cur_sid}의 최근 메시지 {n}개:", "Letzte {n} Nachricht(en) in {cur_sid}:", "Último(s) {n} mensaje(s) en {cur_sid}:", "{n} dernier(s) message(s) dans {cur_sid} :", "Последние {n} сообщений в {cur_sid}:", "Last {n} message(s) in {cur_sid}:"], &[("cur_sid", &cur_sid), ("n", &items.len().to_string())])];
+            for item in items {
+                let role = if item.direction == "inbound" {
+                    if item.sender.is_empty() { user_fallback } else { item.sender.as_str() }
+                } else {
+                    "Nola"
+                };
+                lines.push(format!("[{role}] {}", truncate_preview(&item.text, 200)));
+            }
+            Some(lines.join("\n"))
+        }
+        "/compact" => match nola_engine::compact_session_now(store, None, None, &cur_sid) {
+            Ok(val) => {
+                let get_u64 = |k: &str| val.get(k).and_then(Value::as_u64).unwrap_or(0).to_string();
+                let (before_msgs, after_msgs, tok_before, tok_after) = (get_u64("before_messages"), get_u64("after_messages"), get_u64("tokens_before"), get_u64("tokens_after"));
+                if val.get("compacted").and_then(Value::as_bool).unwrap_or(false) {
+                    Some(im_fmt(locale, ["已压缩会话 {cur_sid}：{before_msgs} -> {after_msgs} 条消息，{tok_before} -> {tok_after} tokens。", "已壓縮工作階段 {cur_sid}：{before_msgs} -> {after_msgs} 則訊息，{tok_before} -> {tok_after} tokens。", "セッション {cur_sid} を圧縮しました：{before_msgs} -> {after_msgs} 件、{tok_before} -> {tok_after} トークン。", "세션 {cur_sid} 압축 완료: 메시지 {before_msgs} -> {after_msgs}, 토큰 {tok_before} -> {tok_after}.", "Sitzung {cur_sid} komprimiert: {before_msgs} -> {after_msgs} Nachrichten, {tok_before} -> {tok_after} Tokens.", "Sesión {cur_sid} compactada: {before_msgs} -> {after_msgs} mensajes, {tok_before} -> {tok_after} tokens.", "Session {cur_sid} compactée : {before_msgs} -> {after_msgs} messages, {tok_before} -> {tok_after} jetons.", "Сессия {cur_sid} сжата: {before_msgs} -> {after_msgs} сообщений, {tok_before} -> {tok_after} токенов.", "Compacted session {cur_sid}: {before_msgs} -> {after_msgs} messages, {tok_before} -> {tok_after} tokens."], &[("cur_sid", &cur_sid), ("before_msgs", &before_msgs), ("after_msgs", &after_msgs), ("tok_before", &tok_before), ("tok_after", &tok_after)]))
+                } else {
+                    Some(im_fmt(locale, ["会话 {cur_sid} 暂无需压缩（{before_msgs} 条消息，{tok_before} tokens）。", "工作階段 {cur_sid} 暫無需壓縮（{before_msgs} 則訊息，{tok_before} tokens）。", "セッション {cur_sid} は圧縮不要です（{before_msgs} 件、{tok_before} トークン）。", "세션 {cur_sid}은(는) 압축이 필요하지 않습니다 ({before_msgs}개 메시지, {tok_before} 토큰).", "Sitzung {cur_sid} muss nicht komprimiert werden ({before_msgs} Nachrichten, {tok_before} Tokens).", "La sesión {cur_sid} no necesitaba compactación ({before_msgs} mensajes, {tok_before} tokens).", "La session {cur_sid} n'a pas besoin d'être compactée ({before_msgs} messages, {tok_before} jetons).", "Сессия {cur_sid} не требует сжатия ({before_msgs} сообщений, {tok_before} токенов).", "Session {cur_sid} did not need compaction ({before_msgs} messages, {tok_before} tokens)."], &[("cur_sid", &cur_sid), ("before_msgs", &before_msgs), ("tok_before", &tok_before)]))
+                }
+            }
+            Err(e) => Some(im_fmt(locale, ["压缩会话失败：{e}", "壓縮工作階段失敗：{e}", "セッションの圧縮に失敗しました：{e}", "세션 압축 실패: {e}", "Sitzung konnte nicht komprimiert werden: {e}", "Error al compactar la sesión: {e}", "Échec du compactage de la session : {e}", "Не удалось сжать сессию: {e}", "Failed to compact session: {e}"], &[("e", &e.to_string())])),
+        },
         "/workspace" => {
             if arg.is_empty() {
-                return Some(format!(
-                    "Current workspace: {}\nUsage: /workspace <directory_path>",
-                    cur_ws.display()
-                ));
+                return Some(im_fmt(locale, ["当前工作区：{0}\n用法：/workspace <目录路径>", "目前工作區：{0}\n用法：/workspace <目錄路徑>", "現在のワークスペース：{0}\n使い方：/workspace <ディレクトリパス>", "현재 워크스페이스: {0}\n사용법: /workspace <디렉터리_경로>", "Aktueller Arbeitsbereich: {0}\nVerwendung: /workspace <Verzeichnispfad>", "Espacio de trabajo actual: {0}\nUso: /workspace <ruta_del_directorio>", "Espace de travail actuel : {0}\nUtilisation : /workspace <chemin_du_répertoire>", "Текущая рабочая папка: {0}\nИспользование: /workspace <путь>", "Current workspace: {0}\nUsage: /workspace <directory_path>"], &[("0", &cur_ws.display().to_string())]));
             }
             let path = expand_tilde_path(arg);
             if !path.is_dir() {
-                return Some(format!("Directory does not exist: {}", path.display()));
+                return Some(im_fmt(locale, ["目录不存在：{0}", "目錄不存在：{0}", "ディレクトリが存在しません：{0}", "디렉터리가 존재하지 않습니다: {0}", "Verzeichnis existiert nicht: {0}", "El directorio no existe: {0}", "Le répertoire n'existe pas : {0}", "Папка не существует: {0}", "Directory does not exist: {0}"], &[("0", &path.display().to_string())]));
             }
             let canon = std::fs::canonicalize(&path).unwrap_or(path);
-            let binding = ImThreadBinding {
-                session_id: cur_sid,
-                workspace_root: Some(canon.to_string_lossy().into_owned()),
-                updated_at_ms: now_ms(),
-            };
-            match save_im_thread_binding(store, &channel.id, thread_id, &binding) {
-                Ok(()) => Some(format!("Switched workspace to: {}", canon.display())),
-                Err(e) => Some(format!("Failed to switch workspace: {e}")),
+            match save_binding(cur_sid, canon.to_string_lossy().into_owned(), cur_locale_override, cur_model_override) {
+                Ok(_) => Some(im_fmt(locale, ["已切换工作区至：{0}", "已切換工作區至：{0}", "ワークスペースを切り替えました：{0}", "워크스페이스 전환됨: {0}", "Arbeitsbereich gewechselt zu: {0}", "Espacio de trabajo cambiado a: {0}", "Espace de travail changé pour : {0}", "Рабочая папка изменена на: {0}", "Switched workspace to: {0}"], &[("0", &canon.display().to_string())])),
+                Err(e) => Some(im_fmt(locale, ["切换工作区失败：{e}", "切換工作區失敗：{e}", "ワークスペースの切替に失敗しました：{e}", "워크스페이스 전환 실패: {e}", "Arbeitsbereich konnte nicht gewechselt werden: {e}", "Error al cambiar el espacio de trabajo: {e}", "Échec du changement d'espace de travail : {e}", "Не удалось сменить рабочую папку: {e}", "Failed to switch workspace: {e}"], &[("e", &e)])),
             }
         }
-        _ => None,
+        "/skills" => {
+            let skills = crate::skills::discover_skills_detailed(store, &cur_ws, user_home_dir().as_deref());
+            if skills.is_empty() {
+                return Some(im_t(locale, ["暂无已安装的技能。", "尚無已安裝的技能。", "インストール済みのスキルはありません。", "설치된 스킬이 없습니다.", "Keine Skills installiert.", "No hay habilidades instaladas.", "Aucune compétence installée.", "Навыки не установлены.", "No skills installed."]).to_string());
+            }
+            let total = skills.len();
+            let (on_lbl, off_lbl) = im_t(locale, [("启用", "停用"), ("啟用", "停用"), ("有効", "無効"), ("켜짐", "꺼짐"), ("an", "aus"), ("activo", "inactivo"), ("activé", "désactivé"), ("вкл", "выкл"), ("on", "off")]);
+            let mut lines = vec![im_fmt(locale, ["已安装技能（{total}）：", "已安裝技能（{total}）：", "インストール済みスキル（{total}）：", "설치된 스킬 ({total}):", "Installierte Skills ({total}):", "Habilidades instaladas ({total}):", "Compétences installées ({total}) :", "Установленные навыки ({total}):", "Installed skills ({total}):"], &[("total", &total.to_string())])];
+            for sk in skills.into_iter().take(25) {
+                let name = first_str(&sk, &["name", "id"]).unwrap_or("unnamed");
+                let status = if sk.get("enabled").and_then(Value::as_bool).unwrap_or(true) { on_lbl } else { off_lbl };
+                let desc = sk.get("description").and_then(Value::as_str).unwrap_or("").trim();
+                lines.push(if desc.is_empty() { format!("• {name} [{status}]") } else { format!("• {name} [{status}] — {}", truncate_preview(desc, 80)) });
+            }
+            if total > 25 {
+                lines.push(im_more_items_text(locale, total - 25));
+            }
+            Some(lines.join("\n"))
+        }
+        "/memory" => {
+            let items = store.search_memory(arg, None, 10).unwrap_or_default();
+            if items.is_empty() {
+                return Some(if arg.is_empty() {
+                    im_t(locale, ["暂无已保存的记忆。", "尚無已儲存的記憶。", "保存された記憶はまだありません。", "저장된 메모리가 없습니다.", "Noch keine gespeicherten Erinnerungen.", "Aún no hay memorias guardadas.", "Aucune mémoire enregistrée pour l'instant.", "Сохранённых воспоминаний пока нет.", "No saved memories yet."]).to_string()
+                } else {
+                    im_fmt(locale, ["未找到匹配「{arg}」的记忆。", "找不到符合「{arg}」的記憶。", "「{arg}」に一致する記憶はありません。", "'{arg}'와 일치하는 메모리가 없습니다.", "Keine Erinnerungen zu '{arg}' gefunden.", "No se encontraron memorias para '{arg}'.", "Aucune mémoire correspondant à « {arg} ».", "Воспоминания по запросу «{arg}» не найдены.", "No memories matched '{arg}'."], &[("arg", arg)])
+                });
+            }
+            let n = items.len().to_string();
+            let header = if arg.is_empty() {
+                im_fmt(locale, ["最近记忆（{n}）：", "最近記憶（{n}）：", "最近の記憶（{n}）：", "최근 메모리 ({n}):", "Letzte Erinnerungen ({n}):", "Memorias recientes ({n}):", "Mémoires récentes ({n}) :", "Недавние воспоминания ({n}):", "Recent memories ({n}):"], &[("n", &n)])
+            } else {
+                im_fmt(locale, ["匹配「{arg}」的记忆（{n}）：", "符合「{arg}」的記憶（{n}）：", "「{arg}」に一致する記憶（{n}）：", "'{arg}' 검색 결과 ({n}):", "Erinnerungen zu '{arg}' ({n}):", "Memorias para '{arg}' ({n}):", "Mémoires pour « {arg} » ({n}) :", "Воспоминания по «{arg}» ({n}):", "Memories matching '{arg}' ({n}):"], &[("arg", arg), ("n", &n)])
+            };
+            let untitled = im_untitled_label(locale);
+            let mut lines = vec![header];
+            for m in items {
+                let title = if m.title.trim().is_empty() { untitled } else { m.title.trim() };
+                lines.push(format!("• {title}: {}", truncate_preview(&m.content, 100)));
+            }
+            Some(lines.join("\n"))
+        }
+        "/goals" => {
+            let goals: Vec<crate::goals_sops::GoalRecord> = store.list_module_records(crate::goals_sops::KIND_GOAL).unwrap_or_default();
+            if goals.is_empty() {
+                return Some(im_t(locale, ["暂未配置目标。", "尚未設定目標。", "設定された目標はありません。", "설정된 목표가 없습니다.", "Keine Ziele konfiguriert.", "No hay objetivos configurados.", "Aucun objectif configuré.", "Цели не настроены.", "No goals configured."]).to_string());
+            }
+            let active: Vec<_> = goals
+                .iter()
+                .filter(|g| matches!(g.status, nola_types::GoalStatus::Pending | nola_types::GoalStatus::Running | nola_types::GoalStatus::Paused))
+                .collect();
+            let list: Vec<_> = if active.is_empty() { goals.iter().take(15).collect() } else { active.into_iter().take(15).collect() };
+            let mut lines = vec![im_fmt(locale, ["目标列表（显示 {shown} / 共 {total}）：", "目標清單（顯示 {shown} / 共 {total}）：", "目標一覧（{shown} / 全 {total} 件）：", "목표 ({shown} / 전체 {total}):", "Ziele ({shown} angezeigt / {total} gesamt):", "Objetivos ({shown} mostrados / {total} en total):", "Objectifs ({shown} affichés / {total} au total) :", "Цели (показано {shown} из {total}):", "Goals ({shown} shown / {total} total):"], &[("shown", &list.len().to_string()), ("total", &goals.len().to_string())])];
+            for g in list {
+                lines.push(format!("• [{}] {} — {}", format!("{:?}", g.status).to_ascii_lowercase(), g.title.trim(), truncate_preview(&g.objective, 80)));
+            }
+            Some(lines.join("\n"))
+        }
+        "/mcp" => {
+            let servers = store.mcp_records().unwrap_or_default();
+            if servers.is_empty() {
+                return Some(im_t(locale, ["暂未配置 MCP 服务器。", "尚未設定 MCP 伺服器。", "設定された MCP サーバーはありません。", "구성된 MCP 서버가 없습니다.", "Keine MCP-Server konfiguriert.", "No hay servidores MCP configurados.", "Aucun serveur MCP configuré.", "Серверы MCP не настроены.", "No MCP servers configured."]).to_string());
+            }
+            let (en_lbl, dis_lbl) = im_t(locale, [("已启用", "已停用"), ("已啟用", "已停用"), ("有効", "無効"), ("활성", "비활성"), ("aktiv", "deaktiviert"), ("habilitado", "deshabilitado"), ("activé", "désactivé"), ("вкл", "откл"), ("enabled", "disabled")]);
+            let mut lines = vec![im_fmt(locale, ["MCP 服务器（{total}）：", "MCP 伺服器（{total}）：", "MCP サーバー（{total}）：", "MCP 서버 ({total}):", "MCP-Server ({total}):", "Servidores MCP ({total}):", "Serveurs MCP ({total}) :", "Серверы MCP ({total}):", "MCP servers ({total}):"], &[("total", &servers.len().to_string())])];
+            for rec in servers.into_iter().take(25) {
+                let cfg = rec.config;
+                let status = if cfg.enabled { en_lbl } else { dis_lbl };
+                let target = cfg.url.as_deref().or(cfg.command.as_deref()).unwrap_or("");
+                lines.push(if target.is_empty() { format!("• {} [{status}]", cfg.name) } else { format!("• {} [{status}] — {}", cfg.name, truncate_preview(target, 70)) });
+            }
+            Some(lines.join("\n"))
+        }
+        "/tools" => {
+            let suite = Arc::new(crate::ModulesSuite::new(store.clone(), cur_ws.clone(), user_home_dir()));
+            let registry = suite.tool_registry();
+            let mut specs = if arg.is_empty() { registry.all_specs() } else { registry.search_specs(arg) };
+            specs.sort_by(|a, b| a.schema.name.cmp(&b.schema.name));
+            if specs.is_empty() {
+                return Some(if arg.is_empty() {
+                    im_t(locale, ["暂无可用工具。", "尚無可用工具。", "利用可能なツールはありません。", "사용 가능한 도구가 없습니다.", "Keine Werkzeuge verfügbar.", "No hay herramientas disponibles.", "Aucun outil disponible.", "Доступных инструментов нет.", "No tools available."]).to_string()
+                } else {
+                    im_fmt(locale, ["未找到匹配「{arg}」的工具。", "找不到符合「{arg}」的工具。", "「{arg}」に一致するツールはありません。", "'{arg}'와 일치하는 도구가 없습니다.", "Keine Werkzeuge zu '{arg}' gefunden.", "No se encontraron herramientas para '{arg}'.", "Aucun outil correspondant à « {arg} ».", "Инструменты по запросу «{arg}» не найдены.", "No tools matched '{arg}'."], &[("arg", arg)])
+                });
+            }
+            let total = specs.len();
+            let total_s = total.to_string();
+            let header = if arg.is_empty() {
+                im_fmt(locale, ["可用工具（{total}）：", "可用工具（{total}）：", "利用可能なツール（{total}）：", "사용 가능한 도구 ({total}):", "Verfügbare Werkzeuge ({total}):", "Herramientas disponibles ({total}):", "Outils disponibles ({total}) :", "Доступные инструменты ({total}):", "Available tools ({total}):"], &[("total", &total_s)])
+            } else {
+                im_fmt(locale, ["匹配「{arg}」的工具（{total}）：", "符合「{arg}」的工具（{total}）：", "「{arg}」に一致するツール（{total}）：", "'{arg}' 일치 도구 ({total}):", "Werkzeuge zu '{arg}' ({total}):", "Herramientas para '{arg}' ({total}):", "Outils pour « {arg} » ({total}) :", "Инструменты по «{arg}» ({total}):", "Tools matching '{arg}' ({total}):"], &[("arg", arg), ("total", &total_s)])
+            };
+            let mut lines = vec![header];
+            for sp in specs.into_iter().take(25) {
+                lines.push(format!("• {} — {}", sp.schema.name, truncate_preview(&sp.schema.description, 70)));
+            }
+            if total > 25 {
+                lines.push(im_fmt(locale, ["… 还有 {more} 个。使用 /tools <关键词> 筛选。", "… 還有 {more} 個。使用 /tools <關鍵字> 篩選。", "… 他 {more} 件。/tools <クエリ> で絞り込めます。", "… 외 {more}개. /tools <검색어> 로 필터링하세요.", "… und {more} weitere. Nutze /tools <Suche> zum Filtern.", "… y {more} más. Usa /tools <consulta> para filtrar.", "… et {more} autres. Utilisez /tools <requête> pour filtrer.", "… и ещё {more}. Используйте /tools <запрос> для фильтрации.", "… and {more} more. Use `/tools <query>` to filter."], &[("more", &(total - 25).to_string())]));
+            }
+            Some(lines.join("\n"))
+        }
+        _ => is_ascii_command_token(&cmd_name).then(|| im_unknown_command_text(locale, &format!("/{cmd_name}"))),
     }
 }
 
 const MAX_INBOUND_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_OUTBOUND_IMAGES_PER_TURN: usize = 4;
 
-fn sniff_image_mime(bytes: &[u8]) -> &'static str {
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
+        Some("image/png")
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
+        Some("image/jpeg")
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        "image/gif"
+        Some("image/gif")
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "image/webp"
+        Some("image/webp")
     } else {
-        "image/jpeg"
+        None
     }
+}
+
+fn im_image_download_failed_text(locale: &str) -> &'static str {
+    im_t(locale, ["未能下载或解析这张图片（文件无效、过大或下载失败），请重新发送。", "未能下載或解析這張圖片（檔案無效、過大或下載失敗），請重新傳送。", "画像をダウンロードまたは解析できませんでした（無効な形式・サイズ超過・取得失敗）。もう一度送信してください。", "이미지를 다운로드하거나 해석하지 못했습니다(형식 오류, 크기 초과 또는 다운로드 실패). 다시 보내주세요.", "Das Bild konnte nicht heruntergeladen oder verarbeitet werden (ungültiges Format, zu groß oder Download fehlgeschlagen). Bitte erneut senden.", "No se pudo descargar o procesar la imagen (formato no válido, demasiado grande o error de descarga). Por favor, envíala de nuevo.", "Impossible de télécharger ou d'analyser cette image (format invalide, fichier trop volumineux ou échec du téléchargement). Veuillez la renvoyer.", "Не удалось загрузить или распознать изображение (неверный формат, слишком большой размер или ошибка загрузки). Пожалуйста, отправьте его снова.", "Could not download or decode the image (invalid format, too large, or download failed). Please send it again."])
 }
 
 pub fn build_image_media_attachment(bytes: &[u8], filename: &str) -> Option<MediaAttachment> {
     if bytes.is_empty() || bytes.len() > MAX_INBOUND_IMAGE_BYTES {
         return None;
     }
-    let mime_type = sniff_image_mime(bytes).to_string();
+    let mime_type = sniff_image_mime(bytes)?.to_string();
     let sha256 = hex::encode(Sha256::digest(bytes));
     Some(MediaAttachment {
         mime_type,
@@ -612,8 +2025,140 @@ pub fn build_image_media_attachment(bytes: &[u8], filename: &str) -> Option<Medi
     })
 }
 
+fn extract_markdown_image_targets(markdown: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = markdown.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        if bytes[i] == b'!' && bytes[i + 1] == b'[' {
+            let mut j = i + 2;
+            while j < bytes.len() && bytes[j] != b']' {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            if j + 1 < bytes.len() && bytes[j] == b']' && bytes[j + 1] == b'(' {
+                let mut k = j + 2;
+                let mut depth = 1usize;
+                while k < bytes.len() && depth > 0 {
+                    match bytes[k] {
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                    if depth > 0 {
+                        k += 1;
+                    }
+                }
+                if depth == 0 {
+                    let raw = markdown[j + 2..k].trim();
+                    let target = if let Some(inner) = raw.strip_prefix('<') {
+                        inner.split('>').next().unwrap_or("").trim()
+                    } else {
+                        raw.split_whitespace().next().unwrap_or("").trim()
+                    };
+                    if !target.is_empty() {
+                        out.push(target.to_string());
+                    }
+                    i = k + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn try_load_outbound_image(
+    candidate: &Path,
+    allowed_roots: &[PathBuf],
+    seen: &mut std::collections::HashSet<PathBuf>,
+) -> Option<ImOutboundImage> {
+    let canonical = std::fs::canonicalize(candidate).ok()?;
+    if !allowed_roots.iter().any(|root| canonical.starts_with(root)) || !seen.insert(canonical.clone()) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canonical).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_INBOUND_IMAGE_BYTES as u64 {
+        return None;
+    }
+    let bytes = std::fs::read(&canonical).ok()?;
+    let mime_type = sniff_image_mime(&bytes)?.to_string();
+    let sha256 = hex::encode(Sha256::digest(&bytes));
+    let filename = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("image.png")
+        .to_string();
+    let uri = Url::from_file_path(&canonical)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| format!("file://{}", canonical.display()));
+    Some(ImOutboundImage { path: canonical, filename, mime_type, bytes_len: bytes.len(), sha256, uri })
+}
+
+fn collect_outbound_images(
+    effective_workspace: &Path,
+    user_home: Option<&Path>,
+    effects: &[ResourceEffect],
+    final_text: &str,
+) -> Vec<ImOutboundImage> {
+    let mut allowed_roots = Vec::new();
+    for dir in [
+        Some(effective_workspace.to_path_buf()),
+        Some(effective_workspace.join(".artifacts")),
+        user_home.map(|h| h.join(".nola").join("artifacts")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(canon) = std::fs::canonicalize(&dir) {
+            if !allowed_roots.contains(&canon) {
+                allowed_roots.push(canon);
+            }
+        }
+    }
+    if allowed_roots.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for eff in effects {
+        if out.len() >= MAX_OUTBOUND_IMAGES_PER_TURN { break; }
+        if matches!(eff.operation, ResourceOperation::Create | ResourceOperation::Edit) && eff.uri.starts_with("file://") {
+            if let Some(path) = Url::parse(&eff.uri).ok().and_then(|u| u.to_file_path().ok()) {
+                if let Some(img) = try_load_outbound_image(&path, &allowed_roots, &mut seen) {
+                    out.push(img);
+                }
+            }
+        }
+    }
+    for target in extract_markdown_image_targets(final_text) {
+        if out.len() >= MAX_OUTBOUND_IMAGES_PER_TURN { break; }
+        let lower = target.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("data:") {
+            continue;
+        }
+        let path = if lower.starts_with("file://") {
+            let Some(p) = Url::parse(&target).ok().and_then(|u| u.to_file_path().ok()) else { continue };
+            p
+        } else {
+            let p = PathBuf::from(&target);
+            if p.is_absolute() { p } else { effective_workspace.join(p) }
+        };
+        if let Some(img) = try_load_outbound_image(&path, &allowed_roots, &mut seen) {
+            out.push(img);
+        }
+    }
+    out
+}
+
 /// Shared AgentEngine turn executor for native IM gateways with streaming callback support.
-pub fn run_im_agent_turn<F>(
+pub fn run_im_agent_turn<F: FnMut(&str)>(
     store: &Store,
     caller: Arc<dyn ModelCaller>,
     route: ModelRouteConfig,
@@ -623,26 +2168,12 @@ pub fn run_im_agent_turn<F>(
     sender_id: &str,
     text: &str,
     on_delta: F,
-) -> Result<String, String>
-where
-    F: FnMut(&str),
-{
-    run_im_agent_turn_with_media(
-        store,
-        caller,
-        route,
-        workspace_root,
-        channel,
-        thread_id,
-        sender_id,
-        text,
-        Vec::new(),
-        on_delta,
-    )
+) -> Result<String, String> {
+    run_im_agent_turn_with_media(store, caller, route, workspace_root, channel, thread_id, sender_id, text, Vec::new(), on_delta)
 }
 
 /// Shared AgentEngine turn executor supporting multimodal image attachments (`MediaAttachment`).
-pub fn run_im_agent_turn_with_media<F>(
+pub fn run_im_agent_turn_with_media<F: FnMut(&str)>(
     store: &Store,
     caller: Arc<dyn ModelCaller>,
     route: ModelRouteConfig,
@@ -652,16 +2183,59 @@ pub fn run_im_agent_turn_with_media<F>(
     sender_id: &str,
     text: &str,
     media: Vec<MediaAttachment>,
+    on_delta: F,
+) -> Result<String, String> {
+    run_im_agent_turn_detailed(store, caller, route, workspace_root, channel, thread_id, sender_id, text, media, on_delta).map(|o| o.text)
+}
+
+/// Shared AgentEngine turn executor returning both reply text and any outbound images.
+pub fn run_im_agent_turn_detailed<F: FnMut(&str)>(
+    store: &Store,
+    caller: Arc<dyn ModelCaller>,
+    route: ModelRouteConfig,
+    workspace_root: &Path,
+    channel: &MessagingChannel,
+    thread_id: &str,
+    sender_id: &str,
+    text: &str,
+    media: Vec<MediaAttachment>,
+    on_delta: F,
+) -> Result<ImTurnOutput, String> {
+    run_im_agent_turn_with_media_and_vault(store, None, caller, route, workspace_root, channel, thread_id, sender_id, text, media, None, on_delta)
+}
+
+pub(crate) fn im_language_system_hint(binding: Option<&ImThreadBinding>, channel_kind: &str) -> String {
+    let im_locale = resolve_im_locale(binding, channel_kind);
+    if binding.and_then(|b| b.locale.as_deref()).and_then(normalize_im_locale).is_some() {
+        format!(
+            " Preferred reply language: {} ({}). Reply in this language unless the user explicitly writes in another language.",
+            im_locale_display_name(im_locale),
+            im_locale
+        )
+    } else if im_locale == "zh-Hans" {
+        " Default reply language for this channel is Simplified Chinese (zh-Hans). Reply in Chinese unless the user writes in another language.".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn run_im_agent_turn_with_media_and_vault<F: FnMut(&str)>(
+    store: &Store,
+    vault: Option<&Vault>,
+    caller: Arc<dyn ModelCaller>,
+    route: ModelRouteConfig,
+    workspace_root: &Path,
+    channel: &MessagingChannel,
+    thread_id: &str,
+    sender_id: &str,
+    text: &str,
+    media: Vec<MediaAttachment>,
+    extra_tools: Option<&ExtraToolsHook>,
     mut on_delta: F,
-) -> Result<String, String>
-where
-    F: FnMut(&str),
-{
+) -> Result<ImTurnOutput, String> {
     if media.is_empty() {
-        if let Some(cmd_reply) =
-            try_handle_im_slash_command(store, channel, thread_id, workspace_root, text)
-        {
-            return Ok(cmd_reply);
+        if let Some(cmd_reply) = try_handle_im_slash_command(store, channel, thread_id, workspace_root, &route, text) {
+            return Ok(ImTurnOutput { text: cmd_reply, outbound_images: Vec::new() });
         }
     }
     let effective_text = if text.trim().is_empty() && !media.is_empty() {
@@ -670,66 +2244,63 @@ where
         text
     };
 
-    let (session_id, effective_workspace) =
-        resolve_im_thread_binding(store, &channel.id, thread_id, workspace_root);
+    let binding = load_im_thread_binding(store, &channel.id, thread_id);
+    let (session_id, effective_workspace) = resolve_im_thread_binding(store, &channel.id, thread_id, workspace_root);
+    let (effective_route, _, _) = resolve_im_effective_model_route(
+        store,
+        vault,
+        &route,
+        binding.as_ref().and_then(|b| b.model_override.as_deref()),
+    );
+    let lang_hint = im_language_system_hint(binding.as_ref(), &channel.kind);
+
+    let inbound_attachments: Vec<ImChannelAttachment> = media
+        .iter()
+        .map(|m| ImChannelAttachment {
+            filename: m.filename.clone(),
+            mime_type: m.mime_type.clone(),
+            size_bytes: m.raw_bytes_len,
+            sha256: m.sha256.clone(),
+            uri: String::new(),
+        })
+        .collect();
     let _ = store.append_event(
         &session_id,
         "messaging_inbound",
         json!({
-            "channel_id": channel.id,
-            "channel_kind": channel.kind,
-            "chat_id": thread_id,
-            "sender": sender_id,
-            "text": effective_text,
-            "media_count": media.len(),
+            "channel_id": channel.id, "channel_kind": channel.kind, "chat_id": thread_id,
+            "sender": sender_id, "text": effective_text, "media_count": media.len(),
+            "attachments": inbound_attachments,
         }),
         DEFAULT_MAX_EVENTS_PER_SCOPE,
     );
 
-    let user_home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(std::path::PathBuf::from);
-    let suite = Arc::new(crate::ModulesSuite::new(
-        store.clone(),
-        effective_workspace.clone(),
-        user_home.clone(),
-    ));
-    let registry = suite.tool_registry();
+    let user_home = user_home_dir();
+    let suite = Arc::new(crate::ModulesSuite::new(store.clone(), effective_workspace.clone(), user_home.clone()));
+    let mut registry = suite.tool_registry();
+    if let Some(hook) = extra_tools {
+        hook(store, &mut registry);
+    }
     let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
-
-    let policy = EffectivePolicy::load(
-        &effective_workspace,
-        user_home.as_deref(),
-        false,
-        Some(nola_types::PermissionProfile::Cautious),
-        true,
-    );
+    let policy = EffectivePolicy::load(&effective_workspace, user_home.as_deref(), false, Some(nola_types::PermissionProfile::Cautious), true);
     let mut ctx = ToolContext::new(&effective_workspace).with_session_id(&session_id);
     ctx.permission_profile = policy.profile;
     ctx.network_allowed = policy.network_allowed;
     ctx.sandbox_mode = SandboxMode::from_env();
 
-    let hooks = crate::local_models_plugins::load_configured_hooks(
-        store,
-        &effective_workspace,
-        user_home.as_deref(),
-        policy.workspace_trusted,
-    );
+    let hooks = crate::local_models_plugins::load_configured_hooks(store, &effective_workspace, user_home.as_deref(), policy.workspace_trusted);
     let run_cfg = AgentRunConfig {
         session_id: Some(session_id.clone()),
         resume: true,
-        route,
+        route: effective_route,
         frozen_system_blocks: vec![FrozenSystemBlock {
             id: "messaging_channel".into(),
             text: format!(
-                "You are Nola, a concise local-first AI assistant replying via messaging channel '{}' ({}). Keep answers clear and well-structured for chat.",
-                channel.name, channel.kind
+                "You are Nola, a concise local-first AI assistant replying via messaging channel '{}' ({}). Keep answers clear and well-structured for chat.{}",
+                channel.name, channel.kind, lang_hint
             ),
         }],
-        host_capabilities: HostCapabilities {
-            interactive_user_input: false,
-            network_allowed: policy.network_allowed,
-        },
+        host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed: policy.network_allowed },
         policy,
         hooks,
         approval: None,
@@ -749,9 +2320,7 @@ where
                 accumulated.push_str(&delta);
                 on_delta(&accumulated);
             }
-            AgentEvent::StreamReset => {
-                accumulated.clear();
-            }
+            AgentEvent::StreamReset => accumulated.clear(),
             _ => {}
         })
         .map_err(|e| e.to_string())?;
@@ -764,23 +2333,61 @@ where
         "(empty response)".to_string()
     };
 
+    let outbound_images = collect_outbound_images(&effective_workspace, user_home.as_deref(), &res.effects, &final_text);
+    let outbound_attachments: Vec<ImChannelAttachment> = outbound_images
+        .iter()
+        .map(|img| ImChannelAttachment {
+            filename: img.filename.clone(),
+            mime_type: img.mime_type.clone(),
+            size_bytes: img.bytes_len,
+            sha256: img.sha256.clone(),
+            uri: img.uri.clone(),
+        })
+        .collect();
     let _ = store.append_event(
         &session_id,
         "messaging_outbound",
         json!({
-            "channel_id": channel.id,
-            "channel_kind": channel.kind,
-            "chat_id": thread_id,
-            "reply": final_text,
+            "channel_id": channel.id, "channel_kind": channel.kind, "chat_id": thread_id,
+            "reply": final_text, "attachments": outbound_attachments,
         }),
         DEFAULT_MAX_EVENTS_PER_SCOPE,
     );
-    Ok(final_text)
+    Ok(ImTurnOutput { text: final_text, outbound_images })
 }
 
 // ============================================================================
 // 2. Telegram Long-Polling + Throttled Streaming Message Edit
 // ============================================================================
+
+fn telegram_api_url(api_base: &str, bot_token: &str, method: &str) -> String {
+    format!("{}/bot{bot_token}/{method}", api_base.trim_end_matches('/'))
+}
+
+fn telegram_register_bot_commands(api_base: &str, bot_token: &str) {
+    let Ok(client) = im_http_client(Duration::from_secs(10)) else { return };
+    const CMDS: &[(&str, &str)] = &[
+        ("command", "Show command menu or run /command <name>"),
+        ("help", "Show available IM commands"),
+        ("status", "Show current session, model & workspace"),
+        ("model", "Show active model or switch model"),
+        ("lang", "Show or switch reply language"),
+        ("new", "Start a fresh session for this chat"),
+        ("clear", "Clear chat context (start fresh session)"),
+        ("sessions", "List recent Nola sessions"),
+        ("use", "Switch to an existing session by ID"),
+        ("history", "Show recent messages in this session"),
+        ("compact", "Compact current session context now"),
+        ("workspace", "Show or switch workspace directory"),
+        ("skills", "List installed skills"),
+        ("memory", "Search or list recent memories"),
+        ("goals", "List active goals"),
+        ("mcp", "List configured MCP servers"),
+        ("tools", "List available tools"),
+    ];
+    let commands: Vec<Value> = CMDS.iter().map(|(c, d)| json!({ "command": c, "description": d })).collect();
+    let _ = client.post(telegram_api_url(api_base, bot_token, "setMyCommands")).json(&json!({ "commands": commands })).send();
+}
 
 fn telegram_send_message(
     client: &reqwest::blocking::Client,
@@ -789,9 +2396,8 @@ fn telegram_send_message(
     chat_id: &str,
     text: &str,
 ) -> Result<Option<i64>, String> {
-    let url = format!("{}/bot{bot_token}/sendMessage", api_base.trim_end_matches('/'));
     let resp = client
-        .post(&url)
+        .post(telegram_api_url(api_base, bot_token, "sendMessage"))
         .json(&json!({ "chat_id": chat_id, "text": text }))
         .send()
         .map_err(|e| format!("telegram sendMessage failed: {e}"))?;
@@ -811,22 +2417,44 @@ fn telegram_edit_message(
     message_id: i64,
     text: &str,
 ) -> Result<(), String> {
-    let url = format!(
-        "{}/bot{bot_token}/editMessageText",
-        api_base.trim_end_matches('/')
-    );
     let resp = client
-        .post(&url)
-        .json(&json!({
-            "chat_id": chat_id,
-            "message_id": message_id,
-            "text": text,
-        }))
+        .post(telegram_api_url(api_base, bot_token, "editMessageText"))
+        .json(&json!({ "chat_id": chat_id, "message_id": message_id, "text": text }))
         .send()
         .map_err(|e| format!("telegram editMessageText failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("telegram editMessageText HTTP {}", resp.status()));
+    }
+    Ok(())
+}
+
+fn telegram_send_photo(
+    client: &reqwest::blocking::Client,
+    api_base: &str,
+    bot_token: &str,
+    chat_id: &str,
+    img: &ImOutboundImage,
+    caption: Option<&str>,
+) -> Result<(), String> {
+    let bytes = std::fs::read(&img.path)
+        .map_err(|e| format!("failed to read outbound image {}: {e}", img.path.display()))?;
+    let mut fields: Vec<(&str, &str)> = vec![("chat_id", chat_id)];
+    let short_caption: String;
+    if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
+        short_caption = cap.chars().take(1000).collect();
+        fields.push(("caption", &short_caption));
+    }
+    let (content_type, body) = build_multipart_form_data(&fields, "photo", &img.filename, &img.mime_type, &bytes);
+    let resp = client
+        .post(telegram_api_url(api_base, bot_token, "sendPhoto"))
+        .header("Content-Type", content_type)
+        .body(body)
+        .send()
+        .map_err(|e| format!("telegram sendPhoto failed: {e}"))?;
     let status = resp.status();
-    if !status.is_success() {
-        return Err(format!("telegram editMessageText HTTP {status}"));
+    let resp_body: Value = resp.json().unwrap_or_default();
+    if !status.is_success() || resp_body.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(format!("telegram sendPhoto HTTP {status}"));
     }
     Ok(())
 }
@@ -837,30 +2465,20 @@ fn telegram_download_image(
     bot_token: &str,
     file_id: &str,
 ) -> Option<MediaAttachment> {
-    let base = api_base.trim_end_matches('/');
-    let info_url = format!(
-        "{base}/bot{bot_token}/getFile?file_id={}",
-        url::form_urlencoded::byte_serialize(file_id.as_bytes()).collect::<String>()
-    );
+    let info_url = format!("{}?file_id={}", telegram_api_url(api_base, bot_token, "getFile"), url_encode(file_id));
     let info_resp = client.get(&info_url).send().ok()?;
     if !info_resp.status().is_success() {
         return None;
     }
     let info_json: Value = info_resp.json().ok()?;
     let file_path = info_json.pointer("/result/file_path")?.as_str()?;
-    let file_url = format!("{base}/file/bot{bot_token}/{file_path}");
-    let mut file_resp = client.get(&file_url).send().ok()?;
-    if !file_resp.status().is_success() {
+    if !is_safe_telegram_file_path(file_path) {
         return None;
     }
-    let mut bytes = Vec::new();
-    file_resp
-        .by_ref()
-        .take((MAX_INBOUND_IMAGE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let filename = file_path.rsplit('/').next().unwrap_or("telegram-image.jpg");
-    build_image_media_attachment(&bytes, filename)
+    let file_url = format!("{}/file/bot{bot_token}/{file_path}", api_base.trim_end_matches('/'));
+    let mut file_resp = client.get(&file_url).send().ok()?;
+    let bytes = read_bounded_bytes(&mut file_resp, MAX_INBOUND_IMAGE_BYTES)?;
+    build_image_media_attachment(&bytes, file_path.rsplit('/').next().unwrap_or("telegram-image.jpg"))
 }
 
 /// Run a single Telegram `getUpdates` long-poll cycle for one channel.
@@ -874,56 +2492,42 @@ pub fn poll_telegram_long_once(
     bot_token: &str,
     long_poll_timeout_secs: u64,
 ) -> Result<usize, String> {
+    poll_telegram_long_once_with_vault(store, None, caller, route, workspace_root, channel, bot_token, long_poll_timeout_secs, None)
+}
+
+fn poll_telegram_long_once_with_vault(
+    store: &Store,
+    vault: Option<&Vault>,
+    caller: Arc<dyn ModelCaller>,
+    route: ModelRouteConfig,
+    workspace_root: &Path,
+    channel: &MessagingChannel,
+    bot_token: &str,
+    long_poll_timeout_secs: u64,
+    extra_tools: Option<&ExtraToolsHook>,
+) -> Result<usize, String> {
     let cfg = load_im_channel_config(store, &channel.id);
-    let api_base = cfg
-        .telegram_api_base
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_TELEGRAM_API_BASE);
+    let api_base = cfg.telegram_api_base.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_TELEGRAM_API_BASE);
     let offset_key = format!("telegram_offset:{}", channel.id);
-    let next_offset = store
-        .get_kv(&offset_key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
+    let next_offset = store.get_kv(&offset_key).ok().flatten().and_then(|v| v.as_i64()).unwrap_or(0);
+    let client = im_http_client(Duration::from_secs(long_poll_timeout_secs + 10))?;
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(long_poll_timeout_secs + 10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let poll_url = format!(
-        "{}/bot{bot_token}/getUpdates?offset={next_offset}&timeout={long_poll_timeout_secs}&limit=10",
-        api_base.trim_end_matches('/')
-    );
-    let resp = client
-        .get(&poll_url)
-        .send()
-        .map_err(|e| format!("telegram getUpdates failed: {e}"))?;
+    let poll_url = format!("{}?offset={next_offset}&timeout={long_poll_timeout_secs}&limit=10", telegram_api_url(api_base, bot_token, "getUpdates"));
+    let resp = client.get(&poll_url).send().map_err(|e| format!("telegram getUpdates failed: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("telegram getUpdates HTTP {}", resp.status()));
     }
     let body: Value = resp.json().map_err(|e| e.to_string())?;
-    let updates = body
-        .get("result")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let updates = body.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
 
     let mut max_id = next_offset;
     let mut processed = 0usize;
     for upd in updates {
         let uid = upd.get("update_id").and_then(Value::as_i64);
-        let text = upd
-            .pointer("/message/text")
-            .or_else(|| upd.pointer("/message/caption"))
-            .or_else(|| upd.pointer("/text"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
+        if let Some(id) = uid {
+            max_id = max_id.max(id + 1);
+        }
+        let text = first_str(&upd, &["/message/text", "/message/caption", "/text"]).unwrap_or("");
         let photo_file_id = upd
             .pointer("/message/photo")
             .and_then(Value::as_array)
@@ -931,94 +2535,44 @@ pub fn poll_telegram_long_once(
             .and_then(|p| p.get("file_id"))
             .and_then(Value::as_str)
             .or_else(|| {
-                let is_img_doc = upd
-                    .pointer("/message/document/mime_type")
+                upd.pointer("/message/document/mime_type")
                     .and_then(Value::as_str)
-                    .is_some_and(|m| m.starts_with("image/"));
-                if is_img_doc {
-                    upd.pointer("/message/document/file_id").and_then(Value::as_str)
-                } else {
-                    None
-                }
+                    .is_some_and(|m| m.starts_with("image/"))
+                    .then(|| upd.pointer("/message/document/file_id").and_then(Value::as_str))
+                    .flatten()
             });
-        let chat_id = upd
-            .pointer("/message/chat/id")
-            .or_else(|| upd.pointer("/chat_id"))
-            .and_then(|v| {
-                v.as_i64()
-                    .map(|n| n.to_string())
-                    .or_else(|| v.as_str().map(ToString::to_string))
-            })
-            .unwrap_or_default();
-        let sender_id = upd
-            .pointer("/message/from/id")
-            .and_then(|v| {
-                v.as_i64()
-                    .map(|n| n.to_string())
-                    .or_else(|| v.as_str().map(ToString::to_string))
-            })
-            .or_else(|| {
-                upd.pointer("/message/from/username")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string)
-            })
+        let chat_id = val_id_str(upd.pointer("/message/chat/id").or_else(|| upd.pointer("/chat_id"))).unwrap_or_default();
+        let sender_id = val_id_str(upd.pointer("/message/from/id"))
+            .or_else(|| upd.pointer("/message/from/username").and_then(Value::as_str).map(ToString::to_string))
             .unwrap_or_else(|| chat_id.clone());
 
         if (text.is_empty() && photo_file_id.is_none()) || chat_id.is_empty() {
-            if let Some(id) = uid {
-                max_id = max_id.max(id + 1);
-            }
+            continue;
+        }
+        if let ImAccessDecision::PairingRequired { code } = evaluate_sender_access(store, &channel.id, &sender_id) {
+            let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &sender_id, &code);
+            let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, &notice);
+            processed += 1;
             continue;
         }
 
-        match evaluate_sender_access(store, &channel.id, &sender_id) {
-            ImAccessDecision::PairingRequired { code } => {
-                let notice = pairing_notice_text(&channel.id, &sender_id, &code);
-                let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, &notice);
-                if let Some(id) = uid {
-                    max_id = max_id.max(id + 1);
-                }
-                processed += 1;
-                continue;
-            }
-            ImAccessDecision::Allowed => {}
+        let media: Vec<_> = photo_file_id.and_then(|fid| telegram_download_image(&client, api_base, bot_token, fid)).into_iter().collect();
+        if photo_file_id.is_some() && media.is_empty() && text.is_empty() {
+            let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, image_download_failed_notice(store, channel, &chat_id));
+            processed += 1;
+            continue;
         }
 
-        let mut media = Vec::new();
-        if let Some(fid) = photo_file_id {
-            if let Some(att) = telegram_download_image(&client, api_base, bot_token, fid) {
-                media.push(att);
-            }
-        }
-
-        let placeholder_id = telegram_send_message(&client, api_base, bot_token, &chat_id, "⏳ ...")
-            .ok()
-            .flatten();
+        let placeholder_id = telegram_send_message(&client, api_base, bot_token, &chat_id, "⏳ ...").ok().flatten();
         let mut last_edit = Instant::now();
         let mut last_sent_text = String::new();
-
-        let reply_res = run_im_agent_turn_with_media(
-            store,
-            Arc::clone(&caller),
-            route.clone(),
-            workspace_root,
-            channel,
-            &chat_id,
-            &sender_id,
-            text,
-            media,
+        let reply_res = run_im_agent_turn_with_media_and_vault(
+            store, vault, Arc::clone(&caller), route.clone(), workspace_root, channel, &chat_id, &sender_id, text, media, extra_tools,
             |acc| {
                 if let Some(mid) = placeholder_id {
-                    if !acc.trim().is_empty()
-                        && acc != last_sent_text
-                        && last_edit.elapsed() >= Duration::from_millis(STREAM_EDIT_INTERVAL_MS)
-                    {
+                    if !acc.trim().is_empty() && acc != last_sent_text && last_edit.elapsed() >= Duration::from_millis(STREAM_EDIT_INTERVAL_MS) {
                         let preview: String = acc.chars().take(3900).collect();
-                        if telegram_edit_message(
-                            &client, api_base, bot_token, &chat_id, mid, &preview,
-                        )
-                        .is_ok()
-                        {
+                        if telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, &preview).is_ok() {
                             last_sent_text = preview;
                             last_edit = Instant::now();
                         }
@@ -1026,31 +2580,23 @@ pub fn poll_telegram_long_once(
                 }
             },
         );
-
-        let final_text = match reply_res {
-            Ok(t) => t,
-            Err(err) => format!("Error: {err}"),
+        let (final_text, outbound_images) = match reply_res {
+            Ok(out) => (out.text, out.outbound_images),
+            Err(err) => (format!("Error: {err}"), Vec::new()),
         };
-        let chunks = split_text_chunks(&final_text, 4000);
-        for (idx, chunk) in chunks.iter().enumerate() {
+        for (idx, chunk) in split_text_chunks(&final_text, 4000).iter().enumerate() {
             if idx == 0 {
                 if let Some(mid) = placeholder_id {
-                    if *chunk != last_sent_text
-                        && telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, chunk)
-                            .is_err()
-                    {
-                        let _ =
-                            telegram_send_message(&client, api_base, bot_token, &chat_id, chunk);
+                    if *chunk != last_sent_text && telegram_edit_message(&client, api_base, bot_token, &chat_id, mid, chunk).is_err() {
+                        let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, chunk);
                     }
-                } else {
-                    let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, chunk);
+                    continue;
                 }
-            } else {
-                let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, chunk);
             }
+            let _ = telegram_send_message(&client, api_base, bot_token, &chat_id, chunk);
         }
-        if let Some(id) = uid {
-            max_id = max_id.max(id + 1);
+        for img in &outbound_images {
+            let _ = telegram_send_photo(&client, api_base, bot_token, &chat_id, img, None);
         }
         processed += 1;
     }
@@ -1139,15 +2685,13 @@ impl SyncWsClient {
             "ws" => false,
             other => return Err(format!("unsupported ws scheme '{other}'")),
         };
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| "ws url missing host".to_string())?;
+        let host = parsed.host_str().ok_or("ws url missing host")?;
         let port = parsed.port().unwrap_or(if use_tls { 443 } else { 80 });
         let addr = format!("{host}:{port}")
             .to_socket_addrs()
             .map_err(|e| format!("dns resolve failed: {e}"))?
             .next()
-            .ok_or_else(|| "no socket address resolved".to_string())?;
+            .ok_or("no socket address resolved")?;
         let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(15))
             .map_err(|e| format!("tcp connect failed: {e}"))?;
         let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
@@ -1156,62 +2700,41 @@ impl SyncWsClient {
         let mut stream = if use_tls {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             {
-                let connector =
-                    native_tls::TlsConnector::new().map_err(|e| format!("tls init failed: {e}"))?;
-                let tls = connector
-                    .connect(host, tcp)
-                    .map_err(|e| format!("tls handshake failed: {e}"))?;
-                WsTransport::NativeTls(Box::new(tls))
+                let connector = native_tls::TlsConnector::new().map_err(|e| format!("tls init failed: {e}"))?;
+                WsTransport::NativeTls(Box::new(connector.connect(host, tcp).map_err(|e| format!("tls handshake failed: {e}"))?))
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
                 let mut root_store = rustls::RootCertStore::empty();
                 root_store.add_trust_anchors(webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| {
-                    rustls::OwnedTrustAnchor::from_subject_spki_name_constraints(
-                        ta.subject,
-                        ta.spki,
-                        ta.name_constraints,
-                    )
+                    rustls::OwnedTrustAnchor::from_subject_spki_name_constraints(ta.subject, ta.spki, ta.name_constraints)
                 }));
                 let cfg = rustls::ClientConfig::builder()
                     .with_safe_defaults()
                     .with_root_certificates(root_store)
                     .with_no_client_auth();
-                let server_name = rustls::ServerName::try_from(host)
-                    .map_err(|_| format!("invalid tls server name '{host}'"))?;
-                let conn = rustls::ClientConnection::new(Arc::new(cfg), server_name)
-                    .map_err(|e| format!("rustls init failed: {e}"))?;
+                let server_name = rustls::ServerName::try_from(host).map_err(|_| format!("invalid tls server name '{host}'"))?;
+                let conn = rustls::ClientConnection::new(Arc::new(cfg), server_name).map_err(|e| format!("rustls init failed: {e}"))?;
                 WsTransport::Rustls(Box::new(rustls::StreamOwned::new(conn, tcp)))
             }
         } else {
             WsTransport::Plain(tcp)
         };
 
-        let rng = SystemRandom::new();
         let mut key_bytes = [0u8; 16];
-        let _ = rng.fill(&mut key_bytes);
+        let _ = SystemRandom::new().fill(&mut key_bytes);
         let ws_key = BASE64.encode(key_bytes);
 
-        let mut path_q = parsed.path().to_string();
-        if path_q.is_empty() {
-            path_q.push('/');
-        }
+        let mut path_q = if parsed.path().is_empty() { "/".to_string() } else { parsed.path().to_string() };
         if let Some(q) = parsed.query() {
             path_q.push('?');
             path_q.push_str(q);
         }
-        let host_hdr = if (use_tls && port == 443) || (!use_tls && port == 80) {
-            host.to_string()
-        } else {
-            format!("{host}:{port}")
-        };
+        let host_hdr = if (use_tls && port == 443) || (!use_tls && port == 80) { host.to_string() } else { format!("{host}:{port}") };
         let req = format!(
             "GET {path_q} HTTP/1.1\r\nHost: {host_hdr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
         );
-        stream
-            .write_all(req.as_bytes())
-            .and_then(|_| stream.flush())
-            .map_err(|e| format!("ws handshake write failed: {e}"))?;
+        stream.write_all(req.as_bytes()).and_then(|_| stream.flush()).map_err(|e| format!("ws handshake write failed: {e}"))?;
 
         let mut header_buf = Vec::with_capacity(512);
         let mut byte = [0u8; 1];
@@ -1219,9 +2742,7 @@ impl SyncWsClient {
             if header_buf.len() > 16_384 {
                 return Err("ws handshake response header too large".into());
             }
-            stream
-                .read_exact(&mut byte)
-                .map_err(|e| format!("ws handshake read failed: {e}"))?;
+            stream.read_exact(&mut byte).map_err(|e| format!("ws handshake read failed: {e}"))?;
             header_buf.push(byte[0]);
         }
         let header_str = String::from_utf8_lossy(&header_buf);
@@ -1236,12 +2757,9 @@ impl SyncWsClient {
             )
             .as_ref(),
         );
-        let accept_ok = header_str.lines().any(|line| {
-            line.split_once(':').is_some_and(|(k, v)| {
-                k.eq_ignore_ascii_case("sec-websocket-accept") && v.trim() == expected_accept
-            })
-        });
-        if !accept_ok {
+        if !header_str.lines().any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| k.eq_ignore_ascii_case("sec-websocket-accept") && v.trim() == expected_accept)
+        }) {
             return Err("ws Sec-WebSocket-Accept mismatch".into());
         }
         Ok(Self { stream })
@@ -1252,10 +2770,8 @@ impl SyncWsClient {
     }
 
     fn send_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), String> {
-        let rng = SystemRandom::new();
         let mut mask = [0u8; 4];
-        let _ = rng.fill(&mut mask);
-
+        let _ = SystemRandom::new().fill(&mut mask);
         let mut frame = Vec::with_capacity(14 + payload.len());
         frame.push(0x80 | (opcode & 0x0F));
         let len = payload.len();
@@ -1272,19 +2788,11 @@ impl SyncWsClient {
         for (i, &b) in payload.iter().enumerate() {
             frame.push(b ^ mask[i % 4]);
         }
-        self.stream
-            .write_all(&frame)
-            .and_then(|_| self.stream.flush())
-            .map_err(|e| format!("ws send failed: {e}"))
+        self.stream.write_all(&frame).and_then(|_| self.stream.flush()).map_err(|e| format!("ws send failed: {e}"))
     }
 
-    fn send_binary(&mut self, data: &[u8]) -> Result<(), String> {
-        self.send_frame(0x2, data)
-    }
-
-    fn send_pong(&mut self, data: &[u8]) -> Result<(), String> {
-        self.send_frame(0xA, data)
-    }
+    fn send_binary(&mut self, data: &[u8]) -> Result<(), String> { self.send_frame(0x2, data) }
+    fn send_pong(&mut self, data: &[u8]) -> Result<(), String> { self.send_frame(0xA, data) }
 
     /// Returns `Ok(None)` on read timeout (so the caller can check shutdown / send ping).
     fn read_message(&mut self) -> Result<Option<WsMessage>, String> {
@@ -1295,95 +2803,60 @@ impl SyncWsClient {
             let mut hdr = [0u8; 2];
             match self.stream.read_exact(&mut hdr) {
                 Ok(()) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) && first_opcode.is_none() =>
-                {
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) && first_opcode.is_none() => {
                     return Ok(None);
                 }
                 Err(e) => return Err(format!("ws read header failed: {e}")),
             }
-            let fin = (hdr[0] & 0x80) != 0;
-            let opcode = hdr[0] & 0x0F;
-            let masked = (hdr[1] & 0x80) != 0;
-            let mut len = (hdr[1] & 0x7F) as u64;
-            if len == 126 {
-                let mut ext = [0u8; 2];
-                self.stream
-                    .read_exact(&mut ext)
-                    .map_err(|e| format!("ws read len16 failed: {e}"))?;
-                len = u16::from_be_bytes(ext) as u64;
-            } else if len == 127 {
-                let mut ext = [0u8; 8];
-                self.stream
-                    .read_exact(&mut ext)
-                    .map_err(|e| format!("ws read len64 failed: {e}"))?;
-                len = u64::from_be_bytes(ext);
-            }
-            if len > 16 * 1024 * 1024 {
+            let (fin, opcode, masked) = ((hdr[0] & 0x80) != 0, hdr[0] & 0x0F, (hdr[1] & 0x80) != 0);
+            let len = match (hdr[1] & 0x7F) as u64 {
+                126 => {
+                    let mut ext = [0u8; 2];
+                    self.stream.read_exact(&mut ext).map_err(|e| format!("ws read len16 failed: {e}"))?;
+                    u16::from_be_bytes(ext) as u64
+                }
+                127 => {
+                    let mut ext = [0u8; 8];
+                    self.stream.read_exact(&mut ext).map_err(|e| format!("ws read len64 failed: {e}"))?;
+                    u64::from_be_bytes(ext)
+                }
+                n => n,
+            };
+            if len > MAX_WS_MESSAGE_BYTES as u64 {
                 return Err(format!("ws frame too large: {len} bytes"));
             }
             let mut mask = [0u8; 4];
             if masked {
-                self.stream
-                    .read_exact(&mut mask)
-                    .map_err(|e| format!("ws read mask failed: {e}"))?;
+                self.stream.read_exact(&mut mask).map_err(|e| format!("ws read mask failed: {e}"))?;
             }
             let mut payload = vec![0u8; len as usize];
             if len > 0 {
-                self.stream
-                    .read_exact(&mut payload)
-                    .map_err(|e| format!("ws read payload failed: {e}"))?;
+                self.stream.read_exact(&mut payload).map_err(|e| format!("ws read payload failed: {e}"))?;
                 if masked {
-                    for (i, b) in payload.iter_mut().enumerate() {
-                        *b ^= mask[i % 4];
-                    }
+                    for (i, b) in payload.iter_mut().enumerate() { *b ^= mask[i % 4]; }
                 }
             }
             match opcode {
                 0x8 => return Ok(Some(WsMessage::Close)),
                 0x9 => return Ok(Some(WsMessage::Ping(payload))),
                 0xA => return Ok(Some(WsMessage::Pong(payload))),
-                0x1 | 0x2 => {
+                0x0 | 0x1 | 0x2 => {
                     if assembled.len().saturating_add(payload.len()) > MAX_WS_MESSAGE_BYTES {
-                        return Err(format!(
-                            "ws assembled message too large: {} bytes",
-                            assembled.len().saturating_add(payload.len())
-                        ));
+                        return Err(format!("ws assembled message too large: {} bytes", assembled.len().saturating_add(payload.len())));
                     }
-                    first_opcode = Some(opcode);
-                    assembled.extend_from_slice(&payload);
-                    if fin {
-                        break;
-                    }
-                }
-                0x0 => {
-                    if assembled.len().saturating_add(payload.len()) > MAX_WS_MESSAGE_BYTES {
-                        return Err(format!(
-                            "ws assembled message too large: {} bytes",
-                            assembled.len().saturating_add(payload.len())
-                        ));
+                    if opcode != 0x0 {
+                        first_opcode = Some(opcode);
                     }
                     assembled.extend_from_slice(&payload);
-                    if fin {
-                        break;
-                    }
+                    if fin { break; }
                 }
-                _ => {
-                    if fin {
-                        return Ok(None);
-                    }
-                }
+                _ => if fin { return Ok(None); },
             }
         }
-        match first_opcode {
-            Some(0x1) => Ok(Some(WsMessage::Text(
-                String::from_utf8_lossy(&assembled).into_owned(),
-            ))),
-            _ => Ok(Some(WsMessage::Binary(assembled))),
-        }
+        Ok(Some(match first_opcode {
+            Some(0x1) => WsMessage::Text(String::from_utf8_lossy(&assembled).into_owned()),
+            _ => WsMessage::Binary(assembled),
+        }))
     }
 }
 
@@ -1409,48 +2882,25 @@ pub struct FeishuPbFrame {
 
 impl FeishuPbFrame {
     pub fn header(&self, key: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
+        self.headers.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
     }
 
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.seq_id != 0 {
-            pb_write_varint_field(&mut out, 1, self.seq_id);
-        }
-        if self.log_id != 0 {
-            pb_write_varint_field(&mut out, 2, self.log_id);
-        }
-        if self.service != 0 {
-            pb_write_varint_field(&mut out, 3, self.service as i64 as u64);
-        }
-        if self.method != 0 {
-            pb_write_varint_field(&mut out, 4, self.method as i64 as u64);
-        }
+        if self.seq_id != 0 { pb_write_varint_field(&mut out, 1, self.seq_id); }
+        if self.log_id != 0 { pb_write_varint_field(&mut out, 2, self.log_id); }
+        if self.service != 0 { pb_write_varint_field(&mut out, 3, self.service as i64 as u64); }
+        if self.method != 0 { pb_write_varint_field(&mut out, 4, self.method as i64 as u64); }
         for (k, v) in &self.headers {
             let mut hbuf = Vec::new();
-            if !k.is_empty() {
-                pb_write_bytes_field(&mut hbuf, 1, k.as_bytes());
-            }
-            if !v.is_empty() {
-                pb_write_bytes_field(&mut hbuf, 2, v.as_bytes());
-            }
+            if !k.is_empty() { pb_write_bytes_field(&mut hbuf, 1, k.as_bytes()); }
+            if !v.is_empty() { pb_write_bytes_field(&mut hbuf, 2, v.as_bytes()); }
             pb_write_bytes_field(&mut out, 5, &hbuf);
         }
-        if let Some(ref enc) = self.payload_encoding {
-            pb_write_bytes_field(&mut out, 6, enc.as_bytes());
-        }
-        if let Some(ref pt) = self.payload_type {
-            pb_write_bytes_field(&mut out, 7, pt.as_bytes());
-        }
-        if let Some(ref payload) = self.payload {
-            pb_write_bytes_field(&mut out, 8, payload);
-        }
-        if let Some(ref lid) = self.log_id_new {
-            pb_write_bytes_field(&mut out, 9, lid.as_bytes());
-        }
+        if let Some(ref enc) = self.payload_encoding { pb_write_bytes_field(&mut out, 6, enc.as_bytes()); }
+        if let Some(ref pt) = self.payload_type { pb_write_bytes_field(&mut out, 7, pt.as_bytes()); }
+        if let Some(ref payload) = self.payload { pb_write_bytes_field(&mut out, 8, payload); }
+        if let Some(ref lid) = self.log_id_new { pb_write_bytes_field(&mut out, 9, lid.as_bytes()); }
         out
     }
 
@@ -1459,48 +2909,28 @@ impl FeishuPbFrame {
         let mut pos = 0usize;
         while pos < data.len() {
             let tag = pb_read_varint(data, &mut pos)?;
-            let field = tag >> 3;
-            let wire = tag & 0x07;
-            match (field, wire) {
+            match (tag >> 3, tag & 0x07) {
                 (1, 0) => frame.seq_id = pb_read_varint(data, &mut pos)?,
                 (2, 0) => frame.log_id = pb_read_varint(data, &mut pos)?,
                 (3, 0) => frame.service = pb_read_varint(data, &mut pos)? as i32,
                 (4, 0) => frame.method = pb_read_varint(data, &mut pos)? as i32,
                 (5, 2) => {
                     let hbytes = pb_read_bytes(data, &mut pos)?;
-                    let mut hpos = 0usize;
-                    let (mut k, mut v) = (String::new(), String::new());
+                    let (mut hpos, mut k, mut v) = (0usize, String::new(), String::new());
                     while hpos < hbytes.len() {
                         let htag = pb_read_varint(hbytes, &mut hpos)?;
                         match (htag >> 3, htag & 0x07) {
-                            (1, 2) => {
-                                k = String::from_utf8_lossy(pb_read_bytes(hbytes, &mut hpos)?)
-                                    .into_owned();
-                            }
-                            (2, 2) => {
-                                v = String::from_utf8_lossy(pb_read_bytes(hbytes, &mut hpos)?)
-                                    .into_owned();
-                            }
+                            (1, 2) => k = String::from_utf8_lossy(pb_read_bytes(hbytes, &mut hpos)?).into_owned(),
+                            (2, 2) => v = String::from_utf8_lossy(pb_read_bytes(hbytes, &mut hpos)?).into_owned(),
                             (_, w) => pb_skip_field(hbytes, &mut hpos, w)?,
                         }
                     }
                     frame.headers.push((k, v));
                 }
-                (6, 2) => {
-                    frame.payload_encoding =
-                        Some(String::from_utf8_lossy(pb_read_bytes(data, &mut pos)?).into_owned());
-                }
-                (7, 2) => {
-                    frame.payload_type =
-                        Some(String::from_utf8_lossy(pb_read_bytes(data, &mut pos)?).into_owned());
-                }
-                (8, 2) => {
-                    frame.payload = Some(pb_read_bytes(data, &mut pos)?.to_vec());
-                }
-                (9, 2) => {
-                    frame.log_id_new =
-                        Some(String::from_utf8_lossy(pb_read_bytes(data, &mut pos)?).into_owned());
-                }
+                (6, 2) => frame.payload_encoding = Some(String::from_utf8_lossy(pb_read_bytes(data, &mut pos)?).into_owned()),
+                (7, 2) => frame.payload_type = Some(String::from_utf8_lossy(pb_read_bytes(data, &mut pos)?).into_owned()),
+                (8, 2) => frame.payload = Some(pb_read_bytes(data, &mut pos)?.to_vec()),
+                (9, 2) => frame.log_id_new = Some(String::from_utf8_lossy(pb_read_bytes(data, &mut pos)?).into_owned()),
                 (_, w) => pb_skip_field(data, &mut pos, w)?,
             }
         }
@@ -1512,18 +2942,14 @@ fn pb_write_varint(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let mut b = (v & 0x7F) as u8;
         v >>= 7;
-        if v != 0 {
-            b |= 0x80;
-        }
+        if v != 0 { b |= 0x80; }
         out.push(b);
-        if v == 0 {
-            break;
-        }
+        if v == 0 { break; }
     }
 }
 
 fn pb_write_varint_field(out: &mut Vec<u8>, field: u32, v: u64) {
-    pb_write_varint(out, ((field as u64) << 3) | 0);
+    pb_write_varint(out, (field as u64) << 3);
     pb_write_varint(out, v);
 }
 
@@ -1534,19 +2960,14 @@ fn pb_write_bytes_field(out: &mut Vec<u8>, field: u32, bytes: &[u8]) {
 }
 
 fn pb_read_varint(data: &[u8], pos: &mut usize) -> Result<u64, String> {
-    let mut result = 0u64;
-    let mut shift = 0u32;
+    let (mut result, mut shift) = (0u64, 0u32);
     while *pos < data.len() {
         let b = data[*pos];
         *pos += 1;
         result |= ((b & 0x7F) as u64) << shift;
-        if (b & 0x80) == 0 {
-            return Ok(result);
-        }
+        if (b & 0x80) == 0 { return Ok(result); }
         shift += 7;
-        if shift >= 64 {
-            return Err("protobuf varint overflow".into());
-        }
+        if shift >= 64 { return Err("protobuf varint overflow".into()); }
     }
     Err("unexpected EOF reading protobuf varint".into())
 }
@@ -1563,28 +2984,10 @@ fn pb_read_bytes<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8], String
 
 fn pb_skip_field(data: &[u8], pos: &mut usize, wire: u64) -> Result<(), String> {
     match wire {
-        0 => {
-            let _ = pb_read_varint(data, pos)?;
-            Ok(())
-        }
-        1 => {
-            if *pos + 8 > data.len() {
-                return Err("protobuf EOF skipping fixed64".into());
-            }
-            *pos += 8;
-            Ok(())
-        }
-        2 => {
-            let _ = pb_read_bytes(data, pos)?;
-            Ok(())
-        }
-        5 => {
-            if *pos + 4 > data.len() {
-                return Err("protobuf EOF skipping fixed32".into());
-            }
-            *pos += 4;
-            Ok(())
-        }
+        0 => { pb_read_varint(data, pos)?; Ok(()) }
+        1 => if *pos + 8 > data.len() { Err("protobuf EOF skipping fixed64".into()) } else { *pos += 8; Ok(()) },
+        2 => { pb_read_bytes(data, pos)?; Ok(()) }
+        5 => if *pos + 4 > data.len() { Err("protobuf EOF skipping fixed32".into()) } else { *pos += 4; Ok(()) },
         _ => Err(format!("unsupported protobuf wire type {wire}")),
     }
 }
@@ -1600,10 +3003,7 @@ fn feishu_fetch_tenant_token_with_expiry(
     app_id: &str,
     app_secret: &str,
 ) -> Result<(String, u64), String> {
-    let url = format!(
-        "{}/open-apis/auth/v3/tenant_access_token/internal",
-        domain.trim_end_matches('/')
-    );
+    let url = format!("{}/open-apis/auth/v3/tenant_access_token/internal", domain.trim_end_matches('/'));
     let resp = client
         .post(&url)
         .json(&json!({ "app_id": app_id, "app_secret": app_secret }))
@@ -1617,9 +3017,8 @@ fn feishu_fetch_tenant_token_with_expiry(
         .get("tenant_access_token")
         .and_then(Value::as_str)
         .map(ToString::to_string)
-        .ok_or_else(|| "feishu response missing tenant_access_token".to_string())?;
-    let expire = body.get("expire").and_then(Value::as_u64).unwrap_or(7200);
-    Ok((token, expire))
+        .ok_or("feishu response missing tenant_access_token")?;
+    Ok((token, body.get("expire").and_then(Value::as_u64).unwrap_or(7200)))
 }
 
 fn feishu_get_cached_tenant_token(
@@ -1637,16 +3036,33 @@ fn feishu_get_cached_tenant_token(
             }
         }
     }
-    let (token, expire_secs) =
-        feishu_fetch_tenant_token_with_expiry(client, domain, app_id, app_secret)?;
-    let ttl_secs = expire_secs.saturating_sub(120).max(30);
+    let (token, expire_secs) = feishu_fetch_tenant_token_with_expiry(client, domain, app_id, app_secret)?;
+    let ttl = Duration::from_secs(expire_secs.saturating_sub(120).max(30));
     if let Ok(mut guard) = feishu_tenant_token_cache().lock() {
-        guard.insert(
-            cache_key,
-            (token.clone(), Instant::now() + Duration::from_secs(ttl_secs)),
-        );
+        guard.insert(cache_key, (token.clone(), Instant::now() + ttl));
     }
     Ok(token)
+}
+
+fn feishu_send_im_message(
+    client: &reqwest::blocking::Client,
+    domain: &str,
+    tenant_token: &str,
+    chat_id: &str,
+    msg_type: &str,
+    content: Value,
+) -> Result<(), String> {
+    let url = format!("{}/open-apis/im/v1/messages?receive_id_type=chat_id", domain.trim_end_matches('/'));
+    let resp = client
+        .post(&url)
+        .bearer_auth(tenant_token)
+        .json(&json!({ "receive_id": chat_id, "msg_type": msg_type, "content": content.to_string() }))
+        .send()
+        .map_err(|e| format!("feishu send {msg_type} message failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("feishu send {msg_type} message HTTP {}", resp.status()));
+    }
+    Ok(())
 }
 
 fn feishu_send_text_message(
@@ -1656,25 +3072,74 @@ fn feishu_send_text_message(
     chat_id: &str,
     text: &str,
 ) -> Result<(), String> {
-    let url = format!(
-        "{}/open-apis/im/v1/messages?receive_id_type=chat_id",
-        domain.trim_end_matches('/')
-    );
-    let content = json!({ "text": text }).to_string();
-    let resp = client
-        .post(&url)
+    feishu_send_im_message(client, domain, tenant_token, chat_id, "text", json!({ "text": text }))
+}
+
+fn feishu_upload_and_send_image(
+    client: &reqwest::blocking::Client,
+    domain: &str,
+    tenant_token: &str,
+    chat_id: &str,
+    img: &ImOutboundImage,
+) -> Result<String, String> {
+    let bytes = std::fs::read(&img.path)
+        .map_err(|e| format!("failed to read outbound image {}: {e}", img.path.display()))?;
+    let (content_type, body) = build_multipart_form_data(&[("image_type", "message")], "image", &img.filename, &img.mime_type, &bytes);
+    let upload_url = format!("{}/open-apis/im/v1/images", domain.trim_end_matches('/'));
+    let upload_resp = client
+        .post(&upload_url)
         .bearer_auth(tenant_token)
-        .json(&json!({
-            "receive_id": chat_id,
-            "msg_type": "text",
-            "content": content,
-        }))
+        .header("Content-Type", content_type)
+        .body(body)
         .send()
-        .map_err(|e| format!("feishu send message failed: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("feishu send message HTTP {}", resp.status()));
+        .map_err(|e| format!("feishu image upload failed: {e}"))?;
+    let status = upload_resp.status();
+    let upload_json: Value = upload_resp.json().unwrap_or_default();
+    if !status.is_success() || upload_json.get("code").and_then(Value::as_i64) != Some(0) {
+        return Err(format!("feishu image upload failed HTTP {status}"));
     }
-    Ok(())
+    let image_key = first_str(&upload_json, &["/data/image_key"])
+        .ok_or("feishu image upload missing data.image_key")?
+        .to_string();
+    feishu_send_im_message(client, domain, tenant_token, chat_id, "image", json!({ "image_key": image_key }))?;
+    Ok(image_key)
+}
+
+fn parse_feishu_post_content(parsed: &Value) -> (String, Vec<String>) {
+    let post_obj = if parsed.get("content").and_then(Value::as_array).is_some() {
+        Some(parsed)
+    } else {
+        parsed.as_object().and_then(|obj| obj.values().find(|v| v.get("content").and_then(Value::as_array).is_some()))
+    };
+    let Some(post) = post_obj else { return (String::new(), Vec::new()); };
+    let mut lines = Vec::new();
+    if let Some(title) = first_str(post, &["title"]) {
+        lines.push(title.to_string());
+    }
+    let mut image_keys = Vec::new();
+    for para in post.get("content").and_then(Value::as_array).into_iter().flatten() {
+        let Some(elems) = para.as_array() else { continue };
+        let mut para_text = String::new();
+        for elem in elems {
+            match elem.get("tag").and_then(Value::as_str).unwrap_or("") {
+                "text" | "a" => if let Some(t) = elem.get("text").and_then(Value::as_str) { para_text.push_str(t); },
+                "at" => if let Some(name) = elem.get("user_name").or_else(|| elem.get("user_id")).and_then(Value::as_str) {
+                    para_text.push('@');
+                    para_text.push_str(name);
+                },
+                "img" if image_keys.len() < MAX_OUTBOUND_IMAGES_PER_TURN => {
+                    if let Some(ikey) = first_str(elem, &["image_key"]) {
+                        image_keys.push(ikey.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !para_text.trim().is_empty() {
+            lines.push(para_text.trim().to_string());
+        }
+    }
+    (lines.join("\n"), image_keys)
 }
 
 /// Best-effort CardKit v1 streaming card helper.
@@ -1696,88 +3161,44 @@ impl<'a> FeishuStreamingCard<'a> {
         let card_json = json!({
             "schema": "2.0",
             "config": { "streaming_mode": true },
-            "body": {
-                "elements": [{
-                    "tag": "markdown",
-                    "element_id": "markdown_1",
-                    "content": "⏳ ..."
-                }]
-            }
+            "body": { "elements": [{ "tag": "markdown", "element_id": "markdown_1", "content": "⏳ ..." }] }
         });
         let create_url = format!("{}/open-apis/cardkit/v1/cards", domain.trim_end_matches('/'));
-        let resp = client
+        let body: Value = client
             .post(&create_url)
             .bearer_auth(tenant_token)
             .json(&json!({ "type": "card_json", "data": card_json.to_string() }))
             .send()
+            .ok()?
+            .json()
             .ok()?;
-        let body: Value = resp.json().ok()?;
         if body.get("code").and_then(Value::as_i64) != Some(0) {
             return None;
         }
         let card_id = body.pointer("/data/card_id")?.as_str()?.to_string();
-
-        let msg_url = format!(
-            "{}/open-apis/im/v1/messages?receive_id_type=chat_id",
-            domain.trim_end_matches('/')
-        );
-        let msg_content = json!({ "type": "card", "data": { "card_id": card_id } }).to_string();
-        let send_resp = client
-            .post(&msg_url)
-            .bearer_auth(tenant_token)
-            .json(&json!({
-                "receive_id": chat_id,
-                "msg_type": "interactive",
-                "content": msg_content,
-            }))
-            .send()
-            .ok()?;
-        if !send_resp.status().is_success() {
-            return None;
-        }
-        Some(Self {
-            client,
-            domain,
-            tenant_token,
-            card_id,
-            sequence: 1,
-        })
+        feishu_send_im_message(
+            client, domain, tenant_token, chat_id, "interactive",
+            json!({ "type": "card", "data": { "card_id": card_id } }),
+        )
+        .ok()?;
+        Some(Self { client, domain, tenant_token, card_id, sequence: 1 })
     }
 
     fn update_content(&mut self, full_text: &str) {
         self.sequence += 1;
-        let url = format!(
-            "{}/open-apis/cardkit/v1/cards/{}/elements/markdown_1/content",
-            self.domain.trim_end_matches('/'),
-            self.card_id
-        );
-        let _ = self
-            .client
-            .put(&url)
-            .bearer_auth(self.tenant_token)
-            .json(&json!({
-                "content": full_text,
-                "sequence": self.sequence,
-            }))
-            .send();
+        let url = format!("{}/open-apis/cardkit/v1/cards/{}/elements/markdown_1/content", self.domain.trim_end_matches('/'), self.card_id);
+        let _ = self.client.put(&url).bearer_auth(self.tenant_token).json(&json!({ "content": full_text, "sequence": self.sequence })).send();
     }
 
     fn finish(&mut self, final_text: &str) {
         self.update_content(final_text);
         self.sequence += 1;
-        let url = format!(
-            "{}/open-apis/cardkit/v1/cards/{}/settings",
-            self.domain.trim_end_matches('/'),
-            self.card_id
-        );
+        let url = format!("{}/open-apis/cardkit/v1/cards/{}/settings", self.domain.trim_end_matches('/'), self.card_id);
         let _ = self
             .client
             .patch(&url)
             .bearer_auth(self.tenant_token)
-            .json(&json!({
-                "settings": json!({ "config": { "streaming_mode": false } }).to_string(),
-                "sequence": self.sequence,
-            }))
+            .json(&json!({ "settings": json!({ "config": { "streaming_mode": false } }).to_string(), "sequence": self.sequence }))
             .send();
     }
 }
@@ -1789,12 +3210,13 @@ fn feishu_request_ws_endpoint(
     app_secret: &str,
 ) -> Result<(String, u64), String> {
     let url = format!("{}/callback/ws/endpoint", domain.trim_end_matches('/'));
-    let resp = client
+    let body: Value = client
         .post(&url)
         .json(&json!({ "AppID": app_id, "AppSecret": app_secret }))
         .send()
-        .map_err(|e| format!("feishu ws endpoint request failed: {e}"))?;
-    let body: Value = resp.json().map_err(|e| e.to_string())?;
+        .map_err(|e| format!("feishu ws endpoint request failed: {e}"))?
+        .json()
+        .map_err(|e| e.to_string())?;
     let code = body.get("code").and_then(Value::as_i64).unwrap_or(-1);
     if code != 0 {
         return Err(format!("feishu ws endpoint error code={code}: {body}"));
@@ -1803,14 +3225,62 @@ fn feishu_request_ws_endpoint(
         .pointer("/data/URL")
         .or_else(|| body.pointer("/data/url"))
         .and_then(Value::as_str)
-        .ok_or_else(|| "feishu ws endpoint missing data.URL".to_string())?
+        .ok_or("feishu ws endpoint missing data.URL")?
         .to_string();
-    let ping_interval = body
-        .pointer("/data/ClientConfig/PingInterval")
-        .and_then(Value::as_u64)
-        .unwrap_or(60)
-        .max(10);
+    let ping_interval = body.pointer("/data/ClientConfig/PingInterval").and_then(Value::as_u64).unwrap_or(60).max(10);
     Ok((ws_url, ping_interval))
+}
+
+fn feishu_reassemble_payload(
+    frame: &FeishuPbFrame,
+    frag_buf: &mut HashMap<String, (Instant, usize, Vec<Option<Vec<u8>>>)>,
+) -> Option<Vec<u8>> {
+    let bytes = frame.payload.as_ref()?.clone();
+    let sum = frame.header("sum").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+    let seq = frame.header("seq").and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+    if sum == 0 || sum > MAX_FEISHU_FRAGMENTS || seq >= sum {
+        return None;
+    }
+    if sum == 1 {
+        return (bytes.len() <= MAX_WS_MESSAGE_BYTES).then_some(bytes);
+    }
+    frag_buf.retain(|_, (ts, _, _)| ts.elapsed() < FEISHU_FRAG_TTL);
+    let mid = frame.header("message_id").unwrap_or("frag").to_string();
+    if !frag_buf.contains_key(&mid) && frag_buf.len() >= MAX_FEISHU_FRAG_ENTRIES {
+        if let Some(oldest_key) = frag_buf.iter().min_by_key(|(_, (ts, _, _))| *ts).map(|(k, _)| k.clone()) {
+            frag_buf.remove(&oldest_key);
+        }
+    }
+    let mut oversized = false;
+    let complete = {
+        let (_, total_bytes, slots) = frag_buf.entry(mid.clone()).or_insert_with(|| (Instant::now(), 0, vec![None; sum]));
+        if seq < slots.len() {
+            let next_total = total_bytes.saturating_sub(slots[seq].as_ref().map_or(0, Vec::len)).saturating_add(bytes.len());
+            if next_total > MAX_WS_MESSAGE_BYTES {
+                oversized = true;
+            } else {
+                *total_bytes = next_total;
+                slots[seq] = Some(bytes);
+            }
+        }
+        !oversized && slots.iter().all(Option::is_some)
+    };
+    if oversized {
+        frag_buf.remove(&mid);
+        return None;
+    }
+    if !complete {
+        return None;
+    }
+    let parts = frag_buf.remove(&mid).map(|(_, _, slots)| slots).unwrap_or_default();
+    let mut combined = Vec::new();
+    for p in parts.into_iter().flatten() {
+        if combined.len().saturating_add(p.len()) > MAX_WS_MESSAGE_BYTES {
+            return None;
+        }
+        combined.extend_from_slice(&p);
+    }
+    (!combined.is_empty()).then_some(combined)
 }
 
 /// Run one Feishu / Lark official WebSocket long-connection session until disconnected or
@@ -1827,21 +3297,27 @@ pub fn run_feishu_ws_session(
     domain: &str,
     shutdown: &AtomicBool,
 ) -> Result<(), String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
+    run_feishu_ws_session_with_vault(store, None, caller, route, workspace_root, channel, app_id, app_secret, domain, shutdown, None)
+}
 
-    let (ws_url, mut ping_interval_secs) =
-        feishu_request_ws_endpoint(&client, domain, app_id, app_secret)?;
+fn run_feishu_ws_session_with_vault(
+    store: &Store,
+    vault: Option<Arc<Vault>>,
+    caller: Arc<dyn ModelCaller>,
+    route: ModelRouteConfig,
+    workspace_root: &Path,
+    channel: &MessagingChannel,
+    app_id: &str,
+    app_secret: &str,
+    domain: &str,
+    shutdown: &AtomicBool,
+    extra_tools: Option<ExtraToolsHook>,
+) -> Result<(), String> {
+    let client = im_http_client(Duration::from_secs(20))?;
+    let (ws_url, mut ping_interval_secs) = feishu_request_ws_endpoint(&client, domain, app_id, app_secret)?;
     let service_id: i32 = Url::parse(&ws_url)
         .ok()
-        .and_then(|u| {
-            u.query_pairs()
-                .find(|(k, _)| k == "service_id")
-                .and_then(|(_, v)| v.parse::<i32>().ok())
-        })
+        .and_then(|u| u.query_pairs().find(|(k, _)| k == "service_id").and_then(|(_, v)| v.parse().ok()))
         .unwrap_or(0);
 
     let mut ws = SyncWsClient::connect(&ws_url)?;
@@ -1851,7 +3327,6 @@ pub fn run_feishu_ws_session(
     let send_ping = |ws: &mut SyncWsClient, seq: &mut u64| -> Result<(), String> {
         let ping = FeishuPbFrame {
             seq_id: *seq,
-            log_id: 0,
             service: service_id,
             method: FEISHU_FRAME_CONTROL,
             headers: vec![("type".into(), "ping".into())],
@@ -1873,24 +3348,19 @@ pub fn run_feishu_ws_session(
         match ws.read_message()? {
             None => continue,
             Some(WsMessage::Close) => break,
-            Some(WsMessage::Ping(p)) => {
-                let _ = ws.send_pong(&p);
-            }
+            Some(WsMessage::Ping(p)) => { let _ = ws.send_pong(&p); }
             Some(WsMessage::Pong(_)) | Some(WsMessage::Text(_)) => {}
             Some(WsMessage::Binary(raw)) => {
-                let Ok(frame) = FeishuPbFrame::decode(&raw) else {
-                    continue;
-                };
+                let Ok(frame) = FeishuPbFrame::decode(&raw) else { continue };
                 if frame.method == FEISHU_FRAME_CONTROL {
                     if frame.header("type") == Some("pong") {
-                        if let Some(payload) = frame.payload.as_deref() {
-                            if let Ok(cfg_json) = serde_json::from_slice::<Value>(payload) {
-                                if let Some(pi) =
-                                    cfg_json.get("PingInterval").and_then(Value::as_u64)
-                                {
-                                    ping_interval_secs = pi.max(10);
-                                }
-                            }
+                        if let Some(pi) = frame
+                            .payload
+                            .as_deref()
+                            .and_then(|p| serde_json::from_slice::<Value>(p).ok())
+                            .and_then(|v| v.get("PingInterval").and_then(Value::as_u64))
+                        {
+                            ping_interval_secs = pi.max(10);
                         }
                     }
                     continue;
@@ -1905,267 +3375,98 @@ pub fn run_feishu_ws_session(
                 ack.headers.push(("biz_rt".into(), "0".into()));
                 let _ = ws.send_binary(&ack.encode());
 
-                let payload_bytes = match frame.payload.as_ref() {
-                    Some(bytes) => {
-                        let bytes = bytes.clone();
-                        let sum = frame
-                            .header("sum")
-                            .and_then(|s| s.parse::<usize>().ok())
-                            .unwrap_or(1);
-                        let seq = frame
-                            .header("seq")
-                            .and_then(|s| s.parse::<usize>().ok())
-                            .unwrap_or(0);
-                        if sum == 0 || sum > MAX_FEISHU_FRAGMENTS || seq >= sum {
-                            continue;
-                        }
-                        if sum > 1 {
-                            frag_buf.retain(|_, (ts, _, _)| ts.elapsed() < FEISHU_FRAG_TTL);
-                            let mid = frame
-                                .header("message_id")
-                                .unwrap_or("frag")
-                                .to_string();
-                            if !frag_buf.contains_key(&mid)
-                                && frag_buf.len() >= MAX_FEISHU_FRAG_ENTRIES
-                            {
-                                if let Some(oldest_key) = frag_buf
-                                    .iter()
-                                    .min_by_key(|(_, (ts, _, _))| *ts)
-                                    .map(|(k, _)| k.clone())
-                                {
-                                    frag_buf.remove(&oldest_key);
-                                }
-                            }
-                            let mut oversized = false;
-                            let complete = {
-                                let (_, total_bytes, slots) = frag_buf
-                                    .entry(mid.clone())
-                                    .or_insert_with(|| (Instant::now(), 0, vec![None; sum]));
-                                if seq < slots.len() {
-                                    let prev_len = slots[seq].as_ref().map_or(0, Vec::len);
-                                    let next_total = total_bytes
-                                        .saturating_sub(prev_len)
-                                        .saturating_add(bytes.len());
-                                    if next_total > MAX_WS_MESSAGE_BYTES {
-                                        oversized = true;
-                                    } else {
-                                        *total_bytes = next_total;
-                                        slots[seq] = Some(bytes);
-                                    }
-                                }
-                                !oversized && slots.iter().all(Option::is_some)
-                            };
-                            if oversized {
-                                frag_buf.remove(&mid);
-                                continue;
-                            }
-                            if complete {
-                                let parts = frag_buf
-                                    .remove(&mid)
-                                    .map(|(_, _, slots)| slots)
-                                    .unwrap_or_default();
-                                let mut combined = Vec::new();
-                                for p in parts.into_iter().flatten() {
-                                    if combined.len().saturating_add(p.len())
-                                        > MAX_WS_MESSAGE_BYTES
-                                    {
-                                        combined.clear();
-                                        break;
-                                    }
-                                    combined.extend_from_slice(&p);
-                                }
-                                if combined.is_empty() {
-                                    continue;
-                                }
-                                combined
-                            } else {
-                                continue;
-                            }
-                        } else {
-                            if bytes.len() > MAX_WS_MESSAGE_BYTES {
-                                continue;
-                            }
-                            bytes
-                        }
-                    }
-                    None => continue,
-                };
-
-                let Ok(event_json) = serde_json::from_slice::<Value>(&payload_bytes) else {
-                    continue;
-                };
-                let event_type = event_json
-                    .pointer("/header/event_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if event_type != "im.message.receive_v1" {
+                let Some(payload_bytes) = feishu_reassemble_payload(&frame, &mut frag_buf) else { continue };
+                let Ok(event_json) = serde_json::from_slice::<Value>(&payload_bytes) else { continue };
+                if event_json.pointer("/header/event_type").and_then(Value::as_str) != Some("im.message.receive_v1") {
                     continue;
                 }
-                let chat_id = event_json
-                    .pointer("/event/message/chat_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let message_id = event_json
-                    .pointer("/event/message/message_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let msg_type = event_json
-                    .pointer("/event/message/message_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("text")
-                    .to_string();
-                let sender_id = event_json
-                    .pointer("/event/sender/sender_id/open_id")
-                    .or_else(|| event_json.pointer("/event/sender/sender_id/user_id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let content_raw = event_json
-                    .pointer("/event/message/content")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let chat_id = event_json.pointer("/event/message/chat_id").and_then(Value::as_str).unwrap_or("").to_string();
+                let message_id = event_json.pointer("/event/message/message_id").and_then(Value::as_str).unwrap_or("").to_string();
+                let msg_type = event_json.pointer("/event/message/message_type").and_then(Value::as_str).unwrap_or("text");
+                let sender_id = first_str(&event_json, &["/event/sender/sender_id/open_id", "/event/sender/sender_id/user_id"]).unwrap_or("").to_string();
+                let content_raw = event_json.pointer("/event/message/content").and_then(Value::as_str).unwrap_or("");
                 let parsed_content = serde_json::from_str::<Value>(content_raw).ok();
-                let image_key = if msg_type == "image" {
-                    parsed_content
-                        .as_ref()
-                        .and_then(|v| v.get("image_key").and_then(Value::as_str))
-                        .map(ToString::to_string)
-                } else {
-                    None
+                let (text, image_keys) = match msg_type {
+                    "image" => (
+                        String::new(),
+                        parsed_content.as_ref().and_then(|v| v.get("image_key").and_then(Value::as_str)).map(|s| vec![s.to_string()]).unwrap_or_default(),
+                    ),
+                    "post" => parsed_content.as_ref().map(parse_feishu_post_content).unwrap_or_default(),
+                    _ => (
+                        parsed_content
+                            .as_ref()
+                            .and_then(|v| v.get("text").and_then(Value::as_str).map(ToString::to_string))
+                            .unwrap_or_else(|| content_raw.to_string())
+                            .trim()
+                            .to_string(),
+                        Vec::new(),
+                    ),
                 };
-                let text = if msg_type == "image" {
-                    String::new()
-                } else {
-                    parsed_content
-                        .as_ref()
-                        .and_then(|v| v.get("text").and_then(Value::as_str).map(ToString::to_string))
-                        .unwrap_or_else(|| content_raw.to_string())
-                        .trim()
-                        .to_string()
-                };
-                if chat_id.is_empty() || (text.is_empty() && image_key.is_none()) {
+                if chat_id.is_empty() || (text.is_empty() && image_keys.is_empty()) {
                     continue;
                 }
 
-                // Evaluate sender access before spawning a worker thread.
-                match evaluate_sender_access(store, &channel.id, &sender_id) {
-                    ImAccessDecision::PairingRequired { code } => {
-                        if let Ok(token) = feishu_get_cached_tenant_token(
-                            &client,
-                            &channel.id,
-                            domain,
-                            app_id,
-                            app_secret,
-                        ) {
-                            let notice = pairing_notice_text(&channel.id, &sender_id, &code);
-                            let _ = feishu_send_text_message(
-                                &client, domain, &token, &chat_id, &notice,
-                            );
-                        }
-                        continue;
+                if let ImAccessDecision::PairingRequired { code } = evaluate_sender_access(store, &channel.id, &sender_id) {
+                    if let Ok(token) = feishu_get_cached_tenant_token(&client, &channel.id, domain, app_id, app_secret) {
+                        let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &sender_id, &code);
+                        let _ = feishu_send_text_message(&client, domain, &token, &chat_id, &notice);
                     }
-                    ImAccessDecision::Allowed => {}
+                    continue;
                 }
 
-                // Bound concurrent inbound turn worker threads.
-                let Some(turn_guard) = ImTurnGuard::try_acquire() else {
-                    continue;
-                };
-
-                // Dispatch turn on a worker thread so WS pings/ACKs stay responsive.
-                let store_c = store.clone();
-                let caller_c = Arc::clone(&caller);
-                let route_c = route.clone();
-                let ws_root_c = workspace_root.to_path_buf();
-                let ch_c = channel.clone();
-                let domain_c = domain.to_string();
-                let app_id_c = app_id.to_string();
-                let app_secret_c = app_secret.to_string();
-                let _ = std::thread::Builder::new()
-                    .name("nola-feishu-turn".into())
-                    .spawn(move || {
-                        let _guard = turn_guard;
-                        let http = match reqwest::blocking::Client::builder()
-                            .timeout(Duration::from_secs(20))
-                            .redirect(reqwest::redirect::Policy::none())
-                            .build()
-                        {
-                            Ok(c) => c,
-                            Err(_) => return,
-                        };
-                        let Ok(token) = feishu_get_cached_tenant_token(
-                            &http,
-                            &ch_c.id,
-                            &domain_c,
-                            &app_id_c,
-                            &app_secret_c,
-                        ) else {
-                            return;
-                        };
-                        let mut media = Vec::new();
-                        if let Some(ref ikey) = image_key {
-                            if is_safe_path_segment(&message_id) && is_safe_path_segment(ikey) {
-                                let res_url = format!(
-                                    "{}/open-apis/im/v1/messages/{}/resources/{}?type=image",
-                                    domain_c.trim_end_matches('/'),
-                                    message_id,
-                                    ikey
-                                );
-                                if let Ok(mut resp) = http.get(&res_url).bearer_auth(&token).send() {
-                                    if resp.status().is_success() {
-                                        let mut bytes = Vec::new();
-                                        if resp
-                                            .by_ref()
-                                            .take((MAX_INBOUND_IMAGE_BYTES + 1) as u64)
-                                            .read_to_end(&mut bytes)
-                                            .is_ok()
-                                        {
-                                            if let Some(att) = build_image_media_attachment(&bytes, "feishu-image.png") {
-                                                media.push(att);
-                                            }
-                                        }
+                let Some(turn_guard) = ImTurnGuard::try_acquire() else { continue };
+                let (store_c, vault_c, caller_c, route_c, ws_root_c, ch_c, extra_tools_c) = (
+                    store.clone(), vault.clone(), Arc::clone(&caller), route.clone(),
+                    workspace_root.to_path_buf(), channel.clone(), extra_tools.clone(),
+                );
+                let (domain_c, app_id_c, app_secret_c) = (domain.to_string(), app_id.to_string(), app_secret.to_string());
+                let _ = std::thread::Builder::new().name("nola-feishu-turn".into()).spawn(move || {
+                    let _guard = turn_guard;
+                    let Ok(http) = im_http_client(Duration::from_secs(20)) else { return };
+                    let Ok(token) = feishu_get_cached_tenant_token(&http, &ch_c.id, &domain_c, &app_id_c, &app_secret_c) else { return };
+                    let mut media = Vec::new();
+                    for (idx, ikey) in image_keys.iter().enumerate() {
+                        if is_safe_path_segment(&message_id) && is_safe_path_segment(ikey) {
+                            let res_url = format!("{}/open-apis/im/v1/messages/{message_id}/resources/{ikey}?type=image", domain_c.trim_end_matches('/'));
+                            if let Ok(mut resp) = http.get(&res_url).bearer_auth(&token).send() {
+                                if let Some(bytes) = read_bounded_bytes(&mut resp, MAX_INBOUND_IMAGE_BYTES) {
+                                    if let Some(att) = build_image_media_attachment(&bytes, &format!("feishu-image-{}.png", idx + 1)) {
+                                        media.push(att);
                                     }
                                 }
                             }
                         }
-                        let mut card = FeishuStreamingCard::create_and_send(
-                            &http, &domain_c, &token, &chat_id,
-                        );
-                        let mut last_edit = Instant::now();
-                        let reply = run_im_agent_turn_with_media(
-                            &store_c,
-                            caller_c,
-                            route_c,
-                            &ws_root_c,
-                            &ch_c,
-                            &chat_id,
-                            &sender_id,
-                            &text,
-                            media,
-                            |acc| {
-                                if let Some(ref mut c) = card {
-                                    if !acc.trim().is_empty()
-                                        && last_edit.elapsed()
-                                            >= Duration::from_millis(STREAM_EDIT_INTERVAL_MS)
-                                    {
-                                        c.update_content(acc);
-                                        last_edit = Instant::now();
-                                    }
+                    }
+                    if !image_keys.is_empty() && media.is_empty() && text.is_empty() {
+                        let _ = feishu_send_text_message(&http, &domain_c, &token, &chat_id, image_download_failed_notice(&store_c, &ch_c, &chat_id));
+                        return;
+                    }
+                    let mut card = FeishuStreamingCard::create_and_send(&http, &domain_c, &token, &chat_id);
+                    let mut last_edit = Instant::now();
+                    let turn_res = run_im_agent_turn_with_media_and_vault(
+                        &store_c, vault_c.as_deref(), caller_c, route_c, &ws_root_c, &ch_c, &chat_id, &sender_id, &text, media, extra_tools_c.as_ref(),
+                        |acc| {
+                            if let Some(ref mut c) = card {
+                                if !acc.trim().is_empty() && last_edit.elapsed() >= Duration::from_millis(STREAM_EDIT_INTERVAL_MS) {
+                                    c.update_content(acc);
+                                    last_edit = Instant::now();
                                 }
-                            },
-                        )
-                        .unwrap_or_else(|e| format!("Error: {e}"));
-
-                        if let Some(ref mut c) = card {
-                            c.finish(&reply);
-                        } else {
-                            let _ = feishu_send_text_message(
-                                &http, &domain_c, &token, &chat_id, &reply,
-                            );
-                        }
-                    });
+                            }
+                        },
+                    );
+                    let (reply, outbound_images) = match turn_res {
+                        Ok(out) => (out.text, out.outbound_images),
+                        Err(e) => (format!("Error: {e}"), Vec::new()),
+                    };
+                    if let Some(ref mut c) = card {
+                        c.finish(&reply);
+                    } else {
+                        let _ = feishu_send_text_message(&http, &domain_c, &token, &chat_id, &reply);
+                    }
+                    for img in &outbound_images {
+                        let _ = feishu_upload_and_send_image(&http, &domain_c, &token, &chat_id, img);
+                    }
+                });
             }
         }
     }
@@ -2176,12 +3477,12 @@ pub fn run_feishu_ws_session(
 // 5. Personal WeChat Official Tencent iLink Bot API (QR Login + Long-Poll)
 // ============================================================================
 
+const DEFAULT_WEIXIN_CDN_BASE: &str = "https://novac2c.cdn.weixin.qq.com/c2c";
+
 fn ilink_random_wechat_uin() -> String {
-    let rng = SystemRandom::new();
     let mut b = [0u8; 4];
-    let _ = rng.fill(&mut b);
-    let n = u32::from_be_bytes(b);
-    BASE64.encode(n.to_string().as_bytes())
+    let _ = SystemRandom::new().fill(&mut b);
+    BASE64.encode(u32::from_be_bytes(b).to_string().as_bytes())
 }
 
 fn ilink_base_info() -> Value {
@@ -2189,6 +3490,14 @@ fn ilink_base_info() -> Value {
         "channel_version": "2.4.8",
         "bot_agent": format!("Nola/{}", env!("CARGO_PKG_VERSION")),
     })
+}
+
+fn weixin_effective_base(base_url: Option<&str>) -> &str {
+    base_url.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_WEIXIN_ILINK_BASE).trim_end_matches('/')
+}
+
+fn weixin_cdn_base(base_url: &str) -> &str {
+    if is_loopback_http_url(base_url) { base_url.trim_end_matches('/') } else { DEFAULT_WEIXIN_CDN_BASE }
 }
 
 fn ilink_authed_post(
@@ -2210,7 +3519,7 @@ fn ilink_authed_post(
     let status = resp.status();
     let raw = resp.text().map_err(|e| e.to_string())?;
     if !status.is_success() {
-        return Err(format!("weixin ilink HTTP {status}: {raw}"));
+        return Err(format!("weixin ilink HTTP {status}: {}", truncate_upstream_error(&raw)));
     }
     if raw.trim().is_empty() {
         return Ok(json!({ "ret": 0 }));
@@ -2218,24 +3527,41 @@ fn ilink_authed_post(
     serde_json::from_str(&raw).map_err(|e| format!("weixin ilink invalid JSON: {e}"))
 }
 
-/// Step 1 of WeChat iLink QR login: fetch QR code token and scannable URL.
-pub fn weixin_ilink_start_qr_login(
+fn weixin_send_item_message(
+    client: &reqwest::blocking::Client,
+    base_url: &str,
+    bot_token: &str,
+    to_user_id: &str,
+    context_token: Option<&str>,
+    client_prefix: &str,
+    item: Value,
+) -> Result<i64, String> {
+    let url = format!("{}/ilink/bot/sendmessage", base_url.trim_end_matches('/'));
+    let mut msg = json!({
+        "from_user_id": "",
+        "to_user_id": to_user_id,
+        "client_id": format!("{client_prefix}{}", new_id()),
+        "message_type": 2,
+        "message_state": 2,
+        "item_list": [item],
+    });
+    if let Some(ct) = context_token.filter(|s| !s.is_empty()) {
+        msg["context_token"] = json!(ct);
+    }
+    let res = ilink_authed_post(client, &url, bot_token, &json!({ "msg": msg, "base_info": ilink_base_info() }))?;
+    Ok(res.get("ret").and_then(Value::as_i64).unwrap_or(0))
+}
+
+fn weixin_ilink_start_qr_login_inner(
     base_url: Option<&str>,
+    saved_base_url: Option<&str>,
     local_tokens: &[String],
 ) -> Result<Value, String> {
-    let base = base_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_WEIXIN_ILINK_BASE)
-        .trim_end_matches('/');
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
-    let url = format!("{base}/ilink/bot/get_bot_qrcode?bot_type=3");
+    let base = weixin_effective_base(base_url);
+    validate_weixin_url_origin(base, saved_base_url).map_err(|e| format!("invalid weixin base_url: {e}"))?;
+    let client = im_http_client(Duration::from_secs(15))?;
     let resp = client
-        .post(&url)
+        .post(format!("{base}/ilink/bot/get_bot_qrcode?bot_type=3"))
         .header("Content-Type", "application/json")
         .header("iLink-App-Id", "bot")
         .json(&json!({ "local_token_list": local_tokens }))
@@ -2244,19 +3570,32 @@ pub fn weixin_ilink_start_qr_login(
     let status = resp.status();
     let raw = resp.text().map_err(|e| e.to_string())?;
     if !status.is_success() {
-        return Err(format!("weixin get_bot_qrcode HTTP {status}: {raw}"));
+        return Err(format!("weixin get_bot_qrcode HTTP {status}: {}", truncate_upstream_error(&raw)));
     }
-    let body: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("weixin qr invalid JSON: {e}"))?;
-    let qrcode = body
-        .get("qrcode")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("weixin qr response missing qrcode: {body}"))?;
+    let body: Value = serde_json::from_str(&raw).map_err(|e| format!("weixin qr invalid JSON: {e}"))?;
+    let qrcode = body.get("qrcode").and_then(Value::as_str).ok_or("weixin qr response missing qrcode")?;
     Ok(json!({
         "qrcode": qrcode,
         "qrcode_img_content": body.get("qrcode_img_content").and_then(Value::as_str).unwrap_or(""),
         "base_url": base,
     }))
+}
+
+/// Step 1 of WeChat iLink QR login: fetch QR code token and scannable URL.
+pub fn weixin_ilink_start_qr_login(base_url: Option<&str>, local_tokens: &[String]) -> Result<Value, String> {
+    weixin_ilink_start_qr_login_inner(base_url, None, local_tokens)
+}
+
+/// Step 1 of WeChat iLink QR login scoped to a saved channel (permits an explicitly
+/// configured loopback `weixin_base_url` while blocking arbitrary SSRF targets).
+pub fn weixin_ilink_start_qr_login_for_channel(
+    store: &Store,
+    channel_id: &str,
+    base_url: Option<&str>,
+    local_tokens: &[String],
+) -> Result<Value, String> {
+    let cfg = load_im_channel_config(store, channel_id);
+    weixin_ilink_start_qr_login_inner(base_url, cfg.weixin_base_url.as_deref(), local_tokens)
 }
 
 /// Step 2 of WeChat iLink QR login: poll QR status and persist `bot_token` to Vault on confirm.
@@ -2267,73 +3606,40 @@ pub fn weixin_ilink_poll_qr_status(
     base_url: Option<&str>,
     qrcode: &str,
 ) -> Result<Value, String> {
-    let base = base_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_WEIXIN_ILINK_BASE)
-        .trim_end_matches('/');
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(40))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
-    let url = format!(
-        "{base}/ilink/bot/get_qrcode_status?qrcode={}",
-        url::form_urlencoded::byte_serialize(qrcode.as_bytes()).collect::<String>()
-    );
+    let saved_cfg = load_im_channel_config(store, channel_id);
+    let base = weixin_effective_base(base_url);
+    validate_weixin_url_origin(base, saved_cfg.weixin_base_url.as_deref())
+        .map_err(|e| format!("invalid weixin base_url: {e}"))?;
+    let client = im_http_client(Duration::from_secs(40))?;
     let resp = client
-        .get(&url)
+        .get(format!("{base}/ilink/bot/get_qrcode_status?qrcode={}", url_encode(qrcode)))
         .header("iLink-App-ClientVersion", "1")
         .send()
         .map_err(|e| format!("weixin get_qrcode_status failed: {e}"))?;
     let status = resp.status();
     let raw = resp.text().map_err(|e| e.to_string())?;
     if !status.is_success() {
-        return Err(format!("weixin get_qrcode_status HTTP {status}: {raw}"));
+        return Err(format!("weixin get_qrcode_status HTTP {status}: {}", truncate_upstream_error(&raw)));
     }
-    let body: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("weixin qr status invalid JSON: {e}"))?;
-    let qr_status = body
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("wait")
-        .to_string();
+    let body: Value = serde_json::from_str(&raw).map_err(|e| format!("weixin qr status invalid JSON: {e}"))?;
+    let qr_status = body.get("status").and_then(Value::as_str).unwrap_or("wait").to_string();
 
     if qr_status == "confirmed" {
-        if let Some(bot_token) = body
-            .get("bot_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(bot_token) = body.get("bot_token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             if let Some(v) = vault {
-                v.set_secret(
-                    &format!("{CANONICAL_CHANNEL_SECRET_PREFIX}{channel_id}"),
-                    bot_token,
-                )
-                .map_err(|e| e.to_string())?;
+                v.set_secret(&format!("{CANONICAL_CHANNEL_SECRET_PREFIX}{channel_id}"), bot_token)
+                    .map_err(|e| e.to_string())?;
             }
             let mut cfg = load_im_channel_config(store, channel_id);
-            if let Some(new_base) = body
-                .get("baseurl")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
-                cfg.weixin_base_url = Some(new_base.trim().to_string());
+            if let Some(new_base) = first_str(&body, &["baseurl"]) {
+                cfg.weixin_base_url = Some(new_base.to_string());
             } else if cfg.weixin_base_url.is_none() {
                 cfg.weixin_base_url = Some(base.to_string());
             }
-            if let Some(acc) = body
-                .get("ilink_bot_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
-                cfg.weixin_account_id = Some(acc.trim().to_string());
+            if let Some(acc) = first_str(&body, &["ilink_bot_id"]) {
+                cfg.weixin_account_id = Some(acc.to_string());
             }
-            if let Some(owner) = body
-                .get("ilink_user_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-            {
+            if let Some(owner) = first_str(&body, &["ilink_user_id"]) {
                 if !cfg.allowed_users.iter().any(|u| u == owner) {
                     cfg.allowed_users.push(owner.to_string());
                 }
@@ -2360,33 +3666,134 @@ pub fn weixin_ilink_send_text(
     context_token: Option<&str>,
     text: &str,
 ) -> Result<(), String> {
-    let url = format!("{}/ilink/bot/sendmessage", base_url.trim_end_matches('/'));
     for chunk in split_text_chunks(text, 1800) {
-        let mut msg = json!({
-            "from_user_id": "",
-            "to_user_id": to_user_id,
-            "client_id": format!("nola-wx-{}", new_id()),
-            "message_type": 2,
-            "message_state": 2,
-            "item_list": [{
-                "type": 1,
-                "text_item": { "text": chunk }
-            }]
-        });
-        if let Some(ct) = context_token.filter(|s| !s.is_empty()) {
-            msg["context_token"] = json!(ct);
-        }
-        let body = json!({
-            "msg": msg,
-            "base_info": ilink_base_info(),
-        });
-        let res = ilink_authed_post(client, &url, bot_token, &body)?;
-        let ret = res.get("ret").and_then(Value::as_i64).unwrap_or(0);
+        let ret = weixin_send_item_message(
+            client, base_url, bot_token, to_user_id, context_token, "nola-wx-",
+            json!({ "type": 1, "text_item": { "text": chunk } }),
+        )?;
         if ret != 0 {
-            return Err(format!("weixin sendmessage failed ret={ret}: {res}"));
+            return Err(format!("weixin sendmessage failed ret={ret}"));
         }
     }
     Ok(())
+}
+
+pub fn weixin_ilink_send_image(
+    client: &reqwest::blocking::Client,
+    base_url: &str,
+    saved_base_url: Option<&str>,
+    bot_token: &str,
+    to_user_id: &str,
+    context_token: Option<&str>,
+    img: &ImOutboundImage,
+) -> Result<(), String> {
+    let raw = std::fs::read(&img.path)
+        .map_err(|e| format!("failed to read outbound image {}: {e}", img.path.display()))?;
+    let mut aes_key = [0u8; 16];
+    SystemRandom::new().fill(&mut aes_key).map_err(|_| "failed to generate random AES key")?;
+    let encrypted = aes128_ecb_pkcs7_encrypt(&raw, &aes_key);
+    let filesize = encrypted.len();
+    let filekey = format!("nola-img-{}", new_id().replace('-', ""));
+
+    let get_url = format!("{}/ilink/bot/getuploadurl", base_url.trim_end_matches('/'));
+    let upload_meta = ilink_authed_post(
+        client,
+        &get_url,
+        bot_token,
+        &json!({
+            "filekey": filekey, "media_type": 1, "to_user_id": to_user_id,
+            "rawsize": raw.len(), "rawfilemd5": md5_hex(&raw), "filesize": filesize,
+            "no_need_thumb": true, "aeskey": hex::encode(aes_key), "base_info": ilink_base_info(),
+        }),
+    )?;
+    let ret = upload_meta.get("ret").and_then(Value::as_i64).unwrap_or(0);
+    if ret != 0 {
+        return Err(format!("weixin getuploadurl failed ret={ret}"));
+    }
+
+    let upload_param = first_str(&upload_meta, &["upload_param"]).unwrap_or("").to_string();
+    let upload_url = first_str(&upload_meta, &["upload_full_url"])
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            format!(
+                "{}/upload?encrypted_query_param={}&filekey={}",
+                weixin_cdn_base(base_url),
+                url_encode(&upload_param),
+                url_encode(&filekey)
+            )
+        });
+    let valid_upload_url = validate_weixin_url_origin(&upload_url, saved_base_url)
+        .map_err(|e| format!("weixin upload URL rejected: {e}"))?;
+
+    let upload_resp = client
+        .post(valid_upload_url)
+        .header("Content-Type", "application/octet-stream")
+        .body(encrypted)
+        .send()
+        .map_err(|e| format!("weixin CDN upload failed: {e}"))?;
+    if !upload_resp.status().is_success() {
+        return Err(format!("weixin CDN upload HTTP {}", upload_resp.status()));
+    }
+    let header_param = upload_resp
+        .headers()
+        .get("x-encrypted-param")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let body_param = upload_resp
+        .json::<Value>()
+        .ok()
+        .and_then(|v| first_str(&v, &["encrypt_query_param", "encrypted_query_param"]).map(ToString::to_string));
+    let download_param = header_param.or(body_param).unwrap_or(upload_param);
+    if download_param.is_empty() {
+        return Err("weixin CDN upload returned empty encrypted param".into());
+    }
+
+    let send_ret = weixin_send_item_message(
+        client, base_url, bot_token, to_user_id, context_token, "nola-wx-img-",
+        json!({
+            "type": 2,
+            "image_item": {
+                "media": { "encrypt_query_param": download_param, "aes_key": BASE64.encode(aes_key), "encrypt_type": 1 },
+                "mid_size": filesize
+            }
+        }),
+    )?;
+    if send_ret != 0 {
+        return Err(format!("weixin sendmessage image failed ret={send_ret}"));
+    }
+    Ok(())
+}
+
+enum WeixinPendingImage {
+    DirectUrl(String),
+    EncryptedCdn { encrypt_query_param: String, aes_key: [u8; 16], cdn_base: String },
+}
+
+fn weixin_download_pending_image(
+    media_client: &reqwest::blocking::Client,
+    pending: &WeixinPendingImage,
+    saved_base_url: Option<&str>,
+    idx: usize,
+) -> Option<MediaAttachment> {
+    let fname = format!("weixin-image-{}.png", idx + 1);
+    match pending {
+        WeixinPendingImage::DirectUrl(raw_url) => {
+            let valid_url = validate_weixin_url_origin(raw_url, saved_base_url).ok()?;
+            let mut resp = media_client.get(valid_url).send().ok()?;
+            let bytes = read_bounded_bytes(&mut resp, MAX_INBOUND_IMAGE_BYTES)?;
+            build_image_media_attachment(&bytes, &fname)
+        }
+        WeixinPendingImage::EncryptedCdn { encrypt_query_param, aes_key, cdn_base } => {
+            let download_url = format!("{cdn_base}/download?encrypted_query_param={}", url_encode(encrypt_query_param));
+            let valid_url = validate_weixin_url_origin(&download_url, saved_base_url).ok()?;
+            let mut resp = media_client.get(valid_url).send().ok()?;
+            let enc_bytes = read_bounded_bytes(&mut resp, MAX_INBOUND_IMAGE_BYTES + 31)?;
+            let plain = aes128_ecb_pkcs7_decrypt(&enc_bytes, aes_key).ok()?;
+            build_image_media_attachment(&plain, &fname)
+        }
+    }
 }
 
 /// Run one WeChat iLink `getupdates` long-poll cycle for a channel.
@@ -2400,39 +3807,28 @@ pub fn poll_weixin_ilink_once(
     bot_token: &str,
     timeout_ms: u64,
 ) -> Result<(usize, u64), String> {
+    poll_weixin_ilink_once_with_vault(store, None, caller, route, workspace_root, channel, bot_token, timeout_ms, None)
+}
+
+fn poll_weixin_ilink_once_with_vault(
+    store: &Store,
+    vault: Option<&Vault>,
+    caller: Arc<dyn ModelCaller>,
+    route: ModelRouteConfig,
+    workspace_root: &Path,
+    channel: &MessagingChannel,
+    bot_token: &str,
+    timeout_ms: u64,
+    extra_tools: Option<&ExtraToolsHook>,
+) -> Result<(usize, u64), String> {
     let cfg = load_im_channel_config(store, &channel.id);
-    let base_url = cfg
-        .weixin_base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_WEIXIN_ILINK_BASE);
-
+    let base_url = weixin_effective_base(cfg.weixin_base_url.as_deref());
     let buf_key = format!("{WEIXIN_BUF_KV_PREFIX}{}", channel.id);
-    let cur_buf = store
-        .get_kv(&buf_key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_str().map(ToString::to_string))
-        .unwrap_or_default();
+    let cur_buf = store.get_kv(&buf_key).ok().flatten().and_then(|v| v.as_str().map(ToString::to_string)).unwrap_or_default();
+    let client = im_http_client(Duration::from_millis(timeout_ms + 10_000))?;
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(timeout_ms + 10_000))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let url = format!("{}/ilink/bot/getupdates", base_url.trim_end_matches('/'));
-    let res = ilink_authed_post(
-        &client,
-        &url,
-        bot_token,
-        &json!({
-            "get_updates_buf": cur_buf,
-            "base_info": ilink_base_info(),
-        }),
-    )?;
-
+    let url = format!("{base_url}/ilink/bot/getupdates");
+    let res = ilink_authed_post(&client, &url, bot_token, &json!({ "get_updates_buf": cur_buf, "base_info": ilink_base_info() }))?;
     let ret = res.get("ret").and_then(Value::as_i64).unwrap_or(0);
     let errcode = res.get("errcode").and_then(Value::as_i64).unwrap_or(0);
     if ret == -14 || errcode == -14 {
@@ -2442,175 +3838,86 @@ pub fn poll_weixin_ilink_once(
         return Err(format!("weixin getupdates error ret={ret}: {res}"));
     }
 
-    if let Some(next_buf) = res
-        .get("get_updates_buf")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(next_buf) = res.get("get_updates_buf").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         let _ = store.set_kv(&buf_key, &json!(next_buf));
     }
-    let next_timeout_ms = res
-        .get("longpolling_timeout_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(35_000)
-        .clamp(5_000, 60_000);
-
-    let msgs = res
-        .get("msgs")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let next_timeout_ms = res.get("longpolling_timeout_ms").and_then(Value::as_u64).unwrap_or(35_000).clamp(5_000, 60_000);
+    let msgs = res.get("msgs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let default_cdn_base = weixin_cdn_base(base_url);
 
     let mut processed = 0usize;
     for msg in msgs {
-        // Only handle user-sent messages (message_type == 1).
         if msg.get("message_type").and_then(Value::as_i64).unwrap_or(1) != 1 {
             continue;
         }
-        let from_user = msg
-            .get("from_user_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if from_user.is_empty() {
-            continue;
-        }
-        let ctx_token = msg
-            .get("context_token")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        let ctx_key = format!(
-            "{WEIXIN_CTX_KV_PREFIX}{}:{}",
-            channel.id,
-            sanitize_session_segment(&from_user)
-        );
+        let Some(from_user) = first_str(&msg, &["from_user_id"]).map(ToString::to_string) else { continue };
+        let ctx_token = msg.get("context_token").and_then(Value::as_str).filter(|s| !s.is_empty()).map(ToString::to_string);
+        let ctx_key = format!("{WEIXIN_CTX_KV_PREFIX}{}:{}", channel.id, sanitize_session_segment(&from_user));
         if let Some(ref ct) = ctx_token {
             let _ = store.set_kv(&ctx_key, &json!(ct));
         }
-        let effective_ctx = ctx_token.or_else(|| {
-            store
-                .get_kv(&ctx_key)
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_str().map(ToString::to_string))
-        });
+        let effective_ctx = ctx_token.or_else(|| store.get_kv(&ctx_key).ok().flatten().and_then(|v| v.as_str().map(ToString::to_string)));
 
         let mut text_parts = Vec::new();
-        let mut pending_img_urls = Vec::new();
-        if let Some(items) = msg.get("item_list").and_then(Value::as_array) {
-            for item in items {
-                let itype = item.get("type").and_then(Value::as_i64).unwrap_or(0);
-                if itype == 1 {
-                    if let Some(t) = item.pointer("/text_item/text").and_then(Value::as_str) {
-                        if !t.trim().is_empty() {
-                            text_parts.push(t.trim().to_string());
-                        }
-                    }
-                } else if itype == 2 {
-                    if let Some(u) = item
-                        .pointer("/image_item/media/full_url")
-                        .or_else(|| item.pointer("/image_item/url"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        pending_img_urls.push(u.to_string());
-                    }
-                } else if itype == 3 {
-                    // WeChat cloud auto-transcribed voice text when present.
-                    if let Some(t) = item
-                        .pointer("/voice_item/text")
-                        .or_else(|| item.pointer("/voice_item/asr_text"))
-                        .and_then(Value::as_str)
-                    {
-                        if !t.trim().is_empty() {
-                            text_parts.push(t.trim().to_string());
-                        }
+        let mut pending_images = Vec::new();
+        for item in msg.get("item_list").and_then(Value::as_array).into_iter().flatten() {
+            match item.get("type").and_then(Value::as_i64).unwrap_or(0) {
+                1 => if let Some(t) = first_str(item, &["/text_item/text"]) { text_parts.push(t.to_string()); },
+                2 => {
+                    let enc = first_str(item, &["/image_item/media/encrypt_query_param"]);
+                    let aes = first_str(item, &["/image_item/aeskey", "/image_item/media/aes_key", "/image_item/aes_key"]);
+                    if let (Some(param), Some(aes_key)) = (enc, aes.and_then(decode_weixin_aes_key)) {
+                        let cdn_base = first_str(item, &["/image_item/media/cdn_base_url"]).unwrap_or(default_cdn_base).trim_end_matches('/').to_string();
+                        pending_images.push(WeixinPendingImage::EncryptedCdn { encrypt_query_param: param.to_string(), aes_key, cdn_base });
+                    } else if let Some(u) = first_str(item, &["/image_item/media/full_url", "/image_item/url"]) {
+                        pending_images.push(WeixinPendingImage::DirectUrl(u.to_string()));
                     }
                 }
+                3 => if let Some(t) = first_str(item, &["/voice_item/text", "/voice_item/asr_text"]) { text_parts.push(t.to_string()); },
+                _ => {}
             }
         }
         let text = text_parts.join("\n");
-        if text.is_empty() && pending_img_urls.is_empty() {
+        if text.is_empty() && pending_images.is_empty() {
+            continue;
+        }
+        if let ImAccessDecision::PairingRequired { code } = evaluate_sender_access(store, &channel.id, &from_user) {
+            let notice = pairing_notice_text_for_channel(&channel.kind, &channel.id, &from_user, &code);
+            let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &notice);
+            processed += 1;
             continue;
         }
 
-        match evaluate_sender_access(store, &channel.id, &from_user) {
-            ImAccessDecision::PairingRequired { code } => {
-                let notice = pairing_notice_text(&channel.id, &from_user, &code);
-                let _ = weixin_ilink_send_text(
-                    &client,
-                    base_url,
-                    bot_token,
-                    &from_user,
-                    effective_ctx.as_deref(),
-                    &notice,
-                );
-                processed += 1;
-                continue;
-            }
-            ImAccessDecision::Allowed => {}
-        }
-
         let mut media = Vec::new();
-        if !pending_img_urls.is_empty() {
-            if let Ok(media_client) = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(20))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-            {
-                for raw_url in &pending_img_urls {
-                    let Ok(valid_url) = validate_public_http_url(raw_url) else {
-                        continue;
-                    };
-                    if let Ok(mut resp) = media_client.get(valid_url).send() {
-                        if resp.status().is_success() {
-                            let mut bytes = Vec::new();
-                            if resp
-                                .by_ref()
-                                .take((MAX_INBOUND_IMAGE_BYTES + 1) as u64)
-                                .read_to_end(&mut bytes)
-                                .is_ok()
-                            {
-                                if let Some(att) =
-                                    build_image_media_attachment(&bytes, "weixin-image.jpg")
-                                {
-                                    media.push(att);
-                                }
-                            }
-                        }
+        if !pending_images.is_empty() {
+            if let Ok(media_client) = im_http_client(Duration::from_secs(20)) {
+                for (idx, pending) in pending_images.iter().enumerate() {
+                    if let Some(att) = weixin_download_pending_image(&media_client, pending, cfg.weixin_base_url.as_deref(), idx) {
+                        media.push(att);
                     }
                 }
             }
+        }
+        if !pending_images.is_empty() && media.is_empty() && text.is_empty() {
+            let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), image_download_failed_notice(store, channel, &from_user));
+            processed += 1;
+            continue;
         }
         if text.is_empty() && media.is_empty() {
             continue;
         }
 
-        let reply = run_im_agent_turn_with_media(
-            store,
-            Arc::clone(&caller),
-            route.clone(),
-            workspace_root,
-            channel,
-            &from_user,
-            &from_user,
-            &text,
-            media,
-            |_| {},
-        )
-        .unwrap_or_else(|e| format!("Error: {e}"));
-
-        let _ = weixin_ilink_send_text(
-            &client,
-            base_url,
-            bot_token,
-            &from_user,
-            effective_ctx.as_deref(),
-            &reply,
+        let turn_res = run_im_agent_turn_with_media_and_vault(
+            store, vault, Arc::clone(&caller), route.clone(), workspace_root, channel, &from_user, &from_user, &text, media, extra_tools, |_| {},
         );
+        let (reply, outbound_images) = match turn_res {
+            Ok(out) => (out.text, out.outbound_images),
+            Err(e) => (format!("Error: {e}"), Vec::new()),
+        };
+        let _ = weixin_ilink_send_text(&client, base_url, bot_token, &from_user, effective_ctx.as_deref(), &reply);
+        for img in &outbound_images {
+            let _ = weixin_ilink_send_image(&client, base_url, cfg.weixin_base_url.as_deref(), bot_token, &from_user, effective_ctx.as_deref(), img);
+        }
         processed += 1;
     }
 
@@ -2621,17 +3928,34 @@ pub fn poll_weixin_ilink_once(
 // 6. Multi-Channel Persistent Gateway Runner (Used by WebHost Worker & CLI)
 // ============================================================================
 
+fn is_im_stopped(a: &AtomicBool, b: &AtomicBool) -> bool {
+    a.load(Ordering::Relaxed) || b.load(Ordering::Relaxed)
+}
+
+fn sleep_interruptible(secs: u64, a: &AtomicBool, b: &AtomicBool) {
+    for _ in 0..secs {
+        if is_im_stopped(a, b) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
 /// Maintain dedicated background threads for all enabled long-connection / long-poll
 /// IM channels (Telegram, Feishu/Lark WebSocket, WeChat iLink) without blocking each other.
 pub struct ImGatewaySupervisor {
     active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    extra_tools: Option<ExtraToolsHook>,
 }
 
 impl ImGatewaySupervisor {
     pub fn new() -> Self {
-        Self {
-            active: Mutex::new(HashMap::new()),
-        }
+        Self { active: Mutex::new(HashMap::new()), extra_tools: None }
+    }
+
+    pub fn with_extra_tools(mut self, hook: ExtraToolsHook) -> Self {
+        self.extra_tools = Some(hook);
+        self
     }
 
     pub fn reconcile<F>(
@@ -2645,26 +3969,14 @@ impl ImGatewaySupervisor {
     ) where
         F: Fn() -> Option<ModelRouteConfig> + Send + Sync + 'static,
     {
-        let channels: Vec<MessagingChannel> = store
-            .list_module_records(KIND_MESSAGING)
-            .unwrap_or_default();
-        let enabled_ids: std::collections::BTreeSet<String> = channels
-            .iter()
-            .filter(|c| c.enabled)
-            .map(|c| c.id.clone())
-            .collect();
+        let channels: Vec<MessagingChannel> = store.list_module_records(KIND_MESSAGING).unwrap_or_default();
+        let enabled_ids: std::collections::BTreeSet<String> = channels.iter().filter(|c| c.enabled).map(|c| c.id.clone()).collect();
 
-        let Ok(mut guard) = self.active.lock() else {
-            return;
-        };
-        // Stop threads for disabled or removed channels.
+        let Ok(mut guard) = self.active.lock() else { return };
         guard.retain(|id, stop_flag| {
-            if !enabled_ids.contains(id) {
-                stop_flag.store(true, Ordering::Relaxed);
-                false
-            } else {
-                true
-            }
+            let keep = enabled_ids.contains(id);
+            if !keep { stop_flag.store(true, Ordering::Relaxed); }
+            keep
         });
 
         for ch in channels {
@@ -2672,120 +3984,57 @@ impl ImGatewaySupervisor {
                 continue;
             }
             let kind = ch.kind.trim().to_ascii_lowercase();
-            let secret = resolve_channel_secret(store, vault.as_ref(), &ch.id);
+            let Some(secret_val) = resolve_channel_secret(store, vault.as_ref(), &ch.id) else { continue };
             let cfg = load_im_channel_config(store, &ch.id);
-
-            let should_spawn = match kind.as_str() {
-                "telegram" => secret.is_some(),
-                "feishu" | "lark" => {
-                    secret.is_some()
-                        && cfg
-                            .feishu_app_id
-                            .as_deref()
-                            .is_some_and(|s| !s.trim().is_empty())
-                }
-                "weixin" | "wechat" => secret.is_some(),
+            let supported = match kind.as_str() {
+                "telegram" | "weixin" | "wechat" => true,
+                "feishu" | "lark" => cfg.feishu_app_id.as_deref().is_some_and(|s| !s.trim().is_empty()),
                 _ => false,
             };
-            if !should_spawn {
+            if !supported {
                 continue;
             }
-            let Some(secret_val) = secret else {
-                continue;
-            };
 
             let ch_stop = Arc::new(AtomicBool::new(false));
             guard.insert(ch.id.clone(), Arc::clone(&ch_stop));
-
-            let store_c = store.clone();
-            let ws_root_c = workspace_root.to_path_buf();
-            let route_fn = Arc::clone(&route_provider);
-            let caller_fn = Arc::clone(&caller_provider);
-            let global_stop = Arc::clone(global_shutdown);
+            let (store_c, vault_c, ws_root_c, route_fn, caller_fn, global_stop, extra_tools_c) = (
+                store.clone(), vault.clone(), workspace_root.to_path_buf(),
+                Arc::clone(&route_provider), Arc::clone(&caller_provider),
+                Arc::clone(global_shutdown), self.extra_tools.clone(),
+            );
 
             let _ = std::thread::Builder::new()
-                .name(format!(
-                    "nola-im-{kind}-{}",
-                    ch.id.chars().take(8).collect::<String>()
-                ))
+                .name(format!("nola-im-{kind}-{}", ch.id.chars().take(8).collect::<String>()))
                 .spawn(move || {
+                    if kind == "telegram" {
+                        let api_base = cfg.telegram_api_base.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_TELEGRAM_API_BASE);
+                        telegram_register_bot_commands(api_base, &secret_val);
+                    }
                     let mut wx_timeout_ms = 35_000u64;
-                    while !global_stop.load(Ordering::Relaxed) && !ch_stop.load(Ordering::Relaxed) {
+                    while !is_im_stopped(&global_stop, &ch_stop) {
                         let Some(route) = route_fn() else {
-                            std::thread::sleep(Duration::from_secs(3));
+                            sleep_interruptible(3, &global_stop, &ch_stop);
                             continue;
                         };
                         let caller = caller_fn();
                         match kind.as_str() {
                             "telegram" => {
-                                if poll_telegram_long_once(
-                                    &store_c,
-                                    caller,
-                                    route,
-                                    &ws_root_c,
-                                    &ch,
-                                    &secret_val,
-                                    25,
-                                )
-                                .is_err()
-                                {
-                                    std::thread::sleep(Duration::from_secs(3));
+                                if poll_telegram_long_once_with_vault(&store_c, vault_c.as_deref(), caller, route, &ws_root_c, &ch, &secret_val, 25, extra_tools_c.as_ref()).is_err() {
+                                    sleep_interruptible(3, &global_stop, &ch_stop);
                                 }
                             }
                             "feishu" | "lark" => {
-                                let app_id =
-                                    cfg.feishu_app_id.clone().unwrap_or_default();
-                                let default_dom = if kind == "lark" {
-                                    DEFAULT_LARK_DOMAIN
-                                } else {
-                                    DEFAULT_FEISHU_DOMAIN
-                                };
-                                let domain = cfg
-                                    .feishu_domain
-                                    .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(default_dom);
-                                let _ = run_feishu_ws_session(
-                                    &store_c,
-                                    caller,
-                                    route,
-                                    &ws_root_c,
-                                    &ch,
-                                    &app_id,
-                                    &secret_val,
-                                    domain,
-                                    &ch_stop,
-                                );
-                                if !global_stop.load(Ordering::Relaxed)
-                                    && !ch_stop.load(Ordering::Relaxed)
-                                {
-                                    std::thread::sleep(Duration::from_secs(3));
-                                }
+                                let app_id = cfg.feishu_app_id.clone().unwrap_or_default();
+                                let default_dom = if kind == "lark" { DEFAULT_LARK_DOMAIN } else { DEFAULT_FEISHU_DOMAIN };
+                                let domain = cfg.feishu_domain.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(default_dom);
+                                let _ = run_feishu_ws_session_with_vault(&store_c, vault_c.clone(), caller, route, &ws_root_c, &ch, &app_id, &secret_val, domain, &ch_stop, extra_tools_c.clone());
+                                sleep_interruptible(3, &global_stop, &ch_stop);
                             }
                             "weixin" | "wechat" => {
-                                match poll_weixin_ilink_once(
-                                    &store_c,
-                                    caller,
-                                    route,
-                                    &ws_root_c,
-                                    &ch,
-                                    &secret_val,
-                                    wx_timeout_ms,
-                                ) {
+                                match poll_weixin_ilink_once_with_vault(&store_c, vault_c.as_deref(), caller, route, &ws_root_c, &ch, &secret_val, wx_timeout_ms, extra_tools_c.as_ref()) {
                                     Ok((_, next_ms)) => wx_timeout_ms = next_ms,
-                                    Err(err) if err.contains("-14") => {
-                                        // Session expired: back off for 60s before re-checking.
-                                        for _ in 0..60 {
-                                            if global_stop.load(Ordering::Relaxed)
-                                                || ch_stop.load(Ordering::Relaxed)
-                                            {
-                                                break;
-                                            }
-                                            std::thread::sleep(Duration::from_secs(1));
-                                        }
-                                    }
-                                    Err(_) => std::thread::sleep(Duration::from_secs(3)),
+                                    Err(err) if err.contains("-14") => sleep_interruptible(60, &global_stop, &ch_stop),
+                                    Err(_) => sleep_interruptible(3, &global_stop, &ch_stop),
                                 }
                             }
                             _ => break,

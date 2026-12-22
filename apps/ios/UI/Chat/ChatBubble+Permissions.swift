@@ -26,7 +26,8 @@ extension IOSAgentPermissionRequest {
             reason: presentationRationale,
             message: presentationRationale,
             originKind: originKind,
-            permissionInstructions: permissionInstructions
+            permissionInstructions: permissionInstructions,
+            suggestedPrefix: suggestedPrefix
         )
     }
 }
@@ -195,22 +196,18 @@ struct HostPermissionDecisionCard: View {
                 .accessibilityIdentifier("chat.permission.allow_once")
 
                 let showAllowConv = request.deviceBridge != true && request.allowConversation
+                let showAllowAlways = request.deviceBridge != true
+                    && !(request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 if showAllowConv {
-                    let hasSuggestedPrefix = !(request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-                    let useAlwaysAllow = hasSuggestedPrefix
                     Button {
                         NolaHaptics.success()
-                        onPermissionDecision(request.id, useAlwaysAllow ? .allowAlways : .allowConversation)
+                        onPermissionDecision(request.id, .allowConversation)
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: useAlwaysAllow ? "checkmark.seal" : "checkmark.shield")
+                            Image(systemName: "checkmark.shield")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(DesignTokens.secondaryContentColor)
-                            Text(
-                                useAlwaysAllow
-                                    ? permissionAllowAlwaysTitle(for: request)
-                                    : NSLocalizedString("chat.host_tool.permission.allow_conversation", value: "Allow in this conversation", comment: "Allow matching operations in this conversation")
-                            )
+                            Text(NSLocalizedString("chat.host_tool.permission.allow_conversation", value: "Allow in this conversation", comment: "Allow matching operations in this conversation"))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(DesignTokens.contentColor)
                                 .lineLimit(1)
@@ -235,7 +232,44 @@ struct HostPermissionDecisionCard: View {
                     }
                     .buttonStyle(.nolaTactileControl)
                     .disabled(!request.canApprove)
-                    .accessibilityIdentifier(useAlwaysAllow ? "chat.permission.allow_always" : "chat.permission.allow_conversation")
+                    .accessibilityIdentifier("chat.permission.allow_conversation")
+                }
+
+                if showAllowAlways {
+                    Button {
+                        NolaHaptics.success()
+                        onPermissionDecision(request.id, .allowAlways)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.seal")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.secondaryContentColor)
+                            Text(permissionAllowAlwaysTitle(for: request))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 6)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DesignTokens.secondaryContentColor.opacity(0.6))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(DesignTokens.choiceFillColor)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(DesignTokens.borderColor, lineWidth: 1)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.nolaTactileControl)
+                    .disabled(!request.canApprove)
+                    .accessibilityIdentifier("chat.permission.allow_always")
                 }
 
                 Button(role: .cancel) {

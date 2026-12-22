@@ -5,7 +5,7 @@
 import AppKit
 import SwiftUI
 
-struct MacUISurfaceContext {
+struct MacUISurfaceContext: Equatable {
     let readChanges: (AppleUISurfaceIdentity, UInt64?) async throws -> AppleUISurfaceUpdate<MacCanonicalJSONValue>
     let preview: (AppleUIPreviewInput<MacCanonicalJSONValue>) async throws -> AppleUIPreviewResult<MacCanonicalJSONValue>
     let readRevision: (AppleUISurfaceReference) async throws -> AppleUISnapshot<MacCanonicalJSONValue>?
@@ -13,6 +13,17 @@ struct MacUISurfaceContext {
     let submit: (AppleUISubmission<MacCanonicalJSONValue>) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue>
     var permitsFollowupActions = true
     var readLocalSource: () throws -> Bool = { false }
+    var identityToken: ObjectIdentifier? = nil
+    var scope: MacMessageSurfaceScope? = nil
+
+    static func == (lhs: MacUISurfaceContext, rhs: MacUISurfaceContext) -> Bool {
+        guard let lhsToken = lhs.identityToken, let rhsToken = rhs.identityToken else {
+            return false
+        }
+        return lhsToken == rhsToken
+            && lhs.scope == rhs.scope
+            && lhs.permitsFollowupActions == rhs.permitsFollowupActions
+    }
 }
 
 enum MacTranscriptMessageMotionPolicy {
@@ -149,7 +160,7 @@ struct MacTranscriptView: View {
                     if transcriptWindow.hasEarlierVisibleMessages || hasEarlierStoredMessages {
                         Button {
                             if transcriptWindow.hasEarlierVisibleMessages {
-                                visibleMessageLimit += 20
+                                visibleMessageLimit += 10
                             } else { onLoadEarlierHistory() }
                         } label: {
                             Label(
@@ -166,7 +177,7 @@ struct MacTranscriptView: View {
                         .onAppear {
                             guard !scrollController.followsLatest, !isLoadingHistoryPage else { return }
                             if transcriptWindow.hasEarlierVisibleMessages {
-                                visibleMessageLimit += 20
+                                visibleMessageLimit += 10
                             } else if hasEarlierStoredMessages {
                                 onLoadEarlierHistory()
                             }
@@ -427,8 +438,8 @@ struct MacTranscriptFollowControl: View {
                     Image(systemName: "arrow.down")
                         .font(.system(size: 11, weight: .semibold))
                         .frame(width: 28, height: 28)
-                        .background(.regularMaterial, in: Circle())
-                        .overlay { Circle().stroke(Color.primary.opacity(0.08), lineWidth: 0.5) }
+                        .background(MacDesignColor.surfaceRaised, in: Circle())
+                        .overlay { Circle().stroke(MacDesignColor.borderSubtle, lineWidth: 0.75) }
                 }
                 .buttonStyle(MacPressFeedbackButtonStyle(contentInsets: .init()))
                 .accessibilityIdentifier("chat.transcript.followLatest")
@@ -559,6 +570,7 @@ struct MacTranscriptScrollObserver: NSViewRepresentable {
         nonisolated(unsafe) private var observations: [NSObjectProtocol] = []
         private var generation: UInt64 = 0
         private var pendingAttachment = false
+        private var pendingWheelEnd: DispatchWorkItem?
         nonisolated(unsafe) private var wheelMonitor: Any?
 
         init(controller: MacTranscriptScrollController) { self.controller = controller }
@@ -596,6 +608,8 @@ struct MacTranscriptScrollObserver: NSViewRepresentable {
         func detach() {
             generation &+= 1
             pendingAttachment = false
+            pendingWheelEnd?.cancel()
+            pendingWheelEnd = nil
             observations.forEach(NotificationCenter.default.removeObserver)
             observations.removeAll()
             if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
@@ -615,6 +629,11 @@ struct MacTranscriptScrollObserver: NSViewRepresentable {
             guard scrollView !== scroll else { return }
             detach()
             scrollView = scroll
+            let canvasColor = NSColor(named: "NolaCanvas") ?? NSColor(MacDesignColor.canvas)
+            scroll.drawsBackground = true
+            scroll.backgroundColor = canvasColor
+            scroll.contentView.drawsBackground = true
+            scroll.contentView.backgroundColor = canvasColor
             controller.attach(scroll)
             // Discrete mouse wheels have no live-scroll phases. Attribute only events
             // aimed at this scroll view, never a nested code/output scroll region.
@@ -626,11 +645,15 @@ struct MacTranscriptScrollObserver: NSViewRepresentable {
                           let hit = scroll.window?.contentView?.hitTest(event.locationInWindow),
                           (hit as? NSScrollView ?? hit.enclosingScrollView) === scroll else { return }
                     self.controller.userBeganScrolling()
+                    self.pendingWheelEnd?.cancel()
                     let generation = self.controller.generation
-                    DispatchQueue.main.async { [weak self] in
+                    let work = DispatchWorkItem { [weak self] in
                         guard let self, self.controller.generation == generation else { return }
+                        self.pendingWheelEnd = nil
                         self.controller.userEndedScrolling(distanceFromBottom: self.distanceFromBottom())
                     }
+                    self.pendingWheelEnd = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: work)
                 }
                 return event
             }

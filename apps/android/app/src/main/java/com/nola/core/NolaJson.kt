@@ -13,79 +13,42 @@ import kotlinx.serialization.json.longOrNull
 
 @OptIn(ExperimentalSerializationApi::class)
 object NolaJson {
-    /** Standard decoder/encoder ignoring unknown keys with default null handling. */
+    /** Canonical lenient wire/default codec: ignores unknown keys, encodes defaults, coerces inputs. */
     val Default: Json = Json {
         ignoreUnknownKeys = true
-    }
-
-    /** Lenient reader/writer ignoring unknown keys and omitting explicit nulls. */
-    val Lenient: Json = Json {
-        ignoreUnknownKeys = true
         isLenient = true
-        explicitNulls = false
-    }
-
-    /** Lenient HTTP client codec ignoring unknown keys. */
-    val LenientHttp: Json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        prettyPrint = false
-    }
-
-    /** Wire codec ignoring unknown keys and encoding default values. */
-    val Wire: Json = Json {
-        ignoreUnknownKeys = true
         encodeDefaults = true
-    }
-
-    /** Wire codec ignoring unknown keys, encoding defaults, and omitting explicit nulls. */
-    val WireNoNulls: Json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-        encodeDefaults = true
-    }
-
-    /** Wire codec with lenient parsing and coerced defaults. */
-    val WireCoerced: Json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        isLenient = true
         coerceInputValues = true
     }
 
-    /** Wire codec preserving explicit nulls for UI/state patches. */
-    val WireWithNulls: Json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        explicitNulls = true
-    }
-
-    /** Strict codec rejecting unknown keys for local schema validation. */
+    /** Canonical strict codec rejecting unknown keys for local schema validation. */
     val Strict: Json = Json {
-        ignoreUnknownKeys = false
-        prettyPrint = false
-    }
-
-    /** Strict codec encoding defaults and omitting explicit nulls. */
-    val StrictNoNulls: Json = Json {
         ignoreUnknownKeys = false
         explicitNulls = false
         encodeDefaults = true
+        prettyPrint = false
     }
 
-    /** Pretty-printed JSON without defaults. */
+    /** Canonical pretty-printed codec for human-readable dumps and diagnostics. */
     val Pretty: Json = Json {
-        prettyPrint = true
-    }
-
-    /** Pretty-printed JSON with defaults included. */
-    val PrettyDefaults: Json = Json {
         prettyPrint = true
         encodeDefaults = true
     }
+
+    // Backwards-compatible aliases to the 3 canonical instances.
+    val Lenient: Json get() = Default
+    val LenientHttp: Json get() = Default
+    val Wire: Json get() = Default
+    val WireNoNulls: Json get() = Default
+    val WireCoerced: Json get() = Default
+    val WireWithNulls: Json get() = Default
+    val StrictNoNulls: Json get() = Strict
+    val PrettyDefaults: Json get() = Pretty
 }
 
 fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+
+fun JsonObject.nonBlankStr(key: String): String? = str(key)?.takeIf { it.isNotBlank() }
 
 fun JsonObject.exactStr(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content

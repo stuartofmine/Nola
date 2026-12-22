@@ -33,74 +33,54 @@ struct MacPluginPageHostView: View {
     @State private var copiedInstallCommand = false
 
     init(
-        page: MacPluginPageSummary,
-        applicationPort: MacApplicationPort = .shared,
+        page: MacPluginPageSummary, applicationPort: MacApplicationPort = .shared,
         onSendToChat: @escaping (_ prompt: String, _ newConversation: Bool) -> Void = { _, _ in },
         onSetBadge: @escaping (_ pageID: String, _ count: Int?) -> Void = { _, _ in }
     ) {
-        self.page = page
-        self.applicationPort = applicationPort
-        self.onSendToChat = onSendToChat
-        self.onSetBadge = onSetBadge
+        self.page = page; self.applicationPort = applicationPort
+        self.onSendToChat = onSendToChat; self.onSetBadge = onSetBadge
         _document = State(initialValue: MacPluginPageDocumentCache.byPageID[page.id])
     }
 
     private var effectiveRenderMode: String {
         let docMode = document?.renderMode.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return docMode.isEmpty ? page.renderMode.lowercased() : docMode.lowercased()
+        return (docMode.isEmpty ? page.renderMode : docMode).lowercased()
     }
 
     private var effectiveURLString: String? {
-        if let docURL = document?.url?.trimmingCharacters(in: .whitespacesAndNewlines), !docURL.isEmpty {
-            return docURL
-        }
-        if let pageURL = page.url?.trimmingCharacters(in: .whitespacesAndNewlines), !pageURL.isEmpty {
-            return pageURL
+        for candidate in [document?.url, page.url] {
+            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty { return trimmed }
         }
         return nil
     }
 
-    private var effectiveDshCliAvailable: Bool? {
-        document?.dshCliAvailable ?? page.dshCliAvailable
-    }
+    private var effectiveDshCliAvailable: Bool? { document?.dshCliAvailable ?? page.dshCliAvailable }
 
     private var modeBadgeLabel: String {
         switch effectiveRenderMode {
-        case "dsh_cordis": return "DSH"
-        case "a2ui": return "A2UI"
-        case "local_service": return "LOCAL"
-        default: return "HTML"
+        case "dsh_cordis": "DSH"
+        case "a2ui": "A2UI"
+        case "local_service": "LOCAL"
+        default: "HTML"
         }
     }
 
     private var resolvedSymbolName: String {
         let candidate = page.resolvedSymbolName
-        if NSImage(systemSymbolName: candidate, accessibilityDescription: nil) != nil {
-            return candidate
-        }
-        return "puzzlepiece.extension"
+        return NSImage(systemSymbolName: candidate, accessibilityDescription: nil) != nil ? candidate : "puzzlepiece.extension"
     }
 
-    private var localizedPageTitle: String {
-        page.localizedTitle()
-    }
+    private var localizedPageTitle: String { page.localizedTitle() }
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            Rectangle()
-                .fill(MacDesignColor.hairline)
-                .frame(height: 1)
-
+            Rectangle().fill(MacDesignColor.hairline).frame(height: 1)
             ZStack(alignment: .bottom) {
-                contentBody
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(MacDesignColor.canvas)
-
+                contentBody.frame(maxWidth: .infinity, maxHeight: .infinity).background(MacDesignColor.canvas)
                 if let toastMessage {
                     toastBanner(message: toastMessage, level: toastLevel)
-                        .padding(.bottom, 16)
-                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16).padding(.horizontal, 20)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -108,118 +88,63 @@ struct MacPluginPageHostView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(MacDesignColor.canvas)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if loadError != nil {
-                reloadToken += 1
-            }
+            if loadError != nil { reloadToken += 1 }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .macDesktopPluginsChanged)) { _ in
-            reloadToken += 1
-        }
-        .onDisappear {
-            toastDismissTask?.cancel()
-        }
-        .task(id: "\(page.id):\(reloadToken)") {
-            await loadDocument()
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .macDesktopPluginsChanged)) { _ in reloadToken += 1 }
+        .onDisappear { toastDismissTask?.cancel() }
+        .task(id: "\(page.id):\(reloadToken)") { await loadDocument() }
     }
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: resolvedSymbolName)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(MacDesignColor.brand)
-                .frame(width: 20, height: 20)
-
-            Text(verbatim: localizedPageTitle)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(Color("NolaTextPrimary"))
-                .lineLimit(1)
-                .truncationMode(.tail)
-
+            Image(systemName: resolvedSymbolName).font(.system(size: 14, weight: .medium)).foregroundStyle(MacDesignColor.brand).frame(width: 20, height: 20)
+            Text(verbatim: localizedPageTitle).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(Color("NolaTextPrimary")).lineLimit(1).truncationMode(.tail)
             Text(verbatim: modeBadgeLabel)
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.82) : Color("NolaTextSecondary"))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
+                .padding(.horizontal, 7).padding(.vertical, 2.5)
                 .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(MacDesignColor.hairline, lineWidth: 0.75)
-                }
-
+                .overlay { Capsule(style: .continuous).strokeBorder(MacDesignColor.hairline, lineWidth: 0.75) }
             Spacer(minLength: 8)
-
-            Button {
-                reloadToken += 1
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12.5, weight: .medium))
+            Button { reloadToken += 1 } label: {
+                Image(systemName: "arrow.clockwise").font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.85) : Color("NolaTextPrimary"))
             }
             .buttonStyle(MacInlineIconButtonStyle(size: 28))
-            .help(String(localized: "mac.plugin.refresh"))
-            .accessibilityLabel(String(localized: "mac.plugin.refresh"))
+            .help(String(localized: "mac.plugin.refresh")).accessibilityLabel(String(localized: "mac.plugin.refresh"))
             .accessibilityIdentifier("plugin.host.refresh")
-
             Button {
-                let prompt = String(
-                    format: String(localized: "mac.plugin.send_to_chat.default_prompt"),
-                    localizedPageTitle
-                )
-                onSendToChat(prompt, false)
+                onSendToChat(String(format: String(localized: "mac.plugin.send_to_chat.default_prompt"), localizedPageTitle), false)
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "bubble.left.and.text.bubble.right")
-                        .font(.system(size: 11.5, weight: .medium))
-                    Text(String(localized: "mac.plugin.send_to_chat"))
-                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 11.5, weight: .medium))
+                    Text(String(localized: "mac.plugin.send_to_chat")).font(.system(size: 12, weight: .medium))
                 }
-                .foregroundStyle(MacDesignColor.brand)
-                .padding(.horizontal, 10)
-                .frame(height: 28)
+                .foregroundStyle(MacDesignColor.brand).padding(.horizontal, 10).frame(height: 28)
                 .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
-                .overlay {
-                    Capsule(style: .continuous)
-                        .strokeBorder(MacDesignColor.brand.opacity(0.32), lineWidth: 0.75)
-                }
+                .overlay { Capsule(style: .continuous).strokeBorder(MacDesignColor.brand.opacity(0.32), lineWidth: 0.75) }
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("plugin.host.send_to_chat")
         }
-        .padding(.horizontal, 14)
-        .frame(height: 44)
-        .background(MacDesignColor.surfaceRaised)
+        .padding(.horizontal, 14).frame(height: 44).background(MacDesignColor.surfaceRaised)
     }
 
     @ViewBuilder
     private var contentBody: some View {
-        if effectiveRenderMode == "dsh_cordis"
-            && effectiveDshCliAvailable == false
-            && (effectiveURLString == nil)
-            && (document?.html?.isEmpty ?? true) {
+        if effectiveRenderMode == "dsh_cordis" && effectiveDshCliAvailable == false && effectiveURLString == nil && (document?.html?.isEmpty ?? true) {
             dshInstallGuidanceView
         } else if let document, document.id == page.id {
             renderedDocumentView(document)
         } else if let loadError {
             VStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 24, weight: .regular))
-                    .foregroundStyle(Color("NolaWarning"))
-                Text(loadError)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color("NolaTextSecondary"))
-                    .multilineTextAlignment(.center)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: 420)
-                Button(String(localized: "Retry")) {
-                    reloadToken += 1
-                }
-                .buttonStyle(MacActionButtonStyle())
-            }
-            .padding(24)
+                Image(systemName: "exclamationmark.triangle").font(.system(size: 24, weight: .regular)).foregroundStyle(Color("NolaWarning"))
+                Text(loadError).font(.system(size: 13)).foregroundStyle(Color("NolaTextSecondary"))
+                    .multilineTextAlignment(.center).textSelection(.enabled).frame(maxWidth: 420)
+                Button(String(localized: "Retry")) { reloadToken += 1 }.buttonStyle(MacActionButtonStyle())
+            }.padding(24)
         } else {
-            ProgressView()
-                .controlSize(.small)
+            ProgressView().controlSize(.small)
         }
     }
 
@@ -232,153 +157,78 @@ struct MacPluginPageHostView: View {
                     webView(for: .url(url))
                 } else {
                     VStack(spacing: 10) {
-                        Image(systemName: "shield.slash")
-                            .font(.system(size: 24))
-                            .foregroundStyle(Color("NolaDanger"))
-                        Text(String(localized: "mac.plugin.error.invalid_loopback"))
-                            .font(.system(size: 13))
-                            .foregroundStyle(Color("NolaTextSecondary"))
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 420)
-                    }
-                    .padding(24)
+                        Image(systemName: "shield.slash").font(.system(size: 24)).foregroundStyle(Color("NolaDanger"))
+                        Text(String(localized: "mac.plugin.error.invalid_loopback")).font(.system(size: 13))
+                            .foregroundStyle(Color("NolaTextSecondary")).multilineTextAlignment(.center).frame(maxWidth: 420)
+                    }.padding(24)
                 }
-            } else if let html = doc.html, !html.isEmpty {
-                webView(for: .html(html))
-            } else if mode == "dsh_cordis" {
-                dshInstallGuidanceView
-            } else {
-                emptyDocumentPlaceholder
-            }
+            } else if let html = doc.html, !html.isEmpty { webView(for: .html(html)) }
+            else if mode == "dsh_cordis" { dshInstallGuidanceView }
+            else { emptyDocumentPlaceholder }
         } else if mode == "a2ui" {
-            if let html = doc.html, !html.isEmpty {
-                webView(for: .html(html))
-            } else {
-                a2uiNativeFallbackView
-            }
+            if let html = doc.html, !html.isEmpty { webView(for: .html(html)) } else { a2uiNativeFallbackView }
+        } else if let html = doc.html, !html.isEmpty {
+            webView(for: .html(html))
+        } else if let urlString = effectiveURLString, let url = Self.validatedLoopbackURL(urlString) {
+            webView(for: .url(url))
         } else {
-            if let html = doc.html, !html.isEmpty {
-                webView(for: .html(html))
-            } else if let urlString = effectiveURLString, let url = Self.validatedLoopbackURL(urlString) {
-                webView(for: .url(url))
-            } else {
-                emptyDocumentPlaceholder
-            }
+            emptyDocumentPlaceholder
         }
     }
 
     private func webView(for content: MacPluginWebViewContent) -> some View {
         MacPluginWebView(
-            page: page,
-            content: content,
-            reloadToken: reloadToken,
-            colorScheme: colorScheme,
-            applicationPort: applicationPort,
-            onSendToChat: onSendToChat,
-            onSetBadge: onSetBadge,
-            onToast: showToast
-        )
-        .accessibilityLabel(localizedPageTitle)
+            page: page, content: content, reloadToken: reloadToken, colorScheme: colorScheme,
+            applicationPort: applicationPort, onSendToChat: onSendToChat, onSetBadge: onSetBadge, onToast: showToast
+        ).accessibilityLabel(localizedPageTitle)
     }
 
     private var dshInstallGuidanceView: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(systemName: "terminal")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(MacDesignColor.brand)
-                Text(String(localized: "mac.plugin.dsh.missing_title"))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color("NolaTextPrimary"))
+                Image(systemName: "terminal").font(.system(size: 20, weight: .medium)).foregroundStyle(MacDesignColor.brand)
+                Text(String(localized: "mac.plugin.dsh.missing_title")).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color("NolaTextPrimary"))
             }
-
-            Text(String(localized: "mac.plugin.dsh.missing_body"))
-                .font(.system(size: 13))
-                .foregroundStyle(Color("NolaTextSecondary"))
-                .fixedSize(horizontal: false, vertical: true)
-
+            Text(String(localized: "mac.plugin.dsh.missing_body")).font(.system(size: 13)).foregroundStyle(Color("NolaTextSecondary")).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Text(verbatim: "npm install -g @deepseek-ai/dsh")
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .foregroundStyle(Color("NolaTextPrimary"))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button(copiedInstallCommand
-                    ? String(localized: "mac.plugin.dsh.copied")
-                    : String(localized: "mac.plugin.dsh.copy_command")
-                ) {
+                Text(verbatim: "npm install -g @deepseek-ai/dsh").font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(Color("NolaTextPrimary")).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Button(copiedInstallCommand ? String(localized: "mac.plugin.dsh.copied") : String(localized: "mac.plugin.dsh.copy_command")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString("npm install -g @deepseek-ai/dsh", forType: .string)
                     copiedInstallCommand = true
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(2))
-                        copiedInstallCommand = false
-                    }
-                }
-                .buttonStyle(MacActionButtonStyle())
+                    Task { @MainActor in try? await Task.sleep(for: .seconds(2)); copiedInstallCommand = false }
+                }.buttonStyle(MacActionButtonStyle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 12).padding(.vertical, 10)
             .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(MacDesignColor.hairline, lineWidth: 0.75)
-            }
-
+            .overlay { RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(MacDesignColor.hairline, lineWidth: 0.75) }
             HStack(spacing: 10) {
                 Button(String(localized: "mac.plugin.dsh.open_guide")) {
-                    if let guideURL = URL(string: "https://github.com/deepseek-ai/deepseek-harness#run-from-npm") {
-                        NSWorkspace.shared.open(guideURL)
-                    }
-                }
-                .buttonStyle(MacActionButtonStyle())
-
-                Button(String(localized: "Retry")) {
-                    reloadToken += 1
-                }
-                .buttonStyle(MacActionButtonStyle())
+                    if let url = URL(string: "https://github.com/deepseek-ai/deepseek-harness#run-from-npm") { NSWorkspace.shared.open(url) }
+                }.buttonStyle(MacActionButtonStyle())
+                Button(String(localized: "Retry")) { reloadToken += 1 }.buttonStyle(MacActionButtonStyle())
             }
         }
-        .padding(22)
-        .frame(maxWidth: 480)
+        .padding(22).frame(maxWidth: 480)
         .background(MacDesignColor.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(MacDesignColor.hairline, lineWidth: 0.75)
-        }
-        .padding(24)
-        .accessibilityIdentifier("plugin.host.dsh_guidance")
+        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(MacDesignColor.hairline, lineWidth: 0.75) }
+        .padding(24).accessibilityIdentifier("plugin.host.dsh_guidance")
     }
 
     private var a2uiNativeFallbackView: some View {
         VStack(spacing: 12) {
-            Image(systemName: resolvedSymbolName)
-                .font(.system(size: 26, weight: .regular))
-                .foregroundStyle(MacDesignColor.brand)
-            Text(verbatim: localizedPageTitle)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color("NolaTextPrimary"))
-            Text(String(localized: "mac.plugin.a2ui.ready"))
-                .font(.system(size: 13))
-                .foregroundStyle(Color("NolaTextSecondary"))
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
-        }
-        .padding(24)
+            Image(systemName: resolvedSymbolName).font(.system(size: 26, weight: .regular)).foregroundStyle(MacDesignColor.brand)
+            Text(verbatim: localizedPageTitle).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color("NolaTextPrimary"))
+            Text(String(localized: "mac.plugin.a2ui.ready")).font(.system(size: 13)).foregroundStyle(Color("NolaTextSecondary")).multilineTextAlignment(.center).frame(maxWidth: 380)
+        }.padding(24)
     }
 
     private var emptyDocumentPlaceholder: some View {
         VStack(spacing: 10) {
-            Text(String(localized: "mac.plugin.empty_document"))
-                .font(.system(size: 13))
-                .foregroundStyle(Color("NolaTextSecondary"))
-            Button(String(localized: "Retry")) {
-                reloadToken += 1
-            }
-            .buttonStyle(MacActionButtonStyle())
-        }
-        .padding(24)
+            Text(String(localized: "mac.plugin.empty_document")).font(.system(size: 13)).foregroundStyle(Color("NolaTextSecondary"))
+            Button(String(localized: "Retry")) { reloadToken += 1 }.buttonStyle(MacActionButtonStyle())
+        }.padding(24)
     }
 
     private func toastBanner(message: String, level: String) -> some View {
@@ -389,123 +239,72 @@ struct MacPluginPageHostView: View {
         default: MacDesignColor.brand
         }
         return HStack(spacing: 8) {
-            Circle()
-                .fill(accent)
-                .frame(width: 7, height: 7)
-            Text(verbatim: message)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(Color("NolaTextPrimary"))
-                .lineLimit(2)
+            Circle().fill(accent).frame(width: 7, height: 7)
+            Text(verbatim: message).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color("NolaTextPrimary")).lineLimit(2)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 14).padding(.vertical, 9)
         .background(MacDesignColor.surfaceRaised, in: Capsule(style: .continuous))
-        .overlay {
-            Capsule(style: .continuous)
-                .strokeBorder(MacDesignColor.hairline, lineWidth: 0.75)
-        }
+        .overlay { Capsule(style: .continuous).strokeBorder(MacDesignColor.hairline, lineWidth: 0.75) }
         .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
     }
 
     private func showToast(message: String, level: String) {
         toastDismissTask?.cancel()
-        withAnimation(.easeOut(duration: 0.18)) {
-            toastMessage = message
-            toastLevel = level
-        }
+        withAnimation(.easeOut(duration: 0.18)) { toastMessage = message; toastLevel = level }
         toastDismissTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3.2))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) {
-                toastMessage = nil
-            }
+            withAnimation(.easeOut(duration: 0.18)) { toastMessage = nil }
         }
     }
 
     private func loadDocument() async {
         loadError = nil
-        if document?.id != page.id {
-            document = MacPluginPageDocumentCache.byPageID[page.id]
-        }
-
-        let port = applicationPort
-        let pageID = page.id
-        let fallbackPluginID = page.pluginId
-        let fallbackTitle = page.title
-        let fallbackMode = page.renderMode
-
+        if document?.id != page.id { document = MacPluginPageDocumentCache.byPageID[page.id] }
+        let port = applicationPort, pageID = page.id
         do {
-            let loaded = try await Task.detached(priority: .userInitiated) {
-                try port.readPluginPageDocument(id: pageID)
-            }.value
+            let loaded = try await Task.detached(priority: .userInitiated) { try port.readPluginPageDocument(id: pageID) }.value
             guard !Task.isCancelled else { return }
-            document = loaded
-            MacPluginPageDocumentCache.byPageID[pageID] = loaded
-            return
+            document = loaded; MacPluginPageDocumentCache.byPageID[pageID] = loaded
         } catch {
-            // Fall back to legacy desktop CLI page reader for packages not yet served via Daemon.
             do {
                 let legacy = try await legacyPluginClient.document(pageID)
                 guard !Task.isCancelled else { return }
                 let wrapped = MacPluginPageDocument(
-                    id: legacy.id,
-                    pluginId: fallbackPluginID,
-                    title: fallbackTitle,
-                    renderMode: fallbackMode,
-                    html: legacy.html,
-                    url: page.url,
-                    dshCliAvailable: page.dshCliAvailable
+                    id: legacy.id, pluginId: page.pluginId, title: page.title,
+                    renderMode: page.renderMode, html: legacy.html, url: page.url, dshCliAvailable: page.dshCliAvailable
                 )
-                document = wrapped
-                MacPluginPageDocumentCache.byPageID[pageID] = wrapped
-                return
+                document = wrapped; MacPluginPageDocumentCache.byPageID[pageID] = wrapped
             } catch {
                 guard !Task.isCancelled else { return }
                 if page.renderMode.lowercased() == "dsh_cordis" && page.dshCliAvailable == false {
                     let missingDoc = MacPluginPageDocument(
-                        id: page.id,
-                        pluginId: page.pluginId,
-                        title: page.title,
-                        renderMode: page.renderMode,
-                        html: nil,
-                        url: page.url,
-                        dshCliAvailable: false
+                        id: page.id, pluginId: page.pluginId, title: page.title,
+                        renderMode: page.renderMode, html: nil, url: page.url, dshCliAvailable: false
                     )
-                    document = missingDoc
-                    MacPluginPageDocumentCache.byPageID[pageID] = missingDoc
+                    document = missingDoc; MacPluginPageDocumentCache.byPageID[pageID] = missingDoc
                 } else {
-                    document = nil
-                    loadError = error.localizedDescription
+                    document = nil; loadError = error.localizedDescription
                 }
             }
         }
     }
 
     static func validatedLoopbackURL(_ raw: String) -> URL? {
-        guard let components = URLComponents(string: raw),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = components.host?.lowercased(),
-              host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]",
-              let url = components.url else {
-            return nil
-        }
-        return url
+        guard let c = URLComponents(string: raw),
+              let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = c.host?.lowercased(), ["127.0.0.1", "localhost", "::1", "[::1]"].contains(host) else { return nil }
+        return c.url
     }
 }
 
-private enum MacPluginWebViewContent: Equatable {
-    case html(String)
-    case url(URL)
-}
+private enum MacPluginWebViewContent: Equatable { case html(String), url(URL) }
 
 private final class MacPluginWeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     weak var target: WKScriptMessageHandler?
-    init(target: WKScriptMessageHandler) {
-        self.target = target
-    }
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        target?.userContentController(userContentController, didReceive: message)
+    init(target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(ucc, didReceive: message)
     }
 }
 
@@ -518,7 +317,6 @@ private struct MacPluginWebView: NSViewRepresentable {
     let onSendToChat: (_ prompt: String, _ newConversation: Bool) -> Void
     let onSetBadge: (_ pageID: String, _ count: Int?) -> Void
     let onToast: (_ message: String, _ level: String) -> Void
-
     static let bridgeMessageName = "nolaBridge"
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
@@ -528,235 +326,114 @@ private struct MacPluginWebView: NSViewRepresentable {
         var onSendToChat: (_ prompt: String, _ newConversation: Bool) -> Void
         var onSetBadge: (_ pageID: String, _ count: Int?) -> Void
         var onToast: (_ message: String, _ level: String) -> Void
-
         var lastLoadedContent: MacPluginWebViewContent?
-        var lastReloadToken: Int = -1
+        var lastReloadToken = -1
         var lastAppliedTheme: String?
         var allowedOriginURL: URL?
         weak var webView: WKWebView?
 
         init(
-            page: MacPluginPageSummary,
-            applicationPort: MacApplicationPort,
-            colorScheme: ColorScheme,
+            page: MacPluginPageSummary, applicationPort: MacApplicationPort, colorScheme: ColorScheme,
             onSendToChat: @escaping (_ prompt: String, _ newConversation: Bool) -> Void,
             onSetBadge: @escaping (_ pageID: String, _ count: Int?) -> Void,
             onToast: @escaping (_ message: String, _ level: String) -> Void
         ) {
-            self.page = page
-            self.applicationPort = applicationPort
-            self.colorScheme = colorScheme
-            self.onSendToChat = onSendToChat
-            self.onSetBadge = onSetBadge
-            self.onToast = onToast
+            self.page = page; self.applicationPort = applicationPort; self.colorScheme = colorScheme
+            self.onSendToChat = onSendToChat; self.onSetBadge = onSetBadge; self.onToast = onToast
         }
 
-        // MARK: - WKNavigationDelegate
-
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-        ) {
-            guard let url = navigationAction.request.url else {
-                decisionHandler(.cancel)
-                return
-            }
-            let absolute = url.absoluteString
-            if absolute == "about:blank" || absolute == "about:srcdoc" {
-                decisionHandler(.allow)
-                return
-            }
-
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+            if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { decisionHandler(.allow); return }
             let scheme = url.scheme?.lowercased() ?? ""
-            guard scheme == "http" || scheme == "https" else {
-                decisionHandler(.cancel)
-                return
-            }
-
-            // Allow same-origin navigation for loopback plugin services (dsh_cordis / local_service).
-            if let origin = allowedOriginURL,
-               origin.scheme?.lowercased() == scheme,
-               origin.host?.lowercased() == url.host?.lowercased(),
-               origin.port == url.port,
-               navigationAction.targetFrame != nil {
-                decisionHandler(.allow)
-                return
-            }
-
-            // Open approved external http(s) links in the default system browser.
-            if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil {
-                NSWorkspace.shared.open(url)
-            }
+            guard scheme == "http" || scheme == "https" else { decisionHandler(.cancel); return }
+            if let origin = allowedOriginURL, origin.scheme?.lowercased() == scheme,
+               origin.host?.lowercased() == url.host?.lowercased(), origin.port == url.port,
+               navigationAction.targetFrame != nil { decisionHandler(.allow); return }
+            if navigationAction.navigationType == .linkActivated || navigationAction.targetFrame == nil { NSWorkspace.shared.open(url) }
             decisionHandler(.cancel)
         }
 
-        // MARK: - WKUIDelegate
-
-        func webView(
-            _ webView: WKWebView,
-            createWebViewWith configuration: WKWebViewConfiguration,
-            for navigationAction: WKNavigationAction,
-            windowFeatures: WKWindowFeatures
-        ) -> WKWebView? {
-            if let url = navigationAction.request.url,
-               let scheme = url.scheme?.lowercased(),
-               scheme == "http" || scheme == "https" {
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = navigationAction.request.url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                 NSWorkspace.shared.open(url)
             }
             return nil
         }
 
-        // MARK: - WKScriptMessageHandler
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == MacPluginWebView.bridgeMessageName,
                   let body = message.body as? [String: Any],
                   let requestID = body["id"] as? String,
-                  let method = body["method"] as? String else {
-                return
-            }
+                  let method = body["method"] as? String else { return }
             let params = body["params"] as? [String: Any] ?? [:]
 
             switch method {
             case "context.get":
-                let payload: [String: Any] = [
+                resolveBridge(requestID: requestID, ok: true, payload: [
                     "theme": colorScheme == .dark ? "dark" : "light",
                     "locale": Locale.preferredLanguages.first ?? Locale.current.identifier,
-                    "pluginId": page.pluginId,
-                    "pageId": page.id,
-                    "renderMode": page.renderMode
-                ]
-                resolveBridge(requestID: requestID, ok: true, payload: payload)
-
+                    "pluginId": page.pluginId, "pageId": page.id, "renderMode": page.renderMode
+                ])
             case "ui.setBadge":
-                let count: Int?
-                if let intVal = params["count"] as? Int {
-                    count = intVal > 0 ? intVal : nil
-                } else if let numberVal = params["count"] as? NSNumber {
-                    let v = numberVal.intValue
-                    count = v > 0 ? v : nil
-                } else {
-                    count = nil
-                }
-                let pageID = page.id
-                let callback = onSetBadge
-                Task { @MainActor in
-                    callback(pageID, count)
-                }
+                let raw = (params["count"] as? Int) ?? (params["count"] as? NSNumber)?.intValue
+                let count = raw.flatMap { $0 > 0 ? $0 : nil }
+                let pageID = page.id, cb = onSetBadge
+                Task { @MainActor in cb(pageID, count) }
                 resolveBridge(requestID: requestID, ok: true, payload: true)
-
             case "ui.toast":
                 let text = (params["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let level = (params["level"] as? String) ?? "info"
-                if !text.isEmpty {
-                    let callback = onToast
-                    Task { @MainActor in
-                        callback(text, level)
-                    }
-                }
+                if !text.isEmpty { let cb = onToast; Task { @MainActor in cb(text, level) } }
                 resolveBridge(requestID: requestID, ok: true, payload: true)
-
             case "chat.openWithPrompt":
-                let prompt = (params["prompt"] as? String) ?? ""
-                let newConversation = (params["newConversation"] as? Bool) ?? false
-                let callback = onSendToChat
-                Task { @MainActor in
-                    callback(prompt, newConversation)
-                }
+                let prompt = (params["prompt"] as? String) ?? "", newConv = (params["newConversation"] as? Bool) ?? false
+                let cb = onSendToChat
+                Task { @MainActor in cb(prompt, newConv) }
                 resolveBridge(requestID: requestID, ok: true, payload: true)
-
             case "storage.get":
-                guard let key = params["key"] as? String, !key.isEmpty else {
-                    resolveBridge(requestID: requestID, ok: false, payload: "Missing storage key")
-                    return
+                runStorageBridge(requestID: requestID, params: params) { port, pluginID, key in
+                    try port.pluginStorageGet(pluginID: pluginID, key: key) ?? NSNull()
                 }
-                let port = applicationPort
-                let pluginID = page.pluginId
-                Task.detached(priority: .userInitiated) { [weak self] in
-                    do {
-                        let value = try port.pluginStorageGet(pluginID: pluginID, key: key)
-                        await MainActor.run {
-                            self?.resolveBridge(requestID: requestID, ok: true, payload: value ?? NSNull())
-                        }
-                    } catch {
-                        await MainActor.run {
-                            self?.resolveBridge(requestID: requestID, ok: false, payload: error.localizedDescription)
-                        }
-                    }
-                }
-
             case "storage.set":
-                guard let key = params["key"] as? String, !key.isEmpty else {
-                    resolveBridge(requestID: requestID, ok: false, payload: "Missing storage key")
-                    return
+                let raw = params["value"]
+                let encoded: String
+                if let str = raw as? String { encoded = str }
+                else if let raw, JSONSerialization.isValidJSONObject(raw), let data = try? JSONSerialization.data(withJSONObject: raw), let s = String(data: data, encoding: .utf8) { encoded = s }
+                else if let num = raw as? NSNumber { encoded = num.stringValue }
+                else { encoded = "" }
+                runStorageBridge(requestID: requestID, params: params) { port, pluginID, key in
+                    try port.pluginStorageSet(pluginID: pluginID, key: key, value: encoded); return true
                 }
-                let rawValue = params["value"]
-                let encodedValue: String
-                if let str = rawValue as? String {
-                    encodedValue = str
-                } else if let rawValue,
-                          JSONSerialization.isValidJSONObject(rawValue),
-                          let data = try? JSONSerialization.data(withJSONObject: rawValue),
-                          let jsonStr = String(data: data, encoding: .utf8) {
-                    encodedValue = jsonStr
-                } else if let num = rawValue as? NSNumber {
-                    encodedValue = num.stringValue
-                } else {
-                    encodedValue = ""
-                }
-                let port = applicationPort
-                let pluginID = page.pluginId
-                Task.detached(priority: .userInitiated) { [weak self] in
-                    do {
-                        try port.pluginStorageSet(pluginID: pluginID, key: key, value: encodedValue)
-                        await MainActor.run {
-                            self?.resolveBridge(requestID: requestID, ok: true, payload: true)
-                        }
-                    } catch {
-                        await MainActor.run {
-                            self?.resolveBridge(requestID: requestID, ok: false, payload: error.localizedDescription)
-                        }
-                    }
-                }
-
             case "storage.delete":
-                guard let key = params["key"] as? String, !key.isEmpty else {
-                    resolveBridge(requestID: requestID, ok: false, payload: "Missing storage key")
-                    return
+                runStorageBridge(requestID: requestID, params: params) { port, pluginID, key in
+                    try port.pluginStorageDelete(pluginID: pluginID, key: key); return true
                 }
-                let port = applicationPort
-                let pluginID = page.pluginId
-                Task.detached(priority: .userInitiated) { [weak self] in
-                    do {
-                        try port.pluginStorageDelete(pluginID: pluginID, key: key)
-                        await MainActor.run {
-                            self?.resolveBridge(requestID: requestID, ok: true, payload: true)
-                        }
-                    } catch {
-                        await MainActor.run {
-                            self?.resolveBridge(requestID: requestID, ok: false, payload: error.localizedDescription)
-                        }
-                    }
-                }
-
             default:
                 resolveBridge(requestID: requestID, ok: false, payload: "Unsupported bridge method: \(method)")
             }
         }
 
+        private func runStorageBridge(requestID: String, params: [String: Any], operation: @escaping @Sendable (MacApplicationPort, String, String) throws -> Any) {
+            guard let key = params["key"] as? String, !key.isEmpty else {
+                resolveBridge(requestID: requestID, ok: false, payload: "Missing storage key"); return
+            }
+            let port = applicationPort, pluginID = page.pluginId
+            Task.detached(priority: .userInitiated) { [weak self] in
+                do {
+                    let result = try operation(port, pluginID, key)
+                    await MainActor.run { self?.resolveBridge(requestID: requestID, ok: true, payload: result) }
+                } catch {
+                    await MainActor.run { self?.resolveBridge(requestID: requestID, ok: false, payload: error.localizedDescription) }
+                }
+            }
+        }
+
         @MainActor
         func resolveBridge(requestID: String, ok: Bool, payload: Any) {
-            guard let webView else { return }
-            let envelope: [String: Any] = [
-                "id": requestID,
-                "ok": ok,
-                "payload": payload is NSNull ? NSNull() : payload
-            ]
-            guard let data = try? JSONSerialization.data(withJSONObject: envelope, options: [.fragmentsAllowed]),
-                  let json = String(data: data, encoding: .utf8) else {
-                return
-            }
+            guard let webView,
+                  let data = try? JSONSerialization.data(withJSONObject: ["id": requestID, "ok": ok, "payload": payload is NSNull ? NSNull() : payload], options: [.fragmentsAllowed]),
+                  let json = String(data: data, encoding: .utf8) else { return }
             webView.evaluateJavaScript("window.__nolaResolveBridge && window.__nolaResolveBridge(\(json));", completionHandler: nil)
         }
 
@@ -770,231 +447,75 @@ private struct MacPluginWebView: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
-            page: page,
-            applicationPort: applicationPort,
-            colorScheme: colorScheme,
-            onSendToChat: onSendToChat,
-            onSetBadge: onSetBadge,
-            onToast: onToast
-        )
+        Coordinator(page: page, applicationPort: applicationPort, colorScheme: colorScheme, onSendToChat: onSendToChat, onSetBadge: onSetBadge, onToast: onToast)
     }
 
     func makeNSView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
         let controller = WKUserContentController()
-        let weakHandler = MacPluginWeakScriptMessageHandler(target: context.coordinator)
-        controller.add(weakHandler, name: Self.bridgeMessageName)
-
+        controller.add(MacPluginWeakScriptMessageHandler(target: context.coordinator), name: Self.bridgeMessageName)
         let theme = colorScheme == .dark ? "dark" : "light"
         let locale = Locale.preferredLanguages.first ?? Locale.current.identifier
-        let bridgeScript = WKUserScript(
-            source: Self.bridgeBootstrapScript(
-                theme: theme,
-                locale: locale,
-                pluginID: page.pluginId,
-                pageID: page.id,
-                renderMode: page.renderMode
-            ),
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        )
-        controller.addUserScript(bridgeScript)
-        configuration.userContentController = controller
-
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        controller.addUserScript(WKUserScript(
+            source: Self.bridgeBootstrapScript(theme: theme, locale: locale, pluginID: page.pluginId, pageID: page.id, renderMode: page.renderMode),
+            injectionTime: .atDocumentStart, forMainFrameOnly: true
+        ))
+        config.userContentController = controller
+        let view = WKWebView(frame: .zero, configuration: config)
         view.setValue(false, forKey: "drawsBackground")
-        view.navigationDelegate = context.coordinator
-        view.uiDelegate = context.coordinator
-        context.coordinator.webView = view
-        context.coordinator.lastAppliedTheme = theme
+        view.navigationDelegate = context.coordinator; view.uiDelegate = context.coordinator
+        context.coordinator.webView = view; context.coordinator.lastAppliedTheme = theme
         return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.page = page
-        context.coordinator.colorScheme = colorScheme
-        context.coordinator.onSendToChat = onSendToChat
-        context.coordinator.onSetBadge = onSetBadge
-        context.coordinator.onToast = onToast
-
+        context.coordinator.page = page; context.coordinator.colorScheme = colorScheme
+        context.coordinator.onSendToChat = onSendToChat; context.coordinator.onSetBadge = onSetBadge; context.coordinator.onToast = onToast
         if context.coordinator.lastLoadedContent != content || context.coordinator.lastReloadToken != reloadToken {
-            context.coordinator.lastLoadedContent = content
-            context.coordinator.lastReloadToken = reloadToken
+            context.coordinator.lastLoadedContent = content; context.coordinator.lastReloadToken = reloadToken
             switch content {
-            case let .html(html):
-                context.coordinator.allowedOriginURL = nil
-                view.loadHTMLString(html, baseURL: nil)
-            case let .url(url):
-                context.coordinator.allowedOriginURL = url
-                view.load(URLRequest(url: url))
+            case let .html(html): context.coordinator.allowedOriginURL = nil; view.loadHTMLString(html, baseURL: nil)
+            case let .url(url): context.coordinator.allowedOriginURL = url; view.load(URLRequest(url: url))
             }
         }
-
         context.coordinator.applyThemeIfNeeded(colorScheme: colorScheme, on: view)
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: bridgeMessageName)
-        nsView.navigationDelegate = nil
-        nsView.uiDelegate = nil
+        nsView.navigationDelegate = nil; nsView.uiDelegate = nil
     }
 
     private static func jsStringLiteral(_ value: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-              let arrayString = String(data: data, encoding: .utf8),
-              arrayString.count >= 2 else {
-            return "\"\""
-        }
-        return String(arrayString.dropFirst().dropLast())
+              let s = String(data: data, encoding: .utf8), s.count >= 2 else { return "\"\"" }
+        return String(s.dropFirst().dropLast())
     }
 
-    private static func bridgeBootstrapScript(
-        theme: String,
-        locale: String,
-        pluginID: String,
-        pageID: String,
-        renderMode: String
-    ) -> String {
-        let jsTheme = jsStringLiteral(theme)
-        let jsLocale = jsStringLiteral(locale)
-        let jsPluginID = jsStringLiteral(pluginID)
-        let jsPageID = jsStringLiteral(pageID)
-        let jsRenderMode = jsStringLiteral(renderMode)
-
+    private static func bridgeBootstrapScript(theme: String, locale: String, pluginID: String, pageID: String, renderMode: String) -> String {
+        let jsTheme = jsStringLiteral(theme), jsLocale = jsStringLiteral(locale)
+        let jsPluginID = jsStringLiteral(pluginID), jsPageID = jsStringLiteral(pageID), jsRenderMode = jsStringLiteral(renderMode)
         return """
-        (function() {
-            if (window.nola) return;
-            var currentTheme = \(jsTheme);
-            var currentLocale = \(jsLocale);
-            var listeners = { themeChange: [], localeChange: [], workspaceChange: [] };
-            var pending = Object.create(null);
-            var seq = 0;
-
-            function applyThemeVars(mode) {
-                currentTheme = mode === 'dark' ? 'dark' : 'light';
-                var root = document.documentElement;
-                if (!root) return;
-                root.setAttribute('data-appearance', currentTheme);
-                root.style.colorScheme = currentTheme;
-                var dark = currentTheme === 'dark';
-                root.style.setProperty('--nola-theme', currentTheme);
-                root.style.setProperty('--nola-bg', dark ? '#161618' : '#fafaf9');
-                root.style.setProperty('--nola-surface', dark ? '#1f1f23' : '#ffffff');
-                root.style.setProperty('--nola-surface-raised', dark ? '#27272c' : '#f4f4f2');
-                root.style.setProperty('--nola-text', dark ? '#f4f4f5' : '#18181b');
-                root.style.setProperty('--nola-text-secondary', dark ? '#a1a1aa' : '#52525b');
-                root.style.setProperty('--nola-border', dark ? 'rgba(255,255,255,0.12)' : 'rgba(24,24,27,0.10)');
-                root.style.setProperty('--nola-accent', dark ? '#d4a276' : '#c15f3c');
-            }
-
-            window.__nolaApplyTheme = function(mode) {
-                applyThemeVars(mode);
-                var cbs = listeners.themeChange || [];
-                for (var i = 0; i < cbs.length; i++) {
-                    try { cbs[i](currentTheme); } catch (_) {}
-                }
-            };
-
-            window.__nolaResolveBridge = function(envelope) {
-                if (!envelope || !envelope.id) return;
-                var entry = pending[envelope.id];
-                if (!entry) return;
-                delete pending[envelope.id];
-                if (envelope.ok) {
-                    entry.resolve(envelope.payload === undefined ? null : envelope.payload);
-                } else {
-                    entry.reject(new Error(String(envelope.payload || 'Bridge error')));
-                }
-            };
-
-            function invoke(method, params) {
-                return new Promise(function(resolve, reject) {
-                    var id = 'nola_' + (++seq);
-                    pending[id] = { resolve: resolve, reject: reject };
-                    try {
-                        window.webkit.messageHandlers.\(bridgeMessageName).postMessage({
-                            id: id,
-                            method: method,
-                            params: params || {}
-                        });
-                    } catch (err) {
-                        delete pending[id];
-                        reject(err);
-                    }
-                });
-            }
-
-            var sdk = Object.freeze({
-                context: Object.freeze({
-                    get: function() {
-                        return invoke('context.get', {});
-                    }
-                }),
-                storage: Object.freeze({
-                    get: function(key) {
-                        return invoke('storage.get', { key: String(key) });
-                    },
-                    set: function(key, value) {
-                        return invoke('storage.set', { key: String(key), value: value });
-                    },
-                    delete: function(key) {
-                        return invoke('storage.delete', { key: String(key) });
-                    }
-                }),
-                ui: Object.freeze({
-                    setBadge: function(count) {
-                        return invoke('ui.setBadge', { count: count == null ? null : Number(count) });
-                    },
-                    toast: function(message, level) {
-                        return invoke('ui.toast', { message: String(message || ''), level: String(level || 'info') });
-                    }
-                }),
-                chat: Object.freeze({
-                    openWithPrompt: function(options) {
-                        var opts = typeof options === 'string' ? { prompt: options } : (options || {});
-                        return invoke('chat.openWithPrompt', {
-                            prompt: String(opts.prompt || ''),
-                            newConversation: Boolean(opts.newConversation)
-                        });
-                    }
-                }),
-                on: function(event, cb) {
-                    if (typeof cb !== 'function') return function() {};
-                    if (!listeners[event]) listeners[event] = [];
-                    listeners[event].push(cb);
-                    return function() {
-                        var list = listeners[event];
-                        if (!list) return;
-                        var idx = list.indexOf(cb);
-                        if (idx >= 0) list.splice(idx, 1);
-                    };
-                },
-                meta: Object.freeze({
-                    pluginId: \(jsPluginID),
-                    pageId: \(jsPageID),
-                    renderMode: \(jsRenderMode),
-                    locale: currentLocale
-                })
-            });
-
-            Object.defineProperty(window, 'nola', {
-                value: sdk,
-                writable: false,
-                configurable: false
-            });
-
-            if (document.documentElement) {
-                applyThemeVars(currentTheme);
-            } else {
-                document.addEventListener('DOMContentLoaded', function() {
-                    applyThemeVars(currentTheme);
-                }, { once: true });
-            }
-        })();
+        (function(){if(window.nola)return;var currentTheme=\(jsTheme),currentLocale=\(jsLocale),listeners={themeChange:[],localeChange:[],workspaceChange:[]},pending=Object.create(null),seq=0;
+        function applyThemeVars(m){currentTheme=m==='dark'?'dark':'light';var r=document.documentElement;if(!r)return;r.setAttribute('data-appearance',currentTheme);r.style.colorScheme=currentTheme;var d=currentTheme==='dark';
+        r.style.setProperty('--nola-theme',currentTheme);r.style.setProperty('--nola-bg',d?'#161618':'#fafaf9');r.style.setProperty('--nola-surface',d?'#1f1f23':'#ffffff');
+        r.style.setProperty('--nola-surface-raised',d?'#27272c':'#f4f4f2');r.style.setProperty('--nola-text',d?'#f4f4f5':'#18181b');r.style.setProperty('--nola-text-secondary',d?'#a1a1aa':'#52525b');
+        r.style.setProperty('--nola-border',d?'rgba(255,255,255,0.12)':'rgba(24,24,27,0.10)');r.style.setProperty('--nola-accent',d?'#d4a276':'#c15f3c');}
+        window.__nolaApplyTheme=function(m){applyThemeVars(m);var cbs=listeners.themeChange||[];for(var i=0;i<cbs.length;i++){try{cbs[i](currentTheme);}catch(_){}}};
+        window.__nolaResolveBridge=function(e){if(!e||!e.id)return;var x=pending[e.id];if(!x)return;delete pending[e.id];if(e.ok){x.resolve(e.payload===undefined?null:e.payload);}else{x.reject(new Error(String(e.payload||'Bridge error')));}};
+        function invoke(method,params){return new Promise(function(resolve,reject){var id='nola_'+(++seq);pending[id]={resolve:resolve,reject:reject};
+        try{window.webkit.messageHandlers.\(bridgeMessageName).postMessage({id:id,method:method,params:params||{}});}catch(err){delete pending[id];reject(err);}});}
+        var sdk=Object.freeze({
+        context:Object.freeze({get:function(){return invoke('context.get',{});}}),
+        storage:Object.freeze({get:function(k){return invoke('storage.get',{key:String(k)});},set:function(k,v){return invoke('storage.set',{key:String(k),value:v});},delete:function(k){return invoke('storage.delete',{key:String(k)});}}),
+        ui:Object.freeze({setBadge:function(c){return invoke('ui.setBadge',{count:c==null?null:Number(c)});},toast:function(m,l){return invoke('ui.toast',{message:String(m||''),level:String(l||'info')});}}),
+        chat:Object.freeze({openWithPrompt:function(o){var opts=typeof o==='string'?{prompt:o}:(o||{});return invoke('chat.openWithPrompt',{prompt:String(opts.prompt||''),newConversation:Boolean(opts.newConversation)});}}),
+        on:function(ev,cb){if(typeof cb!=='function')return function(){};if(!listeners[ev])listeners[ev]=[];listeners[ev].push(cb);return function(){var l=listeners[ev];if(!l)return;var i=l.indexOf(cb);if(i>=0)l.splice(i,1);};},
+        meta:Object.freeze({pluginId:\(jsPluginID),pageId:\(jsPageID),renderMode:\(jsRenderMode),locale:currentLocale})});
+        Object.defineProperty(window,'nola',{value:sdk,writable:false,configurable:false});
+        if(document.documentElement){applyThemeVars(currentTheme);}else{document.addEventListener('DOMContentLoaded',function(){applyThemeVars(currentTheme);},{once:true});}})();
         """
     }
 }

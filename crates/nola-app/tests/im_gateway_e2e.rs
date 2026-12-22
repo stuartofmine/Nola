@@ -17,9 +17,12 @@ use base64::Engine as _;
 use nola_engine::ModelCaller;
 use nola_modules::automations_messaging::{resolve_channel_secret, KIND_MESSAGING};
 use nola_modules::im_gateway::{
-    approve_pairing_or_sender, list_pending_pairings, load_im_channel_config,
-    poll_telegram_long_once, poll_weixin_ilink_once, run_feishu_ws_session, save_im_channel_config,
-    weixin_ilink_poll_qr_status, weixin_ilink_start_qr_login, FeishuPbFrame, ImChannelConfig,
+    aes128_ecb_pkcs7_decrypt, aes128_ecb_pkcs7_encrypt, approve_pairing_or_sender,
+    list_channel_conversation_messages, list_channel_conversations, list_im_available_models,
+    list_pending_pairings, load_im_channel_config, poll_telegram_long_once,
+    poll_weixin_ilink_once, resolve_im_effective_model_route, run_feishu_ws_session,
+    save_im_channel_config, weixin_ilink_poll_qr_status, weixin_ilink_start_qr_login,
+    weixin_ilink_start_qr_login_for_channel, FeishuPbFrame, ImChannelConfig,
 };
 use nola_store::{Store, Vault};
 use nola_types::{
@@ -315,9 +318,18 @@ fn weixin_ilink_qr_login_and_long_poll_context_token_e2e() {
         updated_at_ms: now_ms(),
     };
     store.insert_module_record(KIND_MESSAGING, &ch.id, &ch).unwrap();
+    save_im_channel_config(
+        &store,
+        &ch.id,
+        &ImChannelConfig {
+            weixin_base_url: Some(base_url.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     // 1. Start QR login and poll until confirmed.
-    let qr = weixin_ilink_start_qr_login(Some(&base_url), &[]).unwrap();
+    let qr = weixin_ilink_start_qr_login_for_channel(&store, &ch.id, Some(&base_url), &[]).unwrap();
     assert_eq!(qr["qrcode"], "qr_token_abc");
     let st = weixin_ilink_poll_qr_status(
         &store,
@@ -745,9 +757,15 @@ fn im_slash_commands_session_and_workspace_switching_e2e() {
         reply: "ACK".into(),
     });
 
-    // 1. /help & /status
+    // 1. /help, /command & / default to zh-Hans on Feishu/Weixin and expose /model + /lang
     let help = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/help", |_| {}).unwrap();
-    assert!(help.contains("/new") && help.contains("/sessions") && help.contains("/use") && help.contains("/workspace"));
+    assert!(help.contains("/new") && help.contains("/sessions") && help.contains("/use") && help.contains("/workspace") && help.contains("/model") && help.contains("/lang"));
+    let bare = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/", |_| {}).unwrap();
+    assert!(bare.contains("/command") && bare.contains("/model") && bare.contains("/lang"));
+
+    // 1b. /model displays active model
+    let model_info = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/model", |_| {}).unwrap();
+    assert!(model_info.contains(&test_route().model));
 
     // 2. /sessions lists the desktop session
     let list = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/sessions", |_| {}).unwrap();
@@ -760,7 +778,9 @@ fn im_slash_commands_session_and_workspace_switching_e2e() {
     assert_eq!(sid, "sess_desktop_998877");
     assert_eq!(ws, alt_ws);
 
-    // 4. /new starts a fresh session while keeping the switched workspace
+    // 4. /lang en switches thread locale to English, then /new starts a fresh session while keeping workspace
+    let lang_out = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/lang en", |_| {}).unwrap();
+    assert!(lang_out.contains("English") || lang_out.contains("en"));
     let fresh = run_im_agent_turn(&store, Arc::clone(&caller), test_route(), tmp.path(), &ch, "chat1", "u1", "/new", |_| {}).unwrap();
     assert!(fresh.contains("Started new session:"));
     let (sid2, ws2) = resolve_im_thread_binding(&store, &ch.id, "chat1", tmp.path());
@@ -932,4 +952,822 @@ fn telegram_inbound_photo_multimodal_e2e() {
         .any(|t| t.contains("Received 1 image(s).")));
 
     stop.store(true, Ordering::Relaxed);
+}
+
+struct BidirectionalImageCaller {
+    seen_inbound_bytes: Arc<Mutex<Vec<Vec<u8>>>>,
+    call_count: Arc<Mutex<usize>>,
+    outbound_path: std::path::PathBuf,
+    outbound_png: Vec<u8>,
+    reply_prefix: String,
+}
+
+impl ModelCaller for BidirectionalImageCaller {
+    fn call(
+        &self,
+        _route: &ModelRouteConfig,
+        req: &StructuredModelRequest,
+        _stream: bool,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<NormalizedModelResponse, nola_llm::LlmError> {
+        *self.call_count.lock().unwrap() += 1;
+        let mut seen = self.seen_inbound_bytes.lock().unwrap();
+        for msg in &req.history {
+            if let nola_types::HistoryMessage::User { media, .. } = msg {
+                for att in media {
+                    if let Ok(raw) = BASE64.decode(&att.bytes_base64) {
+                        seen.push(raw);
+                    }
+                }
+            }
+        }
+        if let Some(parent) = self.outbound_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&self.outbound_path, &self.outbound_png).expect("write outbound png");
+        let fname = self
+            .outbound_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("generated.png");
+        let reply = format!("{} ![result]({})", self.reply_prefix, fname);
+        on_delta(ModelStreamDelta::Text(reply.clone()));
+        Ok(NormalizedModelResponse {
+            content: reply,
+            reasoning: None,
+            tool_calls: Vec::new(),
+            stop_reason: ModelStopReason::Stop,
+            usage: TokenUsage::default(),
+            response_id: None,
+            response_model: None,
+            continuation: None,
+        })
+    }
+}
+
+fn sample_png_bytes(tag: u8) -> Vec<u8> {
+    vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, tag,
+    ]
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn telegram_bidirectional_image_and_invalid_payload_rejection_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("tg-bidir.db")).unwrap();
+    let inbound_png = sample_png_bytes(0x11);
+    let outbound_png = sample_png_bytes(0x22);
+
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+
+    let poll_round = Arc::new(Mutex::new(0usize));
+    let round_c = Arc::clone(&poll_round);
+    let send_photo_bodies: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+    let photo_c = Arc::clone(&send_photo_bodies);
+    let send_msg_texts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let msg_c = Arc::clone(&send_msg_texts);
+    let in_png_c = inbound_png.clone();
+
+    std::thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            let Ok(Some(mut req)) = server.recv_timeout(Duration::from_millis(50)) else {
+                continue;
+            };
+            let url = req.url().to_string();
+            let content_type = req
+                .headers()
+                .iter()
+                .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("content-type"))
+                .map(|h| h.value.as_str().to_string())
+                .unwrap_or_default();
+            let mut raw = Vec::new();
+            let _ = req.as_reader().read_to_end(&mut raw);
+
+            if url.contains("/getUpdates") {
+                let mut r = round_c.lock().unwrap();
+                *r += 1;
+                let payload = if *r == 1 {
+                    json!({
+                        "ok": true,
+                        "result": [{
+                            "update_id": 101,
+                            "message": {
+                                "message_id": 501,
+                                "from": { "id": 8801 },
+                                "chat": { "id": 8801 },
+                                "caption": "analyze doc png",
+                                "document": {
+                                    "file_id": "doc_png_1",
+                                    "mime_type": "image/png"
+                                }
+                            }
+                        }]
+                    })
+                } else {
+                    json!({
+                        "ok": true,
+                        "result": [{
+                            "update_id": 102,
+                            "message": {
+                                "message_id": 502,
+                                "from": { "id": 8801 },
+                                "chat": { "id": 8801 },
+                                "photo": [{ "file_id": "bad_html_photo" }]
+                            }
+                        }]
+                    })
+                };
+                let _ = req.respond(tiny_http::Response::from_string(payload.to_string()));
+            } else if url.contains("/getFile?file_id=doc_png_1") {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "ok": true, "result": { "file_path": "documents/in.png" } }).to_string(),
+                ));
+            } else if url.contains("/getFile?file_id=bad_html_photo") {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "ok": true, "result": { "file_path": "photos/error.html" } })
+                        .to_string(),
+                ));
+            } else if url.contains("/file/botTG_BIDIR_TOK/documents/in.png") {
+                let _ = req.respond(tiny_http::Response::from_data(in_png_c.clone()));
+            } else if url.contains("/file/botTG_BIDIR_TOK/photos/error.html") {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    "<html><body>403 Forbidden</body></html>",
+                ));
+            } else if url.contains("/sendPhoto") {
+                photo_c.lock().unwrap().push((content_type, raw));
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "ok": true, "result": { "message_id": 901 } }).to_string(),
+                ));
+            } else if url.contains("/sendMessage") {
+                if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
+                    if let Some(t) = v["text"].as_str() {
+                        msg_c.lock().unwrap().push(t.to_string());
+                    }
+                }
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "ok": true, "result": { "message_id": 900 } }).to_string(),
+                ));
+            } else if url.contains("/editMessageText") {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "ok": true }).to_string(),
+                ));
+            } else {
+                let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(404));
+            }
+        }
+    });
+
+    let ch = MessagingChannel {
+        id: "ch_tg_bidir".into(),
+        kind: "telegram".into(),
+        name: "TG Bidir".into(),
+        endpoint: String::new(),
+        enabled: true,
+        updated_at_ms: now_ms(),
+    };
+    store.insert_module_record(KIND_MESSAGING, &ch.id, &ch).unwrap();
+    save_im_channel_config(
+        &store,
+        &ch.id,
+        &ImChannelConfig {
+            allowed_users: vec!["8801".into()],
+            telegram_api_base: Some(base_url),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let seen_bytes = Arc::new(Mutex::new(Vec::new()));
+    let call_count = Arc::new(Mutex::new(0usize));
+    let caller: Arc<dyn ModelCaller> = Arc::new(BidirectionalImageCaller {
+        seen_inbound_bytes: Arc::clone(&seen_bytes),
+        call_count: Arc::clone(&call_count),
+        outbound_path: tmp.path().join("tg_out.png"),
+        outbound_png: outbound_png.clone(),
+        reply_prefix: "Here is your generated image:".into(),
+    });
+    let mut route = test_route();
+    route.capabilities.image_input = true;
+
+    // Round 1: valid inbound document image + outbound image via sendPhoto
+    let n1 = poll_telegram_long_once(
+        &store,
+        Arc::clone(&caller),
+        route.clone(),
+        tmp.path(),
+        &ch,
+        "TG_BIDIR_TOK",
+        1,
+    )
+    .unwrap();
+    assert_eq!(n1, 1);
+    assert_eq!(*call_count.lock().unwrap(), 1);
+    assert_eq!(seen_bytes.lock().unwrap().as_slice(), &[inbound_png.clone()]);
+
+    let photos = send_photo_bodies.lock().unwrap();
+    assert_eq!(photos.len(), 1, "expected exactly 1 Telegram sendPhoto call");
+    assert!(photos[0].0.starts_with("multipart/form-data; boundary="));
+    assert!(contains_subslice(&photos[0].1, b"name=\"chat_id\"\r\n\r\n8801"));
+    assert!(contains_subslice(&photos[0].1, &outbound_png));
+
+    // Verify channel history exposes both inbound & outbound attachments
+    let convs = list_channel_conversations(&store, &ch.id, 10).unwrap();
+    assert_eq!(convs.len(), 1);
+    let msgs = list_channel_conversation_messages(&store, &ch.id, &convs[0].session_id, 20).unwrap();
+    assert!(msgs
+        .iter()
+        .any(|m| m.direction == "inbound" && m.attachments.len() == 1 && m.attachments[0].mime_type == "image/png"));
+    assert!(msgs
+        .iter()
+        .any(|m| m.direction == "outbound" && m.attachments.len() == 1 && m.attachments[0].filename == "tg_out.png"));
+
+    // Round 2: HTTP 200 HTML payload must be rejected by sniff_image_mime without invoking LLM!
+    let n2 = poll_telegram_long_once(
+        &store,
+        Arc::clone(&caller),
+        route,
+        tmp.path(),
+        &ch,
+        "TG_BIDIR_TOK",
+        1,
+    )
+    .unwrap();
+    assert_eq!(n2, 1);
+    assert_eq!(
+        *call_count.lock().unwrap(),
+        1,
+        "HTML error payload must NOT trigger an empty-text LLM turn"
+    );
+    assert!(
+        send_msg_texts.lock().unwrap().iter().any(|t| {
+            t.contains("Could not download or decode the image")
+                || t.contains("未能下载或解析这张图片")
+        }),
+        "expected localized download-failure notice to be sent to Telegram"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn feishu_bidirectional_post_and_outbound_image_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("feishu-bidir.db")).unwrap();
+    let inbound_png = sample_png_bytes(0x33);
+    let outbound_png = sample_png_bytes(0x44);
+
+    let ws_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ws_port = ws_listener.local_addr().unwrap().port();
+
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = ws_listener.accept() else {
+            return;
+        };
+        let mut req_buf = Vec::new();
+        let mut byte = [0u8; 1];
+        while !req_buf.ends_with(b"\r\n\r\n") {
+            if stream.read_exact(&mut byte).is_err() {
+                return;
+            }
+            req_buf.push(byte[0]);
+        }
+        let req_str = String::from_utf8_lossy(&req_buf);
+        let ws_key = req_str
+            .lines()
+            .find_map(|l| {
+                l.split_once(':')
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("sec-websocket-key"))
+                    .map(|(_, v)| v.trim().to_string())
+            })
+            .unwrap();
+        let accept = BASE64.encode(
+            ring::digest::digest(
+                &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+                format!("{ws_key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+            )
+            .as_ref(),
+        );
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+
+        let ping_raw = ws_server_read_client_binary(&mut stream).unwrap();
+        let ping_frame = FeishuPbFrame::decode(&ping_raw).unwrap();
+        let pong = FeishuPbFrame {
+            seq_id: ping_frame.seq_id,
+            service: 55,
+            method: 0,
+            headers: vec![("type".into(), "pong".into())],
+            payload: Some(br#"{"PingInterval":60}"#.to_vec()),
+            ..Default::default()
+        };
+        ws_server_send_binary(&mut stream, &pong.encode());
+
+        let post_content = json!({
+            "zh_cn": {
+                "title": "设计评审",
+                "content": [
+                    [
+                        { "tag": "text", "text": "请查看附图" },
+                        { "tag": "img", "image_key": "img_post_key_01" }
+                    ]
+                ]
+            }
+        });
+        let event_payload = json!({
+            "header": { "event_type": "im.message.receive_v1" },
+            "event": {
+                "sender": { "sender_id": { "open_id": "ou_post_owner" } },
+                "message": {
+                    "message_id": "om_post_msg_1",
+                    "message_type": "post",
+                    "chat_id": "oc_post_chat_1",
+                    "content": post_content.to_string()
+                }
+            }
+        });
+        let data_frame = FeishuPbFrame {
+            seq_id: 201,
+            log_id: 55555,
+            service: 55,
+            method: 1,
+            headers: vec![("type".into(), "event".into())],
+            payload: Some(event_payload.to_string().into_bytes()),
+            ..Default::default()
+        };
+        ws_server_send_binary(&mut stream, &data_frame.encode());
+        let _ = ws_server_read_client_binary(&mut stream);
+        std::thread::sleep(Duration::from_millis(1200));
+    });
+
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let domain = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let stop_http = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop_http);
+
+    let resource_fetched = Arc::new(AtomicBool::new(false));
+    let res_c = Arc::clone(&resource_fetched);
+    let uploaded_images: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::new(Mutex::new(Vec::new()));
+    let up_c = Arc::clone(&uploaded_images);
+    let sent_image_msgs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let img_msg_c = Arc::clone(&sent_image_msgs);
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let done_c = Arc::clone(&done_flag);
+    let in_png_c = inbound_png.clone();
+
+    std::thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            let Ok(Some(mut req)) = server.recv_timeout(Duration::from_millis(50)) else {
+                continue;
+            };
+            let url = req.url().to_string();
+            let content_type = req
+                .headers()
+                .iter()
+                .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("content-type"))
+                .map(|h| h.value.as_str().to_string())
+                .unwrap_or_default();
+            let mut raw = Vec::new();
+            let _ = req.as_reader().read_to_end(&mut raw);
+
+            if url == "/callback/ws/endpoint" {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({
+                        "code": 0,
+                        "data": {
+                            "URL": format!("ws://127.0.0.1:{ws_port}/ws?service_id=55"),
+                            "ClientConfig": { "PingInterval": 60 }
+                        }
+                    })
+                    .to_string(),
+                ));
+            } else if url == "/open-apis/auth/v3/tenant_access_token/internal" {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "code": 0, "tenant_access_token": "t-feishu-bidir" }).to_string(),
+                ));
+            } else if url == "/open-apis/im/v1/messages/om_post_msg_1/resources/img_post_key_01?type=image"
+            {
+                res_c.store(true, Ordering::SeqCst);
+                let _ = req.respond(tiny_http::Response::from_data(in_png_c.clone()));
+            } else if url == "/open-apis/cardkit/v1/cards" {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "code": 0, "data": { "card_id": "card_bidir_1" } }).to_string(),
+                ));
+            } else if url.contains("/cardkit/v1/cards/card_bidir_1/") {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "code": 0 }).to_string(),
+                ));
+            } else if url == "/open-apis/im/v1/images" {
+                up_c.lock().unwrap().push((content_type, raw));
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "code": 0, "data": { "image_key": "img_uploaded_key_99" } })
+                        .to_string(),
+                ));
+            } else if url.starts_with("/open-apis/im/v1/messages") {
+                if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
+                    if v["msg_type"] == "image" {
+                        img_msg_c.lock().unwrap().push(v);
+                        done_c.store(true, Ordering::SeqCst);
+                    }
+                }
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "code": 0 }).to_string(),
+                ));
+            } else {
+                let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(404));
+            }
+        }
+    });
+
+    let ch = MessagingChannel {
+        id: "ch_feishu_bidir".into(),
+        kind: "feishu".into(),
+        name: "Feishu Bidir".into(),
+        endpoint: domain.clone(),
+        enabled: true,
+        updated_at_ms: now_ms(),
+    };
+    store.insert_module_record(KIND_MESSAGING, &ch.id, &ch).unwrap();
+    save_im_channel_config(
+        &store,
+        &ch.id,
+        &ImChannelConfig {
+            allowed_users: vec!["ou_post_owner".into()],
+            feishu_app_id: Some("cli_bidir".into()),
+            feishu_domain: Some(domain.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_c = Arc::clone(&shutdown);
+    let done_wait = Arc::clone(&done_flag);
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !done_wait.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        shutdown_c.store(true, Ordering::Relaxed);
+    });
+
+    let seen_bytes = Arc::new(Mutex::new(Vec::new()));
+    let call_count = Arc::new(Mutex::new(0usize));
+    let caller: Arc<dyn ModelCaller> = Arc::new(BidirectionalImageCaller {
+        seen_inbound_bytes: Arc::clone(&seen_bytes),
+        call_count: Arc::clone(&call_count),
+        outbound_path: tmp.path().join("feishu_out.png"),
+        outbound_png: outbound_png.clone(),
+        reply_prefix: "飞书处理完成".into(),
+    });
+    let mut route = test_route();
+    route.capabilities.image_input = true;
+
+    let _ = run_feishu_ws_session(
+        &store,
+        caller,
+        route,
+        tmp.path(),
+        &ch,
+        "cli_bidir",
+        "sec_bidir",
+        &domain,
+        &shutdown,
+    );
+
+    assert!(
+        resource_fetched.load(Ordering::SeqCst),
+        "expected Feishu post img resource download"
+    );
+    assert_eq!(seen_bytes.lock().unwrap().as_slice(), &[inbound_png]);
+
+    let ups = uploaded_images.lock().unwrap();
+    assert_eq!(ups.len(), 1, "expected 1 POST /open-apis/im/v1/images upload");
+    assert!(ups[0].0.starts_with("multipart/form-data; boundary="));
+    assert!(contains_subslice(&ups[0].1, b"name=\"image_type\"\r\n\r\nmessage"));
+    assert!(contains_subslice(&ups[0].1, &outbound_png));
+
+    let img_msgs = sent_image_msgs.lock().unwrap();
+    assert_eq!(img_msgs.len(), 1, "expected 1 Feishu image message send");
+    assert_eq!(img_msgs[0]["receive_id"], "oc_post_chat_1");
+    assert!(img_msgs[0]["content"]
+        .as_str()
+        .unwrap_or("")
+        .contains("img_uploaded_key_99"));
+
+    let convs = list_channel_conversations(&store, &ch.id, 10).unwrap();
+    assert_eq!(convs.len(), 1);
+    let msgs = list_channel_conversation_messages(&store, &ch.id, &convs[0].session_id, 20).unwrap();
+    assert!(msgs
+        .iter()
+        .any(|m| m.direction == "inbound" && m.attachments.len() == 1 && m.attachments[0].mime_type == "image/png"));
+    assert!(msgs
+        .iter()
+        .any(|m| m.direction == "outbound" && m.attachments.len() == 1 && m.attachments[0].filename == "feishu_out.png"));
+
+    stop_http.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn weixin_ilink_bidirectional_encrypted_image_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("wx-bidir.db")).unwrap();
+
+    let inbound_png = sample_png_bytes(0x55);
+    let outbound_png = sample_png_bytes(0x66);
+    let inbound_key: [u8; 16] = [
+        0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe,
+        0x0f,
+    ];
+    let inbound_cipher = aes128_ecb_pkcs7_encrypt(&inbound_png, &inbound_key);
+    let inbound_key_b64 = BASE64.encode(inbound_key);
+
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+
+    let upload_aeskey_hex: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let up_key_c = Arc::clone(&upload_aeskey_hex);
+    let uploaded_cipher: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let up_buf_c = Arc::clone(&uploaded_cipher);
+    let sent_msgs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let sent_c = Arc::clone(&sent_msgs);
+    let in_cipher_c = inbound_cipher.clone();
+    let in_key_b64_c = inbound_key_b64.clone();
+
+    std::thread::spawn(move || {
+        while !stop_c.load(Ordering::Relaxed) {
+            let Ok(Some(mut req)) = server.recv_timeout(Duration::from_millis(50)) else {
+                continue;
+            };
+            let url = req.url().to_string();
+            let mut raw = Vec::new();
+            let _ = req.as_reader().read_to_end(&mut raw);
+
+            if url == "/ilink/bot/getupdates" {
+                let payload = json!({
+                    "ret": 0,
+                    "get_updates_buf": "buf_img_1",
+                    "longpolling_timeout_ms": 15000,
+                    "msgs": [{
+                        "from_user_id": "wx_owner@im.wechat",
+                        "message_type": 1,
+                        "context_token": "ctx_img_tok_42",
+                        "item_list": [{
+                            "type": 2,
+                            "image_item": {
+                                "media": {
+                                    "encrypt_query_param": "enc_dl_param_abc",
+                                    "aes_key": in_key_b64_c
+                                }
+                            }
+                        }]
+                    }]
+                });
+                let _ = req.respond(tiny_http::Response::from_string(payload.to_string()));
+            } else if url.starts_with("/download?encrypted_query_param=enc_dl_param_abc") {
+                let _ = req.respond(tiny_http::Response::from_data(in_cipher_c.clone()));
+            } else if url == "/ilink/bot/getuploadurl" {
+                if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
+                    if let Some(k) = v["aeskey"].as_str() {
+                        *up_key_c.lock().unwrap() = Some(k.to_string());
+                    }
+                }
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({
+                        "ret": 0,
+                        "upload_param": "up_param_initial"
+                    })
+                    .to_string(),
+                ));
+            } else if url.starts_with("/upload?") {
+                *up_buf_c.lock().unwrap() = Some(raw);
+                let resp = tiny_http::Response::from_string("{}").with_header(
+                    tiny_http::Header::from_bytes("x-encrypted-param", "cdn_final_enc_param_777")
+                        .unwrap(),
+                );
+                let _ = req.respond(resp);
+            } else if url == "/ilink/bot/sendmessage" {
+                if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
+                    sent_c.lock().unwrap().push(v);
+                }
+                let _ = req.respond(tiny_http::Response::from_string(
+                    json!({ "ret": 0, "message_id": 700 }).to_string(),
+                ));
+            } else {
+                let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(404));
+            }
+        }
+    });
+
+    let ch = MessagingChannel {
+        id: "ch_wx_bidir".into(),
+        kind: "weixin".into(),
+        name: "WeChat Bidir".into(),
+        endpoint: base_url.clone(),
+        enabled: true,
+        updated_at_ms: now_ms(),
+    };
+    store.insert_module_record(KIND_MESSAGING, &ch.id, &ch).unwrap();
+    save_im_channel_config(
+        &store,
+        &ch.id,
+        &ImChannelConfig {
+            allowed_users: vec!["wx_owner@im.wechat".into()],
+            weixin_base_url: Some(base_url),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let seen_bytes = Arc::new(Mutex::new(Vec::new()));
+    let call_count = Arc::new(Mutex::new(0usize));
+    let caller: Arc<dyn ModelCaller> = Arc::new(BidirectionalImageCaller {
+        seen_inbound_bytes: Arc::clone(&seen_bytes),
+        call_count: Arc::clone(&call_count),
+        outbound_path: tmp.path().join("wx_out.png"),
+        outbound_png: outbound_png.clone(),
+        reply_prefix: "微信图片已生成".into(),
+    });
+    let mut route = test_route();
+    route.capabilities.image_input = true;
+
+    let (processed, _) = poll_weixin_ilink_once(
+        &store,
+        caller,
+        route,
+        tmp.path(),
+        &ch,
+        "wx_bot_secret",
+        5_000,
+    )
+    .unwrap();
+    assert_eq!(processed, 1);
+
+    // Inbound AES-128-ECB decryption delivered exact PNG bytes to ModelCaller
+    assert_eq!(seen_bytes.lock().unwrap().as_slice(), &[inbound_png]);
+
+    // Outbound AES-128-ECB encryption uploaded to CDN decrypts back to exact outbound PNG
+    let up_key_hex = upload_aeskey_hex
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("getuploadurl must send aeskey");
+    let up_key_bytes = hex::decode(&up_key_hex).unwrap();
+    let mut up_key = [0u8; 16];
+    up_key.copy_from_slice(&up_key_bytes);
+    let cipher_sent = uploaded_cipher
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("CDN upload must send encrypted bytes");
+    let decrypted_out = aes128_ecb_pkcs7_decrypt(&cipher_sent, &up_key).unwrap();
+    assert_eq!(decrypted_out, outbound_png);
+
+    // sendmessage sent both text reply and type=2 image_item with context_token + x-encrypted-param
+    let msgs = sent_msgs.lock().unwrap();
+    assert_eq!(msgs.len(), 2, "expected 1 text sendmessage + 1 image sendmessage");
+    let img_msg = &msgs[1]["msg"];
+    assert_eq!(img_msg["context_token"], "ctx_img_tok_42");
+    assert_eq!(img_msg["item_list"][0]["type"], 2);
+    assert_eq!(
+        img_msg["item_list"][0]["image_item"]["media"]["encrypt_query_param"],
+        "cdn_final_enc_param_777"
+    );
+
+    // Channel history exposes both inbound & outbound attachments
+    let convs = list_channel_conversations(&store, &ch.id, 10).unwrap();
+    assert_eq!(convs.len(), 1);
+    let hist = list_channel_conversation_messages(&store, &ch.id, &convs[0].session_id, 20).unwrap();
+    assert!(hist
+        .iter()
+        .any(|m| m.direction == "inbound" && m.attachments.len() == 1 && m.attachments[0].mime_type == "image/png"));
+    assert!(hist
+        .iter()
+        .any(|m| m.direction == "outbound" && m.attachments.len() == 1 && m.attachments[0].filename == "wx_out.png"));
+
+    stop.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn im_model_override_cross_provider_isolation_and_weixin_qr_ssrf_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("im-sec.db")).unwrap();
+    let vault = Vault::open(tmp.path().join("vault.json")).unwrap();
+    vault.set_secret("cred_anthropic_prod", "sk-ant-from-cred-ref").unwrap();
+
+    // Configure applied_config with two connections + a disabled one + an empty-endpoint one
+    store
+        .set_kv(
+            nola_modules::tool_policy::KV_APPLIED_CONFIG,
+            &json!({
+                "llm": {
+                    "connections": [
+                        {
+                            "id": "conn_openai",
+                            "provider": "openai",
+                            "protocol": "chat_completions",
+                            "endpoint": "https://api.openai.com/v1",
+                            "headers": { "X-OpenAI-Org": "org-secret-123" },
+                            "models": [{ "id": "gpt-4o" }]
+                        },
+                        {
+                            "id": "conn_anthropic",
+                            "provider": "anthropic",
+                            "protocol": "anthropic_messages",
+                            "endpoint": "https://api.anthropic.com/v1",
+                            "credential_ref": "cred_anthropic_prod",
+                            "models": [{ "id": "claude-sonnet-4" }]
+                        },
+                        {
+                            "id": "conn_disabled",
+                            "provider": "disabled",
+                            "protocol": "chat_completions",
+                            "endpoint": "https://disabled.example.com/v1",
+                            "models": [{ "id": "disabled-m" }]
+                        },
+                        {
+                            "id": "conn_empty_url",
+                            "provider": "broken",
+                            "protocol": "chat_completions",
+                            "endpoint": "",
+                            "models": [{ "id": "broken-m" }]
+                        }
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+    store
+        .set_kv("model_disabled_connections", &json!(["conn_disabled"]))
+        .unwrap();
+
+    let mut default_route = test_route();
+    default_route.connection_id = "conn_openai".into();
+    default_route.model = "gpt-4o".into();
+    default_route.endpoint = "https://api.openai.com/v1".into();
+    default_route.api_key = "sk-openai-default".into();
+    default_route.temperature = Some(0.9);
+    default_route.top_p = Some(0.8);
+    default_route.top_k = Some(40);
+    default_route.max_output_tokens = Some(4096);
+    default_route.compact_threshold_tokens = Some(12000);
+    default_route.reasoning_effort = Some("high".into());
+    default_route
+        .headers
+        .insert("X-OpenAI-Org".into(), "org-secret-123".into());
+
+    // Disabled connection and empty-endpoint cross-connection must be filtered out
+    let available = list_im_available_models(&store, &default_route);
+    assert!(!available.iter().any(|m| m.connection_id == "conn_disabled"));
+    assert!(!available.iter().any(|m| m.connection_id == "conn_empty_url"));
+    assert!(available.iter().any(|m| m.model_id == "claude-sonnet-4"));
+
+    // Switching across providers must clear old headers, reset parameters, and resolve credential_ref
+    let (eff, _, is_override) = resolve_im_effective_model_route(
+        &store,
+        Some(&vault),
+        &default_route,
+        Some("claude-sonnet-4"),
+    );
+    assert!(is_override);
+    assert_eq!(eff.connection_id, "conn_anthropic");
+    assert_eq!(eff.protocol, ModelProtocol::AnthropicMessages);
+    assert_eq!(eff.api_key, "sk-ant-from-cred-ref");
+    assert!(
+        eff.headers.is_empty(),
+        "old provider headers must NEVER leak across connections"
+    );
+    assert_eq!(eff.temperature, None);
+    assert_eq!(eff.top_p, None);
+    assert_eq!(eff.top_k, None);
+    assert_eq!(eff.max_output_tokens, None);
+    assert_eq!(eff.compact_threshold_tokens, None);
+    assert_eq!(eff.reasoning_effort, None);
+
+    // WeChat QR SSRF protection: unsaved loopback / private URLs must be rejected
+    let qr_err = weixin_ilink_start_qr_login(Some("http://127.0.0.1:9999"), &[])
+        .expect_err("loopback base_url must be rejected when not saved");
+    assert!(qr_err.contains("invalid weixin base_url"));
+
+    let poll_err = weixin_ilink_poll_qr_status(
+        &store,
+        Some(&vault),
+        "ch_unsaved",
+        Some("http://127.0.0.1:9999"),
+        "qr123",
+    )
+    .expect_err("unsaved loopback poll base_url must be rejected");
+    assert!(poll_err.contains("invalid weixin base_url"));
 }

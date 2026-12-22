@@ -20,7 +20,7 @@ struct CoreSlashCommandResult: Decodable, Sendable {
 }
 
 enum ComposerCommand: String, CaseIterable, Identifiable {
-    case help, status, new, clear, compact, `continue`, history, config, search
+    case command, help, status, new, clear, compact, `continue`, history, config, search
     case model, thinking, allow, permissions, plan
     case stop, now, guide, tasks, jobs
     case experts, agent, rooms
@@ -41,7 +41,7 @@ enum ComposerCommand: String, CaseIterable, Identifiable {
 
     var shouldExecuteInCore: Bool {
         switch self {
-        case .status, .compact, .continue, .history, .config,
+        case .help, .status, .compact, .continue, .history, .config,
              .thinking, .allow, .now, .guide, .tasks, .jobs,
              .agent, .rooms, .goals, .sources, .mcp, .memory,
              .skills, .tools, .diff, .checkpoints, .new, .clear:
@@ -67,7 +67,12 @@ enum ComposerCommand: String, CaseIterable, Identifiable {
 
     nonisolated static func candidates(_ text: String) -> [Self] {
         guard let query = query(text) else { return [] }
-        return allCases.filter { query.isEmpty || $0.rawValue.hasPrefix(query) || $0.title.localizedCaseInsensitiveContains(query) }
+        return allCases.filter {
+            query.isEmpty
+                || $0.rawValue.hasPrefix(query)
+                || ($0 == .command && "commands".hasPrefix(query))
+                || $0.title.localizedCaseInsensitiveContains(query)
+        }
     }
 
     nonisolated var title: String {
@@ -83,6 +88,7 @@ enum ComposerCommand: String, CaseIterable, Identifiable {
         let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
         let isZh = lang.hasPrefix("zh")
         switch cmd {
+        case .command: return isZh ? "打开命令面板" : "Open Command Palette"
         case .help: return isZh ? "查看所有斜杠指令" : "Show all slash commands"
         case .status: return isZh ? "查看会话、模型、权限与状态" : "Show session, model & permission status"
         case .new: return isZh ? "开启新会话" : "Start a fresh conversation"
@@ -123,7 +129,11 @@ enum ComposerCommand: String, CaseIterable, Identifiable {
         if text.dropFirst().first == "/" { return nil }
         let parts = text.dropFirst().split(whereSeparator: \.isWhitespace)
         if let first = parts.first, first.contains("/") { return nil }
-        let command = parts.first.flatMap { Self(rawValue: $0.lowercased()) }
+        let command = parts.first.flatMap { token -> Self? in
+            let normalized = token.lowercased()
+            if normalized == "commands" { return .command }
+            return Self(rawValue: normalized)
+        }
         let argument = parts.dropFirst().joined(separator: " ")
         return (command?.acceptsArgument == true || argument.isEmpty ? command : nil, argument)
     }

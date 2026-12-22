@@ -75,6 +75,19 @@ object DataSourceDocumentInspector {
     private val secretPattern = Regex(
         "(?i)(\\\"?(?:api[_-]?key|authorization|token|secret|password)\\\"?\\s*[:=]\\s*)(\\\"?)[^\\\",\\s}]+(\\\"?)"
     )
+    private val htmlScriptStyleRegex = Regex("(?is)<script.*?</script>|<style.*?</style>")
+    private val htmlTagRegex = Regex("(?s)<[^>]+>")
+    private val whitespaceRegex = Regex("\\s+")
+    private val rssItemTagRegex = Regex("(?i)<(?:item|entry)(?:\\s|>)")
+    private val rssItemBlockRegex = Regex("(?is)<(?:item|entry)(?:\\s[^>]*)?>(.*?)</(?:item|entry)>")
+    private val xmlCdataRegex = Regex("(?is)<!\\[CDATA\\[(.*?)]]>")
+    private val xmlTagRegexByName = mapOf(
+        "title" to Regex("(?is)<title(?:\\s[^>]*)?>(.*?)</title>"),
+        "link" to Regex("(?is)<link(?:\\s[^>]*)?>(.*?)</link>"),
+        "description" to Regex("(?is)<description(?:\\s[^>]*)?>(.*?)</description>"),
+        "summary" to Regex("(?is)<summary(?:\\s[^>]*)?>(.*?)</summary>"),
+        "content" to Regex("(?is)<content(?:\\s[^>]*)?>(.*?)</content>"),
+    )
 
     fun inspect(
         sourceId: String,
@@ -100,11 +113,11 @@ object DataSourceDocumentInspector {
         val normalized = when {
             isRss -> extractRssText(raw)
             isHtml -> raw
-                .replace(Regex("(?is)<script.*?</script>|<style.*?</style>"), " ")
-                .replace(Regex("(?s)<[^>]+>"), " ")
+                .replace(htmlScriptStyleRegex, " ")
+                .replace(htmlTagRegex, " ")
                 .replace("&nbsp;", " ")
                 .replace("&amp;", "&")
-                .replace(Regex("\\s+"), " ")
+                .replace(whitespaceRegex, " ")
                 .trim()
             else -> raw
         }
@@ -124,7 +137,7 @@ object DataSourceDocumentInspector {
             else -> emptyList()
         }
         val records = when {
-            isRss -> Regex("(?i)<(?:item|entry)(?:\\s|>)").findAll(raw).count().coerceAtLeast(1)
+            isRss -> rssItemTagRegex.findAll(raw).count().coerceAtLeast(1)
             parsedJson is JsonArray -> parsedJson.size
             isCsv -> (normalized.lineSequence().count() - 1).coerceAtLeast(1)
             else -> 1
@@ -188,7 +201,7 @@ object DataSourceDocumentInspector {
     }
 
     private fun extractRssText(xml: String): String {
-        val items = Regex("(?is)<(?:item|entry)(?:\\s[^>]*)?>(.*?)</(?:item|entry)>")
+        val items = rssItemBlockRegex
             .findAll(xml)
             .take(50)
             .mapNotNull { match ->
@@ -203,23 +216,24 @@ object DataSourceDocumentInspector {
             .toList()
         if (items.isNotEmpty()) return items.joinToString("\n")
         return xml
-            .replace(Regex("(?s)<[^>]+>"), " ")
+            .replace(htmlTagRegex, " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-            .replace(Regex("\\s+"), " ")
+            .replace(whitespaceRegex, " ")
             .trim()
     }
 
     private fun extractXmlTag(xml: String, tag: String): String {
-        val match = Regex("(?is)<$tag(?:\\s[^>]*)?>(.*?)</$tag>").find(xml) ?: return ""
+        val tagRegex = xmlTagRegexByName[tag] ?: Regex("(?is)<$tag(?:\\s[^>]*)?>(.*?)</$tag>")
+        val match = tagRegex.find(xml) ?: return ""
         return match.groupValues[1]
-            .replace(Regex("(?is)<!\\[CDATA\\[(.*?)]]>"), "$1")
-            .replace(Regex("(?s)<[^>]+>"), " ")
+            .replace(xmlCdataRegex, "$1")
+            .replace(htmlTagRegex, " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-            .replace(Regex("\\s+"), " ")
+            .replace(whitespaceRegex, " ")
             .trim()
     }
 

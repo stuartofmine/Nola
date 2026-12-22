@@ -1,199 +1,93 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Paired mobile/remote host protocol helpers, task cancellation/guidance, resources, and tool plans.
 
-use crate::json_args::{JsonValueExt};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use nola_engine::{AgentEvent, ConversationRuntime, SubagentManager};
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
-use std::collections::VecDeque;
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde_json::{json, Value};
 
 use crate::daemon::live_journal::LiveJournalPublisher;
+use crate::json_args::JsonValueExt;
 use crate::web_api::ensure_source_store_epoch;
-
-use super::interactions::pending_permissions_list;
 use super::auth::{base64_decode, base64_encode};
+use super::interactions::pending_permissions_list;
 
 pub(super) fn has_expected_host_id(body: &Value) -> bool {
-    body.str_any(&["expected_host_id"])
-        .is_some_and(|s| !s.trim().is_empty())
-}
-
-pub(super) fn wrap_paired_result(
-    store: &Store,
-    host_id: &str,
-    body: &Value,
-    result: Value,
-) -> Value {
-    if has_expected_host_id(body) {
-        let source_store_epoch = ensure_source_store_epoch(store);
-        json!({
-            "source_host_id": host_id,
-            "source_store_epoch": source_store_epoch,
-            "result": result
-        })
-    } else {
-        result
-    }
-}
-
-pub(super) fn is_read_only_post(body: &Value) -> bool {
-    let Some(obj) = body.as_object() else {
-        return true;
-    };
-    if obj.is_empty() {
-        return true;
-    }
-    if let Some(op) = obj.str_any(&["operation", "action"])
-    {
-        if matches!(
-            op.to_ascii_lowercase().as_str(),
-            "read" | "get" | "fetch" | "list" | "journal" | "query" | "history"
-        ) {
-            return true;
-        }
-    }
-    let mutation_keys = [
-        "title",
-        "isPinned",
-        "selectedModelSource",
-        "selectedModelId",
-        "permissionProfile",
-        "permission_profile",
-        "reasoningEffort",
-        "knowledge",
-        "expectedRevision",
-        "expected_revision",
-        "content",
-        "message",
-        "text",
-        "parts",
-        "prompt",
-        "user_message",
-        "attachments",
-    ];
-    !mutation_keys.iter().any(|k| obj.contains_key(*k))
-}
-
-pub(super) fn is_conversations_list_read_post(body: &Value) -> bool {
-    let Some(obj) = body.as_object() else {
-        return false;
-    };
-    let explicit_op = obj.str_any(&["operation", "action"])
-        .map(|s| s.trim().to_ascii_lowercase());
-    if let Some(ref op) = explicit_op {
-        if matches!(
-            op.as_str(),
-            "read" | "get" | "fetch" | "list" | "journal" | "query"
-        ) {
-            return true;
-        }
-        if matches!(op.as_str(), "create" | "new" | "upsert") {
-            return false;
-        }
-    }
-    let has_query_marker = obj.contains_key("journal")
-        || obj.contains_key("limit")
-        || obj.contains_key("cursor")
-        || obj.contains_key("after_seq")
-        || obj.contains_key("afterSeq");
-    if has_query_marker {
-        return true;
-    }
-    if has_expected_host_id(body) {
-        let has_create_title = obj.str_any(&["title"])
-            .is_some_and(|s| !s.trim().is_empty());
-        return !has_create_title;
-    }
-    false
-}
-
-pub(super) fn is_messages_read_post_with_accept(body: &Value, accepts_sse: bool) -> bool {
-    let Some(obj) = body.as_object() else {
-        return true;
-    };
-    if let Some(op) = obj.str_any(&["operation", "action"])
-    {
-        if matches!(
-            op.to_ascii_lowercase().as_str(),
-            "read" | "get" | "fetch" | "list" | "history" | "query"
-        ) {
-            return true;
-        }
-    }
-    // macOS remote chat sends `messages: [...]`; iOS `resumeObservedRun` sends `expected_run_id`
-    // with `Accept: text/event-stream`. Neither should be hijacked into JSON history reads!
-    if obj.arr_any(&["messages"])
-        .is_some_and(|a| !a.is_empty())
-    {
-        return false;
-    }
-    if accepts_sse && obj.get("expected_run_id").is_some() {
-        return false;
-    }
-    let has_text = ["content", "message", "text", "prompt", "user_message"]
-        .iter()
-        .any(|k| {
-            obj.get(*k)
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| !s.trim().is_empty())
-        });
-    let has_parts = obj.arr_any(&["parts"])
-        .is_some_and(|a| !a.is_empty());
-    let has_attachments = obj.arr_any(&["attachments"])
-        .is_some_and(|a| !a.is_empty());
-    if has_text || has_parts || has_attachments {
-        return false;
-    }
-    is_read_only_post(body) || has_expected_host_id(body)
+    body.str_any(&["expected_host_id"]).is_some_and(|s| !s.trim().is_empty())
 }
 
 pub(super) fn wrap_paired_envelope(store: &Store, host_id: &str, result: Value) -> Value {
-    let source_store_epoch = ensure_source_store_epoch(store);
-    json!({
-        "source_host_id": host_id,
-        "source_store_epoch": source_store_epoch,
-        "result": result
-    })
+    json!({ "source_host_id": host_id, "source_store_epoch": ensure_source_store_epoch(store), "result": result })
+}
+
+pub(super) fn wrap_paired_result(store: &Store, host_id: &str, body: &Value, result: Value) -> Value {
+    if has_expected_host_id(body) { wrap_paired_envelope(store, host_id, result) } else { result }
+}
+
+pub(super) fn is_read_only_post(body: &Value) -> bool {
+    let Some(obj) = body.as_object() else { return true };
+    if obj.is_empty() { return true; }
+    if obj.str_any(&["operation", "action"]).is_some_and(|op| {
+        matches!(op.to_ascii_lowercase().as_str(), "read" | "get" | "fetch" | "list" | "journal" | "query" | "history")
+    }) { return true; }
+    const MUTATION_KEYS: &[&str] = &[
+        "title", "isPinned", "selectedModelSource", "selectedModelId", "permissionProfile",
+        "permission_profile", "reasoningEffort", "knowledge", "expectedRevision", "expected_revision",
+        "content", "message", "text", "parts", "prompt", "user_message", "attachments",
+    ];
+    !MUTATION_KEYS.iter().any(|k| obj.contains_key(*k))
+}
+
+pub(super) fn is_conversations_list_read_post(body: &Value) -> bool {
+    let Some(obj) = body.as_object() else { return false };
+    if let Some(op) = obj.str_any(&["operation", "action"]).map(|s| s.trim().to_ascii_lowercase()) {
+        if matches!(op.as_str(), "read" | "get" | "fetch" | "list" | "journal" | "query") { return true; }
+        if matches!(op.as_str(), "create" | "new" | "upsert") { return false; }
+    }
+    if ["journal", "limit", "cursor", "after_seq", "afterSeq"].iter().any(|k| obj.contains_key(*k)) { return true; }
+    has_expected_host_id(body) && obj.str_any(&["title"]).is_none_or(|s| s.trim().is_empty())
+}
+
+pub(super) fn is_messages_read_post_with_accept(body: &Value, accepts_sse: bool) -> bool {
+    let Some(obj) = body.as_object() else { return true };
+    if obj.str_any(&["operation", "action"]).is_some_and(|op| {
+        matches!(op.to_ascii_lowercase().as_str(), "read" | "get" | "fetch" | "list" | "history" | "query")
+    }) { return true; }
+    if obj.arr_any(&["messages"]).is_some_and(|a| !a.is_empty()) { return false; }
+    if accepts_sse && obj.get("expected_run_id").is_some() { return false; }
+    let has_text = ["content", "message", "text", "prompt", "user_message"]
+        .iter().any(|k| obj.get(*k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()));
+    let has_parts = obj.arr_any(&["parts"]).is_some_and(|a| !a.is_empty());
+    let has_attachments = obj.arr_any(&["attachments"]).is_some_and(|a| !a.is_empty());
+    if has_text || has_parts || has_attachments { return false; }
+    is_read_only_post(body) || has_expected_host_id(body)
 }
 
 pub(super) fn is_assistant_journal_operation(body: &Value) -> bool {
-    let Some(op) = body.str_any(&["operation"]) else {
-        return false;
-    };
-    match op {
-        "open_snapshot" | "release_snapshot" | "terminal_seal" | "terminal_manifest"
-        | "admission_head" | "admissions" | "context_usage" | "heads" | "parts" | "changes"
-        | "range" | "record_chunk" => true,
-        "read" => body.get("after").is_some() || body.get("through").is_some(),
+    match body.str_any(&["operation"]) {
+        Some("open_snapshot" | "release_snapshot" | "terminal_seal" | "terminal_manifest"
+            | "admission_head" | "admissions" | "context_usage" | "heads" | "parts" | "changes"
+            | "range" | "record_chunk") => true,
+        Some("read") => body.get("after").is_some() || body.get("through").is_some(),
         _ => false,
     }
 }
 
 pub(super) fn is_paired_journal_operation(body: &Value) -> bool {
-    if is_assistant_journal_operation(body) {
-        return true;
+    if is_assistant_journal_operation(body) { return true; }
+    match body.str_any(&["operation"]) {
+        Some("task_child_window") => true,
+        Some("prepare" | "observe" | "cancel") => body.get("identity").is_some_and(Value::is_object),
+        _ => false,
     }
-    let Some(op) = body.str_any(&["operation"]) else {
-        return false;
-    };
-    if op == "task_child_window" {
-        return true;
-    }
-    matches!(op, "prepare" | "observe" | "cancel")
-        && body.get("identity").is_some_and(|v| v.is_object())
 }
 
 pub(super) fn handle_assistant_journal_http(
-    store: &Store,
-    suite: &ModulesSuite,
-    host_id: &str,
-    body: &Value,
-    is_mobile: bool,
+    store: &Store, suite: &ModulesSuite, host_id: &str, body: &Value, is_mobile: bool,
 ) -> Result<Value, (&'static str, String)> {
     let op = body.str_or(&["operation"], "");
     let daemon_cmd = match op {
@@ -210,14 +104,29 @@ pub(super) fn handle_assistant_journal_http(
         "changes" => "read_assistant_journal_part_changes",
         "range" => "read_assistant_journal_range",
         "record_chunk" => "read_assistant_journal_record_chunk",
-        other => {
-            return Err((
-                "unsupported_journal_operation",
-                format!("unsupported assistant journal operation '{other}'"),
-            ))
-        }
+        other => return Err(("unsupported_journal_operation", format!("unsupported assistant journal operation '{other}'"))),
     };
-    let result = crate::daemon::dispatch_command(store, suite, daemon_cmd, body)?;
+    let mut result = crate::daemon::dispatch_command(store, suite, daemon_cmd, body)?;
+    let fallback_conv_id = [
+        "/snapshot/identity/conversation_id", "/snapshot/at/identity/conversation_id",
+        "/at/identity/conversation_id", "/identity/conversation_id", "/conversation_id",
+    ].iter().find_map(|p| body.pointer(p).and_then(Value::as_str)).filter(|s| !s.trim().is_empty());
+    match op {
+        "parts" => {
+            if let Some(parts) = result.get_mut("parts").and_then(Value::as_array_mut) {
+                for part in parts { enrich_paired_journal_part(store, part, fallback_conv_id); }
+            }
+        }
+        "changes" => {
+            if let Some(changes) = result.get_mut("changes").and_then(Value::as_array_mut) {
+                for change in changes {
+                    if let Some(head) = change.get_mut("head") { enrich_paired_journal_part(store, head, fallback_conv_id); }
+                }
+            }
+        }
+        "range" => enrich_paired_journal_range(store, body, &mut result, fallback_conv_id),
+        _ => {}
+    }
     if is_mobile || has_expected_host_id(body) || is_paired_journal_operation(body) {
         Ok(wrap_paired_envelope(store, host_id, result))
     } else {
@@ -225,146 +134,196 @@ pub(super) fn handle_assistant_journal_http(
     }
 }
 
-pub(super) fn is_paired_task_cancellation_body(body: &Value) -> bool {
-    let Some(obj) = body.as_object() else {
-        return false;
-    };
-    let has_task = obj.str_any(&["taskId", "task_id"])
-        .is_some_and(|s| !s.trim().is_empty());
-    let has_paired_field = obj.contains_key("hostId")
-        || obj.contains_key("expected_host_id")
-        || obj.contains_key("parentRunId")
-        || obj.contains_key("parent_run_id")
-        || obj.contains_key("receipt_only")
-        || obj.contains_key("receiptOnly");
-    has_task || has_paired_field
+fn build_artifact_url(conv_id: &str, artifact_id: &str) -> String {
+    format!("/api/chat/conversations/{}/artifacts/{}", percent_encode_path_segment(conv_id), percent_encode_path_segment(artifact_id))
 }
 
-pub(super) fn handle_paired_task_cancellation(
-    store: &Store,
-    suite: &ModulesSuite,
-    runtime: &ConversationRuntime,
-    subagent_manager: Option<&Arc<Mutex<Option<Arc<SubagentManager>>>>>,
-    host_id: &str,
-    conv_id: &str,
-    url_task_id: Option<&str>,
-    body: &Value,
-) -> (u16, Value) {
-    let req_host_id = body.str_any(&["hostId", "expected_host_id"])
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(host_id);
-    let task_id = url_task_id
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            body.str_any(&["taskId", "task_id"])
-        })
-        .unwrap_or("default");
-    let parent_run_id = body.str_or(&["parentRunId", "parent_run_id"], "");
-    let receipt_only = body.bool_any(&["receipt_only", "receiptOnly"])
-        .unwrap_or(false);
+fn filename_from_file_uri(uri: &str) -> Option<&str> {
+    let trimmed = uri.strip_prefix("file://")?.trim_end_matches('/');
+    let name = trimmed.rsplit('/').next().unwrap_or(trimmed).trim();
+    (!name.is_empty()).then_some(name)
+}
 
-    if req_host_id != host_id
-        || body.str_any(&["conversationId"])
-            .is_some_and(|id| id != conv_id)
-        || body.str_any(&["taskId"])
-            .is_some_and(|id| id != task_id)
-    {
+fn enrich_tool_artifact_entry(entry: &mut Value, conv_id: &str) -> bool {
+    let Some(obj) = entry.as_object_mut() else { return false };
+    if obj.get("artifact_url").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) { return false; }
+    let uri = obj.get("uri").and_then(|v| v.get("value").or(Some(v))).and_then(Value::as_str).map(str::trim);
+    let artifact_id = obj.get("attachment_id").or_else(|| obj.get("id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        .or_else(|| obj.get("name").and_then(|v| v.get("value").or(Some(v))).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+        .or_else(|| uri.and_then(filename_from_file_uri));
+    let Some(aid) = artifact_id else { return false };
+    obj.insert("artifact_url".into(), json!(build_artifact_url(conv_id, aid)));
+    true
+}
+
+fn enrich_tool_artifacts_json(raw_text: &str, conv_id: &str) -> Option<String> {
+    let mut parsed: Value = serde_json::from_str(raw_text).ok()?;
+    let artifacts = parsed.get_mut("artifacts").and_then(Value::as_array_mut)?;
+    let mut changed = false;
+    for entry in artifacts { if enrich_tool_artifact_entry(entry, conv_id) { changed = true; } }
+    changed.then(|| serde_json::to_string(&parsed).ok()).flatten()
+}
+
+fn load_journal_body_text(store: &Store, conv_id: &str, run_id: &str, part_id: &str, content_id: &str, content_root: Option<&str>) -> Option<String> {
+    if let Some(root) = content_root.filter(|s| !s.trim().is_empty()) {
+        let key = format!("assistant_journal_content_by_root:{conv_id}:{run_id}:{part_id}:{content_id}:{root}");
+        if let Some(text) = store.get_kv(&key).ok().flatten().and_then(|v| v.str_any(&["text"]).map(ToString::to_string)) {
+            return Some(text);
+        }
+    }
+    store.get_kv(&format!("assistant_journal_content:{conv_id}:{run_id}:{part_id}:{content_id}")).ok().flatten()
+        .and_then(|v| v.str_any(&["text"]).map(ToString::to_string))
+}
+
+fn enrich_paired_journal_part(store: &Store, part: &mut Value, fallback_conv_id: Option<&str>) {
+    let Some(conv_id) = part.pointer("/identity/conversation_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+        .or(fallback_conv_id).map(ToString::to_string) else { return };
+    let run_id = part.pointer("/identity/run_id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(ToString::to_string);
+    let part_id = part.str_non_empty(&["part_id"]).map(ToString::to_string);
+
+    if part.pointer("/metadata/kind").and_then(Value::as_str) == Some("attachment") {
+        if let Some(data) = part.pointer_mut("/metadata/data").and_then(Value::as_object_mut) {
+            if !data.get("artifact_url").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()) {
+                let uri = data.get("uri").and_then(|v| v.get("value").or(Some(v))).and_then(Value::as_str).map(str::trim);
+                let has_file_uri = uri.is_some_and(|u| u.starts_with("file://"));
+                let artifact_id = data.get("attachment_id").or_else(|| data.get("id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+                    .or(part_id.as_deref())
+                    .or_else(|| data.get("name").and_then(|v| v.get("value").or(Some(v))).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+                    .or_else(|| uri.and_then(filename_from_file_uri));
+                if let Some(aid) = artifact_id.filter(|_| has_file_uri || data.contains_key("attachment_id") || data.contains_key("id")) {
+                    data.insert("artifact_url".into(), json!(build_artifact_url(&conv_id, aid)));
+                }
+            }
+        }
+    }
+
+    for ptr in ["/metadata/data/tool_artifacts", "/tool_artifacts"] {
+        if let Some(arr) = part.pointer_mut(ptr).and_then(Value::as_array_mut) {
+            for entry in arr { enrich_tool_artifact_entry(entry, &conv_id); }
+        }
+    }
+    if let (Some(run_id), Some(part_id)) = (run_id.as_deref(), part_id.as_deref()) {
+        if let Some(bodies) = part.get_mut("bodies").and_then(Value::as_array_mut) {
+            for body_ref in bodies {
+                if body_ref.str_any(&["field", "content_id"]) != Some("tool_artifacts") { continue; }
+                let raw = load_journal_body_text(store, &conv_id, run_id, part_id, "tool_artifacts", body_ref.str_any(&["content_root"]));
+                if let Some(enriched) = raw.as_deref().and_then(|t| enrich_tool_artifacts_json(t, &conv_id)) {
+                    let byte_len = enriched.len().to_string();
+                    if let Some(obj) = body_ref.as_object_mut() {
+                        obj.insert("utf8_bytes".into(), json!(byte_len));
+                        if obj.contains_key("total_utf8_bytes") { obj.insert("total_utf8_bytes".into(), json!(byte_len)); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_u64_flex_val(v: &Value) -> Option<u64> {
+    v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+fn slice_utf8_range(s: &str, offset_bytes: usize, limit_bytes: usize) -> (usize, usize, &str) {
+    let total = s.len();
+    let mut start = offset_bytes.min(total);
+    while start > 0 && !s.is_char_boundary(start) { start -= 1; }
+    let mut end = start.saturating_add(limit_bytes).min(total);
+    while end > start && !s.is_char_boundary(end) { end -= 1; }
+    if end == start && start < total { end = start + s[start..].chars().next().map_or(0, char::len_utf8); }
+    (start, end, &s[start..end])
+}
+
+fn enrich_paired_journal_range(store: &Store, req_body: &Value, result: &mut Value, fallback_conv_id: Option<&str>) {
+    let content_id = ["/content/field", "/content/content_id", "/content/id", "/content_id"]
+        .iter().find_map(|p| req_body.pointer(p).and_then(Value::as_str)).filter(|s| !s.trim().is_empty());
+    if content_id != Some("tool_artifacts") { return; }
+    let identity = req_body.get("snapshot").and_then(|s| s.get("identity").or_else(|| s.pointer("/at/identity")))
+        .or_else(|| req_body.get("identity"));
+    let Some(conv_id) = identity.and_then(|i| i.str_any(&["conversation_id"])).or_else(|| req_body.str_any(&["conversation_id"]))
+        .or(fallback_conv_id).filter(|s| !s.trim().is_empty()) else { return };
+    let run_id = identity.and_then(|i| i.str_any(&["run_id"])).or_else(|| req_body.str_any(&["run_id"])).unwrap_or("default");
+    let Some(part_id) = req_body.str_non_empty(&["part_id", "partID"]) else { return };
+    let content_root = req_body.pointer("/content/content_root").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+    let Some(raw_text) = load_journal_body_text(store, conv_id, run_id, part_id, "tool_artifacts", content_root) else { return };
+    let Some(enriched) = enrich_tool_artifacts_json(&raw_text, conv_id) else { return };
+    let offset_bytes = req_body.val_any(&["offset_bytes", "offsetBytes"]).and_then(parse_u64_flex_val).unwrap_or(0) as usize;
+    let limit_bytes = req_body.u64_any(&["limit_bytes", "limitBytes"]).unwrap_or(32_768).clamp(1, 262_144) as usize;
+    let total = enriched.len();
+    let (start, end, slice) = slice_utf8_range(&enriched, offset_bytes, limit_bytes);
+    *result = json!({
+        "offset_bytes": start.to_string(), "next_offset_bytes": end.to_string(),
+        "total_utf8_bytes": total.to_string(), "text": slice, "end_of_content": end >= total
+    });
+}
+
+pub(super) fn is_paired_task_cancellation_body(body: &Value) -> bool {
+    let Some(obj) = body.as_object() else { return false };
+    obj.str_any(&["taskId", "task_id"]).is_some_and(|s| !s.trim().is_empty())
+        || ["hostId", "expected_host_id", "parentRunId", "parent_run_id", "receipt_only", "receiptOnly"].iter().any(|k| obj.contains_key(*k))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_paired_task_cancellation(
+    store: &Store, suite: &ModulesSuite, runtime: &ConversationRuntime,
+    subagent_manager: Option<&Arc<Mutex<Option<Arc<SubagentManager>>>>>,
+    host_id: &str, conv_id: &str, url_task_id: Option<&str>, body: &Value,
+) -> (u16, Value) {
+    let req_host_id = body.str_non_empty(&["hostId", "expected_host_id"]).unwrap_or(host_id);
+    let task_id = url_task_id.filter(|s| !s.trim().is_empty()).or_else(|| body.str_any(&["taskId", "task_id"])).unwrap_or("default");
+    let parent_run_id = body.str_or(&["parentRunId", "parent_run_id"], "");
+    let receipt_only = body.bool_any(&["receipt_only", "receiptOnly"]).unwrap_or(false);
+    if req_host_id != host_id || body.str_any(&["conversationId"]).is_some_and(|id| id != conv_id) || body.str_any(&["taskId"]).is_some_and(|id| id != task_id) {
         return (409, json!({"error": "task_owner_mismatch"}));
     }
     let mut task = match suite.get_record::<Value>("runtime_task", task_id) {
         Ok(Some(task)) => task,
-        Ok(None) => {
-            // Fall back to durable subagent tasks (`durable_task`), enforcing strict
-            // `(conversation_id, task_id)` ownership via `parent_session_id == conv_id`.
-            match store.get_module_record::<Value>("durable_task", task_id) {
-                Ok(Some(mut durable)) => {
-                    let owner = durable.str_any(&["parent_session_id"]);
-                    if owner != Some(conv_id) {
-                        return (409, json!({"error": "task_owner_mismatch"}));
+        Ok(None) => match store.get_module_record::<Value>("durable_task", task_id) {
+            Ok(Some(mut durable)) => {
+                if durable.str_any(&["parent_session_id"]) != Some(conv_id) { return (409, json!({"error": "task_owner_mismatch"})); }
+                if !receipt_only {
+                    let stopped = subagent_manager.and_then(|s| s.lock().ok().and_then(|g| g.clone()))
+                        .is_some_and(|mgr| mgr.stop_or_mark_cancelled(task_id).is_ok());
+                    if !stopped && durable.str_or(&["status"], "").eq_ignore_ascii_case("running") {
+                        let ts = now_ms();
+                        durable["status"] = json!("stopped");
+                        durable["cancelling"] = json!(false);
+                        durable["active_tool"] = Value::Null;
+                        if durable.get("ended_at_ms").is_none_or(Value::is_null) { durable["ended_at_ms"] = json!(ts); }
+                        durable["updated_at_ms"] = json!(ts);
+                        durable["last_event_summary"] = json!("Stopped");
+                        let _ = store.put_module_record("durable_task", task_id, &durable);
                     }
-                    if !receipt_only {
-                        let shared_mgr = subagent_manager
-                            .and_then(|slot| slot.lock().ok().and_then(|g| g.clone()));
-                        let stopped_via_mgr = shared_mgr
-                            .as_ref()
-                            .is_some_and(|mgr| mgr.stop_or_mark_cancelled(task_id).is_ok());
-                        if !stopped_via_mgr {
-                            let current_status = durable.str_or(&["status"], "")
-                                .to_ascii_lowercase();
-                            if current_status == "running" {
-                                durable["status"] = json!("stopped");
-                                durable["cancelling"] = json!(false);
-                                durable["active_tool"] = Value::Null;
-                                if durable.get("ended_at_ms").is_none_or(Value::is_null) {
-                                    durable["ended_at_ms"] = json!(now_ms());
-                                }
-                                durable["updated_at_ms"] = json!(now_ms());
-                                durable["last_event_summary"] = json!("Stopped");
-                                let _ = store.put_module_record("durable_task", task_id, &durable);
-                            }
-                        }
-                    }
-                    return (
-                        200,
-                        json!({
-                            "ok": true,
-                            "task_id": task_id,
-                            "taskId": task_id,
-                            "conversation_id": conv_id,
-                            "conversationId": conv_id,
-                            "status": "stopped",
-                            "state": "cancelled",
-                            "terminal": true,
-                            "stopped": true,
-                            "cancelRequested": true
-                        }),
-                    );
                 }
-                Ok(None) => return (404, json!({"error": "task_not_found"})),
-                Err(err) => return (500, json!({"error": err.to_string()})),
+                return (200, json!({
+                    "ok": true, "task_id": task_id, "taskId": task_id, "conversation_id": conv_id,
+                    "conversationId": conv_id, "status": "stopped", "state": "cancelled",
+                    "terminal": true, "stopped": true, "cancelRequested": true
+                }));
             }
-        }
+            Ok(None) => return (404, json!({"error": "task_not_found"})),
+            Err(err) => return (500, json!({"error": err.to_string()})),
+        },
         Err(err) => return (500, json!({"error": err.to_string()})),
     };
     let owner = task.str_any(&["parent_conversation_id", "owner_session_id", "conversation_id"]);
-    let run = task
-        .get("parent_run_id")
-        .or_else(|| task.pointer("/parent_invocation/run_id"))
-        .and_then(Value::as_str);
-    if owner != Some(conv_id)
-        || run.is_some_and(|id| !parent_run_id.is_empty() && id != parent_run_id)
-    {
+    let run = task.get("parent_run_id").or_else(|| task.pointer("/parent_invocation/run_id")).and_then(Value::as_str);
+    if owner != Some(conv_id) || run.is_some_and(|id| !parent_run_id.is_empty() && id != parent_run_id) {
         return (409, json!({"error": "task_owner_mismatch"}));
     }
-    let state = match task.str_any(&["status", "state"])
-    {
+    let state = match task.str_any(&["status", "state"]) {
         Some("completed" | "sealed") => "sealed",
         Some("failed" | "error") => "failed",
         Some("cancelled" | "canceled") => "cancelled",
-        Some(
-            s @ ("queued"
-            | "running"
-            | "retry_waiting"
-            | "waiting_permission"
-            | "suspended"
-            | "awaiting_reconciliation"),
-        ) => s,
+        Some(s @ ("queued" | "running" | "retry_waiting" | "waiting_permission" | "suspended" | "awaiting_reconciliation")) => s,
         _ => return (409, json!({"error": "unknown_task_state"})),
-    }
-    .to_owned();
+    }.to_owned();
     let terminal = matches!(state.as_str(), "sealed" | "failed" | "cancelled");
     if !receipt_only && !terminal {
-        let child = task.str_any(&["child_session_id", "child_conversation_id"])
-            .unwrap_or(task_id);
-        if child == conv_id {
-            return (409, json!({"error": "task_owner_mismatch"}));
-        }
-        let child = child.to_owned();
-        let ts = now_ms();
+        let child = task.str_any(&["child_session_id", "child_conversation_id"]).unwrap_or(task_id);
+        if child == conv_id { return (409, json!({"error": "task_owner_mismatch"})); }
+        let (child, ts) = (child.to_owned(), now_ms());
         match store.update_module_record("runtime_task", task_id, |row: &mut Value| {
-            if *row != task {
-                return false;
-            }
+            if *row != task { return false; }
             row["cancel_requested"] = json!(true);
             row["updated_at_ms"] = json!(ts);
             true
@@ -373,67 +332,32 @@ pub(super) fn handle_paired_task_cancellation(
             Ok(None) => return (409, json!({"error": "task_changed"})),
             Err(err) => return (500, json!({"error": err.to_string()})),
         }
-        let request = json!({"cancel_requested": true, "requested_at_ms": ts, "task_id": task_id});
-        if let Err(err) = store.set_kv(&format!("cancel_requested:{child}"), &request) {
+        if let Err(err) = store.set_kv(&format!("cancel_requested:{child}"), &json!({"cancel_requested": true, "requested_at_ms": ts, "task_id": task_id})) {
             return (500, json!({"error": err.to_string()}));
         }
         runtime.request_cancel(&child);
     }
-    let cancel_requested = task["cancel_requested"].as_bool().unwrap_or(false);
-
-    // Strict 8-key RemoteTaskCancellation / AppleTaskCancellationReceipt contract
-    (
-        200,
-        json!({
-            "hostId": host_id,
-            "conversationId": conv_id,
-            "parentRunId": parent_run_id,
-            "taskId": task_id,
-            "cancelRequested": cancel_requested,
-            "terminal": terminal,
-            "state": state,
-            "applicationPending": false
-        }),
-    )
+    (200, json!({
+        "hostId": host_id, "conversationId": conv_id, "parentRunId": parent_run_id, "taskId": task_id,
+        "cancelRequested": task["cancel_requested"].as_bool().unwrap_or(false),
+        "terminal": terminal, "state": state, "applicationPending": false
+    }))
 }
 
 pub(super) fn is_task_guidance_post(body: &Value, accepts_sse: bool) -> bool {
-    if accepts_sse {
-        return false;
-    }
-    let Some(obj) = body.as_object() else {
-        return false;
-    };
-    let has_task = obj.str_any(&["taskId", "task_id"])
-        .is_some_and(|s| !s.trim().is_empty());
-    let has_guidance_shape = obj.contains_key("guidance")
-        || obj.contains_key("messageId")
-        || obj.contains_key("message_id")
-        || obj.contains_key("parentRunId")
-        || obj.contains_key("parent_run_id");
-    has_task && has_guidance_shape
+    if accepts_sse { return false; }
+    let Some(obj) = body.as_object() else { return false };
+    obj.str_any(&["taskId", "task_id"]).is_some_and(|s| !s.trim().is_empty())
+        && ["guidance", "messageId", "message_id", "parentRunId", "parent_run_id"].iter().any(|k| obj.contains_key(*k))
 }
 
-pub(super) fn handle_task_guidance_http(
-    store: &Store,
-    host_id: &str,
-    conv_id: &str,
-    body: &Value,
-    receipt_only: bool,
-) -> Value {
-    let req_host_id = body.str_any(&["hostId", "expected_host_id"])
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(host_id);
+pub(super) fn handle_task_guidance_http(store: &Store, host_id: &str, conv_id: &str, body: &Value, receipt_only: bool) -> Value {
+    let req_host_id = body.str_non_empty(&["hostId", "expected_host_id"]).unwrap_or(host_id);
     let task_id = body.str_or(&["taskId", "task_id"], "");
-    let message_id = body.str_any(&["messageId", "message_id"])
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
+    let message_id = body.str_non_empty(&["messageId", "message_id"]).map(ToString::to_string).unwrap_or_else(new_id);
     let parent_run_id = body.str_or(&["parentRunId", "parent_run_id"], "");
-    let submitted_at_ms = body.i64_any(&["submittedAtMs", "submitted_at_ms"])
-        .unwrap_or_else(now_ms);
+    let submitted_at_ms = body.i64_any(&["submittedAtMs", "submitted_at_ms"]).unwrap_or_else(now_ms);
     let content = body.str_or(&["message", "guidance", "content"], "");
-
     let key = format!("task_guidance_receipt:{task_id}:{message_id}");
     let existing = store.get_kv(&key).ok().flatten();
     let guidance_val = if receipt_only {
@@ -442,35 +366,20 @@ pub(super) fn handle_task_guidance_http(
         found
     } else {
         let rec = json!({
-            "task_id": task_id,
-            "message_id": message_id,
-            "owner_session_id": conv_id,
-            "parent_turn_id": parent_run_id,
-            "content": content,
-            "submitted_at_ms": submitted_at_ms,
-            "status": "accepted"
+            "task_id": task_id, "message_id": message_id, "owner_session_id": conv_id,
+            "parent_turn_id": parent_run_id, "content": content,
+            "submitted_at_ms": submitted_at_ms, "status": "accepted"
         });
-        let _ = store.set_kv(&key, &rec);
-        let _ = store.set_kv(&format!("task_guidance_receipt:{message_id}"), &rec);
-        let _ = store.set_kv(&format!("task_guidance_receipt:{task_id}"), &rec);
+        for k in [&key, &format!("task_guidance_receipt:{message_id}"), &format!("task_guidance_receipt:{task_id}")] {
+            let _ = store.set_kv(k, &rec);
+        }
         rec
     };
-
-    json!({
-        "hostId": req_host_id,
-        "conversationId": conv_id,
-        "taskId": task_id,
-        "messageId": message_id,
-        "guidance": guidance_val
-    })
+    json!({ "hostId": req_host_id, "conversationId": conv_id, "taskId": task_id, "messageId": message_id, "guidance": guidance_val })
 }
 
 pub(super) fn handle_remote_submission_reconciliation(
-    store: &Store,
-    runtime: &ConversationRuntime,
-    host_id: &str,
-    conv_id: &str,
-    body: &Value,
+    store: &Store, runtime: &ConversationRuntime, host_id: &str, conv_id: &str, body: &Value,
 ) -> Value {
     let op = body.str_or(&["operation"], "observe");
     let identity = body.get("identity").cloned().unwrap_or_else(|| json!({}));
@@ -479,147 +388,76 @@ pub(super) fn handle_remote_submission_reconciliation(
     let key = format!("remote_sub_server_receipt:{conv_id}:{sub_id}");
 
     if !matches!(op, "prepare" | "observe" | "cancel")
-        || (!raw_digest.is_empty()
-            && (raw_digest.len() != 64
-                || !raw_digest
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
+        || (!raw_digest.is_empty() && (raw_digest.len() != 64 || !raw_digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
     {
-        return json!({"error":"invalid_submission_request"});
+        return json!({"error": "invalid_submission_request"});
     }
-    if identity["source_host_id"] != host_id
-        || identity["conversation_id"] != conv_id
-        || [
-            "submission_id",
-            "client_id",
-            "assistant_message_id",
-            "user_message_id",
-        ]
-        .iter()
-        .any(|key| identity[*key].as_str().is_none_or(|s| s.trim().is_empty()))
+    if identity["source_host_id"] != host_id || identity["conversation_id"] != conv_id
+        || ["submission_id", "client_id", "assistant_message_id", "user_message_id"].iter().any(|k| identity[*k].as_str().is_none_or(|s| s.trim().is_empty()))
     {
-        return json!({"error":"submission_identity_mismatch"});
+        return json!({"error": "submission_identity_mismatch"});
     }
-    let existing = match store.get_kv(&key) {
-        Ok(value) => value,
-        Err(e) => return json!({"error":"storage_error","message":e.to_string()}),
-    };
+    let existing = match store.get_kv(&key) { Ok(v) => v, Err(e) => return json!({"error": "storage_error", "message": e.to_string()}) };
     let digest = if op == "prepare" {
-        sha256_hex(
-            crate::daemon::canonical_json_value(&body["request"])
-                .to_string()
-                .as_bytes(),
-        )
-    } else {
-        raw_digest.to_owned()
-    };
-    let legacy_prepare = op == "prepare"
-        && existing.as_ref().is_some_and(|saved| {
-            saved["request_digest"]
-                == sha256_hex(format!("{conv_id}:{identity}:{}", body["request"]).as_bytes())
-        });
-    if op == "prepare"
-        && !raw_digest.is_empty()
-        && raw_digest != digest
-        && !(legacy_prepare
-            && existing
-                .as_ref()
-                .is_some_and(|saved| saved["request_digest"] == raw_digest))
+        sha256_hex(crate::daemon::canonical_json_value(&body["request"]).to_string().as_bytes())
+    } else { raw_digest.to_owned() };
+    let legacy_prepare = op == "prepare" && existing.as_ref().is_some_and(|saved| {
+        saved["request_digest"] == sha256_hex(format!("{conv_id}:{identity}:{}", body["request"]).as_bytes())
+    });
+    if op == "prepare" && !raw_digest.is_empty() && raw_digest != digest
+        && !(legacy_prepare && existing.as_ref().is_some_and(|saved| saved["request_digest"] == raw_digest))
     {
-        return json!({"error":"submission_conflict"});
+        return json!({"error": "submission_conflict"});
     }
     if let Some(mut saved) = existing {
         if saved["identity"] != identity || (!legacy_prepare && saved["request_digest"] != digest) {
-            return json!({"error":"submission_conflict"});
+            return json!({"error": "submission_conflict"});
         }
         if op == "cancel" && saved["phase"] == "prepared" {
             saved["phase"] = json!("cancelled");
-            if let Err(e) = store.set_kv(&key, &saved) {
-                return json!({"error":"storage_error","message":e.to_string()});
-            }
-        } else if op == "cancel"
-            && saved["phase"] == "admitted"
-            && store
-                .get_kv(&format!("paired_worker:{conv_id}"))
-                .ok()
-                .flatten()
-                .as_ref()
-                .and_then(Value::as_str)
-                == Some(sub_id)
+            if let Err(e) = store.set_kv(&key, &saved) { return json!({"error": "storage_error", "message": e.to_string()}); }
+        } else if op == "cancel" && saved["phase"] == "admitted"
+            && store.get_kv(&format!("paired_worker:{conv_id}")).ok().flatten().as_ref().and_then(Value::as_str) == Some(sub_id)
         {
             runtime.request_cancel(conv_id);
         }
         return saved;
     }
-    if op != "prepare" {
-        return Value::Null;
-    }
-    let receipt = json!({"protocol_version":1,"identity":identity,"request_digest":digest,
-        "phase":"prepared","admission":null,"rejection_code":null});
-    if let Err(e) = store.set_kv(&key, &receipt) {
-        return json!({"error":"storage_error","message":e.to_string()});
-    }
+    if op != "prepare" { return Value::Null; }
+    let receipt = json!({"protocol_version": 1, "identity": identity, "request_digest": digest, "phase": "prepared", "admission": null, "rejection_code": null});
+    if let Err(e) = store.set_kv(&key, &receipt) { return json!({"error": "storage_error", "message": e.to_string()}); }
     receipt
 }
 
-/// A paired client can only recover the turn and assistant message it actually submitted.
 pub(super) fn paired_run_observation(
-    store: &Store,
-    host: &str,
-    conv: &str,
-    client: &str,
-    expected: Option<&str>,
-    assistant: Option<&str>,
-    runtime: &ConversationRuntime,
+    store: &Store, host: &str, conv: &str, client: &str,
+    expected: Option<&str>, assistant: Option<&str>, runtime: &ConversationRuntime,
 ) -> Result<Value, String> {
     let get = |key: String| store.get_kv(&key).map_err(|e| e.to_string());
     let latest = get(format!("paired_latest:{conv}:{client}"))?;
-    let run = expected.or_else(|| latest.as_ref()?.as_str());
-    let envelope = |result: Value| json!({"source_host_id":host,"conversation_id":conv,"client_id":client,"result":result});
-    let Some(run) = run else {
-        return Ok(envelope(Value::Null));
-    };
+    let envelope = |result: Value| json!({"source_host_id": host, "conversation_id": conv, "client_id": client, "result": result});
+    let Some(run) = expected.or_else(|| latest.as_ref()?.as_str()) else { return Ok(envelope(Value::Null)) };
     let saved = get(format!("remote_sub_server_receipt:{conv}:{run}"))?.unwrap_or(Value::Null);
     let id = &saved["identity"];
-    if id["source_host_id"] != host
-        || id["client_id"] != client
-        || id["conversation_id"] != conv
-        || assistant.is_some_and(|value| id["assistant_message_id"] != value)
-        || !saved["admission"].is_object()
+    if id["source_host_id"] != host || id["client_id"] != client || id["conversation_id"] != conv
+        || assistant.is_some_and(|v| id["assistant_message_id"] != v) || !saved["admission"].is_object()
     {
-        return if expected.is_some() {
-            Err("requested run has no matching admission".into())
-        } else {
-            Ok(envelope(Value::Null))
-        };
+        return if expected.is_some() { Err("requested run has no matching admission".into()) } else { Ok(envelope(Value::Null)) };
     }
     let worker_present = runtime.is_conversation_active(conv);
-    let paired_worker = if worker_present {
-        get(format!("paired_worker:{conv}"))?
-    } else {
-        None
-    };
-    let seal = get(format!("run_terminal_seal:{conv}:{run}"))?.unwrap_or(Value::Null);
+    let paired_worker = if worker_present { get(format!("paired_worker:{conv}"))? } else { None };
     let active = worker_present && paired_worker.as_ref().and_then(Value::as_str) == Some(run);
-    // Publish a terminal observation only after the worker has released the composer.
-    let seal = if active { Value::Null } else { seal };
-    let permissions = if active && seal.is_null() {
-        pending_permissions_list(runtime, conv, run, host, client)
-    } else {
-        Vec::new()
-    };
-    let (status, worker, recovery) = if !seal.is_null() {
-        ("sealed", "absent", "terminal")
-    } else if active {
-        ("running", "running", "observe")
-    } else {
-        ("running", "absent", "inconsistent")
-    };
+    let seal = if active { Value::Null } else { get(format!("run_terminal_seal:{conv}:{run}"))?.unwrap_or(Value::Null) };
+    let permissions = if active && seal.is_null() { pending_permissions_list(runtime, conv, run, host, client) } else { Vec::new() };
+    let (status, worker, recovery) = if !seal.is_null() { ("sealed", "absent", "terminal") }
+        else if active { ("running", "running", "observe") }
+        else { ("running", "absent", "inconsistent") };
     Ok(envelope(json!({
-        "protocol_version":1,"client_id":client,"conversation_id":conv,"run_id":run,
-        "assistant_message_id":id["assistant_message_id"],"status":status,"worker":{"state":worker,"generation":null},
-        "recovery":recovery,"permissions":permissions,"can_submit":!seal.is_null() && !worker_present,
-        "admission":saved["admission"],"terminal_seal":seal,"context_usage":null,"submission_receipt":saved
+        "protocol_version": 1, "client_id": client, "conversation_id": conv, "run_id": run,
+        "assistant_message_id": id["assistant_message_id"], "status": status,
+        "worker": {"state": worker, "generation": null}, "recovery": recovery,
+        "permissions": permissions, "can_submit": !seal.is_null() && !worker_present,
+        "admission": saved["admission"], "terminal_seal": seal, "context_usage": null, "submission_receipt": saved
     })))
 }
 
@@ -630,49 +468,26 @@ pub(super) struct PairedTurnJournal {
 
 impl PairedTurnJournal {
     fn new_internal(run: Value, receipt: Value, source_host_id: String) -> Self {
-        Self {
-            publisher: LiveJournalPublisher::new(run, source_host_id, 1, None),
-            receipt,
-        }
+        Self { publisher: LiveJournalPublisher::new(run, source_host_id, 1, None), receipt }
     }
 
-    pub(super) fn admit(
-        store: &Store,
-        host: &str,
-        conv: &str,
-        body: &Value,
-        user_text: &str,
-    ) -> Result<Option<Self>, String> {
-        let Some(digest) = body["request_digest"].as_str() else {
-            return Ok(None);
-        };
-        let run = body["submission_id"]
-            .as_str()
-            .ok_or("missing submission_id")?;
-        let key = format!("remote_sub_server_receipt:{conv}:{run}");
-        let epoch = ensure_source_store_epoch(store);
+    pub(super) fn admit(store: &Store, host: &str, conv: &str, body: &Value, user_text: &str) -> Result<Option<Self>, String> {
+        let Some(digest) = body["request_digest"].as_str() else { return Ok(None) };
+        let run = body["submission_id"].as_str().ok_or("missing submission_id")?;
+        let (key, epoch) = (format!("remote_sub_server_receipt:{conv}:{run}"), ensure_source_store_epoch(store));
         let mut frozen = body.clone();
-        frozen
-            .as_object_mut()
-            .ok_or("invalid submission request")?
-            .remove("request_digest");
-        let computed = sha256_hex(
-            crate::daemon::canonical_json_value(&frozen)
-                .to_string()
-                .as_bytes(),
-        );
-        let (snapshot,receipt) = store.with_write_tx(|tx| {
+        frozen.as_object_mut().ok_or("invalid submission request")?.remove("request_digest");
+        let computed = sha256_hex(crate::daemon::canonical_json_value(&frozen).to_string().as_bytes());
+        let (snapshot, receipt) = store.with_write_tx(|tx| {
             let stored = tx.get_kv(&key)?;
-            let identity = stored.as_ref().map(|r|r["identity"].clone()).unwrap_or_else(|| json!({
-                "source_host_id":body["expected_host_id"],"conversation_id":conv,"client_id":body["client_id"],
-                "submission_id":run,"user_message_id":body["user_message_id"],"assistant_message_id":body["assistant_message_id"]
+            let identity = stored.as_ref().map(|r| r["identity"].clone()).unwrap_or_else(|| json!({
+                "source_host_id": body["expected_host_id"], "conversation_id": conv, "client_id": body["client_id"],
+                "submission_id": run, "user_message_id": body["user_message_id"], "assistant_message_id": body["assistant_message_id"]
             }));
-            // Stored prepares from the 2.0 Host may have signed the additional owner envelope.
             if computed != digest && !(stored.is_some() && sha256_hex(format!("{conv}:{identity}:{frozen}").as_bytes()) == digest) {
                 return Err(nola_store::StoreError::Other("frozen request differs from submission digest".into()));
             }
-            let mut saved = stored.unwrap_or_else(|| json!({"protocol_version":1,"phase":"prepared","identity":identity,
-                "request_digest":digest,"admission":null,"rejection_code":null}));
+            let mut saved = stored.unwrap_or_else(|| json!({"protocol_version": 1, "phase": "prepared", "identity": identity, "request_digest": digest, "admission": null, "rejection_code": null}));
             if saved["phase"] != "prepared" || saved["request_digest"] != digest || identity["source_host_id"] != host
                 || identity["conversation_id"] != conv || identity["submission_id"] != run || run.is_empty()
                 || identity["client_id"].as_str().is_none_or(str::is_empty)
@@ -682,183 +497,78 @@ impl PairedTurnJournal {
                 || identity["assistant_message_id"] != body["assistant_message_id"] || identity["user_message_id"] != body["user_message_id"]
                 || body["client_id"].as_str().is_some_and(|c| identity["client_id"] != c)
                 || body["conversationId"].as_str().is_some_and(|c| c != conv)
-                || body["expected_host_id"].as_str().is_some_and(|h| h != host) {
+                || body["expected_host_id"].as_str().is_some_and(|h| h != host)
+            {
                 return Err(nola_store::StoreError::Other("submission is already admitted, cancelled, or mismatched".into()));
             }
             let client = identity["client_id"].as_str().unwrap_or_default().to_owned();
             if let Some(command) = body["queued_user_command_id"].as_str() {
-                let key = super::paired_ui_queue_key(conv, &client);
                 if command != run || identity["user_message_id"] != format!("ui:{run}:user") {
                     return Err(nola_store::StoreError::Other("queued action identity mismatch".into()));
                 }
-                nola_modules::a2ui::consume_ui_action(tx, &key, command, Some(user_text), None)?;
+                nola_modules::a2ui::consume_ui_action(tx, &super::paired_ui_queue_key(conv, &client), command, Some(user_text), None)?;
             }
             let assistant = &identity["assistant_message_id"];
-            let journal = json!({"source_store_epoch":epoch,"conversation_id":conv,"run_id":run,"assistant_message_id":assistant});
+            let journal = json!({"source_store_epoch": epoch, "conversation_id": conv, "run_id": run, "assistant_message_id": assistant});
             let created_at = now_ms();
-            let snapshot = json!({"created_at_ms":created_at,"conversation_id":conv,"session_id":conv,"run_id":run,"assistant_message_id":assistant,"journal_identity":journal});
-            let head = json!({"identity":journal,"sequence":"1","record_digest":digest});
+            let snapshot = json!({"created_at_ms": created_at, "conversation_id": conv, "session_id": conv, "run_id": run, "assistant_message_id": assistant, "journal_identity": journal});
+            let head = json!({"identity": journal, "sequence": "1", "record_digest": digest});
             let admission_record = json!({
                 "sequence": head["sequence"], "identity": journal, "user_message_id": identity["user_message_id"],
-                "assistant_message_id": assistant, "user_text": user_text, "created_at_ms": created_at,
-                "record_digest": head["record_digest"]
+                "assistant_message_id": assistant, "user_text": user_text, "created_at_ms": created_at, "record_digest": head["record_digest"]
             });
             saved["admission"] = head.clone();
             saved["phase"] = json!("admitted");
-            tx.set_kv(&format!("run_admission_head:{conv}:{run}"),&head)?;
+            tx.set_kv(&format!("run_admission_head:{conv}:{run}"), &head)?;
             tx.set_kv(&format!("run_admissions:{conv}:{run}"), &json!([admission_record]))?;
-            tx.set_kv(&format!("paired_latest:{conv}:{client}"),&json!(run))?;
-            tx.set_kv(&format!("paired_worker:{conv}"),&json!(run))?;
-            tx.set_kv(&key,&saved)?;
-            Ok((snapshot,saved))
-        }).map_err(|e|e.to_string())?;
+            tx.set_kv(&format!("paired_latest:{conv}:{client}"), &json!(run))?;
+            tx.set_kv(&format!("paired_worker:{conv}"), &json!(run))?;
+            tx.set_kv(&key, &saved)?;
+            Ok((snapshot, saved))
+        }).map_err(|e| e.to_string())?;
         Ok(Some(Self::new_internal(snapshot, receipt, host.to_owned())))
     }
 
-    /// Incrementally publish live canonical journal parts (`reasoning`, `tool`, `text`)
-    /// via the unified `LiveJournalPublisher`.
-    pub(super) fn on_agent_event(&mut self, store: &Store, ev: &AgentEvent) -> Vec<Value> {
-        self.publisher.on_agent_event(store, ev)
-    }
-
-    /// Publish or update a `ui_surface` journal part for a live A2UI snapshot.
-    pub(super) fn publish_ui_surface(
-        &mut self,
-        store: &Store,
-        snap: &nola_modules::a2ui::UiSnapshot,
-    ) -> Vec<Value> {
-        self.publisher.publish_ui_surface(store, snap)
-    }
-
-    pub(super) fn finish(
-        turn: Option<Self>,
-        store: &Store,
-        status: &str,
-        text: &str,
-        reasoning: &str,
-    ) {
-        let _ = Self::finish_and_frames(turn, store, status, text, reasoning);
-    }
-
-    pub(super) fn finish_and_frames(
-        turn: Option<Self>,
-        store: &Store,
-        status: &str,
-        text: &str,
-        reasoning: &str,
-    ) -> Vec<Value> {
-        let Some(mut turn) = turn else {
-            return Vec::new();
-        };
-        turn.publisher
-            .finish_and_seal(store, status, text, reasoning, true)
+    pub(super) fn on_agent_event(&mut self, store: &Store, ev: &AgentEvent) -> Vec<Value> { self.publisher.on_agent_event(store, ev) }
+    pub(super) fn publish_ui_surface(&mut self, store: &Store, snap: &nola_modules::a2ui::UiSnapshot) -> Vec<Value> { self.publisher.publish_ui_surface(store, snap) }
+    pub(super) fn finish(turn: Option<Self>, store: &Store, status: &str, text: &str, reasoning: &str) { let _ = Self::finish_and_frames(turn, store, status, text, reasoning); }
+    pub(super) fn finish_and_frames(turn: Option<Self>, store: &Store, status: &str, text: &str, reasoning: &str) -> Vec<Value> {
+        turn.map_or_else(Vec::new, |mut t| t.publisher.finish_and_seal(store, status, text, reasoning, true))
     }
 }
 
-/// Reconcile any orphaned `paired_worker:<conversation_id>` markers left behind by
-/// a previous crashed (`SIGKILL` / power loss) Host process. Because no in-memory
-/// worker can survive a process restart, any unsealed run owned by an orphaned
-/// worker is deterministically finalized as `failed` with a durable terminal seal
-/// and `turn_failed` session event so clients can recover via `observeRun` and
-/// continue multi-turn conversations cleanly without `inconsistent` or `parentChanged`.
 pub(super) fn reconcile_orphaned_paired_workers(store: &Store) -> usize {
-    let entries = match store.list_kv_prefix("paired_worker:") {
-        Ok(items) => items,
-        Err(_) => return 0,
-    };
+    let Ok(entries) = store.list_kv_prefix("paired_worker:") else { return 0 };
     let mut reconciled = 0usize;
     for (key, val) in entries {
-        let Some(conv_id) = key.strip_prefix("paired_worker:") else {
-            continue;
-        };
+        let Some(conv_id) = key.strip_prefix("paired_worker:") else { continue };
         let _ = store.delete_kv(&key);
-        let Some(run_id) = val.as_str().filter(|s| !s.trim().is_empty()) else {
-            continue;
-        };
-        let existing_seal = store
-            .get_kv(&format!("run_terminal_seal:{conv_id}:{run_id}"))
-            .ok()
-            .flatten()
-            .filter(|v| !v.is_null());
-        if existing_seal.is_some() {
-            continue;
-        }
-        let receipt = store
-            .get_kv(&format!("remote_sub_server_receipt:{conv_id}:{run_id}"))
-            .ok()
-            .flatten()
-            .unwrap_or(Value::Null);
-        let admission_head = store
-            .get_kv(&format!("run_admission_head:{conv_id}:{run_id}"))
-            .ok()
-            .flatten()
-            .unwrap_or(Value::Null);
-        let assistant_id = receipt
-            .pointer("/identity/assistant_message_id")
-            .or_else(|| admission_head.pointer("/identity/assistant_message_id"))
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("{run_id}:assistant"));
-        let journal = admission_head
-            .get("identity")
-            .cloned()
-            .filter(|v| v.is_object())
-            .unwrap_or_else(|| {
-                json!({
-                    "conversation_id": conv_id,
-                    "run_id": run_id,
-                    "assistant_message_id": assistant_id
-                })
-            });
-        let created_at = store
-            .get_kv(&format!("run_admissions:{conv_id}:{run_id}"))
-            .ok()
-            .flatten()
+        let Some(run_id) = val.as_str().filter(|s| !s.trim().is_empty()) else { continue };
+        if store.get_kv(&format!("run_terminal_seal:{conv_id}:{run_id}")).ok().flatten().is_some_and(|v| !v.is_null()) { continue; }
+        let receipt = store.get_kv(&format!("remote_sub_server_receipt:{conv_id}:{run_id}")).ok().flatten().unwrap_or(Value::Null);
+        let admission_head = store.get_kv(&format!("run_admission_head:{conv_id}:{run_id}")).ok().flatten().unwrap_or(Value::Null);
+        let assistant_id = receipt.pointer("/identity/assistant_message_id").or_else(|| admission_head.pointer("/identity/assistant_message_id"))
+            .and_then(Value::as_str).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:assistant"));
+        let journal = admission_head.get("identity").cloned().filter(Value::is_object)
+            .unwrap_or_else(|| json!({"conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_id}));
+        let created_at = store.get_kv(&format!("run_admissions:{conv_id}:{run_id}")).ok().flatten()
             .and_then(|v| v.as_array().and_then(|a| a.first()).cloned())
-            .and_then(|a| a.i64_any(&["created_at_ms"]))
-            .unwrap_or_else(now_ms);
-        let turn = PairedTurnJournal::new_internal(
-            json!({
-                "created_at_ms": created_at,
-                "conversation_id": conv_id,
-                "session_id": conv_id,
-                "run_id": run_id,
-                "assistant_message_id": assistant_id,
-                "journal_identity": journal
-            }),
-            receipt,
-            String::new(),
-        );
+            .and_then(|a| a.i64_any(&["created_at_ms"])).unwrap_or_else(now_ms);
+        let turn = PairedTurnJournal::new_internal(json!({
+            "created_at_ms": created_at, "conversation_id": conv_id, "session_id": conv_id,
+            "run_id": run_id, "assistant_message_id": assistant_id, "journal_identity": journal
+        }), receipt, String::new());
         PairedTurnJournal::finish(Some(turn), store, "failed", "", "");
         let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
-        let last_is_assistant = msgs
-            .last()
-            .and_then(|m| m.str_any(&["role"]))
-            == Some("assistant");
-        if !last_is_assistant {
-            let ce = nola_types::CanonicalError::from_code(
-                "host_restarted",
-                "Host restarted during generation",
-            );
-            let _ = store.append_event(
-                conv_id,
-                "turn_failed",
-                json!({
-                    "type": "turn_failed",
-                    "session_id": conv_id,
-                    "code": ce.code,
-                    "message": "Host restarted during generation",
-                    "error": "Host restarted during generation",
-                    "raw_error": "host_restarted",
-                    "error_detail": ce,
-                    "partial_text_len": 0
-                }),
-                50_000,
-            );
+        if msgs.last().and_then(|m| m.str_any(&["role"])) != Some("assistant") {
+            let ce = nola_types::CanonicalError::from_code("host_restarted", "Host restarted during generation");
+            let _ = store.append_event(conv_id, "turn_failed", json!({
+                "type": "turn_failed", "session_id": conv_id, "code": ce.code,
+                "message": "Host restarted during generation", "error": "Host restarted during generation",
+                "raw_error": "host_restarted", "error_detail": ce, "partial_text_len": 0
+            }), 50_000);
         }
-        eprintln!(
-            "[nola-web] WARN reconciled orphaned paired worker run after host restart: conv={conv_id} run={run_id}"
-        );
+        eprintln!("[nola-web] WARN reconciled orphaned paired worker run after host restart: conv={conv_id} run={run_id}");
         reconciled += 1;
     }
     reconciled
@@ -867,278 +577,115 @@ pub(super) fn reconcile_orphaned_paired_workers(store: &Store) -> usize {
 pub(super) fn percent_encode_path_segment(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
-        let unreserved = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
-        if unreserved {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') { out.push(b as char); }
+        else { out.push_str(&format!("%{:02X}", b)); }
     }
     out
 }
 
 pub(super) fn extract_resource_raw_bytes(res: &Value) -> Option<Vec<u8>> {
-    if let Some(b64) = res.str_any(&["data_base64", "dataBase64", "content_base64", "data"])
-        .filter(|s| !s.trim().is_empty())
-    {
-        let cleaned = b64.split_once(",").map(|(_, rest)| rest).unwrap_or(b64);
-        if let Ok(bytes) = base64_decode(cleaned) {
-            return Some(bytes);
+    if let Some(b64) = res.str_non_empty(&["data_base64", "dataBase64", "content_base64", "data"]) {
+        if let Ok(bytes) = base64_decode(b64.split_once(',').map_or(b64, |(_, r)| r)) { return Some(bytes); }
+    }
+    if let Some(data_url) = res.str_non_empty(&["dataUrl", "data_url"]) {
+        if let Some((_, b64)) = data_url.split_once(',') {
+            if let Ok(bytes) = base64_decode(b64) { return Some(bytes); }
         }
     }
-    if let Some(data_url) = res.str_any(&["dataUrl", "data_url"])
-        .filter(|s| !s.trim().is_empty())
-    {
-        if let Some((_, b64)) = data_url.split_once(",") {
-            if let Ok(bytes) = base64_decode(b64) {
-                return Some(bytes);
-            }
-        }
-    }
-    if let Some(text) = res.str_any(&["extracted_text", "text", "content"])
-        .filter(|s| !s.is_empty())
-    {
-        return Some(text.as_bytes().to_vec());
-    }
-    None
+    res.str_any(&["extracted_text", "text", "content"]).filter(|s| !s.is_empty()).map(|t| t.as_bytes().to_vec())
 }
 
-pub(super) fn normalize_canonical_resource(
-    conv_id: &str,
-    rid: &str,
-    raw: &Value,
-    include_data: bool,
-) -> Value {
-    let display_name = raw.str_non_empty(&["displayName", "filename", "name"])
-        .unwrap_or("document.pdf");
-    let display_name: String = display_name.chars().take(256).collect();
-    let mime_type = raw.str_any(&["mimeType", "mime_type"])
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            if display_name.to_ascii_lowercase().ends_with(".pdf") {
-                "application/pdf"
-            } else {
-                "application/octet-stream"
-            }
-        });
+pub(super) fn normalize_canonical_resource(conv_id: &str, rid: &str, raw: &Value, include_data: bool) -> Value {
+    let display_name: String = raw.str_non_empty(&["displayName", "filename", "name"]).unwrap_or("document.pdf").chars().take(256).collect();
+    let mime_type = raw.str_non_empty(&["mimeType", "mime_type"])
+        .unwrap_or_else(|| if display_name.to_ascii_lowercase().ends_with(".pdf") { "application/pdf" } else { "application/octet-stream" });
     let raw_bytes = extract_resource_raw_bytes(raw);
-    let byte_count = raw.u64_any(&["byteCount", "size_bytes", "size"])
-        .filter(|&n| n > 0)
-        .or_else(|| raw_bytes.as_ref().map(|b| b.len() as u64))
-        .unwrap_or(1);
-    let sha256 = raw.str_any(&["sha256"])
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            if let Some(ref b) = raw_bytes {
-                nola_types::sha256_hex(b)
-            } else {
-                nola_types::sha256_hex(format!("{conv_id}:{rid}:{display_name}").as_bytes())
-            }
-        });
-    let preview_url = format!(
-        "/api/chat/conversations/{}/resources/{}",
-        percent_encode_path_segment(conv_id),
-        percent_encode_path_segment(rid)
-    );
-
+    let byte_count = raw.u64_any(&["byteCount", "size_bytes", "size"]).filter(|&n| n > 0)
+        .or_else(|| raw_bytes.as_ref().map(|b| b.len() as u64)).unwrap_or(1);
+    let sha256 = raw.str_any(&["sha256"]).filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(ToString::to_string)
+        .unwrap_or_else(|| raw_bytes.as_ref().map_or_else(|| sha256_hex(format!("{conv_id}:{rid}:{display_name}").as_bytes()), |b| sha256_hex(b)));
+    let preview_url = format!("/api/chat/conversations/{}/resources/{}", percent_encode_path_segment(conv_id), percent_encode_path_segment(rid));
     let mut obj = raw.as_object().cloned().unwrap_or_default();
     if !include_data {
-        obj.remove("data_base64");
-        obj.remove("dataBase64");
-        obj.remove("content_base64");
-        obj.remove("dataUrl");
-        obj.remove("data_url");
-        obj.remove("data");
+        for k in ["data_base64", "dataBase64", "content_base64", "dataUrl", "data_url", "data"] { obj.remove(k); }
     }
-    obj.insert("id".into(), json!(rid));
-    obj.insert("resourceId".into(), json!(rid));
-    obj.insert("conversationId".into(), json!(conv_id));
-    obj.insert("displayName".into(), json!(display_name));
-    obj.insert("mimeType".into(), json!(mime_type));
-    obj.insert("byteCount".into(), json!(byte_count));
-    obj.insert("sha256".into(), json!(sha256));
-    obj.insert("previewUrl".into(), json!(preview_url));
+    for (k, v) in [
+        ("id", json!(rid)), ("resourceId", json!(rid)), ("conversationId", json!(conv_id)),
+        ("displayName", json!(display_name)), ("mimeType", json!(mime_type)),
+        ("byteCount", json!(byte_count)), ("sha256", json!(sha256)), ("previewUrl", json!(preview_url)),
+    ] { obj.insert(k.into(), v); }
     Value::Object(obj)
 }
 
-pub(super) fn store_conversation_resource_upload(
-    store: &Store,
-    conv_id: &str,
-    body: &Value,
-) -> Result<Value, String> {
-    let display_name = body.str_non_empty(&["displayName", "filename", "name"])
-        .unwrap_or("document.pdf");
-    let b64 = body.str_any(&["dataBase64", "data_base64", "content_base64", "base64", "data"])
-        .ok_or_else(|| "missing dataBase64".to_string())?;
+pub(super) fn store_conversation_resource_upload(store: &Store, conv_id: &str, body: &Value) -> Result<Value, String> {
+    let display_name = body.str_non_empty(&["displayName", "filename", "name"]).unwrap_or("document.pdf");
+    let b64 = body.str_any(&["dataBase64", "data_base64", "content_base64", "base64", "data"]).ok_or("missing dataBase64")?;
     let bytes = base64_decode(b64)?;
-    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
-        return Err("resource size must be between 1 byte and 8 MiB".into());
-    }
-    let resource_id = body.str_any(&["resourceId", "resource_id", "id"])
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
-    let mime_type = body.str_any(&["mimeType", "mime_type"])
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("application/pdf");
-    let digest = nola_types::sha256_hex(&bytes);
+    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 { return Err("resource size must be between 1 byte and 8 MiB".into()); }
+    let resource_id = body.str_non_empty(&["resourceId", "resource_id", "id"]).map(ToString::to_string).unwrap_or_else(new_id);
+    let mime_type = body.str_non_empty(&["mimeType", "mime_type"]).unwrap_or("application/pdf");
     let ts = now_ms();
     let record = json!({
-        "resource_id": resource_id,
-        "resourceId": resource_id,
-        "id": resource_id,
-        "conversation_id": conv_id,
-        "conversationId": conv_id,
-        "kind": "pdf",
-        "mime_type": mime_type,
-        "mimeType": mime_type,
-        "filename": display_name,
-        "displayName": display_name,
-        "size_bytes": bytes.len() as u64,
-        "byteCount": bytes.len() as u64,
-        "sha256": digest,
-        "data_base64": base64_encode(&bytes),
-        "created_at_ms": ts,
-        "updated_at_ms": ts
+        "resource_id": resource_id, "resourceId": resource_id, "id": resource_id,
+        "conversation_id": conv_id, "conversationId": conv_id, "kind": "pdf",
+        "mime_type": mime_type, "mimeType": mime_type, "filename": display_name, "displayName": display_name,
+        "size_bytes": bytes.len() as u64, "byteCount": bytes.len() as u64,
+        "sha256": sha256_hex(&bytes), "data_base64": base64_encode(&bytes), "created_at_ms": ts, "updated_at_ms": ts
     });
-    store
-        .put_module_record(
-            "conversation_resource",
-            &format!("{conv_id}:{resource_id}"),
-            &record,
-        )
-        .map_err(|e| e.to_string())?;
-    Ok(normalize_canonical_resource(
-        conv_id,
-        &resource_id,
-        &record,
-        false,
-    ))
+    store.put_module_record("conversation_resource", &format!("{conv_id}:{resource_id}"), &record).map_err(|e| e.to_string())?;
+    Ok(normalize_canonical_resource(conv_id, &resource_id, &record, false))
 }
 
-pub(super) fn collect_conversation_resources_inner(
-    store: &Store,
-    conv_id: &str,
-    include_data: bool,
-) -> Vec<Value> {
-    let mut resources: Vec<Value> = Vec::new();
-    let mut seen_ids: HashSet<String> = HashSet::new();
-
+pub(super) fn collect_conversation_resources_inner(store: &Store, conv_id: &str, include_data: bool) -> Vec<Value> {
+    let (mut resources, mut seen_ids) = (Vec::new(), HashSet::new());
+    let mut push = |rid: String, val: &Value| {
+        if seen_ids.insert(rid.clone()) { resources.push(normalize_canonical_resource(conv_id, &rid, val, include_data)); }
+    };
     if let Ok(module_recs) = store.list_module_records::<Value>("conversation_resource") {
         for (idx, res) in module_recs.into_iter().enumerate() {
-            let matches_conv = res.str_any(&["conversation_id", "conversationId"])
-                == Some(conv_id);
-            if !matches_conv {
-                continue;
-            }
-            let rid = res.str_any(&["resourceId", "resource_id", "id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("mod-res-{idx}"));
-            if seen_ids.insert(rid.clone()) {
-                resources.push(normalize_canonical_resource(
-                    conv_id,
-                    &rid,
-                    &res,
-                    include_data,
-                ));
-            }
+            if res.str_any(&["conversation_id", "conversationId"]) != Some(conv_id) { continue; }
+            let rid = res.str_non_empty(&["resourceId", "resource_id", "id"]).map(ToString::to_string).unwrap_or_else(|| format!("mod-res-{idx}"));
+            push(rid, &res);
         }
     }
-
     if let Ok(Some(Value::Array(saved))) = store.get_kv(&format!("conv_resources:{conv_id}")) {
         for (idx, res) in saved.into_iter().enumerate() {
-            let rid = res.str_any(&["resourceId", "id", "resource_id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("kv-res-{idx}"));
-            if seen_ids.insert(rid.clone()) {
-                resources.push(normalize_canonical_resource(
-                    conv_id,
-                    &rid,
-                    &res,
-                    include_data,
-                ));
-            }
+            let rid = res.str_non_empty(&["resourceId", "id", "resource_id"]).map(ToString::to_string).unwrap_or_else(|| format!("kv-res-{idx}"));
+            push(rid, &res);
         }
     }
-
     if let Ok(EventPage::Events(events)) = store.events_after(conv_id, 0, 2000) {
         for ev in events {
-            if let Some(attachments) = ev.payload.arr_any(&["attachments"]) {
-                for (idx, att) in attachments.iter().enumerate() {
-                    let rid = att.str_any(&["resourceId", "id", "resource_id"])
-                        .filter(|s| !s.trim().is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("res-{}-{idx}", ev.seq));
-                    if seen_ids.insert(rid.clone()) {
-                        let mut entry = att.clone();
-                        if let Some(obj) = entry.as_object_mut() {
-                            obj.entry("seq".to_string())
-                                .or_insert_with(|| json!(ev.seq));
-                        }
-                        resources.push(normalize_canonical_resource(
-                            conv_id,
-                            &rid,
-                            &entry,
-                            include_data,
-                        ));
-                    }
-                }
+            for (idx, att) in ev.payload.arr_any(&["attachments"]).into_iter().flatten().enumerate() {
+                let rid = att.str_non_empty(&["resourceId", "id", "resource_id"]).map(ToString::to_string).unwrap_or_else(|| format!("res-{}-{idx}", ev.seq));
+                let mut entry = att.clone();
+                if let Some(obj) = entry.as_object_mut() { obj.entry("seq".to_string()).or_insert_with(|| json!(ev.seq)); }
+                push(rid, &entry);
             }
             if let Some(res) = ev.payload.get("resource").filter(|v| v.is_object()) {
-                let rid = res.str_any(&["resourceId", "id", "resource_id"])
-                    .filter(|s| !s.trim().is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("res-{}", ev.seq));
-                if seen_ids.insert(rid.clone()) {
-                    resources.push(normalize_canonical_resource(
-                        conv_id,
-                        &rid,
-                        res,
-                        include_data,
-                    ));
-                }
+                let rid = res.str_non_empty(&["resourceId", "id", "resource_id"]).map(ToString::to_string).unwrap_or_else(|| format!("res-{}", ev.seq));
+                push(rid, res);
             }
         }
     }
     resources
 }
 
-pub(super) fn collect_conversation_resources_raw(store: &Store, conv_id: &str) -> Vec<Value> {
-    collect_conversation_resources_inner(store, conv_id, true)
-}
-
-pub(super) fn collect_conversation_resources(store: &Store, conv_id: &str) -> Vec<Value> {
-    collect_conversation_resources_inner(store, conv_id, false)
-}
+pub(super) fn collect_conversation_resources_raw(store: &Store, conv_id: &str) -> Vec<Value> { collect_conversation_resources_inner(store, conv_id, true) }
+pub(super) fn collect_conversation_resources(store: &Store, conv_id: &str) -> Vec<Value> { collect_conversation_resources_inner(store, conv_id, false) }
 
 pub(super) fn tool_catalog(suite: &Arc<ModulesSuite>, paired: bool) -> Vec<Value> {
     suite.tool_registry().all_specs().into_iter().map(|spec| {
-        let schema = spec.schema;
+        let s = spec.schema;
         if paired {
-            json!({
-                "tool_id": schema.name, "route": "agent_host",
-                "schema": {"type": "function", "function": schema}
-            })
+            json!({"tool_id": s.name, "route": "agent_host", "schema": {"type": "function", "function": s}})
         } else {
-            json!({
-                "name": schema.name, "description": schema.description, "parameters": schema.parameters,
-                "tier": spec.tier, "domain": spec.domain, "read_only": spec.read_only
-            })
+            json!({"name": s.name, "description": s.description, "parameters": s.parameters, "tier": spec.tier, "domain": spec.domain, "read_only": spec.read_only})
         }
     }).collect()
 }
 
-struct CachedPlan {
-    manifest: String,
-    client: String,
-    session: String,
-    paired: bool,
-    expires: i64,
-    value: Value,
-}
+struct CachedPlan { manifest: String, client: String, session: String, paired: bool, expires: i64, value: Value }
 
 #[derive(Default)]
 pub(super) struct ToolPlans(Mutex<VecDeque<CachedPlan>>);
@@ -1147,34 +694,21 @@ impl ToolPlans {
     pub(super) fn resolve(&self, suite: &Arc<ModulesSuite>, host: &str, body: &Value, read: bool) -> Value {
         const TTL_SECONDS: i64 = 300;
         let paired = has_expected_host_id(body);
-        let field = |keys: &[&str]| {
-            body.str_any(keys).or_else(|| body.get("reference")?.str_any(keys))
-                .filter(|s| !s.trim().is_empty())
-        };
+        let field = |keys: &[&str]| body.str_any(keys).or_else(|| body.get("reference")?.str_any(keys)).filter(|s| !s.trim().is_empty());
         let client = field(&["client_id", "clientId"]).unwrap_or("nola-client");
         let session = field(&["session_id", "sessionId", "conversation_id"]).unwrap_or("default-session");
         if let Some(id) = field(&["manifest_id", "manifestId"]).filter(|_| read) {
-            let plans = self.0.lock().unwrap();
-            if let Some(plan) = plans.iter().find(|p| p.manifest == id && p.paired == paired
-                && p.client == client && p.session == session && p.expires > now_ms())
-            {
+            if let Some(plan) = self.0.lock().unwrap().iter().find(|p| p.manifest == id && p.paired == paired && p.client == client && p.session == session && p.expires > now_ms()) {
                 return plan.value.clone();
             }
         }
-
-        // A cache miss creates a new identity. Never relabel a different catalog with a caller's ID.
-        let tools = tool_catalog(suite, paired);
-        let manifest = new_id();
-        let issued = now_ms();
+        let (tools, manifest, issued) = (tool_catalog(suite, paired), new_id(), now_ms());
         let expires = issued.saturating_add(TTL_SECONDS * 1000);
         let value = if paired {
             let revision = sha256_hex(&serde_json::to_vec(&tools).expect("JSON tool schemas"));
             json!({
                 "schema_version": 1,
-                "reference": {
-                    "manifest_id": manifest, "host_id": host, "client_id": client,
-                    "session_id": session, "catalog_revision": revision
-                },
+                "reference": {"manifest_id": manifest, "host_id": host, "client_id": client, "session_id": session, "catalog_revision": revision},
                 "issued_at_ms": issued, "expires_at_ms": expires, "tools": tools
             })
         } else {
@@ -1182,42 +716,31 @@ impl ToolPlans {
         };
         let mut plans = self.0.lock().unwrap();
         plans.retain(|p| p.expires > issued);
-        if plans.len() >= 128 {
-            plans.pop_front();
-        }
-        plans.push_back(CachedPlan {
-            manifest, client: client.into(), session: session.into(), paired, expires, value: value.clone(),
-        });
+        if plans.len() >= 128 { plans.pop_front(); }
+        plans.push_back(CachedPlan { manifest, client: client.into(), session: session.into(), paired, expires, value: value.clone() });
         value
     }
 }
 
 pub(super) fn parse_permission_resolution(body: &Value) -> Option<(bool, &'static str)> {
-    if ["instruction", "intervention"].iter().any(|key| {
-        body.get(*key).is_some() || body.get("resolution").and_then(|r| r.get(*key)).is_some()
-    }) || body.pointer("/resolution/type").and_then(Value::as_str) == Some("intervention") {
+    if ["instruction", "intervention"].iter().any(|k| body.get(*k).is_some() || body.get("resolution").and_then(|r| r.get(*k)).is_some())
+        || body.pointer("/resolution/type").and_then(Value::as_str) == Some("intervention")
+    {
         return None;
     }
-    if let Some(decision) = body
-        .pointer("/resolution/decision")
-        .or_else(|| body.get("decision"))
-        .and_then(|v| v.as_str())
-    {
-        match decision.trim().to_ascii_lowercase().as_str() {
-            "allow_once" | "approve_once" => return Some((true, "once")),
-            "allow_conversation" | "allow_session" => return Some((true, "session")),
-            "allow_always" => return Some((true, "always")),
-            "deny" | "reject" => return Some((false, "once")),
-            _ => return None,
-        }
+    if let Some(decision) = body.pointer("/resolution/decision").or_else(|| body.get("decision")).and_then(Value::as_str) {
+        return match decision.trim().to_ascii_lowercase().as_str() {
+            "allow_once" | "approve_once" => Some((true, "once")),
+            "allow_conversation" | "allow_session" => Some((true, "session")),
+            "allow_always" => Some((true, "always")),
+            "deny" | "reject" => Some((false, "once")),
+            _ => None,
+        };
     }
     let allow = body.bool_any(&["allow", "approved"])?;
-    let scope = match body.str_any(&["scope"])
-        .map(|s| s.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("always") | Some("allow_always") => "always",
-        Some("session") | Some("conversation") => "session",
+    let scope = match body.str_any(&["scope"]).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("always" | "allow_always") => "always",
+        Some("session" | "conversation") => "session",
         Some("once") | None => "once",
         _ => return None,
     };

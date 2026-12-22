@@ -271,6 +271,96 @@ pub(crate) fn hydrate_effective_policy(
     policy
 }
 
+fn build_external_agent_history_prompt(
+    store: &Store,
+    conv_id: &str,
+    prompt: &str,
+    has_existing_session: bool,
+    last_synced_seq: i64,
+) -> String {
+    const MAX_MESSAGES: usize = 24;
+    const MAX_CHARS: usize = 24_000;
+
+    let latest_seq = store.latest_event_sequence(conv_id).unwrap_or(0);
+    if latest_seq <= 0 {
+        return prompt.to_string();
+    }
+    let start_seq = if has_existing_session && last_synced_seq > 0 {
+        last_synced_seq.saturating_add(1)
+    } else {
+        latest_seq.saturating_sub(4_000).max(1)
+    };
+    if start_seq > latest_seq {
+        return prompt.to_string();
+    }
+    let Ok(events) = store.read_event_range(conv_id, start_seq, 4_000) else {
+        return prompt.to_string();
+    };
+
+    let mut turns: Vec<(&'static str, String)> = Vec::new();
+    for ev in &events {
+        let role = match ev.kind.as_str() {
+            "chat_user" | "user_message" => "User",
+            "chat_assistant" | "assistant_message" => "Assistant",
+            _ => continue,
+        };
+        let Some(content) = ev
+            .payload
+            .get("content")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        turns.push((role, content.to_string()));
+    }
+
+    // Exclude the current turn's just-appended `chat_user` event if present at the tail.
+    let trimmed_prompt = prompt.trim();
+    if let Some((role, content)) = turns.last() {
+        if *role == "User" && content == trimmed_prompt {
+            turns.pop();
+        }
+    }
+
+    if turns.is_empty() {
+        return prompt.to_string();
+    }
+
+    let mut selected: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    for (role, content) in turns.iter().rev().take(MAX_MESSAGES) {
+        let remaining = MAX_CHARS.saturating_sub(total_chars);
+        if remaining < 32 {
+            break;
+        }
+        let header_len = role.len() + 2;
+        let max_body = remaining.saturating_sub(header_len);
+        let body: String = if content.chars().count() > max_body {
+            let truncated: String = content.chars().take(max_body.saturating_sub(3)).collect();
+            format!("{truncated}...")
+        } else {
+            content.clone()
+        };
+        let entry = format!("{role}: {body}");
+        total_chars = total_chars.saturating_add(entry.chars().count() + 2);
+        selected.push(entry);
+    }
+    selected.reverse();
+
+    if selected.is_empty() {
+        return prompt.to_string();
+    }
+
+    let tag = if has_existing_session {
+        "conversation_history_since_last_turn"
+    } else {
+        "conversation_history"
+    };
+    format!("<{tag}>\n{}\n</{tag}>\n\n{prompt}", selected.join("\n\n"))
+}
+
 /// Execute an external agent backend turn (`codex`, `claude_code`, `antigravity`, `opencode`)
 /// with canonical session-id persistence, usage recording, and `AgentEvent` forwarding.
 #[allow(clippy::too_many_arguments)]
@@ -292,13 +382,46 @@ where
     F: FnMut(AgentEvent),
     S: FnMut(&str),
 {
-    let effective_sid = external_session_id.map(ToString::to_string).or_else(|| {
-        crate::execution_backends::load_persisted_external_session_id(store, conv_id, backend)
+    let initial_model = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(backend)
+        .to_string();
+    on_event(AgentEvent::SessionStarted {
+        session_id: conv_id.to_string(),
+        model: initial_model,
     });
+
+    let (persisted_sid, persisted_synced_seq) =
+        crate::execution_backends::load_persisted_external_session_state(store, conv_id, backend);
+    let explicit_sid = external_session_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let (effective_sid, last_synced_seq) = match explicit_sid {
+        Some(sid) => {
+            let synced = if persisted_sid.as_deref() == Some(sid.as_str()) {
+                persisted_synced_seq
+            } else {
+                0
+            };
+            (Some(sid), synced)
+        }
+        None => (persisted_sid, persisted_synced_seq),
+    };
+
+    let effective_prompt = build_external_agent_history_prompt(
+        store,
+        conv_id,
+        prompt,
+        effective_sid.is_some(),
+        last_synced_seq,
+    );
+
     let mut reported_model = model.map(ToString::to_string);
     let res = crate::execution_backends::run_external_agent_turn(
         backend,
-        prompt,
+        &effective_prompt,
         workspace,
         model,
         reasoning_effort,
@@ -316,7 +439,13 @@ where
                 }
             }
             crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
-                crate::execution_backends::persist_external_session_id(store, conv_id, backend, &sid);
+                crate::execution_backends::save_persisted_external_session_state(
+                    store,
+                    conv_id,
+                    backend,
+                    &sid,
+                    last_synced_seq,
+                );
                 on_session_started(&sid);
             }
             crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
@@ -334,10 +463,31 @@ where
     if let Some(m) = res.reported_model {
         reported_model = Some(m);
     }
-    if let Some(ref sid) = res.session_id {
-        crate::execution_backends::persist_external_session_id(store, conv_id, backend, sid);
+    if let Some(ref sid) = res.session_id.as_ref().or(effective_sid.as_ref()) {
+        // Callers append `chat_assistant` immediately after this function returns, so advancing
+        // `last_synced_seq` by 1 when an assistant reply will be persisted marks both this turn's
+        // `chat_user` and `chat_assistant` as synced without skipping future turns.
+        let current_seq = store.latest_event_sequence(conv_id).unwrap_or(0);
+        let synced_seq = if !res.cancelled || !res.final_text.trim().is_empty() {
+            current_seq.saturating_add(1)
+        } else {
+            current_seq
+        };
+        crate::execution_backends::save_persisted_external_session_state(
+            store,
+            conv_id,
+            backend,
+            sid,
+            synced_seq,
+        );
     }
-    crate::execution_backends::persist_external_turn_usage(store, conv_id, &res.usage);
+    crate::execution_backends::persist_external_turn_session_state(
+        store,
+        conv_id,
+        prompt,
+        &res.final_text,
+        &res.usage,
+    );
     if emit_turn_completed {
         on_event(AgentEvent::TurnCompleted {
             session_id: conv_id.to_string(),

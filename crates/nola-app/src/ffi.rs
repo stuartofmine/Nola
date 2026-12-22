@@ -32,53 +32,26 @@ use crate::daemon::{clear_active_run, handle_envelope, register_active_run};
 
 const ABI_V1: u32 = 1;
 
-thread_local! {
-    static LAST_OPEN_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
-}
+thread_local! { static LAST_OPEN_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) }; }
 
 #[derive(Default)]
-struct McpCancelRegistry {
-    active: BTreeMap<String, Arc<AtomicBool>>,
-    pre_cancelled: BTreeSet<String>,
-}
+struct McpCancelRegistry { active: BTreeMap<String, Arc<AtomicBool>>, pre_cancelled: BTreeSet<String> }
 
 static ACTIVE_APP_STORE: OnceLock<Mutex<Option<Store>>> = OnceLock::new();
 static MCP_CANCEL_REGISTRY: OnceLock<Mutex<McpCancelRegistry>> = OnceLock::new();
 
-fn active_app_store_slot() -> &'static Mutex<Option<Store>> {
-    ACTIVE_APP_STORE.get_or_init(|| Mutex::new(None))
-}
-
-fn mcp_cancel_registry() -> &'static Mutex<McpCancelRegistry> {
-    MCP_CANCEL_REGISTRY.get_or_init(|| Mutex::new(McpCancelRegistry::default()))
-}
-
+fn active_app_store_slot() -> &'static Mutex<Option<Store>> { ACTIVE_APP_STORE.get_or_init(|| Mutex::new(None)) }
+fn mcp_cancel_registry() -> &'static Mutex<McpCancelRegistry> { MCP_CANCEL_REGISTRY.get_or_init(|| Mutex::new(McpCancelRegistry::default())) }
 fn set_last_open_error(err: Option<String>) {
-    LAST_OPEN_ERROR.with(|slot| {
-        *slot.borrow_mut() = err.and_then(|msg| CString::new(msg.replace('\0', " ")).ok());
-    });
+    LAST_OPEN_ERROR.with(|slot| *slot.borrow_mut() = err.and_then(|m| CString::new(m.replace('\0', " ")).ok()));
 }
 
-struct AppInner {
-    store: Store,
-    suite: ModulesSuite,
-    mcp: Arc<McpManager>,
-}
+struct AppInner { store: Store, suite: ModulesSuite, mcp: Arc<McpManager> }
 
 /// Reference-counted opaque handle representing an opened Nola v2 Store + ModulesSuite across C-ABI.
-/// `nola_core_mobile_mcp_retain` increments the inner `Arc` count; each `nola_core_application_free`
-/// releases one handle safely.
-pub struct NolaCoreApplication {
-    inner: Arc<AppInner>,
-}
+pub struct NolaCoreApplication { inner: Arc<AppInner> }
 
-struct ChildPumpEvent {
-    kind: String,
-    request: Option<Value>,
-    event: Option<Value>,
-    transport_finished: bool,
-    error: Option<String>,
-}
+struct ChildPumpEvent { kind: String, request: Option<Value>, event: Option<Value>, transport_finished: bool, error: Option<String> }
 
 impl ChildPumpEvent {
     fn ev(kind: impl Into<String>, event: Option<Value>) -> Self {
@@ -92,20 +65,13 @@ impl ChildPumpEvent {
     }
 }
 
-fn ffi_ok(result: Value) -> *mut c_char {
-    to_owned_c_string(json!({"ok": true, "result": result}).to_string())
-}
-
+fn ffi_ok(result: Value) -> *mut c_char { to_owned_c_string(json!({"ok": true, "result": result}).to_string()) }
 fn ffi_err(code: &str, message: impl Into<String>) -> *mut c_char {
     to_owned_c_json(json!({"ok": false, "error": {"code": code, "message": message.into()}}))
 }
 
 unsafe fn parse_utf8_slice<'a>(ptr: *const u8, len: usize) -> &'a str {
-    if ptr.is_null() || len == 0 {
-        ""
-    } else {
-        std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }).unwrap_or("")
-    }
+    if ptr.is_null() || len == 0 { "" } else { std::str::from_utf8(unsafe { std::slice::from_raw_parts(ptr, len) }).unwrap_or("") }
 }
 
 /// Opaque handle for a real background embedded mobile child execution pump.
@@ -123,152 +89,76 @@ pub struct NolaCoreChildPump {
 }
 
 fn ffi_canonical_error(code: &str, msg: impl Into<String>) -> Value {
-    serde_json::to_value(nola_types::CanonicalError::from_code(code, msg))
-        .unwrap_or_else(|_| json!({}))
+    serde_json::to_value(nola_types::CanonicalError::from_code(code, msg)).unwrap_or_else(|_| json!({}))
 }
 
 fn enrich_ffi_error_value(mut val: Value) -> Value {
-    let Some(obj) = val.as_object_mut() else {
-        return val;
-    };
-    if obj.contains_key("error_detail") {
-        return val;
-    }
+    let Some(obj) = val.as_object_mut() else { return val };
+    if obj.contains_key("error_detail") { return val; }
     let status = obj.str_any(&["status"]);
-    let is_error = obj.get("ok") == Some(&Value::Bool(false))
-        || status == Some("rejected")
-        || status == Some("conflict");
-    if !is_error {
+    if obj.get("ok") != Some(&Value::Bool(false)) && status != Some("rejected") && status != Some("conflict") {
         return val;
     }
-    if let Some(err_obj) = obj.get("error").and_then(Value::as_object) {
-        if err_obj.contains_key("schema_version") {
-            obj.insert("error_detail".to_string(), Value::Object(err_obj.clone()));
-            return val;
-        }
+    if let Some(err_obj) = obj.get("error").and_then(Value::as_object).filter(|e| e.contains_key("schema_version")) {
+        obj.insert("error_detail".to_string(), Value::Object(err_obj.clone()));
+        return val;
     }
     let (code, msg) = match obj.get("error") {
-        Some(Value::Object(err_obj)) => {
-            let code = err_obj.str_any(&["code"])
-                .filter(|s| !s.is_empty())
-                .unwrap_or("internal_error")
-                .to_string();
-            let msg = err_obj.str_any(&["message"])
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&code)
-                .to_string();
+        Some(Value::Object(e)) => {
+            let code = e.str_non_empty(&["code"]).unwrap_or("internal_error").to_string();
+            let msg = e.str_non_empty(&["message"]).unwrap_or(&code).to_string();
             (code, msg)
         }
-        Some(Value::String(err_str)) if !err_str.is_empty() => {
-            let code = obj.str_any(&["code"])
-                .filter(|s| !s.is_empty())
-                .unwrap_or("internal_error")
-                .to_string();
-            (code, err_str.clone())
-        }
-        _ if status == Some("conflict") => (
-            "revision_conflict".to_string(),
-            "revision conflict".to_string(),
-        ),
+        Some(Value::String(s)) if !s.is_empty() => (obj.str_non_empty(&["code"]).unwrap_or("internal_error").to_string(), s.clone()),
+        _ if status == Some("conflict") => ("revision_conflict".to_string(), "revision conflict".to_string()),
         _ => ("internal_error".to_string(), "operation failed".to_string()),
     };
     obj.insert("error_detail".to_string(), ffi_canonical_error(&code, msg));
     val
 }
 
-fn to_owned_c_json(val: Value) -> *mut c_char {
-    to_owned_c_string(enrich_ffi_error_value(val).to_string())
-}
-
-fn to_owned_c_string(s: String) -> *mut c_char {
-    CString::new(s)
-        .unwrap_or_else(|_| CString::new("{}").unwrap())
-        .into_raw()
-}
+fn to_owned_c_json(val: Value) -> *mut c_char { to_owned_c_string(enrich_ffi_error_value(val).to_string()) }
+fn to_owned_c_string(s: String) -> *mut c_char { CString::new(s).unwrap_or_else(|_| CString::new("{}").unwrap()).into_raw() }
 
 fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic".to_string()
-    }
+    payload.downcast_ref::<&str>().map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_string())
 }
 
 fn ffi_catch_cstr<F: FnOnce() -> *mut c_char>(f: F) -> *mut c_char {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(ptr) => ptr,
-        Err(payload) => {
-            let msg = panic_payload_message(payload);
-            to_owned_c_json(json!({
-                "ok": false,
-                "code": "internal_panic",
-                "error": "internal_panic",
-                "message": msg
-            }))
-        }
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        to_owned_c_json(json!({"ok": false, "code": "internal_panic", "error": "internal_panic", "message": panic_payload_message(p)}))
+    })
 }
-
-fn ffi_catch_ptr<T, F: FnOnce() -> *mut T>(f: F) -> *mut T {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(ptr) => ptr,
-        Err(_) => std::ptr::null_mut(),
-    }
-}
-
-fn ffi_catch_bool<F: FnOnce() -> bool>(f: F) -> bool {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false)
-}
-
-fn ffi_catch_usize<F: FnOnce() -> usize>(f: F) -> usize {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(0)
-}
-
-fn ffi_catch_void<F: FnOnce()>(f: F) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-}
+fn ffi_catch_ptr<T, F: FnOnce() -> *mut T>(f: F) -> *mut T { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(std::ptr::null_mut()) }
+fn ffi_catch_bool<F: FnOnce() -> bool>(f: F) -> bool { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false) }
+fn ffi_catch_usize<F: FnOnce() -> usize>(f: F) -> usize { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(0) }
+fn ffi_catch_void<F: FnOnce()>(f: F) { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)); }
 
 unsafe fn parse_json_slice(ptr: *const u8, len: usize) -> Option<Value> {
-    if ptr.is_null() || len == 0 {
-        return None;
-    }
-    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
-    serde_json::from_slice(slice).ok()
+    if ptr.is_null() || len == 0 { return None; }
+    serde_json::from_slice(unsafe { std::slice::from_raw_parts(ptr, len) }).ok()
 }
 
 /// Free a C string previously returned by any `nola_core_*` function.
-///
 /// # Safety
 /// `ptr` must be null or a pointer previously returned by `nola_core_*`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_free_c_string(ptr: *mut c_char) {
-    ffi_catch_void(|| {
-    if !ptr.is_null() {
-        drop(unsafe { CString::from_raw(ptr) });
-    }
-    })
+    ffi_catch_void(|| { if !ptr.is_null() { drop(unsafe { CString::from_raw(ptr) }); } });
 }
 
 /// Alias for `nola_core_free_c_string` used by Apple/Android model privacy bridges.
-///
 /// # Safety
 /// `ptr` must be null or a pointer previously returned by `nola_core_redact_model_request_for_endpoint`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_model_privacy_free(ptr: *mut c_char) {
-    ffi_catch_void(|| {
-    unsafe { nola_core_free_c_string(ptr) };
-    })
+    ffi_catch_void(|| { unsafe { nola_core_free_c_string(ptr) }; });
 }
 
 macro_rules! ffi_abi_v1 {
-    ($($name:ident),* $(,)?) => {
-        $(
-            #[no_mangle]
-            pub extern "C" fn $name() -> u32 { ABI_V1 }
-        )*
-    };
+    ($($name:ident),* $(,)?) => { $(#[no_mangle] pub extern "C" fn $name() -> u32 { ABI_V1 })* };
 }
 
 macro_rules! ffi_stream_handle {
@@ -276,29 +166,17 @@ macro_rules! ffi_stream_handle {
         #[no_mangle]
         pub unsafe extern "C" fn $poll(handle: *mut $ty, wait_ms: u32) -> *mut c_char {
             ffi_catch_cstr(|| {
-                if handle.is_null() {
-                    return to_owned_c_string(json!({"kind": "eof"}).to_string());
-                }
+                if handle.is_null() { return to_owned_c_string(json!({"kind": "eof"}).to_string()); }
                 to_owned_c_string(unsafe { &*handle }.$field.poll(wait_ms).to_string())
             })
         }
-
         #[no_mangle]
         pub unsafe extern "C" fn $cancel(handle: *mut $ty) {
-            ffi_catch_void(|| {
-                if !handle.is_null() {
-                    unsafe { &*handle }.$field.cancel();
-                }
-            });
+            ffi_catch_void(|| { if !handle.is_null() { unsafe { &*handle }.$field.cancel(); } });
         }
-
         #[no_mangle]
         pub unsafe extern "C" fn $free(handle: *mut $ty) {
-            ffi_catch_void(|| {
-                if !handle.is_null() {
-                    drop(unsafe { Box::from_raw(handle) });
-                }
-            });
+            ffi_catch_void(|| { if !handle.is_null() { drop(unsafe { Box::from_raw(handle) }); } });
         }
     };
 }
@@ -321,9 +199,7 @@ macro_rules! ffi_json_opt_fn {
         #[no_mangle]
         pub unsafe extern "C" fn $name(json_ptr: *const u8, json_len: usize) -> *mut c_char {
             ffi_catch_cstr(|| {
-                let Some($req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-                    return std::ptr::null_mut();
-                };
+                let Some($req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else { return std::ptr::null_mut(); };
                 let out: Value = (|| $body)();
                 to_owned_c_string(out.to_string())
             })
@@ -331,224 +207,113 @@ macro_rules! ffi_json_opt_fn {
     };
 }
 
-unsafe fn ffi_start_handle<T>(
-    error_out: *mut *mut c_char,
-    panic_msg: &str,
-    f: impl FnOnce() -> Result<T, String>,
-) -> *mut T {
+unsafe fn ffi_start_handle<T>(error_out: *mut *mut c_char, panic_msg: &str, f: impl FnOnce() -> Result<T, String>) -> *mut T {
+    let write_err = |msg: String| { if !error_out.is_null() { unsafe { *error_out = to_owned_c_string(msg) }; } std::ptr::null_mut() };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(Ok(val)) => Box::into_raw(Box::new(val)),
-        Ok(Err(msg)) => {
-            if !error_out.is_null() {
-                unsafe { *error_out = to_owned_c_string(msg) };
-            }
-            std::ptr::null_mut()
-        }
-        Err(_) => {
-            if !error_out.is_null() {
-                unsafe { *error_out = to_owned_c_string(panic_msg.into()) };
-            }
-            std::ptr::null_mut()
-        }
+        Ok(Err(msg)) => write_err(msg),
+        Err(_) => write_err(panic_msg.into()),
     }
 }
 
 ffi_abi_v1!(
-    nola_core_application_abi_version,
-    nola_core_intelligence_abi_version,
-    nola_core_context_engine_abi_version,
-    nola_core_memory_selection_abi_version,
-    nola_core_data_source_abi_version,
-    nola_core_resource_access_abi_version,
-    nola_core_tool_policy_abi_version,
-    nola_core_prompt_composer_abi_version,
-    nola_core_llm_stream_abi_version,
-    nola_core_agent_turn_abi_version,
-    nola_core_remote_host_abi_version,
+    nola_core_application_abi_version, nola_core_intelligence_abi_version, nola_core_context_engine_abi_version,
+    nola_core_memory_selection_abi_version, nola_core_data_source_abi_version, nola_core_resource_access_abi_version,
+    nola_core_tool_policy_abi_version, nola_core_prompt_composer_abi_version, nola_core_llm_stream_abi_version,
+    nola_core_agent_turn_abi_version, nola_core_remote_host_abi_version,
 );
 
 #[no_mangle]
-pub extern "C" fn nola_core_application_service_protocol_version() -> u32 {
-    PROTOCOL_VERSION
-}
+pub extern "C" fn nola_core_application_service_protocol_version() -> u32 { PROTOCOL_VERSION }
 
 /// Open a Nola v2 application store handle.
-///
 /// # Safety
 /// `path_utf8` must point to `path_len` readable UTF-8 bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_application_open(
-    path_utf8: *const u8,
-    path_len: usize,
-) -> *mut NolaCoreApplication {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    set_last_open_error(None);
-    if path_utf8.is_null() || path_len == 0 {
-        set_last_open_error(Some("empty database path".into()));
-        return std::ptr::null_mut();
-    }
-    let slice = unsafe { std::slice::from_raw_parts(path_utf8, path_len) };
-    let path_str = match std::str::from_utf8(slice) {
-        Ok(s) => s,
-        Err(e) => {
-            set_last_open_error(Some(format!("invalid UTF-8 database path: {e}")));
-            return std::ptr::null_mut();
-        }
+pub unsafe extern "C" fn nola_core_application_open(path_utf8: *const u8, path_len: usize) -> *mut NolaCoreApplication {
+    let open = || -> Result<*mut NolaCoreApplication, String> {
+        set_last_open_error(None);
+        if path_utf8.is_null() || path_len == 0 { return Err("empty database path".into()); }
+        let path_str = std::str::from_utf8(unsafe { std::slice::from_raw_parts(path_utf8, path_len) })
+            .map_err(|e| format!("invalid UTF-8 database path: {e}"))?;
+        let db_path = PathBuf::from(path_str);
+        let store = Store::open(&db_path).map_err(|e| format!("failed to open store: {e}"))?;
+        let vault_path = crate::config::default_vault_path(&db_path);
+        crate::config::bind_store_vault_path(&store, &vault_path)
+            .map_err(|e| format!("failed to bind store vault path: {e}"))?;
+        crate::orchestrator::recover_interrupted_runs(&store);
+        if let Err(e) = crate::daemon::recover_embedded_turns(&store) { eprintln!("Embedded turn recovery deferred: {e}"); }
+        let ws = db_path.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let suite = ModulesSuite::new(store.clone(), ws, None);
+        let mcp = Arc::new(McpManager::new(Vault::open(vault_path).ok().map(Arc::new)));
+        if let Ok(mut slot) = active_app_store_slot().lock() { *slot = Some(store.clone()); }
+        Ok(Box::into_raw(Box::new(NolaCoreApplication { inner: Arc::new(AppInner { store, suite, mcp }) })))
     };
-    let db_path = PathBuf::from(path_str);
-    let store = match Store::open(&db_path) {
-        Ok(s) => s,
-        Err(e) => {
-            set_last_open_error(Some(format!("failed to open store: {e}")));
-            return std::ptr::null_mut();
-        }
-    };
-    if let Err(e) =
-        crate::config::bind_store_vault_path(&store, &crate::config::default_vault_path(&db_path))
-    {
-        set_last_open_error(Some(format!("failed to bind store vault path: {e}")));
-        return std::ptr::null_mut();
-    }
-    crate::orchestrator::recover_interrupted_runs(&store);
-    // Unreadable recovery data must not make other conversations inaccessible.
-    if let Err(e) = crate::daemon::recover_embedded_turns(&store) {
-        eprintln!("Embedded turn recovery deferred: {e}");
-    }
-    let ws = db_path
-        .parent()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let suite = ModulesSuite::new(store.clone(), ws, None);
-    let vault = Vault::open(crate::config::default_vault_path(&db_path))
-        .ok()
-        .map(Arc::new);
-    let mcp = Arc::new(McpManager::new(vault));
-    if let Ok(mut slot) = active_app_store_slot().lock() {
-        *slot = Some(store.clone());
-    }
-    Box::into_raw(Box::new(NolaCoreApplication {
-        inner: Arc::new(AppInner { store, suite, mcp }),
-    }))
-    })) {
-        Ok(ptr) => ptr,
-        Err(payload) => {
-            let msg = panic_payload_message(payload);
-            set_last_open_error(Some(format!("internal panic: {msg}")));
-            std::ptr::null_mut()
-        }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)) {
+        Ok(Ok(ptr)) => ptr,
+        Ok(Err(msg)) => { set_last_open_error(Some(msg)); std::ptr::null_mut() }
+        Err(p) => { set_last_open_error(Some(format!("internal panic: {}", panic_payload_message(p)))); std::ptr::null_mut() }
     }
 }
 
-/// Return a borrowed pointer to the last error message from `nola_core_application_open`
-/// on the current thread, or NULL. Valid until the next `nola_core_application_open` call
-/// on the same thread; callers MUST NOT free this pointer.
+/// Return a borrowed pointer to the last error message from `nola_core_application_open` on the current thread.
 #[no_mangle]
 pub extern "C" fn nola_core_application_last_open_error() -> *const c_char {
-    LAST_OPEN_ERROR.with(|slot| match slot.borrow().as_ref() {
-        Some(cstr) => cstr.as_ptr(),
-        None => std::ptr::null(),
-    })
+    LAST_OPEN_ERROR.with(|slot| slot.borrow().as_ref().map_or(std::ptr::null(), |c| c.as_ptr()))
 }
 
 /// Free a handle returned by `nola_core_application_open` or `nola_core_mobile_mcp_retain`.
-///
 /// # Safety
 /// `app` must be null or a valid pointer returned by `nola_core_application_open` / `retain`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_application_free(app: *mut NolaCoreApplication) {
     ffi_catch_void(|| {
-    if !app.is_null() {
-        let boxed = unsafe { Box::from_raw(app) };
-        let inner = boxed.inner;
-        let mut slot = active_app_store_slot()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let matches_slot = slot
-            .as_ref()
-            .is_some_and(|active| active.ptr_eq(&inner.store));
-        match Arc::try_unwrap(inner) {
-            Ok(_last_inner) => {
-                if matches_slot {
-                    *slot = None;
-                }
-            }
-            Err(still_shared) => {
-                drop(still_shared);
-            }
-        }
-    }
-    })
+        if app.is_null() { return; }
+        let inner = unsafe { Box::from_raw(app) }.inner;
+        let mut slot = active_app_store_slot().lock().unwrap_or_else(|e| e.into_inner());
+        let matches_slot = slot.as_ref().is_some_and(|active| active.ptr_eq(&inner.store));
+        if Arc::try_unwrap(inner).is_ok() && matches_slot { *slot = None; }
+    });
 }
 
 /// Retain an additional handle pointing to the same `NolaCoreApplication` store.
-///
 /// # Safety
 /// `app` must be null or a valid pointer returned by `nola_core_application_open`.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_mobile_mcp_retain(
-    app: *mut NolaCoreApplication,
-) -> *mut NolaCoreApplication {
+pub unsafe extern "C" fn nola_core_mobile_mcp_retain(app: *mut NolaCoreApplication) -> *mut NolaCoreApplication {
     ffi_catch_ptr(|| {
-    if app.is_null() {
-        return std::ptr::null_mut();
-    }
-    let app_ref = unsafe { &*app };
-    Box::into_raw(Box::new(NolaCoreApplication {
-        inner: Arc::clone(&app_ref.inner),
-    }))
+        if app.is_null() { return std::ptr::null_mut(); }
+        Box::into_raw(Box::new(NolaCoreApplication { inner: Arc::clone(&unsafe { &*app }.inner) }))
     })
 }
 
 /// Execute a JSON envelope against an opened `NolaCoreApplication` and return an owned JSON C string.
-///
 /// # Safety
 /// `app` must be valid; `json_ptr` must point to `json_len` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_application_execute(
-    app: *mut NolaCoreApplication,
-    json_ptr: *const u8,
-    json_len: usize,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_core_application_execute(app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize) -> *mut c_char {
     ffi_catch_cstr(|| {
-    if app.is_null() || json_ptr.is_null() {
-        return to_owned_c_json(json!({
-            "status": "rejected",
-            "error": {"code": "invalid_argument", "message": "null pointer"},
-            "error_detail": ffi_canonical_error("invalid_argument", "null pointer")
+        let rej = |msg: &str| to_owned_c_json(json!({
+            "status": "rejected", "error": {"code": "invalid_argument", "message": msg},
+            "error_detail": ffi_canonical_error("invalid_argument", msg)
         }));
-    }
-    let app_ref = unsafe { &*app };
-    let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-        return to_owned_c_json(json!({
-            "status": "rejected",
-            "error": {"code": "invalid_argument", "message": "invalid json"},
-            "error_detail": ffi_canonical_error("invalid_argument", "invalid json")
-        }));
-    };
-    let resp = handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req);
-    to_owned_c_json(resp)
+        if app.is_null() || json_ptr.is_null() { return rej("null pointer"); }
+        let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else { return rej("invalid json"); };
+        let inner = &unsafe { &*app }.inner;
+        to_owned_c_json(handle_envelope(&inner.store, &inner.suite, &req))
     })
 }
 
-/// Submit an idempotent command envelope wrapped in the mobile outer envelope `{"ok": true, "result": <Receipt>}`.
-///
+/// Submit an idempotent command envelope wrapped in `{"ok": true, "result": <Receipt>}`.
 /// # Safety
 /// `app` must be valid; `json_ptr` must point to `json_len` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_application_submit(
-    app: *mut NolaCoreApplication,
-    json_ptr: *const u8,
-    json_len: usize,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_core_application_submit(app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize) -> *mut c_char {
     ffi_catch_cstr(|| {
-        if app.is_null() {
-            return ffi_err("null_application", "null application handle");
-        }
-        let app_ref = unsafe { &*app };
-        let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-            return ffi_err("invalid_json", "invalid json request");
-        };
-        let receipt = handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req);
+        if app.is_null() { return ffi_err("null_application", "null application handle"); }
+        let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else { return ffi_err("invalid_json", "invalid json request"); };
+        let inner = &unsafe { &*app }.inner;
+        let receipt = handle_envelope(&inner.store, &inner.suite, &req);
         if receipt.str_any(&["status"]) == Some("rejected") {
             if let Some(err) = receipt.get("error").filter(|e| e.str_any(&["code"]) == Some("invalid_command")) {
                 return to_owned_c_json(json!({"ok": false, "error": err, "result": receipt}));
@@ -559,266 +324,151 @@ pub unsafe extern "C" fn nola_core_application_submit(
 }
 
 /// Dispatch trusted expert-host operations against the application store.
-/// Handles both `{request_id, operation}` (Android/iOS/macOS) and `{request_id, command}` envelopes,
-/// returning `{"ok": true, "request_id": ..., "result": ...}`.
-///
 /// # Safety
 /// `app` must be valid; `json_ptr` must point to `json_len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_application_expert_host_operation(
-    app: *mut NolaCoreApplication,
-    json_ptr: *const u8,
-    json_len: usize,
+    app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize,
 ) -> *mut c_char {
     ffi_catch_cstr(|| {
-    if app.is_null() || json_ptr.is_null() {
-        return to_owned_c_json(json!({
-            "ok": false,
-            "request_id": "",
-            "error": {
-                "code": "null_pointer",
-                "message": "null application or request pointer",
-                "outcome_pending": false
-            }
+        let host_err = |code: &str, msg: &str| to_owned_c_json(json!({
+            "ok": false, "request_id": "", "error": {"code": code, "message": msg, "outcome_pending": false}
         }));
-    }
-    let app_ref = unsafe { &*app };
-    let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-        return to_owned_c_json(json!({
-            "ok": false,
-            "request_id": "",
-            "error": {
-                "code": "invalid_json",
-                "message": "invalid json request",
-                "outcome_pending": false
-            }
-        }));
-    };
-    let req_id = req.str_or(&["request_id"], "")
-        .to_string();
-    let client_id = req.str_or(&["client_id"], "");
-
-    let envelope_resp = if req.get("command").is_some() {
-        handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req)
-    } else if let Some(op_val) = req.get("operation") {
-        let wrapped_native = json!({
-            "request_id": req_id,
-            "client_id": client_id,
-            "command": {
-                "type": "native_expert_host_operation",
-                "operation": op_val
-            }
-        });
-        handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &wrapped_native)
-    } else {
-        handle_envelope(&app_ref.inner.store, &app_ref.inner.suite, &req)
-    };
-
-    if envelope_resp.str_any(&["status"]) == Some("committed") {
-        let res = envelope_resp.get("result").cloned().unwrap_or(Value::Null);
-        to_owned_c_string(
-            json!({
-                "ok": true,
-                "request_id": req_id,
-                "result": res
-            })
-            .to_string(),
-        )
-    } else {
-        let mut err = envelope_resp
-            .get("error")
-            .cloned()
-            .unwrap_or_else(|| json!({"code": "rejected", "message": "operation rejected"}));
+        if app.is_null() || json_ptr.is_null() { return host_err("null_pointer", "null application or request pointer"); }
+        let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else { return host_err("invalid_json", "invalid json request"); };
+        let req_id = req.str_or(&["request_id"], "").to_string();
+        let inner = &unsafe { &*app }.inner;
+        let envelope_resp = if req.get("command").is_none() && req.get("operation").is_some() {
+            let wrapped = json!({
+                "request_id": req_id, "client_id": req.str_or(&["client_id"], ""),
+                "command": {"type": "native_expert_host_operation", "operation": req["operation"]}
+            });
+            handle_envelope(&inner.store, &inner.suite, &wrapped)
+        } else {
+            handle_envelope(&inner.store, &inner.suite, &req)
+        };
+        if envelope_resp.str_any(&["status"]) == Some("committed") {
+            return to_owned_c_string(json!({"ok": true, "request_id": req_id, "result": envelope_resp.get("result").cloned().unwrap_or(Value::Null)}).to_string());
+        }
+        let mut err = envelope_resp.get("error").cloned().unwrap_or_else(|| json!({"code": "rejected", "message": "operation rejected"}));
         if let Some(obj) = err.as_object_mut() {
-            obj.entry("outcome_pending".to_string())
-                .or_insert_with(|| json!(false));
+            obj.entry("outcome_pending".to_string()).or_insert_with(|| json!(false));
             obj.insert("request_id".into(), json!(req_id));
         } else {
-            err = json!({
-                "code": "rejected",
-                "message": err.to_string(),
-                "outcome_pending": false,
-                "request_id": req_id
-            });
+            err = json!({"code": "rejected", "message": err.to_string(), "outcome_pending": false, "request_id": req_id});
         }
-        to_owned_c_json(json!({
-            "ok": false,
-            "request_id": req_id,
-            "error": err
-        }))
-    }
+        to_owned_c_json(json!({"ok": false, "request_id": req_id, "error": err}))
     })
 }
 
 /// Attest an edited resend host policy against the application store.
-/// Validates `core_config` and `submission` structure and verifies target conversation/prepared resend
-/// existence and consistency against `app.inner.store`.
-///
 /// # Safety
 /// `app` must be valid; `target_ptr`/`config_ptr` must point to readable bytes when lengths > 0.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_application_attest_resend_host_policy(
-    app: *mut NolaCoreApplication,
-    target_ptr: *const u8,
-    target_len: usize,
-    config_ptr: *const u8,
-    config_len: usize,
+    app: *mut NolaCoreApplication, target_ptr: *const u8, target_len: usize, config_ptr: *const u8, config_len: usize,
 ) -> *mut c_char {
     ffi_catch_cstr(|| {
-        if app.is_null() {
-            return ffi_err("null_application", "null application handle");
-        }
+        let rej = |msg: &str| ffi_err("resend_host_policy_rejected", msg);
+        if app.is_null() { return ffi_err("null_application", "null application handle"); }
         if target_ptr.is_null() || target_len == 0 || target_len > 512 {
             return ffi_err("invalid_argument", "target must be non-empty and <= 512 bytes");
         }
-        let target_str = match std::str::from_utf8(unsafe { std::slice::from_raw_parts(target_ptr, target_len) }) {
-            Ok(s) if !s.trim().is_empty() => s.trim(),
-            _ => return ffi_err("invalid_argument", "target must be non-empty UTF-8"),
-        };
-        let Some(config) = (unsafe { parse_json_slice(config_ptr, config_len) }) else {
-            return ffi_err("resend_host_policy_rejected", "host policy configuration must be valid JSON");
-        };
-        let Some(cfg_obj) = config.as_object() else {
-            return ffi_err("resend_host_policy_rejected", "host policy configuration must be a JSON object");
-        };
-        let Some(core_config) = cfg_obj.get("core_config").filter(|v| v.is_object()) else {
-            return ffi_err("resend_host_policy_rejected", "missing required 'core_config' object");
-        };
-        let Some(submission) = cfg_obj.get("submission").filter(|v| v.is_object()) else {
-            return ffi_err("resend_host_policy_rejected", "missing required 'submission' object");
-        };
-
+        let Some(target_str) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(target_ptr, target_len) }).ok().map(str::trim).filter(|s| !s.is_empty())
+        else { return ffi_err("invalid_argument", "target must be non-empty UTF-8"); };
+        let Some(config) = (unsafe { parse_json_slice(config_ptr, config_len) }) else { return rej("host policy configuration must be valid JSON"); };
+        let Some(cfg_obj) = config.as_object() else { return rej("host policy configuration must be a JSON object"); };
+        let Some(core_config) = cfg_obj.get("core_config").filter(|v| v.is_object()) else { return rej("missing required 'core_config' object"); };
+        let Some(submission) = cfg_obj.get("submission").filter(|v| v.is_object()) else { return rej("missing required 'submission' object"); };
         let store = &(unsafe { &*app }).inner.store;
-        let session = store.get_session(target_str).ok().flatten();
-        let prepared_edited = store.kv_opt(&format!("prepared_edited_resend:{target_str}"));
-        let prepared_in_place = store.kv_opt(&format!("prepared_in_place_resend:{target_str}"));
-        if session.is_none() && prepared_edited.is_none() && prepared_in_place.is_none() {
-            return ffi_err("resend_host_policy_rejected", "target conversation or prepared resend does not exist in store");
+        let prepared = store.kv_opt(&format!("prepared_edited_resend:{target_str}"))
+            .or_else(|| store.kv_opt(&format!("prepared_in_place_resend:{target_str}")));
+        if store.get_session(target_str).ok().flatten().is_none() && prepared.is_none() {
+            return rej("target conversation or prepared resend does not exist in store");
         }
         if core_config.str_non_empty(&["conversation_id", "session_id"]).is_some_and(|c| c != target_str) {
-            return ffi_err("resend_host_policy_rejected", "core_config conversation_id does not match target");
+            return rej("core_config conversation_id does not match target");
         }
         if submission.str_non_empty(&["conversation_id"]).is_some_and(|c| c != target_str) {
-            return ffi_err("resend_host_policy_rejected", "submission conversation_id does not match target");
+            return rej("submission conversation_id does not match target");
         }
-        if let Some(prepared) = prepared_edited.as_ref().or(prepared_in_place.as_ref()) {
-            if prepared.str_non_empty(&["conversation_id"]).is_some_and(|c| c != target_str) {
-                return ffi_err("resend_host_policy_rejected", "prepared resend record conversation_id mismatch");
+        if let Some(prep) = prepared.as_ref() {
+            if prep.str_non_empty(&["conversation_id"]).is_some_and(|c| c != target_str) {
+                return rej("prepared resend record conversation_id mismatch");
             }
-            if let (Some(prep_msg), Some(sub_msg)) = (
-                prepared.str_any(&["target_message_id", "message_id"]),
-                submission.str_any(&["target_message_id", "message_id"]),
-            ) {
-                if prep_msg != sub_msg {
-                    return ffi_err("resend_host_policy_rejected", "submission message_id does not match prepared resend target");
-                }
+            if let (Some(pm), Some(sm)) = (prep.str_any(&["target_message_id", "message_id"]), submission.str_any(&["target_message_id", "message_id"])) {
+                if pm != sm { return rej("submission message_id does not match prepared resend target"); }
             }
         }
         let digest = sha256_hex(json!({"target": target_str, "core_config": core_config, "submission": submission}).to_string().as_bytes());
         let _ = store.set_kv(&format!("resend_attestation:{target_str}"), &json!({
-            "attested": true, "target": target_str, "conversation_id": target_str,
-            "policy_digest": digest, "attested_at_ms": now_ms()
+            "attested": true, "target": target_str, "conversation_id": target_str, "policy_digest": digest, "attested_at_ms": now_ms()
         }));
         ffi_ok(json!({"attested": true, "target": target_str, "conversation_id": target_str, "policy_digest": digest}))
     })
 }
 
 /// Ingest personal intelligence events, memory candidates, and task outcomes into SQLite FTS5.
-///
 /// # Safety
 /// `app` must be valid; `json_ptr` must point to `json_len` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_application_intelligence_ingest(
-    app: *mut NolaCoreApplication,
-    json_ptr: *const u8,
-    json_len: usize,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_core_application_intelligence_ingest(app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize) -> *mut c_char {
     ffi_catch_cstr(|| {
-    if app.is_null() {
-        return to_owned_c_string(json!({"ok": false, "error": "null application"}).to_string());
-    }
-    let app_ref = unsafe { &*app };
-    let Some(request) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-        return to_owned_c_string(json!({"ok":false,"error":"invalid_argument"}).to_string());
-    };
-    let result = crate::memory_control::ingest(&app_ref.inner.store, &request)
-        .unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()}));
-    to_owned_c_string(result.to_string())
+        if app.is_null() { return to_owned_c_string(json!({"ok": false, "error": "null application"}).to_string()); }
+        let Some(request) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
+            return to_owned_c_string(json!({"ok": false, "error": "invalid_argument"}).to_string());
+        };
+        let result = crate::memory_control::ingest(&unsafe { &*app }.inner.store, &request)
+            .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
+        to_owned_c_string(result.to_string())
     })
 }
 
 /// Recall matching intelligence memory items and build formatted recall context.
-///
 /// # Safety
 /// `app` must be valid; `json_ptr` must point to `json_len` readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_application_intelligence_recall(
-    app: *mut NolaCoreApplication,
-    json_ptr: *const u8,
-    json_len: usize,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_core_application_intelligence_recall(app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize) -> *mut c_char {
     ffi_catch_cstr(|| {
-    if app.is_null() {
-        return to_owned_c_string(json!({"ok": false, "context": "", "items": []}).to_string());
-    }
-    let app_ref = unsafe { &*app };
-    let req = unsafe { parse_json_slice(json_ptr, json_len) }.unwrap_or_else(|| json!({}));
-    let query = req.str_or(&["query"], "");
-    let limit = req.u64_any(&["limit"]).unwrap_or(20) as usize;
-    let items: Vec<_> = nola_modules::memory::public_recall(&app_ref.inner.store, query, None, limit)
-        .unwrap_or_default().into_iter().take(limit).map(|rec| rec.item).collect();
-    let context = items
-        .iter()
-        .map(|i| format!("- {}: {}", i.title, i.content))
-        .collect::<Vec<_>>()
-        .join("\n");
-    to_owned_c_string(json!({"ok": true, "context": context, "items": items}).to_string())
+        if app.is_null() { return to_owned_c_string(json!({"ok": false, "context": "", "items": []}).to_string()); }
+        let req = unsafe { parse_json_slice(json_ptr, json_len) }.unwrap_or_else(|| json!({}));
+        let limit = req.u64_any(&["limit"]).unwrap_or(20) as usize;
+        let items: Vec<_> = nola_modules::memory::public_recall(&unsafe { &*app }.inner.store, req.str_or(&["query"], ""), None, limit)
+            .unwrap_or_default().into_iter().take(limit).map(|rec| rec.item).collect();
+        let context = items.iter().map(|i| format!("- {}: {}", i.title, i.content)).collect::<Vec<_>>().join("\n");
+        to_owned_c_string(json!({"ok": true, "context": context, "items": items}).to_string())
     })
 }
 
-/// Snapshot stored intelligence state in schema v1 format (`events`, `memories`, `strategies`, `outcomes`).
-///
+/// Snapshot stored intelligence state in schema v1 format.
 /// # Safety
 /// `app` must be valid.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
-    app: *mut NolaCoreApplication,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(app: *mut NolaCoreApplication) -> *mut c_char {
     ffi_catch_cstr(|| {
-    if app.is_null() {
-        return to_owned_c_string(
-            json!({"schema_version": 1, "events": [], "memories": [], "strategies": [], "outcomes": []})
-                .to_string(),
-        );
-    }
-    let app_ref = unsafe { &*app };
-    crate::memory_control::intelligence_snapshot(&app_ref.inner.store)
-        .map(|value| to_owned_c_string(value.to_string())).unwrap_or(std::ptr::null_mut())
+        if app.is_null() {
+            return to_owned_c_string(json!({"schema_version": 1, "events": [], "memories": [], "strategies": [], "outcomes": []}).to_string());
+        }
+        crate::memory_control::intelligence_snapshot(&unsafe { &*app }.inner.store)
+            .map(|v| to_owned_c_string(v.to_string())).unwrap_or(std::ptr::null_mut())
     })
 }
 
 /// Clear stored intelligence memory items across all intelligence namespaces.
-///
 /// # Safety
 /// `app` must be valid.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_application_intelligence_clear(
-    app: *mut NolaCoreApplication,
-) -> bool {
+pub unsafe extern "C" fn nola_core_application_intelligence_clear(app: *mut NolaCoreApplication) -> bool {
     ffi_catch_bool(|| {
-    if app.is_null() {
-        return false;
-    }
-    let app_ref = unsafe { &*app };
-    app_ref.inner.store.with_write_tx(|tx| {
-        for item in tx.memory_snapshot()? {
-            if matches!(item.namespace.as_str(), "intelligence" | "intelligence:event"
-                | "intelligence:memory" | "intelligence:outcome") {
-                tx.delete_memory(&item.id)?;
+        if app.is_null() { return false; }
+        unsafe { &*app }.inner.store.with_write_tx(|tx| {
+            for item in tx.memory_snapshot()? {
+                if matches!(item.namespace.as_str(), "intelligence" | "intelligence:event" | "intelligence:memory" | "intelligence:outcome") {
+                    tx.delete_memory(&item.id)?;
+                }
             }
-        }
-        Ok(())
-    }).is_ok()
+            Ok(())
+        }).is_ok()
     })
 }
 
@@ -840,16 +490,10 @@ ffi_json_opt_fn!(nola_core_context_plan, |req| {
     })
 });
 
-#[no_mangle]
-pub unsafe extern "C" fn nola_core_context_prepare(json_ptr: *const u8, json_len: usize) -> *mut c_char {
-    ffi_catch_cstr(|| {
-        let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-            return std::ptr::null_mut();
-        };
-        let messages = req.arr_any(&["messages"]).cloned().unwrap_or_default();
-        to_owned_c_json(crate::context_preparation::prepare(&req, messages, false))
-    })
-}
+ffi_json_opt_fn!(nola_core_context_prepare, |req| {
+    let messages = req.arr_any(&["messages"]).cloned().unwrap_or_default();
+    crate::context_preparation::prepare(&req, messages, false)
+});
 
 ffi_json_opt_fn!(nola_core_memory_select_json, |req| {
     let mode = req.str_or(&["mode"], "on_demand");
@@ -919,142 +563,63 @@ ffi_json_opt_fn!(nola_core_memory_select_json, |req| {
 
 fn parse_timestamp_utc(val: &Value) -> Option<DateTime<Utc>> {
     if let Some(s) = val.as_str() {
-        return DateTime::parse_from_rfc3339(s.trim())
-            .ok()
-            .map(|dt| dt.with_timezone(&Utc));
+        return DateTime::parse_from_rfc3339(s.trim()).ok().map(|dt| dt.with_timezone(&Utc));
     }
-    if let Some(n) = val.as_i64() {
-        // Distinguish epoch milliseconds (>= 10^12) vs epoch seconds
-        if n.abs() >= 1_000_000_000_000 {
-            return DateTime::from_timestamp_millis(n);
-        }
-        return DateTime::from_timestamp(n, 0);
-    }
-    None
+    val.as_i64().and_then(|n| {
+        if n.abs() >= 1_000_000_000_000 { DateTime::from_timestamp_millis(n) } else { DateTime::from_timestamp(n, 0) }
+    })
 }
 
-fn validate_data_source_contract(
-    contract: &Value,
-    expected_source_id: &str,
-) -> Result<(), &'static str> {
-    let Some(obj) = contract.as_object() else {
-        return Err("contract_invalid");
-    };
-    if obj.is_empty() {
-        return Err("contract_invalid");
-    }
-    if let Some(state) = obj.str_any(&["validationState", "validation_state"])
-    {
-        if state.eq_ignore_ascii_case("failed") {
-            return Err("validation_failed");
-        }
+fn validate_data_source_contract(contract: &Value, expected_source_id: &str) -> Result<(), &'static str> {
+    let Some(obj) = contract.as_object().filter(|o| !o.is_empty()) else { return Err("contract_invalid") };
+    if obj.str_any(&["validationState", "validation_state"]).is_some_and(|s| s.eq_ignore_ascii_case("failed")) {
+        return Err("validation_failed");
     }
     if let Some(cid_val) = obj.get("sourceId").or_else(|| obj.get("source_id")) {
-        let Some(cid) = cid_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-            return Err("contract_invalid");
-        };
-        if !expected_source_id.is_empty() && cid != expected_source_id {
-            return Err("contract_invalid");
-        }
+        let Some(cid) = cid_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else { return Err("contract_invalid") };
+        if !expected_source_id.is_empty() && cid != expected_source_id { return Err("contract_invalid"); }
     }
-    // Full DataSourceContract structural check when connector/recipe fields are present
-    let has_full_contract_shape = obj.contains_key("connectorId")
-        || obj.contains_key("connector_id")
-        || obj.contains_key("readRecipe")
-        || obj.contains_key("read_recipe")
-        || obj.contains_key("readerDescription")
-        || obj.contains_key("reader_description");
-    if has_full_contract_shape {
-        let connector_id = obj.str_or(&["connectorId", "connector_id"], "")
-            .trim();
-        let connector_ver = obj.u64_any(&["connectorVersion", "connector_version"])
-            .unwrap_or(0);
-        let reader_desc = obj.str_or(&["readerDescription", "reader_description"], "")
-            .trim();
-        if connector_id.is_empty() || connector_ver == 0 || reader_desc.is_empty() {
-            return Err("contract_invalid");
-        }
-        let recipe = obj.get("readRecipe").or_else(|| obj.get("read_recipe"));
-        let Some(recipe_obj) = recipe.and_then(|v| v.as_object()) else {
+    let has_full = ["connectorId", "connector_id", "readRecipe", "read_recipe", "readerDescription", "reader_description"]
+        .iter().any(|k| obj.contains_key(*k));
+    if has_full {
+        let connector_id = obj.str_or(&["connectorId", "connector_id"], "").trim();
+        let connector_ver = obj.u64_any(&["connectorVersion", "connector_version"]).unwrap_or(0);
+        let reader_desc = obj.str_or(&["readerDescription", "reader_description"], "").trim();
+        if connector_id.is_empty() || connector_ver == 0 || reader_desc.is_empty() { return Err("contract_invalid"); }
+        let Some(recipe_obj) = obj.get("readRecipe").or_else(|| obj.get("read_recipe")).and_then(Value::as_object) else {
             return Err("contract_invalid");
         };
         let method = recipe_obj.str_or(&["method"], "unknown");
-        let op_id = recipe_obj.str_or(&["operationId", "operation_id"], "")
-            .trim();
-        let out_type = recipe_obj
-            .get("outputSchema")
-            .or_else(|| recipe_obj.get("output_schema"))
-            .and_then(|s| s.get("type"))
-            .and_then(|v| v.as_str());
-        let valid_out_type = out_type.is_some_and(|k| {
-            matches!(
-                k,
-                "array" | "object" | "string" | "number" | "integer" | "boolean" | "null"
-            )
-        });
-        if method.eq_ignore_ascii_case("unknown") || op_id.is_empty() || !valid_out_type {
-            return Err("contract_invalid");
-        }
-        let schema_fields_non_empty = obj.arr_any(&["schemaFields", "schema_fields"])
-            .is_some_and(|a| !a.is_empty());
-        let scalar_output = out_type.is_some_and(|k| k != "object" && k != "array");
-        if !schema_fields_non_empty && !scalar_output {
-            return Err("contract_invalid");
-        }
+        let op_id = recipe_obj.str_or(&["operationId", "operation_id"], "").trim();
+        let out_type = recipe_obj.get("outputSchema").or_else(|| recipe_obj.get("output_schema"))
+            .and_then(|s| s.get("type")).and_then(Value::as_str);
+        let valid_out = out_type.is_some_and(|k| matches!(k, "array" | "object" | "string" | "number" | "integer" | "boolean" | "null"));
+        if method.eq_ignore_ascii_case("unknown") || op_id.is_empty() || !valid_out { return Err("contract_invalid"); }
+        let has_fields = obj.arr_any(&["schemaFields", "schema_fields"]).is_some_and(|a| !a.is_empty());
+        if !has_fields && !out_type.is_some_and(|k| k != "object" && k != "array") { return Err("contract_invalid"); }
     }
     Ok(())
 }
 
-fn is_data_source_contract_stale(
-    contract: &Value,
-    now: DateTime<Utc>,
-) -> Result<bool, &'static str> {
-    let Some(obj) = contract.as_object() else {
-        return Err("contract_invalid");
-    };
+fn is_data_source_contract_stale(contract: &Value, now: DateTime<Utc>) -> Result<bool, &'static str> {
+    let Some(obj) = contract.as_object() else { return Err("contract_invalid") };
     let future_skew = chrono::Duration::minutes(5);
-    // Schema A: `lastRefreshedAt` + `ttlSeconds`
-    let refreshed_val = obj
-        .get("lastRefreshedAt")
-        .or_else(|| obj.get("last_refreshed_at"));
+    let refreshed_val = obj.get("lastRefreshedAt").or_else(|| obj.get("last_refreshed_at"));
     let ttl_val = obj.get("ttlSeconds").or_else(|| obj.get("ttl_seconds"));
     if refreshed_val.is_some() || ttl_val.is_some() {
-        let Some(refreshed_at) = refreshed_val.and_then(parse_timestamp_utc) else {
-            return Ok(true);
-        };
-        let ttl_secs = ttl_val.and_then(|v| v.as_i64()).ok_or("contract_invalid")?;
-        if ttl_secs < 0 {
-            return Err("contract_invalid");
-        }
-        if refreshed_at > now + future_skew {
-            return Ok(true);
-        }
-        let age_secs = now.signed_duration_since(refreshed_at).num_seconds();
-        return Ok(age_secs > ttl_secs);
+        let Some(refreshed_at) = refreshed_val.and_then(parse_timestamp_utc) else { return Ok(true) };
+        let ttl_secs = ttl_val.and_then(Value::as_i64).ok_or("contract_invalid")?;
+        if ttl_secs < 0 { return Err("contract_invalid"); }
+        return Ok(refreshed_at > now + future_skew || now.signed_duration_since(refreshed_at).num_seconds() > ttl_secs);
     }
-
-    // Schema B: `observedAt` / `validatedAt` + `maximumAgeMinutes` (Apple/Android canonical contract)
-    // Apple encodes an absent observation as JSON null. Fall back to validation
-    // only for missing observations, never for malformed non-null timestamps.
     let observed = obj.get("observedAt").or_else(|| obj.get("observed_at"));
-    let observed_val = observed
-        .filter(|v| !v.is_null())
-        .or_else(|| obj.get("validatedAt"))
-        .or_else(|| obj.get("validated_at"))
-        .or(observed);
-    let max_age_min = obj.u64_any(&["maximumAgeMinutes", "maximum_age_minutes"]);
-    if let (Some(obs_v), Some(max_min)) = (observed_val, max_age_min) {
-        let Some(observed_at) = parse_timestamp_utc(obs_v) else {
-            return Err("contract_invalid");
-        };
-        if observed_at > now + future_skew {
-            return Ok(true);
-        }
+    let observed_val = observed.filter(|v| !v.is_null())
+        .or_else(|| obj.get("validatedAt")).or_else(|| obj.get("validated_at")).or(observed);
+    if let (Some(obs_v), Some(max_min)) = (observed_val, obj.u64_any(&["maximumAgeMinutes", "maximum_age_minutes"])) {
+        let observed_at = parse_timestamp_utc(obs_v).ok_or("contract_invalid")?;
         let capped_secs = (max_min.min(10_080) as i64) * 60;
-        let age_secs = now.signed_duration_since(observed_at).num_seconds();
-        return Ok(age_secs > capped_secs);
+        return Ok(observed_at > now + future_skew || now.signed_duration_since(observed_at).num_seconds() > capped_secs);
     }
-
     Ok(false)
 }
 
@@ -1113,69 +678,27 @@ ffi_json_opt_fn!(nola_core_resource_access_evaluate_json, |req| {
 
 fn risk_rank(risk: &str) -> u8 {
     match risk {
-        "read_only" => 0,
-        "low" => 1,
-        "local_write" | "write" | "medium" => 2,
-        "external_write" | "network" | "high" => 3,
-        "destructive" | "critical" | "unrestricted" => 4,
-        _ => 2,
+        "read_only" => 0, "low" => 1, "local_write" | "write" | "medium" => 2,
+        "external_write" | "network" | "high" => 3, "destructive" | "critical" | "unrestricted" => 4, _ => 2,
     }
 }
 
-fn canonical_registered_tool_metadata(
-    tool: &Value,
-) -> Option<(&'static str, &'static str, &'static str)> {
-    let handler_id = tool.str_or(&["handler_id"], "");
-    let tool_id = tool.str_or(&["tool_id"], "");
-    match (handler_id, tool_id) {
-        ("android.files.read" | "device_read_file", _) | (_, "device_read_file") => {
-            Some(("files_read", "scoped_resource", "read_only"))
-        }
-        ("android.files.write" | "device_write_file", _) | (_, "device_write_file") => {
-            Some(("files_write", "scoped_resource", "local_write"))
-        }
-        ("android.clipboard.read" | "device_clipboard_read", _) | (_, "device_clipboard_read") => {
-            Some(("clipboard", "agent_approval", "read_only"))
-        }
-        ("android.clipboard.write" | "device_clipboard_write", _)
-        | (_, "device_clipboard_write") => Some(("clipboard", "agent_approval", "local_write")),
-        ("android.location.current" | "device_get_location", _) | (_, "device_get_location") => {
-            Some(("location", "runtime_permission", "read_only"))
-        }
-        ("android.calendar.search" | "device_search_calendar_events", _)
-        | (_, "device_search_calendar_events") => {
-            Some(("calendar", "runtime_permission", "read_only"))
-        }
-        ("android.calendar.create" | "device_create_calendar_event", _)
-        | (_, "device_create_calendar_event") => {
-            Some(("calendar", "runtime_permission", "local_write"))
-        }
-        ("android.memory.search" | "memory_search", _) | (_, "memory_search") => {
-            Some(("none", "none", "read_only"))
-        }
-        ("android.skills.invoke" | "android.skills.read_resource", _)
-        | (_, "skill_invoke" | "device_skill_read_resource") => {
-            Some(("skill_context", "none", "read_only"))
-        }
-        ("android.skills.find", _) | (_, "device_github_skill_find") => {
-            Some(("network", "none", "read_only"))
-        }
-        ("android.skills.install", _) | (_, "device_github_skill_install") => {
-            Some(("network", "agent_approval", "external_write"))
-        }
-        ("android.web.search" | "device.web.search" | "web_search", _) | (_, "web_search") => {
-            Some(("network", "none", "read_only"))
-        }
-        ("android.web.fetch" | "device.web.fetch" | "web_fetch", _) | (_, "web_fetch") => {
-            Some(("network", "none", "read_only"))
-        }
-        ("android.experts.list" | "device.experts.list" | "list_experts", _)
-        | (_, "list_experts") => Some(("none", "none", "read_only")),
-        ("android.experts.delegate" | "device.experts.delegate" | "delegate_expert", _)
-        | (_, "delegate_expert") => Some(("none", "none", "read_only")),
-        ("android.core.ui.publish" | "render_ui", _) | (_, "render_ui") => {
-            Some(("none", "none", "read_only"))
-        }
+fn canonical_registered_tool_metadata(tool: &Value) -> Option<(&'static str, &'static str, &'static str)> {
+    match (tool.str_or(&["handler_id"], ""), tool.str_or(&["tool_id"], "")) {
+        ("android.files.read" | "device_read_file", _) | (_, "device_read_file") => Some(("files_read", "scoped_resource", "read_only")),
+        ("android.files.write" | "device_write_file", _) | (_, "device_write_file") => Some(("files_write", "scoped_resource", "local_write")),
+        ("android.clipboard.read" | "device_clipboard_read", _) | (_, "device_clipboard_read") => Some(("clipboard", "agent_approval", "read_only")),
+        ("android.clipboard.write" | "device_clipboard_write", _) | (_, "device_clipboard_write") => Some(("clipboard", "agent_approval", "local_write")),
+        ("android.location.current" | "device_get_location", _) | (_, "device_get_location") => Some(("location", "runtime_permission", "read_only")),
+        ("android.calendar.search" | "device_search_calendar_events", _) | (_, "device_search_calendar_events") => Some(("calendar", "runtime_permission", "read_only")),
+        ("android.calendar.create" | "device_create_calendar_event", _) | (_, "device_create_calendar_event") => Some(("calendar", "runtime_permission", "local_write")),
+        ("android.memory.search" | "memory_search" | "android.experts.list" | "device.experts.list" | "list_experts"
+            | "android.experts.delegate" | "device.experts.delegate" | "delegate_expert" | "android.core.ui.publish" | "render_ui", _)
+            | (_, "memory_search" | "list_experts" | "delegate_expert" | "render_ui") => Some(("none", "none", "read_only")),
+        ("android.skills.invoke" | "android.skills.read_resource", _) | (_, "skill_invoke" | "device_skill_read_resource") => Some(("skill_context", "none", "read_only")),
+        ("android.skills.find" | "android.web.search" | "device.web.search" | "web_search" | "android.web.fetch" | "device.web.fetch" | "web_fetch", _)
+            | (_, "device_github_skill_find" | "web_search" | "web_fetch") => Some(("network", "none", "read_only")),
+        ("android.skills.install", _) | (_, "device_github_skill_install") => Some(("network", "agent_approval", "external_write")),
         _ => None,
     }
 }
@@ -1183,23 +706,13 @@ fn canonical_registered_tool_metadata(
 fn declared_tool_metadata(tool: &Value) -> (String, String, String) {
     let reg = canonical_registered_tool_metadata(tool);
     let effect = tool.str_non_empty(&["effect"]);
-    let capability = tool.str_non_empty(&["capability"])
-        .or_else(|| reg.map(|(c, _, _)| c))
-        .unwrap_or("general")
-        .to_string();
+    let capability = tool.str_non_empty(&["capability"]).or_else(|| reg.map(|(c, _, _)| c)).unwrap_or("general").to_string();
     let default_perm = match effect {
-        Some("read_only") => "none",
-        Some("local_write" | "write") => "scoped_resource",
+        Some("read_only") => "none", Some("local_write" | "write") => "scoped_resource",
         _ => reg.map(|(_, p, _)| p).unwrap_or("agent_approval"),
     };
-    let permission = tool.str_non_empty(&["permission"])
-        .unwrap_or(default_perm)
-        .to_string();
-    let risk = tool.str_non_empty(&["risk"])
-        .or(effect)
-        .or_else(|| reg.map(|(_, _, r)| r))
-        .unwrap_or("medium")
-        .to_string();
+    let permission = tool.str_non_empty(&["permission"]).unwrap_or(default_perm).to_string();
+    let risk = tool.str_non_empty(&["risk"]).or(effect).or_else(|| reg.map(|(_, _, r)| r)).unwrap_or("medium").to_string();
     (capability, permission, risk)
 }
 
@@ -1296,71 +809,39 @@ ffi_json_opt_fn!(nola_core_tool_policy_resolve, |req| {
     })
 });
 
-/// Fail-closed check whether an MCP tool invocation is permitted under mobile/macOS tool policy.
-/// Accepts BOTH nested `{"policy": {...}, "descriptor": {...}}` (macOS) AND flat top-level fields.
-///
-/// # Safety
-/// `json_ptr` must point to `json_len` readable UTF-8 bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_tool_policy_mcp_allowed(
-    json_ptr: *const u8,
-    json_len: usize,
-) -> bool {
+pub unsafe extern "C" fn nola_core_tool_policy_mcp_allowed(json_ptr: *const u8, json_len: usize) -> bool {
     ffi_catch_bool(|| {
-    let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
-        return false;
-    };
-
-    let policy = req.get("policy");
-    let desc = req.get("descriptor");
-
-    let Some(tool_id) = desc.and_then(|d| d.str_non_empty(&["tool_id", "id", "tool_name", "name"]))
-        .or_else(|| req.str_non_empty(&["tool_id", "tool_name", "id"])) else { return false };
-    for source in [Some(&req), policy, desc].into_iter().flatten() {
-        if source.bool_any(&["denied"]) == Some(true)
-            || source.bool_any(&["enabled"]) == Some(false)
-            || source.str_any(&["authorization"]).is_some_and(|a| !matches!(a, "granted" | "not_required")) {
-            return false;
+        let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else { return false };
+        let (policy, desc) = (req.get("policy"), req.get("descriptor"));
+        let Some(tool_id) = desc.and_then(|d| d.str_non_empty(&["tool_id", "id", "tool_name", "name"]))
+            .or_else(|| req.str_non_empty(&["tool_id", "tool_name", "id"])) else { return false };
+        for source in [Some(&req), policy, desc].into_iter().flatten() {
+            if source.bool_any(&["denied"]) == Some(true) || source.bool_any(&["enabled"]) == Some(false)
+                || source.str_any(&["authorization"]).is_some_and(|a| !matches!(a, "granted" | "not_required")) { return false; }
         }
-    }
-    let p = policy.unwrap_or(&req);
-    let capability = desc.and_then(|d| d.str_any(&["capability"])).unwrap_or("mcp");
-    if !identity_matches(p) || policy_denial(p, tool_id, capability).is_some() {
-        return false;
-    }
-    let Some(runtime) = p.get("runtime") else {
-        return p.bool_any(&["enabled"]) == Some(true);
-    };
-    let risk = desc.and_then(|d| d.str_any(&["risk", "effect"])).unwrap_or("medium");
-    let max_risk = p["user_policy"].str_or(&["max_risk"], "high");
-    runtime.i64_any(&["expires_at_ms"]).is_some_and(|exp| exp > now_ms())
-        && risk_rank(risk) <= risk_rank(max_risk)
-        && runtime["authorizations"][capability].as_str()
-            .is_none_or(|a| matches!(a, "granted" | "not_required"))
+        let p = policy.unwrap_or(&req);
+        let capability = desc.and_then(|d| d.str_any(&["capability"])).unwrap_or("mcp");
+        if !identity_matches(p) || policy_denial(p, tool_id, capability).is_some() { return false; }
+        let Some(runtime) = p.get("runtime") else { return p.bool_any(&["enabled"]) == Some(true) };
+        let risk = desc.and_then(|d| d.str_any(&["risk", "effect"])).unwrap_or("medium");
+        let max_risk = p["user_policy"].str_or(&["max_risk"], "high");
+        runtime.i64_any(&["expires_at_ms"]).is_some_and(|exp| exp > now_ms())
+            && risk_rank(risk) <= risk_rank(max_risk)
+            && runtime["authorizations"][capability].as_str().is_none_or(|a| matches!(a, "granted" | "not_required"))
     })
 }
 
 fn prompt_layer_rank(layer: &str) -> Option<u8> {
-    match layer {
-        "identity" => Some(0),
-        "safety" => Some(1),
-        "tool_policy" => Some(2),
-        "execution_policy" => Some(3),
-        "memory_policy" => Some(4),
-        "host_capabilities" => Some(5),
-        "runtime_state" => Some(6),
-        "skill_context" => Some(7),
-        "conversation_context" => Some(8),
-        "response_style" => Some(9),
-        _ => None,
-    }
+    const LAYERS: [&str; 10] = [
+        "identity", "safety", "tool_policy", "execution_policy", "memory_policy",
+        "host_capabilities", "runtime_state", "skill_context", "conversation_context", "response_style",
+    ];
+    LAYERS.iter().position(|&l| l == layer).map(|i| i as u8)
 }
 
 fn is_valid_prompt_trust(trust: &str) -> bool {
-    matches!(
-        trust,
-        "policy" | "host_fact" | "host_instruction" | "user_instruction" | "reference"
-    )
+    matches!(trust, "policy" | "host_fact" | "host_instruction" | "user_instruction" | "reference")
 }
 
 // Deterministically compose stable cacheable prefix + dynamic suffix with canonical layer ordering.
@@ -1525,15 +1006,9 @@ fn parse_child_permission_resolution(reply: &Value) -> nola_engine::runtime::App
 fn close_child_pump(pump: &NolaCoreChildPump) {
     pump.cancel.store(true, Ordering::Release);
     pump.closed.store(true, Ordering::Release);
-    if let Ok(mut pending) = pump.pending_tickets.lock() {
-        pending.clear();
-    }
-    if let Ok(mut tx) = pump.response_tx.lock() {
-        tx.take();
-    }
-    if let Ok(mut tx) = pump.event_tx.lock() {
-        tx.take();
-    }
+    if let Ok(mut pending) = pump.pending_tickets.lock() { pending.clear(); }
+    if let Ok(mut tx) = pump.response_tx.lock() { tx.take(); }
+    if let Ok(mut tx) = pump.event_tx.lock() { tx.take(); }
 }
 
 /// Start a real background embedded mobile child execution pump backed by `AgentEngine`
@@ -1651,6 +1126,14 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     if cancel_a.load(Ordering::Acquire) { return false; }
                                     let active_profile = crate::web_api::effective_conversation_permission_profile(&store_a, &conv_a);
                                     let meta = nola_engine::classify_approval_metadata_for_profile(&spec.schema.name, args, reason, active_profile);
+                                    let live_ws = store_a.get_session(&conv_a).ok().flatten()
+                                        .map(|s| PathBuf::from(&s.workspace_root)).filter(|p| p.is_dir())
+                                        .unwrap_or_else(|| ws_a.clone());
+                                    let target_key = nola_engine::approval_target_key_for_workspace(&spec.schema.name, args, &live_ws);
+                                    let hub = crate::shared_conversation_runtime().interactions();
+                                    if meta.allow_session_grant && hub.has_session_grant(&conv_a, &spec.schema.name, &target_key) {
+                                        return true;
+                                    }
                                     let ticket = tick_a.fetch_add(1, Ordering::AcqRel);
                                     let effect_id = format!("perm-{ticket}");
                                     let (tx, rx) = mpsc::channel::<Value>();
@@ -1685,6 +1168,11 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                         let live_ws = store_a.get_session(&conv_a).ok().flatten()
                                             .map(|s| PathBuf::from(&s.workspace_root)).filter(|p| p.is_dir())
                                             .unwrap_or_else(|| ws_a.clone());
+                                        let latest_target_key = nola_engine::approval_target_key_for_workspace(&spec.schema.name, args, &live_ws);
+                                        hub.grant_session(&conv_a, &spec.schema.name, &target_key);
+                                        if latest_target_key != target_key {
+                                            hub.grant_session(&conv_a, &spec.schema.name, &latest_target_key);
+                                        }
                                         if resolution == nola_engine::runtime::ApprovalResolution::AllowAlways {
                                             crate::web_api::persist_always_allow_rule_with_context(&store_a, &live_ws, &spec.schema.name, args, reason, active_profile);
                                         }
@@ -1845,39 +1333,24 @@ pub unsafe extern "C" fn nola_core_child_pump_poll(pump: *mut NolaCoreChildPump,
             return ffi_ok(json!({"pump_id": "", "transport_finished": true, "kind": "closed", "request": Value::Null, "error": Value::Null}));
         }
         let pump = unsafe { &*pump };
-        let Ok(rx_guard) = pump.event_rx.lock() else {
-            return ffi_err("poisoned", "child pump lock poisoned");
-        };
+        let Ok(rx_guard) = pump.event_rx.lock() else { return ffi_err("poisoned", "child pump lock poisoned") };
         match rx_guard.recv_timeout(Duration::from_millis(u64::from(wait_ms.min(60_000)))) {
-            Ok(ev) => ffi_ok(json!({
-                "pump_id": pump.pump_id, "transport_finished": ev.transport_finished,
-                "kind": ev.kind, "request": ev.request, "event": ev.event, "error": ev.error
-            })),
+            Ok(ev) => ffi_ok(json!({"pump_id": pump.pump_id, "transport_finished": ev.transport_finished, "kind": ev.kind, "request": ev.request, "event": ev.event, "error": ev.error})),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let done = pump.closed.load(Ordering::Acquire) || pump.finished.load(Ordering::Acquire);
                 let err = done.then(|| pump.terminal_error.lock().ok().and_then(|g| g.clone())).flatten();
-                ffi_ok(json!({
-                    "pump_id": pump.pump_id, "transport_finished": done,
-                    "kind": if done { "closed" } else { "idle" }, "request": Value::Null, "event": Value::Null, "error": err
-                }))
+                ffi_ok(json!({"pump_id": pump.pump_id, "transport_finished": done, "kind": if done { "closed" } else { "idle" }, "request": Value::Null, "event": Value::Null, "error": err}))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let err = pump.terminal_error.lock().ok().and_then(|g| g.clone());
-                ffi_ok(json!({
-                    "pump_id": pump.pump_id, "transport_finished": true,
-                    "kind": "closed", "request": Value::Null, "event": Value::Null, "error": err
-                }))
+                ffi_ok(json!({"pump_id": pump.pump_id, "transport_finished": true, "kind": "closed", "request": Value::Null, "event": Value::Null, "error": err}))
             }
         }
     })
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_child_pump_respond(
-    pump: *mut NolaCoreChildPump,
-    json_ptr: *const u8,
-    json_len: usize,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_core_child_pump_respond(pump: *mut NolaCoreChildPump, json_ptr: *const u8, json_len: usize) -> *mut c_char {
     ffi_catch_cstr(|| {
         if pump.is_null() { return ffi_err("closed", "child pump is unavailable"); }
         let pump = unsafe { &*pump };
@@ -1888,81 +1361,43 @@ pub unsafe extern "C" fn nola_core_child_pump_respond(
         }
         if let Some(ticket) = payload.u64_any(&["ticket"]) {
             let is_intermediate = is_intermediate_child_pump_response(&payload);
-            let sender = pump.pending_tickets.lock().ok().and_then(|mut map| {
-                if is_intermediate { map.get(&ticket).cloned() } else { map.remove(&ticket) }
-            });
-            let Some(tx) = sender else {
-                return ffi_err("unknown_ticket", format!("unknown child pump ticket {ticket}"));
-            };
-            if tx.send(payload).is_ok() {
-                return ffi_ok(json!({"committed": true, "pump_id": pump.pump_id, "ticket": ticket}));
-            }
-            if is_intermediate {
-                if let Ok(mut map) = pump.pending_tickets.lock() { map.remove(&ticket); }
-            }
+            let sender = pump.pending_tickets.lock().ok().and_then(|mut map| if is_intermediate { map.get(&ticket).cloned() } else { map.remove(&ticket) });
+            let Some(tx) = sender else { return ffi_err("unknown_ticket", format!("unknown child pump ticket {ticket}")) };
+            if tx.send(payload).is_ok() { return ffi_ok(json!({"committed": true, "pump_id": pump.pump_id, "ticket": ticket})); }
+            if is_intermediate { if let Ok(mut map) = pump.pending_tickets.lock() { map.remove(&ticket); } }
             return ffi_err("ticket_closed", "child ticket waiter closed");
         }
-        if let Some(tx) = pump.response_tx.lock().ok().and_then(|g| g.as_ref().cloned()) {
-            let _ = tx.send(payload);
-        }
+        if let Some(tx) = pump.response_tx.lock().ok().and_then(|g| g.as_ref().cloned()) { let _ = tx.send(payload); }
         ffi_ok(json!({"committed": true, "pump_id": pump.pump_id}))
     })
 }
 
-/// Signal an embedded child pump to cancel and close its channels.
-///
-/// # Safety
-/// `pump` must be null or a valid pointer from `nola_core_child_pump_start`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_child_pump_close(pump: *mut NolaCoreChildPump) {
-    ffi_catch_void(|| {
-    if !pump.is_null() {
-        close_child_pump(unsafe { &*pump });
-    }
-    })
+    ffi_catch_void(|| { if !pump.is_null() { close_child_pump(unsafe { &*pump }); } });
 }
 
-/// Cancel, join the background worker thread, and free an embedded child pump.
-///
-/// # Safety
-/// `pump` must be null or a valid pointer from `nola_core_child_pump_start`.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_child_pump_free(pump: *mut NolaCoreChildPump) {
     ffi_catch_void(|| {
-    if !pump.is_null() {
+        if pump.is_null() { return; }
         let pump = unsafe { Box::from_raw(pump) };
         close_child_pump(&pump);
-        let handle = pump.worker.lock().ok().and_then(|mut slot| slot.take());
-        if let Some(handle) = handle {
-            let _ = handle.join();
-        }
-    }
-    })
+        if let Some(handle) = pump.worker.lock().ok().and_then(|mut s| s.take()) { let _ = handle.join(); }
+    });
 }
 
-struct McpCancelGuard {
-    keys: Vec<String>,
-}
+struct McpCancelGuard { keys: Vec<String> }
 
 impl Drop for McpCancelGuard {
     fn drop(&mut self) {
-        let mut reg = mcp_cancel_registry()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for k in &self.keys {
-            reg.active.remove(k);
-        }
+        let mut reg = mcp_cancel_registry().lock().unwrap_or_else(|e| e.into_inner());
+        for k in &self.keys { reg.active.remove(k); }
     }
 }
 
 fn split_qualified_mcp_tool(raw: &str) -> Option<(&str, &str)> {
-    let rest = raw.strip_prefix("mcp__")?;
-    let (srv, tool) = rest.split_once("__")?;
-    if srv.is_empty() || tool.is_empty() {
-        None
-    } else {
-        Some((srv, tool))
-    }
+    raw.strip_prefix("mcp__")?.split_once("__").filter(|(s, t)| !s.is_empty() && !t.is_empty())
 }
 
 /// Dispatch mobile MCP host management commands backed by `Store` & `McpManager`.
@@ -2189,31 +1624,13 @@ fn mobile_github_skill_package(root: &Path, req: &Value) -> Result<Value, String
         download_github_skill_files, resolve_github_skill_install_spec, search_github_skills,
         validate_skill_relative_file_path,
     };
-
-    let operation = req["operation"].as_str().unwrap_or("prepare");
-    let reference = [
-        "url",
-        "query",
-        "repo",
-        "spec",
-        "id",
-        "name",
-        "instructions_ref",
-    ]
-    .iter()
-    .find_map(|key| req[key].as_str())
-    .unwrap_or("")
-    .trim();
-    if reference.is_empty() {
-        return Err("Missing GitHub Skill reference".into());
-    }
+    let operation = req.str_or(&["operation"], "prepare");
+    let reference = req.str_or(&["url", "query", "repo", "spec", "id", "name", "instructions_ref"], "").trim();
+    if reference.is_empty() { return Err("Missing GitHub Skill reference".into()); }
     if operation == "find" && !reference.contains('/') {
-        let results = search_github_skills(reference, req["limit"].as_u64().map(|v| v as usize))
-            .map_err(|(_, err)| err)?;
-        return Ok(json!({"items":results,"packages":results,"results":results}));
+        let results = search_github_skills(reference, req.u64_any(&["limit"]).map(|v| v as usize)).map_err(|(_, err)| err)?;
+        return Ok(json!({"items": results, "packages": results, "results": results}));
     }
-    // Early 2.0 device registrations stored owner/owner/repository and kept the
-    // instruction text in the database. Their source directory is unknowable.
     if let Some(old) = reference.strip_prefix("nola://github-skills/") {
         let parts: Vec<_> = old.split('/').collect();
         if let [owner, repeated_owner, repo] = parts.as_slice() {
@@ -2221,226 +1638,122 @@ fn mobile_github_skill_package(root: &Path, req: &Value) -> Result<Value, String
                 let public_repo = format!("{owner}/{repo}");
                 nola_modules::skills::prepare_github_skill_package(&public_repo, root)?;
                 if operation == "read" {
-                    return Err(
-                        "Reinstall the Skill from its original GitHub URL to read package files"
-                            .into(),
-                    );
+                    return Err("Reinstall the Skill from its original GitHub URL to read package files".into());
                 }
-                return Ok(
-                    json!({"status":"registered","id":old,"instructions_ref":reference,
-                    "source_url":format!("https://github.com/{public_repo}"),"package_files_available":false}),
-                );
+                return Ok(json!({
+                    "status": "registered", "id": old, "instructions_ref": reference,
+                    "source_url": format!("https://github.com/{public_repo}"), "package_files_available": false
+                }));
             }
         }
     }
-    let url = reference
-        .strip_prefix("nola://github-skills/")
-        .map(|id| format!("https://github.com/{id}"));
+    let url = reference.strip_prefix("nola://github-skills/").map(|id| format!("https://github.com/{id}"));
     let spec = resolve_github_skill_install_spec(
-        url.as_deref().unwrap_or(reference),
-        req["skill_path"].as_str(),
-        req["git_ref"].as_str(),
-        None,
-        root,
-    )
-    .map_err(|(_, err)| err)?;
-    let name = spec["name"].as_str().ok_or("Missing Skill name")?;
-    let repo = spec["repo"].as_str().ok_or("Missing GitHub repository")?;
-    let branch = spec["branch"].as_str().ok_or("Missing Git reference")?;
-    let path = spec["skill_path"].as_str().ok_or("Missing Skill path")?;
+        url.as_deref().unwrap_or(reference), req["skill_path"].as_str(), req["git_ref"].as_str(), None, root,
+    ).map_err(|(_, err)| err)?;
+    let (name, repo, branch, path) = (
+        spec["name"].as_str().ok_or("Missing Skill name")?,
+        spec["repo"].as_str().ok_or("Missing GitHub repository")?,
+        spec["branch"].as_str().ok_or("Missing Git reference")?,
+        spec["skill_path"].as_str().ok_or("Missing Skill path")?,
+    );
     let source = format!("{repo}/blob/{branch}/{path}");
-    let identity = format!("nola://github-skills/{source}");
     let package_dir = root.join(&source).with_extension("package");
     let directory = package_dir.parent().ok_or("Missing Skill package parent")?;
-    // Validate each existing ancestor before reads and writes to a device package.
-    for entry in package_dir
-        .ancestors()
-        .take_while(|entry| entry.starts_with(root))
-    {
-        if std::fs::symlink_metadata(entry).is_ok_and(|meta| meta.file_type().is_symlink()) {
+    for entry in package_dir.ancestors().take_while(|e| e.starts_with(root)) {
+        if std::fs::symlink_metadata(entry).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err("GitHub Skill package path contains a symlink".into());
         }
     }
     let mut descriptor = spec.clone();
-    let fields = descriptor
-        .as_object_mut()
-        .ok_or("Malformed Skill descriptor")?;
-    fields.insert("id".into(), json!(source));
-    fields.insert("version".into(), json!("1.0.0"));
-    fields.insert("description".into(), json!(name));
-    fields.insert(
-        "source_url".into(),
-        json!(format!("https://github.com/{source}")),
-    );
-    fields.insert("url".into(), json!(format!("https://github.com/{source}")));
-    fields.insert("instructions_ref".into(), json!(identity));
-    fields.insert("base_directory".into(), json!(package_dir));
-    fields.insert("dest_file".into(), json!(package_dir.join("SKILL.md")));
-    if operation == "find" {
-        return Ok(json!({"items":[descriptor], "packages":[descriptor], "results":[descriptor]}));
-    }
+    let fields = descriptor.as_object_mut().ok_or("Malformed Skill descriptor")?;
+    let gh_url = format!("https://github.com/{source}");
+    for (k, v) in [
+        ("id", json!(source)), ("version", json!("1.0.0")), ("description", json!(name)),
+        ("source_url", json!(gh_url)), ("url", json!(gh_url)),
+        ("instructions_ref", json!(format!("nola://github-skills/{source}"))),
+        ("base_directory", json!(package_dir)), ("dest_file", json!(package_dir.join("SKILL.md"))),
+    ] { fields.insert(k.into(), v); }
+    if operation == "find" { return Ok(json!({"items": [descriptor], "packages": [descriptor], "results": [descriptor]})); }
     if operation == "prepare" {
-        // Registration may be retried or concurrent. Publish a complete snapshot
-        // once so registered instructions and their resources stay consistent.
         if !package_dir.exists() {
             std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
             let stage = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
-            let raw = spec["raw_url"]
-                .as_str()
-                .ok_or("Missing GitHub download URL")?;
-            let (file, staged, _, _) =
-                download_github_skill_files(stage.path(), name, raw).map_err(|(_, err)| err)?;
-            let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-            if text.trim().is_empty() {
+            let raw = spec["raw_url"].as_str().ok_or("Missing GitHub download URL")?;
+            let (file, staged, _, _) = download_github_skill_files(stage.path(), name, raw).map_err(|(_, err)| err)?;
+            if std::fs::read_to_string(file).map_err(|e| e.to_string())?.trim().is_empty() {
                 return Err("GitHub Skill has no instructions".into());
             }
-            if let Err(error) = std::fs::rename(staged, &package_dir) {
-                if !package_dir.is_dir() {
-                    return Err(error.to_string());
-                }
+            if let Err(err) = std::fs::rename(staged, &package_dir) {
+                if !package_dir.is_dir() { return Err(err.to_string()); }
             }
         }
     } else if !matches!(operation, "resolve" | "read") {
         return Err(format!("Unsupported GitHub Skill operation '{operation}'"));
     }
     let rel = if operation == "read" {
-        validate_skill_relative_file_path(
-            req["path"].as_str().ok_or("Missing Skill resource path")?,
-        )?
-    } else {
-        PathBuf::from("SKILL.md")
-    };
+        validate_skill_relative_file_path(req["path"].as_str().ok_or("Missing Skill resource path")?)?
+    } else { PathBuf::from("SKILL.md") };
     let target = package_dir.join(&rel);
-    for entry in target
-        .ancestors()
-        .take_while(|entry| entry.starts_with(&package_dir))
-    {
-        if std::fs::symlink_metadata(entry)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
+    for entry in target.ancestors().take_while(|e| e.starts_with(&package_dir)) {
+        if std::fs::symlink_metadata(entry).map_err(|e| e.to_string())?.file_type().is_symlink() {
             return Err("GitHub Skill resource contains a symlink".into());
         }
     }
     let metadata = target.metadata().map_err(|e| e.to_string())?;
-    if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 {
-        return Err("Invalid GitHub Skill resource".into());
-    }
+    if !metadata.is_file() || metadata.len() > 2 * 1024 * 1024 { return Err("Invalid GitHub Skill resource".into()); }
     let content = std::fs::read_to_string(target).map_err(|e| e.to_string())?;
-    if operation != "read" && content.trim().is_empty() {
-        return Err("GitHub Skill has no instructions".into());
-    }
+    if operation != "read" && content.trim().is_empty() { return Err("GitHub Skill has no instructions".into()); }
     fields.insert("path".into(), json!(rel));
     fields.insert("content".into(), json!(content));
     fields.insert("status".into(), json!("prepared"));
     Ok(descriptor)
 }
 
-/// Prepare a GitHub skill package descriptor under a mobile skills root directory.
-/// Matches `IOSGitHubSkillPackages.swift` (`{"ok": true, "value": ...}`).
-///
-/// # Safety
-/// `root_path` and `request_json` must be valid NUL-terminated C strings.
 #[no_mangle]
-pub unsafe extern "C" fn nola_mobile_github_skill_package_json(
-    root_path: *const c_char,
-    request_json: *const c_char,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_mobile_github_skill_package_json(root_path: *const c_char, request_json: *const c_char) -> *mut c_char {
     ffi_catch_cstr(|| {
-    if root_path.is_null() || request_json.is_null() {
-        return to_owned_c_json(json!({"ok": false, "error": "null argument"}));
-    }
-    let Ok(root_str) = unsafe { CStr::from_ptr(root_path) }.to_str() else {
-        return to_owned_c_json(json!({"ok": false, "error": "invalid root path"}));
-    };
-    let Ok(req_str) = unsafe { CStr::from_ptr(request_json) }.to_str() else {
-        return to_owned_c_json(json!({"ok": false, "error": "invalid request UTF-8"}));
-    };
-    let req: Value = match serde_json::from_str(req_str) {
-        Ok(v) => v,
-        Err(e) => {
-            return to_owned_c_json(
-                json!({"ok": false, "error": format!("invalid request JSON: {e}")}),
-            );
+        if root_path.is_null() || request_json.is_null() { return to_owned_c_json(json!({"ok": false, "error": "null argument"})); }
+        let Ok(root_str) = unsafe { CStr::from_ptr(root_path) }.to_str() else { return to_owned_c_json(json!({"ok": false, "error": "invalid root path"})); };
+        let Ok(req_str) = unsafe { CStr::from_ptr(request_json) }.to_str() else { return to_owned_c_json(json!({"ok": false, "error": "invalid request UTF-8"})); };
+        let req: Value = match serde_json::from_str(req_str) {
+            Ok(v) => v,
+            Err(e) => return to_owned_c_json(json!({"ok": false, "error": format!("invalid request JSON: {e}")})),
+        };
+        match mobile_github_skill_package(Path::new(root_str), &req) {
+            Ok(package) => to_owned_c_json(json!({"ok": true, "value": package})),
+            Err(error) => to_owned_c_json(json!({"ok": false, "error": error})),
         }
-    };
-    match mobile_github_skill_package(Path::new(root_str), &req) {
-        Ok(package) => to_owned_c_json(json!({"ok": true, "value": package})),
-        Err(error) => to_owned_c_json(json!({"ok": false, "error": error})),
-    }
     })
 }
 
-/// Redact high-confidence secrets/tokens (and an optional active credential) in a JSON payload
-/// before cloud egress without breaking JSON structure, using endpoint-aware policy.
-/// A missing endpoint uses the public-provider policy.
-///
-/// # Safety
-/// `input` must point to `size` readable UTF-8 bytes; if `credential_len > 0`, `credential` must
-/// point to `credential_len` readable UTF-8 bytes. A non-null `endpoint` must be a NUL-terminated string.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_redact_model_request_for_endpoint(
-    input: *const u8,
-    size: usize,
-    credential: *const u8,
-    credential_len: usize,
-    endpoint: *const c_char,
+    input: *const u8, size: usize, credential: *const u8, credential_len: usize, endpoint: *const c_char,
 ) -> *mut c_char {
     ffi_catch_cstr(|| {
-    let endpoint = if endpoint.is_null() {
-        ""
-    } else {
-        unsafe { CStr::from_ptr(endpoint) }.to_str().unwrap_or("")
-    };
-    if input.is_null() || size == 0 {
-        return to_owned_c_string(String::new());
-    }
-    let slice = unsafe { std::slice::from_raw_parts(input, size) };
-    let cred_str = if !credential.is_null() && credential_len > 0 {
-        let cred_slice = unsafe { std::slice::from_raw_parts(credential, credential_len) };
-        let trimmed = String::from_utf8_lossy(cred_slice).trim().to_string();
-        (!trimmed.is_empty()).then_some(trimmed)
-    } else {
-        None
-    };
-
-    let extra_secrets: Vec<&str> = cred_str.as_deref().into_iter().collect();
-
-    if let Ok(mut json_val) = serde_json::from_slice::<Value>(slice) {
-        PrivacyRedactor.redact_json_value_for_endpoint(&mut json_val, endpoint, &extra_secrets);
-        return to_owned_c_string(json_val.to_string());
-    }
-
-    let text = String::from_utf8_lossy(slice);
-    let (out, _) = PrivacyRedactor.redact_text_for_endpoint(&text, endpoint, &extra_secrets);
-    to_owned_c_string(out)
+        let endpoint = if endpoint.is_null() { "" } else { unsafe { CStr::from_ptr(endpoint) }.to_str().unwrap_or("") };
+        if input.is_null() || size == 0 { return to_owned_c_string(String::new()); }
+        let slice = unsafe { std::slice::from_raw_parts(input, size) };
+        let cred_str = (!credential.is_null() && credential_len > 0).then(|| {
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(credential, credential_len) }).trim().to_string()
+        }).filter(|s| !s.is_empty());
+        let extra_secrets: Vec<&str> = cred_str.as_deref().into_iter().collect();
+        if let Ok(mut json_val) = serde_json::from_slice::<Value>(slice) {
+            PrivacyRedactor.redact_json_value_for_endpoint(&mut json_val, endpoint, &extra_secrets);
+            return to_owned_c_string(json_val.to_string());
+        }
+        let (out, _) = PrivacyRedactor.redact_text_for_endpoint(&String::from_utf8_lossy(slice), endpoint, &extra_secrets);
+        to_owned_c_string(out)
     })
 }
 
-/// Check a signed software update feed manifest for Apple/Android/Desktop hosts.
-/// Always emits `{ok, value, error: {code, message}}` matching `AppleSoftwareUpdateClient`.
-///
-/// # Safety
-/// `input` must point to `size` readable UTF-8 bytes.
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_software_update_json(
-    input: *const u8,
-    size: usize,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_core_software_update_json(input: *const u8, size: usize) -> *mut c_char {
     ffi_catch_cstr(|| {
-        let err_json = |code: &str, msg: String| {
-            to_owned_c_json(json!({
-                "ok": false,
-                "value": Value::Null,
-                "error": {"code": code, "message": msg}
-            }))
-        };
-        if input.is_null() || size == 0 {
-            return err_json("invalid_request", "empty request".into());
-        }
-        let slice = unsafe { std::slice::from_raw_parts(input, size) };
-        let req: Value = match serde_json::from_slice(slice) {
+        let err_json = |code: &str, msg: String| to_owned_c_json(json!({"ok": false, "value": Value::Null, "error": {"code": code, "message": msg}}));
+        if input.is_null() || size == 0 { return err_json("invalid_request", "empty request".into()); }
+        let req: Value = match serde_json::from_slice(unsafe { std::slice::from_raw_parts(input, size) }) {
             Ok(v) => v,
             Err(e) => return err_json("invalid_json", format!("invalid json: {e}")),
         };
@@ -2448,59 +1761,33 @@ pub unsafe extern "C" fn nola_core_software_update_json(
     })
 }
 
-/// Opaque FFI handle wrapping a Core-owned remote LLM streaming turn.
 pub struct NolaCoreLlmStream(crate::core_llm_bridge::CoreLlmStream);
 
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_llm_stream_start(
-    json_ptr: *const u8,
-    json_len: usize,
-    error_out: *mut *mut c_char,
-) -> *mut NolaCoreLlmStream {
+pub unsafe extern "C" fn nola_core_llm_stream_start(json_ptr: *const u8, json_len: usize, error_out: *mut *mut c_char) -> *mut NolaCoreLlmStream {
     unsafe {
         ffi_start_handle(error_out, "panic in nola_core_llm_stream_start", || {
-            let req = parse_json_slice(json_ptr, json_len)
-                .ok_or_else(|| "invalid UTF-8 or JSON request for Core LLM stream".to_string())?;
+            let req = parse_json_slice(json_ptr, json_len).ok_or_else(|| "invalid UTF-8 or JSON request for Core LLM stream".to_string())?;
             crate::core_llm_bridge::CoreLlmStream::start(&req).map(NolaCoreLlmStream)
         })
     }
 }
 
-ffi_stream_handle!(
-    NolaCoreLlmStream,
-    0,
-    nola_core_llm_stream_poll,
-    nola_core_llm_stream_cancel,
-    nola_core_llm_stream_free
-);
+ffi_stream_handle!(NolaCoreLlmStream, 0, nola_core_llm_stream_poll, nola_core_llm_stream_cancel, nola_core_llm_stream_free);
 
-/// Parse an in-memory document without opening a database or starting a runtime.
-///
-/// # Safety
-/// The caller keeps both buffers valid for the duration of this call.
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_extract_document_json(
-    metadata: *const u8,
-    metadata_len: usize,
-    bytes: *const u8,
-    bytes_len: usize,
+    metadata: *const u8, metadata_len: usize, bytes: *const u8, bytes_len: usize,
 ) -> *mut c_char {
     ffi_catch_cstr(|| {
-        if metadata.is_null() || metadata_len > 65536 || bytes.is_null() {
-            return std::ptr::null_mut();
-        }
-        let metadata = unsafe { std::slice::from_raw_parts(metadata, metadata_len) };
-        let Ok(meta) = serde_json::from_slice::<serde_json::Value>(metadata) else {
+        if metadata.is_null() || metadata_len > 65536 || bytes.is_null() { return std::ptr::null_mut(); }
+        let Ok(meta) = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(metadata, metadata_len) }) else {
             return std::ptr::null_mut();
         };
-        let name = meta["name"].as_str().unwrap_or_default();
-        let mime = meta["mime"].as_str().unwrap_or_default();
         let data = unsafe { std::slice::from_raw_parts(bytes, bytes_len) };
-        to_owned_c_string(
-            nola_tools::binary_docs::parse_document_input(name, mime, data, meta["operation"].as_str())
-                .into_json()
-                .to_string(),
-        )
+        to_owned_c_string(nola_tools::binary_docs::parse_document_input(
+            meta["name"].as_str().unwrap_or_default(), meta["mime"].as_str().unwrap_or_default(), data, meta["operation"].as_str(),
+        ).into_json().to_string())
     })
 }
 
@@ -2514,51 +1801,39 @@ pub unsafe extern "C" fn nola_core_tool_metadata_json(name_ptr: *const u8, name_
 
 #[no_mangle]
 pub extern "C" fn nola_core_default_capabilities_json() -> *mut c_char {
-    ffi_catch_cstr(|| {
-        to_owned_c_string(crate::model_catalog::default_execution_capabilities_json().to_string())
-    })
+    ffi_catch_cstr(|| to_owned_c_string(crate::model_catalog::default_execution_capabilities_json().to_string()))
 }
 
 ffi_json_fn!(nola_core_model_catalog_parse_json, |req| {
-    let Some(req) = req else {
-        return json!({"ok": false, "error": "invalid input JSON"});
-    };
-    let wire_protocol = req.str_or(&["wire_protocol"], "chat_completions");
+    let Some(req) = req else { return json!({"ok": false, "error": "invalid input JSON"}); };
     let raw_bytes: Vec<u8> = match req.get("raw_json") {
         Some(Value::String(s)) => s.as_bytes().to_vec(),
         Some(other) => other.to_string().into_bytes(),
         None => return json!({"ok": false, "error": "missing raw_json"}),
     };
-    match crate::model_catalog::parse_provider_models_catalog(&raw_bytes, wire_protocol) {
+    match crate::model_catalog::parse_provider_models_catalog(&raw_bytes, req.str_or(&["wire_protocol"], "chat_completions")) {
         Ok(models) => json!({"ok": true, "models": models}),
         Err(err) => json!({"ok": false, "error": err}),
     }
 });
 
 ffi_json_fn!(nola_core_model_catalog_enrich_props_json, |req| {
-    let Some(req) = req else {
-        return json!({"ok": false, "error": "invalid input JSON"});
-    };
+    let Some(req) = req else { return json!({"ok": false, "error": "invalid input JSON"}); };
     let mut models = req.arr_any(&["models"]).cloned().unwrap_or_default();
     let props_bytes: Vec<u8> = match req.get("props_json") {
         Some(Value::String(s)) => s.as_bytes().to_vec(),
         Some(other) => other.to_string().into_bytes(),
         None => Vec::new(),
     };
-    if !props_bytes.is_empty() {
-        crate::model_catalog::enrich_catalog_with_props(&mut models, &props_bytes);
-    }
+    if !props_bytes.is_empty() { crate::model_catalog::enrich_catalog_with_props(&mut models, &props_bytes); }
     json!({"ok": true, "models": models})
 });
 
 ffi_json_fn!(nola_core_model_catalog_discover_json, |req| {
-    let Some(req) = req else {
-        return json!({"ok": false, "error": "invalid input JSON"});
-    };
-    let endpoint = req.str_or(&["endpoint"], "");
-    let wire_protocol = req.str_or(&["wire_protocol"], "chat_completions");
-    let api_key = req.str_or(&["api_key"], "");
-    match crate::model_catalog::discover_provider_models_catalog(endpoint, wire_protocol, api_key) {
+    let Some(req) = req else { return json!({"ok": false, "error": "invalid input JSON"}); };
+    match crate::model_catalog::discover_provider_models_catalog(
+        req.str_or(&["endpoint"], ""), req.str_or(&["wire_protocol"], "chat_completions"), req.str_or(&["api_key"], ""),
+    ) {
         Ok(models) => json!({"ok": true, "models": models}),
         Err(err) => json!({"ok": false, "error": err}),
     }
@@ -2566,149 +1841,94 @@ ffi_json_fn!(nola_core_model_catalog_discover_json, |req| {
 
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_validate_remote_endpoint_url_json(url_ptr: *const u8, url_len: usize) -> *mut c_char {
-    ffi_catch_cstr(|| {
-        to_owned_c_string(crate::model_catalog::validate_remote_endpoint_url(unsafe { parse_utf8_slice(url_ptr, url_len) }).to_string())
-    })
+    ffi_catch_cstr(|| to_owned_c_string(crate::model_catalog::validate_remote_endpoint_url(unsafe { parse_utf8_slice(url_ptr, url_len) }).to_string()))
 }
 
 ffi_json_fn!(nola_core_context_budget_json, |req| {
     let req = req.unwrap_or_else(|| json!({}));
     let configured = req.u64_any(&["context_window_tokens"]).map(|v| v as usize);
     let model_id = req.str_or(&["model", "model_id"], "");
-    let endpoint = req.str_or(&["endpoint", "base_url"], "");
-    let allow_network_refresh = req.bool_any(&["allow_network_refresh"]).unwrap_or(false);
     let base_window = if model_id.trim().is_empty() {
         nola_types::resolve_context_window(configured)
     } else {
-        crate::model_catalog::resolve_model_context_window(configured, endpoint, model_id, allow_network_refresh)
+        crate::model_catalog::resolve_model_context_window(
+            configured, req.str_or(&["endpoint", "base_url"], ""), model_id, req.bool_any(&["allow_network_refresh"]).unwrap_or(false),
+        )
     };
-    let overflow_occurred = req.bool_any(&["overflow_occurred"]).unwrap_or(false);
-    let overflow_error = req.str_any(&["overflow_error", "error_message"]);
-    let (window, halved_from) = if overflow_occurred {
-        (nola_types::next_context_window_on_overflow(base_window, overflow_error), Some(base_window))
-    } else {
-        (base_window, None)
-    };
-    let reasoning = req.bool_any(&["reasoning_enabled"]).unwrap_or(false);
-    let explicit_out = req.u64_any(&["max_output_tokens"]).map(|v| v as usize);
-    let explicit_compact = req.u64_any(&["compact_threshold_tokens", "explicit_compact_threshold_tokens", "auto_compact_threshold_tokens"])
-        .map(|v| v as usize);
-    let auto_compact_pct = req.u64_any(&["auto_compact_percent"]).and_then(|v| u8::try_from(v).ok());
-    let budget = nola_types::ContextBudget::for_window(window, reasoning)
-        .with_explicit_output_limit(explicit_out)
-        .with_auto_compact_percent(auto_compact_pct)
-        .with_explicit_compact_threshold(explicit_compact);
+    let (window, halved_from) = if req.bool_any(&["overflow_occurred"]).unwrap_or(false) {
+        (nola_types::next_context_window_on_overflow(base_window, req.str_any(&["overflow_error", "error_message"])), Some(base_window))
+    } else { (base_window, None) };
+    let budget = nola_types::ContextBudget::for_window(window, req.bool_any(&["reasoning_enabled"]).unwrap_or(false))
+        .with_explicit_output_limit(req.u64_any(&["max_output_tokens"]).map(|v| v as usize))
+        .with_auto_compact_percent(req.u64_any(&["auto_compact_percent"]).and_then(|v| u8::try_from(v).ok()))
+        .with_explicit_compact_threshold(req.u64_any(&["compact_threshold_tokens", "explicit_compact_threshold_tokens", "auto_compact_threshold_tokens"]).map(|v| v as usize));
     json!({
         "context_window_tokens": budget.context_window_tokens,
         "default_context_window_tokens": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS,
         "min_dynamic_context_window_tokens": nola_types::MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS,
-        "halved_from": halved_from,
-        "reserved_output_tokens": budget.reserved_output_tokens,
-        "safety_margin": budget.safety_margin(),
-        "prompt_token_limit": budget.prompt_token_limit(),
+        "halved_from": halved_from, "reserved_output_tokens": budget.reserved_output_tokens,
+        "safety_margin": budget.safety_margin(), "prompt_token_limit": budget.prompt_token_limit(),
         "auto_compact_threshold": budget.auto_compact_threshold(),
         "compact_threshold_tokens": budget.explicit_compact_threshold_tokens,
         "compact_target_tokens": budget.compact_target_tokens(),
-        "min_output_tokens": 64,
-        "max_output_tokens": 1_000_000,
-        "min_context_tokens": 512,
-        "max_context_tokens": 4_000_000,
-        "min_compact_threshold_tokens": 1_024,
+        "min_output_tokens": 64, "max_output_tokens": 1_000_000,
+        "min_context_tokens": 512, "max_context_tokens": 4_000_000, "min_compact_threshold_tokens": 1_024,
     })
 });
 
 ffi_json_fn!(nola_core_classify_error_json, |req| {
-    let Some(req) = req else {
-        return crate::model_catalog::classify_provider_error_json(None, "invalid error payload", None);
-    };
-    let status = req.u64_any(&["status_code"]).and_then(|v| u16::try_from(v).ok());
-    let body = req.str_or(&["body"], "");
-    let code = req.str_any(&["code"]);
-    let current_window = req.u64_any(&["current_context_window", "context_window_tokens"])
-        .map(|v| v as usize);
-    crate::model_catalog::classify_provider_error_with_context_json(status, body, code, current_window)
+    let Some(req) = req else { return crate::model_catalog::classify_provider_error_json(None, "invalid error payload", None); };
+    crate::model_catalog::classify_provider_error_with_context_json(
+        req.u64_any(&["status_code"]).and_then(|v| u16::try_from(v).ok()),
+        req.str_or(&["body"], ""), req.str_any(&["code"]),
+        req.u64_any(&["current_context_window", "context_window_tokens"]).map(|v| v as usize),
+    )
 });
 
 ffi_json_fn!(nola_core_web_tool_execute_json, |req| {
-    let Some(req) = req else {
-        return json!({"ok": false, "is_error": true, "error": "invalid input JSON"});
-    };
+    let Some(req) = req else { return json!({"ok": false, "is_error": true, "error": "invalid input JSON"}); };
     let tool = req.str_or(&["tool"], "");
     if !matches!(tool, "web_fetch" | "web_search") {
         return json!({"ok": false, "is_error": true, "error": format!("unsupported web tool '{tool}'")});
     }
-    let args = req.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let reg = nola_tools::ToolRegistry::with_builtin_tools();
     let mut ctx = nola_tools::ToolContext::new(std::env::temp_dir());
     ctx.network_allowed = true;
-    let out = reg.execute(tool, &ctx, args);
-    json!({
-        "ok": !out.is_error,
-        "is_error": out.is_error,
-        "summary": out.payload.ui_summary(),
-        "payload": out.payload.to_model_value(),
-    })
+    let out = reg.execute(tool, &ctx, req.get("arguments").cloned().unwrap_or_else(|| json!({})));
+    json!({"ok": !out.is_error, "is_error": out.is_error, "summary": out.payload.ui_summary(), "payload": out.payload.to_model_value()})
 });
 
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_estimate_json_tokens(
-    json_ptr: *const u8,
-    json_len: usize,
-) -> usize {
-    ffi_catch_usize(|| {
-        unsafe { parse_json_slice(json_ptr, json_len) }
-            .map_or(0, |val| estimate_continuation_item_tokens(&val))
-    })
+pub unsafe extern "C" fn nola_core_estimate_json_tokens(json_ptr: *const u8, json_len: usize) -> usize {
+    ffi_catch_usize(|| unsafe { parse_json_slice(json_ptr, json_len) }.map_or(0, |v| estimate_continuation_item_tokens(&v)))
 }
 
-pub struct NolaCoreAgentTurn {
-    inner: crate::core_agent_turn::CoreAgentTurnPump,
-}
+pub struct NolaCoreAgentTurn { inner: crate::core_agent_turn::CoreAgentTurnPump }
 
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_agent_turn_start(
-    app: *mut NolaCoreApplication,
-    json_ptr: *const u8,
-    json_len: usize,
-    error_out: *mut *mut c_char,
+    app: *mut NolaCoreApplication, json_ptr: *const u8, json_len: usize, error_out: *mut *mut c_char,
 ) -> *mut NolaCoreAgentTurn {
     unsafe {
         ffi_start_handle(error_out, "nola_core_agent_turn_start panicked", || {
-            if app.is_null() {
-                return Err("null application handle".into());
-            }
-            let req = parse_json_slice(json_ptr, json_len)
-                .ok_or_else(|| "invalid agent turn JSON request".to_string())?;
-            let app_ref = &*app;
-            let inner = crate::core_agent_turn::CoreAgentTurnPump::start(
-                app_ref.inner.store.clone(),
-                Arc::new(app_ref.inner.suite.clone()),
-                app_ref.inner.suite.workspace_root.clone(),
-                &req,
-            )?;
-            Ok(NolaCoreAgentTurn { inner })
+            if app.is_null() { return Err("null application handle".into()); }
+            let req = parse_json_slice(json_ptr, json_len).ok_or_else(|| "invalid agent turn JSON request".to_string())?;
+            let inner_app = &(&*app).inner;
+            Ok(NolaCoreAgentTurn {
+                inner: crate::core_agent_turn::CoreAgentTurnPump::start(
+                    inner_app.store.clone(), Arc::new(inner_app.suite.clone()), inner_app.suite.workspace_root.clone(), &req,
+                )?,
+            })
         })
     }
 }
 
-ffi_stream_handle!(
-    NolaCoreAgentTurn,
-    inner,
-    nola_core_agent_turn_poll,
-    nola_core_agent_turn_cancel,
-    nola_core_agent_turn_free
-);
+ffi_stream_handle!(NolaCoreAgentTurn, inner, nola_core_agent_turn_poll, nola_core_agent_turn_cancel, nola_core_agent_turn_free);
 
 #[no_mangle]
-pub unsafe extern "C" fn nola_core_agent_turn_respond(
-    turn: *mut NolaCoreAgentTurn,
-    json_ptr: *const u8,
-    json_len: usize,
-) -> *mut c_char {
+pub unsafe extern "C" fn nola_core_agent_turn_respond(turn: *mut NolaCoreAgentTurn, json_ptr: *const u8, json_len: usize) -> *mut c_char {
     ffi_catch_cstr(|| {
-        if turn.is_null() {
-            return to_owned_c_string(json!({"ok": false, "error": "null turn handle"}).to_string());
-        }
+        if turn.is_null() { return to_owned_c_string(json!({"ok": false, "error": "null turn handle"}).to_string()); }
         let Some(payload) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
             return to_owned_c_string(json!({"ok": false, "error": "invalid response JSON"}).to_string());
         };
@@ -2716,62 +1936,31 @@ pub unsafe extern "C" fn nola_core_agent_turn_respond(
     })
 }
 
-pub struct NolaCoreRemoteHostStream {
-    inner: crate::remote_host_client::CoreRemoteHostStream,
-}
+pub struct NolaCoreRemoteHostStream { inner: crate::remote_host_client::CoreRemoteHostStream }
 
 ffi_json_fn!(nola_core_remote_host_request_json, |req| {
-    let Some(req) = req else {
-        return json!({"ok": false, "status": 0, "error": "invalid request JSON"});
-    };
+    let Some(req) = req else { return json!({"ok": false, "status": 0, "error": "invalid request JSON"}); };
     crate::remote_host_client::remote_host_request_json(&req)
 });
 
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_remote_host_stream_start(
-    json_ptr: *const u8,
-    json_len: usize,
-    error_out: *mut *mut c_char,
+    json_ptr: *const u8, json_len: usize, error_out: *mut *mut c_char,
 ) -> *mut NolaCoreRemoteHostStream {
     unsafe {
         ffi_start_handle(error_out, "nola_core_remote_host_stream_start panicked", || {
-            let req = parse_json_slice(json_ptr, json_len)
-                .ok_or_else(|| "invalid SSE stream JSON request".to_string())?;
-            crate::remote_host_client::CoreRemoteHostStream::start(&req)
-                .map(|inner| NolaCoreRemoteHostStream { inner })
+            let req = parse_json_slice(json_ptr, json_len).ok_or_else(|| "invalid SSE stream JSON request".to_string())?;
+            crate::remote_host_client::CoreRemoteHostStream::start(&req).map(|inner| NolaCoreRemoteHostStream { inner })
         })
     }
 }
 
-ffi_stream_handle!(
-    NolaCoreRemoteHostStream,
-    inner,
-    nola_core_remote_host_stream_poll,
-    nola_core_remote_host_stream_cancel,
-    nola_core_remote_host_stream_free
-);
+ffi_stream_handle!(NolaCoreRemoteHostStream, inner, nola_core_remote_host_stream_poll, nola_core_remote_host_stream_cancel, nola_core_remote_host_stream_free);
 
-ffi_json_fn!(nola_core_lan_discover_json, |req| {
-    crate::remote_host_client::lan_discover_json(&req.unwrap_or_else(|| json!({})))
-});
+ffi_json_fn!(nola_core_lan_discover_json, |req| crate::remote_host_client::lan_discover_json(&req.unwrap_or_else(|| json!({}))));
+ffi_json_fn!(nola_core_automation_plan_json, |req| crate::automation_schedule::automation_plan_json(&req.unwrap_or_else(|| json!({}))));
 
-ffi_json_fn!(nola_core_automation_plan_json, |req| {
-    crate::automation_schedule::automation_plan_json(&req.unwrap_or_else(|| json!({})))
-});
-
-/// Safe UTF-8 token estimator exported across the C-ABI boundary.
-///
-/// # Safety
-/// `text` must be either null or a valid NUL-terminated C string.
 #[no_mangle]
 pub unsafe extern "C" fn nola_v2_estimate_tokens(text: *const c_char) -> usize {
-    ffi_catch_usize(|| {
-    if text.is_null() {
-        return 0;
-    }
-    match unsafe { CStr::from_ptr(text) }.to_str() {
-        Ok(s) => estimate_text_tokens(s),
-        Err(_) => 0,
-    }
-    })
+    ffi_catch_usize(|| if text.is_null() { 0 } else { unsafe { CStr::from_ptr(text) }.to_str().map_or(0, estimate_text_tokens) })
 }

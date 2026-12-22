@@ -297,7 +297,7 @@ function repairCjkStrong(nodes: InlineNode[]): InlineNode[] {
 function tableCellInlines(cell: Tokens.TableCell): InlineNode[] {
     const rawText = cell.text ?? '';
     if (/<(b|strong|i|em|code|s|del)>/i.test(rawText)) {
-        const normalized = normalizeSafeInlineHtml(rawText);
+        const normalized = delimitBareWebURLs(normalizeSafeInlineHtml(rawText));
         try {
             const reparsed = markdownParser.lexer(normalized);
             const first = reparsed[0];
@@ -423,8 +423,153 @@ function blocks(tokens: Token[], depth = 0): MarkdownBlock[] {
     });
 }
 
+const isAsciiAlnum = (c: number) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A);
+const isForbiddenUrlPreceding = (c: number) => isAsciiAlnum(c) || c === 0x3D || c === 0x22 || c === 0x27 || c === 0x3C || c === 0x28 || c === 0x5F || c === 0x2D;
+const isUrlTerminator = (source: string, idx: number): boolean => {
+    const c = source.charCodeAt(idx);
+    return c <= 0x20 || c === 0x7F || c === 0xA0 || c === 0x3C || c === 0x3E || c === 0x22 || c === 0x27 || c === 0x60
+        || (c >= 0x2000 && c <= 0x206F) || (c >= 0x3000 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x4DBF)
+        || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF)
+        || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF) || /\s/.test(source[idx]);
+};
+
+function matchHttpSchemeLength(source: string, i: number): number {
+    if (i + 7 > source.length) return 0;
+    const prefix = source.slice(i, i + 8).toLowerCase();
+    return prefix.startsWith('https://') ? 8 : prefix.startsWith('http://') ? 7 : 0;
+}
+
+function skipBacktickSpan(source: string, start: number): number {
+    const len = source.length;
+    let run = 1;
+    while (start + run < len && source[start + run] === '`') run++;
+    let k = start + run;
+    while (k < len) {
+        if (source[k] === '`') {
+            let closeRun = 1;
+            while (k + closeRun < len && source[k + closeRun] === '`') closeRun++;
+            if (closeRun === run) return k + closeRun;
+            k += closeRun;
+        } else k++;
+    }
+    return start + run;
+}
+
+export function delimitBareWebURLs(source: string): string {
+    if (!/https?:\/\//i.test(source)) return source;
+    const len = source.length;
+    let out = '', i = 0, atLineStart = true, fenceChar = '', fenceLen = 0;
+
+    const findBalancedParenEnd = (openParen: number): number => {
+        let depth = 0;
+        for (let j = openParen; j < len; j++) {
+            const ch = source[j];
+            if (ch === '\\' && j + 1 < len) { j++; continue; }
+            if (ch === '\n' && source[j + 1] === '\n') return -1;
+            if (ch === '(') depth++;
+            else if (ch === ')' && --depth === 0) return j + 1;
+        }
+        return -1;
+    };
+
+    const findInlineLinkEnd = (openBracket: number): number => {
+        let depth = 0;
+        for (let j = openBracket; j < len; j++) {
+            const ch = source[j];
+            if (ch === '\\' && j + 1 < len) { j++; continue; }
+            if (ch === '\n' && source[j + 1] === '\n') return -1;
+            if (ch === '`') { j = skipBacktickSpan(source, j) - 1; continue; }
+            if (ch === '[') depth++;
+            else if (ch === ']' && --depth === 0) return source[j + 1] === '(' ? findBalancedParenEnd(j + 1) : -1;
+        }
+        return -1;
+    };
+
+    const trimTrailingPunctuation = (start: number, end: number): number => {
+        while (end > start) {
+            const last = source.charCodeAt(end - 1);
+            if (last === 0x2E || last === 0x2C || last === 0x3B || last === 0x3A || last === 0x21 || last === 0x3F) {
+                end--;
+            } else if (last === 0x29 || last === 0x5D || last === 0x7D) {
+                const openCode = last === 0x29 ? 0x28 : last === 0x5D ? 0x5B : 0x7B;
+                let balance = 0;
+                for (let k = start; k < end; k++) {
+                    const c = source.charCodeAt(k);
+                    if (c === openCode) balance++;
+                    else if (c === last) balance--;
+                }
+                if (balance < 0) end--; else break;
+            } else break;
+        }
+        return end;
+    };
+
+    while (i < len) {
+        if (atLineStart) {
+            let lineEnd = source.indexOf('\n', i);
+            if (lineEnd === -1) lineEnd = len;
+            const nextLine = lineEnd < len ? lineEnd + 1 : lineEnd;
+            let indentEnd = i;
+            while (indentEnd < lineEnd && indentEnd - i < 3 && (source[indentEnd] === ' ' || source[indentEnd] === '\t')) indentEnd++;
+            if (fenceChar) {
+                if (indentEnd < lineEnd && source[indentEnd] === fenceChar) {
+                    let run = 0;
+                    while (indentEnd + run < lineEnd && source[indentEnd + run] === fenceChar) run++;
+                    if (run >= fenceLen && /^[ \t\r]*$/.test(source.slice(indentEnd + run, lineEnd))) {
+                        fenceChar = ''; fenceLen = 0;
+                    }
+                }
+                out += source.slice(i, nextLine); i = nextLine; atLineStart = true; continue;
+            }
+            if (indentEnd < lineEnd && (source[indentEnd] === '`' || source[indentEnd] === '~')) {
+                const marker = source[indentEnd];
+                let run = 0;
+                while (indentEnd + run < lineEnd && source[indentEnd + run] === marker) run++;
+                if (run >= 3 && (marker === '~' || !source.slice(indentEnd + run, lineEnd).includes('`'))) {
+                    fenceChar = marker; fenceLen = run;
+                    out += source.slice(i, nextLine); i = nextLine; atLineStart = true; continue;
+                }
+            }
+        }
+        const ch = source[i];
+        if (ch === '\n') { out += ch; i++; atLineStart = true; continue; }
+        atLineStart = false;
+        if (ch === '\\' && i + 1 < len) { out += source.slice(i, i + 2); atLineStart = source[i + 1] === '\n'; i += 2; continue; }
+        if (ch === '`') {
+            const spanEnd = skipBacktickSpan(source, i);
+            out += source.slice(i, spanEnd); atLineStart = source[spanEnd - 1] === '\n'; i = spanEnd; continue;
+        }
+        if (ch === '<' && matchHttpSchemeLength(source, i + 1) > 0) {
+            let j = i + 1;
+            while (j < len && source[j] !== '>' && source[j] !== '<' && !/\s/.test(source[j])) j++;
+            if (j < len && source[j] === '>') { out += source.slice(i, j + 1); i = j + 1; continue; }
+        }
+        if (ch === '[') {
+            const linkEnd = findInlineLinkEnd(i);
+            if (linkEnd >= 0) { out += source.slice(i, linkEnd); atLineStart = source[linkEnd - 1] === '\n'; i = linkEnd; continue; }
+        }
+        if (ch === ']' && source[i + 1] === '(') {
+            const destEnd = findBalancedParenEnd(i + 1);
+            if (destEnd >= 0) { out += source.slice(i, destEnd); atLineStart = source[destEnd - 1] === '\n'; i = destEnd; continue; }
+        }
+        const schemeLen = matchHttpSchemeLength(source, i);
+        if (schemeLen > 0) {
+            if (i === 0 || !isForbiddenUrlPreceding(source.charCodeAt(i - 1))) {
+                let urlEnd = i + schemeLen;
+                while (urlEnd < len && !isUrlTerminator(source, urlEnd)) urlEnd++;
+                urlEnd = trimTrailingPunctuation(i + schemeLen, urlEnd);
+                const host = source.slice(i + schemeLen, urlEnd).split(/[/?#]/, 1)[0];
+                if (/[A-Za-z0-9]/.test(host)) { out += `<${source.slice(i, urlEnd)}>`; i = urlEnd; continue; }
+            }
+            out += source.slice(i, i + schemeLen); i += schemeLen; continue;
+        }
+        out += ch; i++;
+    }
+    return out;
+}
+
 export function parseMarkdown(source: string): MarkdownBlock[] {
-    try { return blocks(markdownParser.lexer(source)); }
+    try { return blocks(markdownParser.lexer(delimitBareWebURLs(source))); }
     catch { return [{ kind: 'paragraph', children: [{ kind: 'text', text: source }] }]; }
 }
 
@@ -553,253 +698,105 @@ function findSafeFreezeSpaceIndex(tokens: readonly Token[]): number {
  */
 export function stabilizeStreamingTail(tail: string): string {
     if (!tail) return tail;
-
-    // 1. Track fenced code blocks (``` / ~~~) across lines.
     const lines = tail.split('\n');
     let openFence: { char: '`' | '~'; len: number } | null = null;
     let lastClosedFenceLine = -1;
-
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (!openFence) {
-            const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-            if (openMatch) {
-                const fence = openMatch[1];
-                const ch = fence[0] as '`' | '~';
-                const rest = openMatch[2];
-                // CommonMark: backtick fence info strings cannot contain backticks.
-                if (ch === '~' || !rest.includes('`')) {
-                    openFence = { char: ch, len: fence.length };
-                }
-            }
+            const m = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+            if (m && (m[1][0] === '~' || !m[2].includes('`'))) openFence = { char: m[1][0] as '`' | '~', len: m[1].length };
         } else {
-            const closeMatch = /^[ \t]{0,3}(`+|~+)[ \t]*$/.exec(line);
-            if (closeMatch && closeMatch[1][0] === openFence.char && closeMatch[1].length >= openFence.len) {
-                openFence = null;
-                lastClosedFenceLine = i;
-            }
+            const m = /^[ \t]{0,3}(`+|~+)[ \t]*$/.exec(line);
+            if (m && m[1][0] === openFence.char && m[1].length >= openFence.len) { openFence = null; lastClosedFenceLine = i; }
         }
     }
+    if (openFence) return (tail.endsWith('\n') ? tail : `${tail}\n`) + openFence.char.repeat(openFence.len);
 
-    if (openFence) {
-        const closing = openFence.char.repeat(openFence.len);
-        return (tail.endsWith('\n') ? tail : `${tail}\n`) + closing;
-    }
-
-    // 2. Suppress bare 1-2 leading backticks at EOF (before the 3rd opens a fence)
-    //    and strip trailing bare heading markers (#..######) with no content yet.
-    let result = tail;
-    result = result.replace(/(^|\n)[ \t]{0,3}`{1,2}$/, '$1');
-    result = result.replace(/(^|\n)[ \t]{0,3}#{1,6}[ \t]*$/, '$1');
+    let result = tail.replace(/(^|\n)[ \t]{0,3}`{1,2}$/, '$1').replace(/(^|\n)[ \t]{0,3}#{1,6}[ \t]*$/, '$1');
     if (!result) return result;
-
-    // Restrict inline stabilization to the active trailing paragraph after any
-    // closed fence or blank line so earlier blocks are never altered.
     let activeStart = 0;
     if (lastClosedFenceLine >= 0) {
         let offset = 0;
-        for (let i = 0; i <= lastClosedFenceLine && i < lines.length; i++) {
-            offset += lines[i].length + 1;
-        }
+        for (let i = 0; i <= lastClosedFenceLine && i < lines.length; i++) offset += lines[i].length + 1;
         if (offset <= result.length) activeStart = offset;
     }
     const lastBlank = result.lastIndexOf('\n\n');
-    if (lastBlank >= activeStart) {
-        activeStart = lastBlank + 2;
-    }
-
+    if (lastBlank >= activeStart) activeStart = lastBlank + 2;
     const head = result.slice(0, activeStart);
     let seg = result.slice(activeStart);
     if (!seg) return head;
 
-    // 3. Replace an incomplete trailing link `[label](https://...` (no closing `)`)
-    //    outside inline code with `label` so partial URLs do not flash or wrap-jump.
-    {
-        let inCode = 0;
-        let lastIncompleteLinkStart = -1;
-        let lastIncompleteLinkLabel = '';
-        for (let i = 0; i < seg.length; i++) {
-            const ch = seg[i];
-            if (inCode > 0) {
-                if (ch === '`') {
-                    let run = 1;
-                    while (i + run < seg.length && seg[i + run] === '`') run++;
-                    if (run === inCode) inCode = 0;
-                    i += run - 1;
-                }
-                continue;
-            }
-            if (ch === '\\' && i + 1 < seg.length) {
-                i++;
-                continue;
-            }
-            if (ch === '`') {
-                let run = 1;
-                while (i + run < seg.length && seg[i + run] === '`') run++;
-                inCode = run;
-                i += run - 1;
-                continue;
-            }
-            if (ch === '[') {
-                const start = i > 0 && seg[i - 1] === '!' ? i - 1 : i;
-                const rest = seg.slice(i + 1);
-                const m = /^([^\]\n]+)\]\(([^)\n]*)$/.exec(rest);
-                if (m) {
-                    lastIncompleteLinkStart = start;
-                    lastIncompleteLinkLabel = m[1];
-                }
-            }
+    // Replace an incomplete trailing link `[label](https://...` outside inline code.
+    let inCode = 0, lastLinkStart = -1, lastLinkLabel = '';
+    for (let i = 0; i < seg.length; i++) {
+        const ch = seg[i];
+        if (inCode > 0) {
+            if (ch === '`') { let run = 1; while (seg[i + run] === '`') run++; if (run === inCode) inCode = 0; i += run - 1; }
+            continue;
         }
-        if (lastIncompleteLinkStart >= 0) {
-            seg = seg.slice(0, lastIncompleteLinkStart) + lastIncompleteLinkLabel;
+        if (ch === '\\' && i + 1 < seg.length) { i++; continue; }
+        if (ch === '`') { let run = 1; while (seg[i + run] === '`') run++; inCode = run; i += run - 1; continue; }
+        if (ch === '[') {
+            const m = /^([^\]\n]+)\]\(([^)\n]*)$/.exec(seg.slice(i + 1));
+            if (m) { lastLinkStart = seg[i - 1] === '!' ? i - 1 : i; lastLinkLabel = m[1]; }
         }
     }
+    if (lastLinkStart >= 0) seg = seg.slice(0, lastLinkStart) + lastLinkLabel;
 
-    // 4. Scan inline spans (`code`, **, __, ~~, *) to strip dangling openers
-    //    with no content and auto-close genuinely open spans that have content.
+    // Scan inline spans (`code`, **, __, ~~, *) to strip dangling openers or auto-close.
     type SpanKind = '**' | '__' | '~~' | '*';
     const stack: Array<{ kind: SpanKind; pos: number }> = [];
-    const findLastSpan = (kind: SpanKind): number => {
-        for (let k = stack.length - 1; k >= 0; k--) {
-            if (stack[k].kind === kind) return k;
-        }
+    const lastSpanIdx = (kind: SpanKind): number => {
+        for (let k = stack.length - 1; k >= 0; k--) if (stack[k].kind === kind) return k;
         return -1;
     };
-    let codeTickLen = 0;
-    let codeStart = -1;
-    let atLineStart = true;
-
-    const isWordChar = (c: string | undefined) => Boolean(c && /[A-Za-z0-9_]/.test(c));
-    const isSpace = (c: string | undefined) => c === ' ' || c === '\t' || c === '\n';
-
+    const toggleSpan = (kind: SpanKind, pos: number) => {
+        const idx = lastSpanIdx(kind);
+        if (idx >= 0) stack.length = idx; else stack.push({ kind, pos });
+    };
+    let codeTickLen = 0, codeStart = -1, atLineStart = true;
+    const isWord = (c?: string) => Boolean(c && /[A-Za-z0-9_]/.test(c));
+    const isSpace = (c?: string) => c === ' ' || c === '\t' || c === '\n';
     for (let i = 0; i < seg.length; i++) {
         const ch = seg[i];
         if (codeTickLen > 0) {
             if (ch === '`') {
-                let run = 1;
-                while (i + run < seg.length && seg[i + run] === '`') run++;
-                if (run === codeTickLen) {
-                    codeTickLen = 0;
-                    codeStart = -1;
-                }
+                let run = 1; while (seg[i + run] === '`') run++;
+                if (run === codeTickLen) { codeTickLen = 0; codeStart = -1; }
                 i += run - 1;
             }
             continue;
         }
-
-        if (ch === '\n') {
-            atLineStart = true;
-            continue;
-        }
-        if (atLineStart && (ch === ' ' || ch === '\t')) {
-            continue;
-        }
-
-        if (ch === '\\' && i + 1 < seg.length) {
-            atLineStart = false;
-            i++;
-            continue;
-        }
-
+        if (ch === '\n') { atLineStart = true; continue; }
+        if (atLineStart && (ch === ' ' || ch === '\t')) continue;
+        if (ch === '\\' && i + 1 < seg.length) { atLineStart = false; i++; continue; }
         if (ch === '`') {
             atLineStart = false;
-            let run = 1;
-            while (i + run < seg.length && seg[i + run] === '`') run++;
-            codeTickLen = run;
-            codeStart = i;
-            i += run - 1;
-            continue;
+            let run = 1; while (seg[i + run] === '`') run++;
+            codeTickLen = run; codeStart = i; i += run - 1; continue;
         }
-
-        // Ignore list bullets `* item` at the start of a line.
-        if (atLineStart && ch === '*' && (seg[i + 1] === ' ' || seg[i + 1] === '\t')) {
-            atLineStart = false;
-            continue;
-        }
+        if (atLineStart && ch === '*' && (seg[i + 1] === ' ' || seg[i + 1] === '\t')) { atLineStart = false; continue; }
         atLineStart = false;
-
-        if (ch === '*' && seg[i + 1] === '*') {
-            const idx = findLastSpan('**');
-            if (idx >= 0) {
-                stack.length = idx;
-            } else {
-                stack.push({ kind: '**', pos: i });
-            }
-            i++;
-            continue;
-        }
-
-        if (ch === '_' && seg[i + 1] === '_') {
-            const prev = i > 0 ? seg[i - 1] : undefined;
-            const next = seg[i + 2];
-            if (isWordChar(prev) && isWordChar(next)) {
-                i++;
-                continue;
-            }
-            const idx = findLastSpan('__');
-            if (idx >= 0) {
-                stack.length = idx;
-            } else {
-                stack.push({ kind: '__', pos: i });
-            }
-            i++;
-            continue;
-        }
-
-        if (ch === '~' && seg[i + 1] === '~') {
-            const idx = findLastSpan('~~');
-            if (idx >= 0) {
-                stack.length = idx;
-            } else {
-                stack.push({ kind: '~~', pos: i });
-            }
-            i++;
-            continue;
-        }
-
+        if (ch === '*' && seg[i + 1] === '*') { toggleSpan('**', i++); continue; }
+        if (ch === '_' && seg[i + 1] === '_') { if (!(isWord(seg[i - 1]) && isWord(seg[i + 2]))) toggleSpan('__', i); i++; continue; }
+        if (ch === '~' && seg[i + 1] === '~') { toggleSpan('~~', i++); continue; }
         if (ch === '*') {
-            const prev = i > 0 ? seg[i - 1] : undefined;
-            const next = seg[i + 1];
-            const idx = findLastSpan('*');
-            if (idx >= 0) {
-                if (!isSpace(prev)) {
-                    stack.length = idx;
-                }
-            } else if (i + 1 === seg.length || !isSpace(next)) {
-                stack.push({ kind: '*', pos: i });
-            }
+            const idx = lastSpanIdx('*');
+            if (idx >= 0) { if (!isSpace(seg[i - 1])) stack.length = idx; }
+            else if (i + 1 === seg.length || !isSpace(seg[i + 1])) stack.push({ kind: '*', pos: i });
         }
     }
-
     if (codeTickLen > 0 && codeStart >= 0) {
-        const afterTicks = seg.slice(codeStart + codeTickLen);
-        if (afterTicks.length === 0) {
-            seg = seg.slice(0, codeStart);
-        } else {
-            seg += '`'.repeat(codeTickLen);
-        }
+        seg = seg.length === codeStart + codeTickLen ? seg.slice(0, codeStart) : seg + '`'.repeat(codeTickLen);
     }
-
-    // Strip any dangling inline openers at EOF that have no content yet.
-    while (stack.length > 0) {
-        const top = stack[stack.length - 1];
-        const after = seg.slice(top.pos + top.kind.length);
-        if (after.trim().length === 0) {
-            seg = seg.slice(0, top.pos);
-            stack.pop();
-        } else {
-            break;
-        }
+    while (stack.length > 0 && !seg.slice(stack[stack.length - 1].pos + stack[stack.length - 1].kind.length).trim()) {
+        seg = seg.slice(0, stack.pop()!.pos);
     }
-
-    // Auto-close remaining genuinely open inline spans in LIFO order.
     if (stack.length > 0) {
         seg = seg.replace(/[ \t]+$/, '');
-        for (let i = stack.length - 1; i >= 0; i--) {
-            seg += stack[i].kind;
-        }
+        for (let i = stack.length - 1; i >= 0; i--) seg += stack[i].kind;
     }
-
     return head + seg;
 }
 
@@ -1000,7 +997,20 @@ export class StreamingMarkdownCache {
                     && mutableInput.endsWith(tailRaw)
                 ) {
                     const frozenChunkSource = mutableInput.slice(0, cutOffset);
-                    const newlyFrozenBlocks = blocks(tailTokens.slice(0, cutSpaceIndex + 1));
+                    const delimitedFrozen = delimitBareWebURLs(frozenChunkSource);
+                    const frozenTokens = delimitedFrozen === frozenChunkSource
+                        ? tailTokens.slice(0, cutSpaceIndex + 1)
+                        : (() => {
+                            const frozenLexer = new Lexer(markdownParser.defaults);
+                            if (this.stableLinkCount > 0) {
+                                Object.assign(frozenLexer.tokens.links, this.stableLinks);
+                            }
+                            if (discoveredNewDef) {
+                                Object.assign(frozenLexer.tokens.links, lexer.tokens.links);
+                            }
+                            return frozenLexer.lex(delimitedFrozen);
+                        })();
+                    const newlyFrozenBlocks = blocks(frozenTokens);
                     for (const block of newlyFrozenBlocks) {
                         const stableIndex = this.stableBlocks.length;
                         this.blockIds.set(block, `${this.blockEpoch}:${stableIndex}`);
@@ -1028,14 +1038,14 @@ export class StreamingMarkdownCache {
             }
         }
 
-        if (streaming && mutableInput.length > 0) {
-            const stabilized = stabilizeStreamingTail(mutableInput);
-            if (stabilized !== mutableInput) {
+        if (mutableInput.length > 0) {
+            const preparedTail = delimitBareWebURLs(streaming ? stabilizeStreamingTail(mutableInput) : mutableInput);
+            if (preparedTail !== mutableInput) {
                 const tailLexer = new Lexer(markdownParser.defaults);
                 if (this.stableLinkCount > 0) {
                     Object.assign(tailLexer.tokens.links, this.stableLinks);
                 }
-                tailTokens = tailLexer.lex(stabilized);
+                tailTokens = tailLexer.lex(preparedTail);
             }
         }
 
@@ -1126,692 +1136,206 @@ class BoundedLruCache<V> {
     }
 }
 
-const HIGHLIGHT_CACHE = new BoundedLruCache<string>(256);
-const MATH_CACHE = new BoundedLruCache<string>(256);
+const HIGHLIGHT_CACHE = new BoundedLruCache<string>(512);
+const MATH_CACHE = new BoundedLruCache<string>(512);
 const tok = (cls: string, raw: string) => `<span class="tok-${cls}">${escapeHtml(raw)}</span>`;
 const wordSet = (words: string): ReadonlySet<string> => new Set(words.split(' '));
 
-type CodeLangSpec = {
-    keywords: ReadonlySet<string>;
-    types: ReadonlySet<string>;
-    lineComment?: string;
-    blockComment?: boolean;
-    nestedBlockComment?: boolean;
-    tripleStrings?: boolean;
-    backtickStrings?: boolean;
-    singleQuoteStrings?: boolean;
-    stringPrefixes?: boolean;
-    rustRawStrings?: boolean;
-    rustLifetimes?: boolean;
-    rustMacros?: boolean;
-    rustAttrs?: boolean;
-    atDecorators?: boolean;
-    hashDirectives?: boolean;
-    caseInsensitive?: boolean;
-    pascalTypes?: boolean;
-};
+type TokenRule = readonly [RegExp, string | ((raw: string, code: string, end: number) => string)];
 
-const RUST_SPEC: CodeLangSpec = {
-    keywords: wordSet('as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self static struct super trait true type unsafe use where while'),
-    types: wordSet('bool char str i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 Self String Vec Option Result Box Arc Rc HashMap BTreeMap HashSet BTreeSet'),
-    lineComment: '//', blockComment: true, nestedBlockComment: true, rustRawStrings: true, rustLifetimes: true, rustMacros: true, rustAttrs: true, pascalTypes: true,
-};
-const TS_JS_SPEC: CodeLangSpec = {
-    keywords: wordSet('as async await break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let module namespace new null of override private protected public readonly return satisfies set static super switch this throw true try type typeof undefined var void while with yield'),
-    types: wordSet('any bigint boolean never number object string symbol unknown Promise Array Record Map Set WeakMap WeakSet Partial Required Readonly'),
-    lineComment: '//', blockComment: true, singleQuoteStrings: true, backtickStrings: true, atDecorators: true, pascalTypes: true,
-};
-const PYTHON_SPEC: CodeLangSpec = {
-    keywords: wordSet('False None True and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield'),
-    types: wordSet('int float str bool bytes list dict set tuple object Any Optional Union Callable Sequence Mapping'),
-    lineComment: '#', tripleStrings: true, singleQuoteStrings: true, stringPrefixes: true, atDecorators: true, pascalTypes: true,
-};
-const SWIFT_SPEC: CodeLangSpec = {
-    keywords: wordSet('actor any as associatedtype async await break case catch class continue default defer deinit didSet do else enum extension fallthrough false fileprivate for func get guard if import in indirect infix init inout internal is isolated lazy let mutating nil nonisolated nonmutating open operator optional override postfix prefix private protocol public repeat rethrows return self set some static struct subscript super switch throw throws true try typealias unowned var weak where while willSet'),
-    types: wordSet('Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Float Double Bool String Character Array Dictionary Set Optional Any AnyObject Void Never Self'),
-    lineComment: '//', blockComment: true, nestedBlockComment: true, tripleStrings: true, atDecorators: true, hashDirectives: true, pascalTypes: true,
-};
-const KOTLIN_SPEC: CodeLangSpec = {
-    keywords: wordSet('abstract actual annotation as break by catch class companion const constructor continue crossinline data do else enum expect external false final finally for fun get if import in infix init inline inner interface internal is lateinit noinline null object open operator out override package private protected public reified return sealed set super suspend tailrec this throw true try typealias val value var vararg when where while'),
-    types: wordSet('Int Long Short Byte Float Double Boolean Char String Unit Nothing Any List MutableList Map MutableMap Set MutableSet'),
-    lineComment: '//', blockComment: true, tripleStrings: true, singleQuoteStrings: true, atDecorators: true, pascalTypes: true,
-};
-const GO_SPEC: CodeLangSpec = {
-    keywords: wordSet('break case chan const continue default defer else fallthrough false for func go goto if import interface iota map nil package range return select struct switch true type var'),
-    types: wordSet('any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr'),
-    lineComment: '//', blockComment: true, singleQuoteStrings: true, backtickStrings: true, pascalTypes: true,
-};
-const SQL_SPEC: CodeLangSpec = {
-    keywords: wordSet('all alter and as asc begin between by case cast check coalesce commit conflict create cross default delete desc distinct do drop else end exists explain false foreign from full group having in index inner insert into is join key left like limit not nothing null offset on or order outer pragma primary recursive references returning right rollback select set table then transaction true union unique update vacuum values view when where with'),
-    types: wordSet('bigint blob bool boolean char date decimal double float int integer json jsonb numeric real smallint text time timestamp uuid varchar'),
-    lineComment: '--', blockComment: true, singleQuoteStrings: true, backtickStrings: true, caseInsensitive: true,
-};
+function runTokenizer(code: string, rules: readonly TokenRule[]): string {
+    const out: string[] = [];
+    let i = 0, plainStart = -1;
+    const len = code.length;
+    const flush = (end: number) => {
+        if (plainStart !== -1) { out.push(escapeHtml(code.slice(plainStart, end))); plainStart = -1; }
+    };
+    while (i < len) {
+        let matched = false;
+        for (const [re, action] of rules) {
+            re.lastIndex = i;
+            const m = re.exec(code);
+            if (m && m[0].length > 0) {
+                flush(i);
+                const raw = m[0];
+                out.push(typeof action === 'string' ? (action ? tok(action, raw) : escapeHtml(raw)) : action(raw, code, re.lastIndex));
+                i = re.lastIndex;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) { if (plainStart === -1) plainStart = i; i++; }
+    }
+    flush(len);
+    return out.join('');
+}
+
+const isPascalType = (w: string) => w.length >= 2 && w[0] >= 'A' && w[0] <= 'Z' && /[a-z]/.test(w);
+const R_LINE_SLASH: TokenRule = [/\/\/[^\n]*/y, 'cmt'];
+const R_LINE_HASH: TokenRule = [/#[^\n]*/y, 'cmt'];
+const R_LINE_DASH: TokenRule = [/--[^\n]*/y, 'cmt'];
+const R_BLOCK_CMT: TokenRule = [/\/\*[\s\S]*?(?:\*\/|$)/y, 'cmt'];
+const R_DSTR: TokenRule = [/"(?:[^"\\\n]|\\.)*"?/y, 'str'];
+const R_SSTR: TokenRule = [/'(?:[^'\\\n]|\\.)*'?/y, 'str'];
+const R_TRIPLE_DSTR: TokenRule = [/"""(?:[^"\\]|\\[\s\S]|"(?!""))*(?:"""|$)/y, 'str'];
+const R_TRIPLE_SSTR: TokenRule = [/'''(?:[^'\\]|\\[\s\S]|'(?!''))*(?:'''|$)/y, 'str'];
+const R_AT_DEC: TokenRule = [/@[A-Za-z_$][A-Za-z0-9_$.]*/y, 'meta'];
+const R_NUM: TokenRule = [/(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?)(?:[uif](?:8|16|32|64|128)|usize|isize|UL|[nLfFl])?/y, 'num'];
+
+function makeCodeRules(cfg: {
+    kw: string; ty: string; line?: TokenRule; block?: boolean;
+    triple?: boolean; sq?: boolean; bt?: 'escape' | 'raw'; pyPrefix?: boolean;
+    rust?: boolean; at?: boolean; hashDir?: boolean; ci?: boolean; pascal?: boolean;
+}): TokenRule[] {
+    const kw = wordSet(cfg.kw), ty = wordSet(cfg.ty);
+    const rules: TokenRule[] = [];
+    if (cfg.line) rules.push(cfg.line);
+    if (cfg.block) rules.push(R_BLOCK_CMT);
+    if (cfg.rust) rules.push([/#!?\[(?:[^\]"\\]|"(?:[^"\\\n]|\\.)*")*\]?/y, 'meta']);
+    if (cfg.hashDir) rules.push([/#[A-Za-z_$][A-Za-z0-9_$]*/y, 'meta']);
+    if (cfg.at) rules.push(R_AT_DEC);
+    if (cfg.rust) rules.push([/b?r(#*)"[\s\S]*?(?:"\1|$)/y, 'str']);
+    if (cfg.pyPrefix) rules.push([/[rfbuRFBU]{1,2}(?:"""(?:[^"\\]|\\[\s\S]|"(?!""))*(?:"""|$)|'''(?:[^'\\]|\\[\s\S]|'(?!''))*(?:'''|$)|"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?)/y, 'str']);
+    if (cfg.triple) { rules.push(R_TRIPLE_DSTR); if (cfg.sq) rules.push(R_TRIPLE_SSTR); }
+    rules.push(R_DSTR);
+    if (cfg.bt === 'escape') rules.push([/`(?:[^`\\]|\\[\s\S])*`?/y, 'str']);
+    else if (cfg.bt === 'raw') rules.push([/`[^`]*`?/y, 'str']);
+    if (cfg.rust) {
+        rules.push([/'(?:\\[^'\n]{1,10}|[^'\n])'/y, 'str'], [/'[A-Za-z_][A-Za-z0-9_]*/y, 'meta']);
+    } else if (cfg.sq) rules.push(R_SSTR);
+    rules.push([R_NUM[0], (raw, code, end) => (end - raw.length > 0 && /[A-Za-z0-9_$]/.test(code[end - raw.length - 1])) ? escapeHtml(raw) : tok('num', raw)]);
+    if (cfg.rust) rules.push([/[A-Za-z_$][A-Za-z0-9_$]*!(?!=)/y, 'meta']);
+    rules.push([/[A-Za-z_$][A-Za-z0-9_$]*/y, word => {
+        const key = cfg.ci ? word.toLowerCase() : word;
+        return kw.has(key) ? tok('kw', word) : (ty.has(key) || (cfg.pascal && isPascalType(word))) ? tok('type', word) : escapeHtml(word);
+    }]);
+    return rules;
+}
+
 const BASH_KEYWORDS = wordSet('break case cd continue declare do done echo elif else esac eval exec exit export false fi for function if in local printf pwd readonly return set shift source test then trap true typeset unset until while');
 const YAML_KEYWORDS = wordSet('true false null yes no on off ~');
 
-const isIdentStart = (ch: string) => (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$';
-const isIdentPart = (ch: string) => isIdentStart(ch) || (ch >= '0' && ch <= '9');
-const isDigit = (ch: string) => ch >= '0' && ch <= '9';
-const isPascalType = (word: string) => word.length >= 2 && word[0] >= 'A' && word[0] <= 'Z' && /[a-z]/.test(word);
-const scanLineEnd = (code: string, start: number) => { const nl = code.indexOf('\n', start); return nl === -1 ? code.length : nl; };
+const CODE_RULES: Record<string, readonly TokenRule[]> = {
+    rust: makeCodeRules({
+        kw: 'as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self static struct super trait true type unsafe use where while',
+        ty: 'bool char str i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 Self String Vec Option Result Box Arc Rc HashMap BTreeMap HashSet BTreeSet',
+        line: R_LINE_SLASH, block: true, rust: true, pascal: true,
+    }),
+    ts: makeCodeRules({
+        kw: 'as async await break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let module namespace new null of override private protected public readonly return satisfies set static super switch this throw true try type typeof undefined var void while with yield',
+        ty: 'any bigint boolean never number object string symbol unknown Promise Array Record Map Set WeakMap WeakSet Partial Required Readonly',
+        line: R_LINE_SLASH, block: true, sq: true, bt: 'escape', at: true, pascal: true,
+    }),
+    python: makeCodeRules({
+        kw: 'False None True and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield',
+        ty: 'int float str bool bytes list dict set tuple object Any Optional Union Callable Sequence Mapping',
+        line: R_LINE_HASH, triple: true, sq: true, pyPrefix: true, at: true, pascal: true,
+    }),
+    swift: makeCodeRules({
+        kw: 'actor any as associatedtype async await break case catch class continue default defer deinit didSet do else enum extension fallthrough false fileprivate for func get guard if import in indirect infix init inout internal is isolated lazy let mutating nil nonisolated nonmutating open operator optional override postfix prefix private protocol public repeat rethrows return self set some static struct subscript super switch throw throws true try typealias unowned var weak where while willSet',
+        ty: 'Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Float Double Bool String Character Array Dictionary Set Optional Any AnyObject Void Never Self',
+        line: R_LINE_SLASH, block: true, triple: true, at: true, hashDir: true, pascal: true,
+    }),
+    kotlin: makeCodeRules({
+        kw: 'abstract actual annotation as break by catch class companion const constructor continue crossinline data do else enum expect external false final finally for fun get if import in infix init inline inner interface internal is lateinit noinline null object open operator out override package private protected public reified return sealed set super suspend tailrec this throw true try typealias val value var vararg when where while',
+        ty: 'Int Long Short Byte Float Double Boolean Char String Unit Nothing Any List MutableList Map MutableMap Set MutableSet',
+        line: R_LINE_SLASH, block: true, triple: true, sq: true, at: true, pascal: true,
+    }),
+    go: makeCodeRules({
+        kw: 'break case chan const continue default defer else fallthrough false for func go goto if import interface iota map nil package range return select struct switch true type var',
+        ty: 'any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr',
+        line: R_LINE_SLASH, block: true, sq: true, bt: 'raw', pascal: true,
+    }),
+    sql: makeCodeRules({
+        kw: 'all alter and as asc begin between by case cast check coalesce commit conflict create cross default delete desc distinct do drop else end exists explain false foreign from full group having in index inner insert into is join key left like limit not nothing null offset on or order outer pragma primary recursive references returning right rollback select set table then transaction true union unique update vacuum values view when where with',
+        ty: 'bigint blob bool boolean char date decimal double float int integer json jsonb numeric real smallint text time timestamp uuid varchar',
+        line: R_LINE_DASH, block: true, sq: true, bt: 'raw', ci: true,
+    }),
+    json: [
+        R_LINE_SLASH, R_BLOCK_CMT,
+        [/"(?:[^"\\\n]|\\.)*"?/y, (raw, code, end) => tok(/^[ \t]*:/.test(code.slice(end, end + 16)) ? 'key' : 'str', raw)],
+        [/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y, 'num'],
+        [/\b(?:true|false|null)\b/y, 'kw'],
+    ],
+    bash: [
+        [/#[^\n]*/y, (raw, code, end) => (end - raw.length === 0 || /[\s;|&(]/.test(code[end - raw.length - 1])) ? tok('cmt', raw) : escapeHtml(raw)],
+        R_DSTR, R_SSTR,
+        [/\$(?:\{[^}]*\}?|[A-Za-z_][A-Za-z0-9_]*|[0-9?@#*$!-])/y, 'var'],
+        [/\d+/y, (raw, code, end) => {
+            const s = end - raw.length;
+            return (s === 0 || /[\s=:(,[]/.test(code[s - 1])) && (end === code.length || /[\s;)|&\],]/.test(code[end])) ? tok('num', raw) : escapeHtml(raw);
+        }],
+        [/[A-Za-z_$][A-Za-z0-9_$-]*/y, (word, code, end) => {
+            const s = end - word.length;
+            if (s > 0 && /[A-Za-z0-9_$-]/.test(code[s - 1])) return escapeHtml(word);
+            if (code[end] === '=' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(word)) return tok('var', word);
+            return BASH_KEYWORDS.has(word) && code[end] !== '=' ? tok('kw', word) : escapeHtml(word);
+        }],
+    ],
+    css: [
+        R_BLOCK_CMT, R_LINE_SLASH, R_DSTR, R_SSTR,
+        [/@[A-Za-z-][A-Za-z0-9_-]*/y, 'kw'],
+        [/--[A-Za-z0-9_-]+/y, 'var'],
+        [/#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})\b/y, 'num'],
+        [/(?:\d+(?:\.\d+)?|\.\d+)[A-Za-z%]*/y, 'num'],
+        [/[A-Za-z-][A-Za-z0-9_-]*/y, (word, code, end) => {
+            const rest = code.slice(end, end + 16);
+            return /^[ \t]*:(?!:)/.test(rest) ? tok('attr', word) : escapeHtml(word);
+        }],
+    ],
+};
 
-function scanTripleString(code: string, start: number, delim: string): number {
-    let end = start + 3;
-    while (end < code.length) {
-        if (code[end] === '\\') { end += 2; continue; }
-        if (code.startsWith(delim, end)) return end + 3;
-        end++;
-    }
-    return end;
-}
+const HTML_TAG_RULES: readonly TokenRule[] = [
+    [/"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?/y, 'str'],
+    [/[A-Za-z0-9:@_.-]+(?==)/y, 'attr'],
+    [/=(?:"(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|[^\s>]+)/y, raw => `=${tok('str', raw.slice(1))}`],
+    [/[A-Za-z0-9:@_.-]+/y, 'attr'],
+];
 
-function scanQuotedString(code: string, start: number, quote: string): number {
-    let i = start + 1;
-    while (i < code.length) {
-        const ch = code[i];
-        if (ch === '\\' && quote !== '`') { i += 2; continue; }
-        if (ch === quote) return i + 1;
-        if (ch === '\n' && quote !== '`') return i;
-        i++;
-    }
-    return i;
-}
+const HTML_RULES: readonly TokenRule[] = [
+    [/<!--[\s\S]*?(?:-->|$)/y, 'cmt'],
+    [/<![^>]*>?/y, 'meta'],
+    [/<\/?[A-Za-z][A-Za-z0-9:_-]*(?:[^>"']|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\/?>?/y, raw => {
+        const m = /^(<\/?[A-Za-z][A-Za-z0-9:_-]*)([\s\S]*?)(\/?>)?$/.exec(raw);
+        if (!m) return escapeHtml(raw);
+        return tok('tag', m[1]) + runTokenizer(m[2], HTML_TAG_RULES) + (m[3] ? tok('tag', m[3]) : '');
+    }],
+];
 
-const RADIX_CHARS: Record<string, RegExp> = { x: /[0-9a-fA-F_]/, b: /[01_]/, o: /[0-7_]/ };
-
-function scanNumber(code: string, start: number): number {
-    let i = start;
-    if (code[i] === '0' && i + 1 < code.length) {
-        const radix = RADIX_CHARS[code[i + 1].toLowerCase()];
-        if (radix) {
-            i += 2;
-            while (i < code.length && radix.test(code[i])) i++;
-            return i;
-        }
-    }
-    while (i < code.length && (isDigit(code[i]) || code[i] === '_')) i++;
-    if (code[i] === '.' && i + 1 < code.length && isDigit(code[i + 1])) {
-        i++;
-        while (i < code.length && (isDigit(code[i]) || code[i] === '_')) i++;
-    }
-    if ((code[i] === 'e' || code[i] === 'E') && i + 1 < code.length) {
-        let j = i + 1 + (code[i + 1] === '+' || code[i + 1] === '-' ? 1 : 0);
-        if (j < code.length && isDigit(code[j])) {
-            i = j;
-            while (i < code.length && (isDigit(code[i]) || code[i] === '_')) i++;
-        }
-    }
-    if (i < code.length && /[uifnLFl]/.test(code[i])) {
-        let j = i;
-        while (j < code.length && /[A-Za-z0-9]/.test(code[j])) j++;
-        if (/^(?:[uif](?:8|16|32|64|128)|usize|isize|n|L|UL|f|F|l)$/.test(code.slice(i, j))) i = j;
-    }
-    return i;
-}
-
-function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
-    const out: string[] = [];
-    let i = 0;
-    const len = code.length;
-    let plainStart = -1;
-    const flushPlain = (end: number) => {
-        if (plainStart !== -1) {
-            out.push(escapeHtml(code.slice(plainStart, end)));
-            plainStart = -1;
-        }
-    };
-    const emit = (html: string) => {
-        flushPlain(i);
-        out.push(html);
-    };
-
-    while (i < len) {
-        const ch = code[i];
-
-        // Line comment
-        if (spec.lineComment && code.startsWith(spec.lineComment, i)) {
-            const end = scanLineEnd(code, i);
-            emit(tok('cmt', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Block comment
-        if (spec.blockComment && ch === '/' && code[i + 1] === '*') {
-            let end = i + 2;
-            let depth = 1;
-            while (end < len && depth > 0) {
-                if (spec.nestedBlockComment && code[end] === '/' && code[end + 1] === '*') {
-                    depth++;
-                    end += 2;
-                } else if (code[end] === '*' && code[end + 1] === '/') {
-                    depth--;
-                    end += 2;
-                } else {
-                    end++;
-                }
-            }
-            emit(tok('cmt', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Rust attributes #[...] / #![...]
-        if (spec.rustAttrs && ch === '#' && (code[i + 1] === '[' || (code[i + 1] === '!' && code[i + 2] === '['))) {
-            let end = code[i + 1] === '!' ? i + 3 : i + 2;
-            let depth = 1;
-            while (end < len && depth > 0) {
-                if (code[end] === '[') depth++;
-                else if (code[end] === ']') depth--;
-                else if (code[end] === '"') {
-                    end = scanQuotedString(code, end, '"');
-                    continue;
-                }
-                end++;
-            }
-            emit(tok('meta', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Swift compiler directives (#if, #elseif, #else, #endif, #available, #selector)
-        if (spec.hashDirectives && ch === '#' && i + 1 < len && isIdentStart(code[i + 1])) {
-            let end = i + 2;
-            while (end < len && isIdentPart(code[end])) end++;
-            emit(tok('meta', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // @decorators / @annotations / @MainActor
-        if (spec.atDecorators && ch === '@' && i + 1 < len && isIdentStart(code[i + 1])) {
-            let end = i + 2;
-            while (end < len && (isIdentPart(code[end]) || code[end] === '.')) end++;
-            emit(tok('meta', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Rust raw strings: r"...", r#"..."#, br#"..."#
-        if (spec.rustRawStrings && (ch === 'r' || (ch === 'b' && code[i + 1] === 'r'))) {
-            const rPos = ch === 'b' ? i + 1 : i;
-            let hashes = 0;
-            let p = rPos + 1;
-            while (p < len && code[p] === '#') {
-                hashes++;
-                p++;
-            }
-            if (p < len && code[p] === '"') {
-                const closeSeq = '"' + '#'.repeat(hashes);
-                const closeIdx = code.indexOf(closeSeq, p + 1);
-                const end = closeIdx === -1 ? len : closeIdx + closeSeq.length;
-                emit(tok('str', code.slice(i, end)));
-                i = end;
-                continue;
-            }
-        }
-
-        // Python string prefixes (r"...", f'...', rb"""...""")
-        if (spec.stringPrefixes && /[rfbuRFBU]/.test(ch)) {
-            let p = i + 1;
-            if (p < len && /[rfbuRFBU]/.test(code[p]) && code[p].toLowerCase() !== ch.toLowerCase()) p++;
-            if (p < len && (code[p] === '"' || code[p] === '\'')) {
-                const quote = code[p];
-                const end = spec.tripleStrings && code.startsWith(quote.repeat(3), p)
-                    ? scanTripleString(code, p, quote.repeat(3))
-                    : scanQuotedString(code, p, quote);
-                emit(tok('str', code.slice(i, end)));
-                i = end;
-                continue;
-            }
-        }
-
-        // Triple-quoted strings
-        if (spec.tripleStrings && ((ch === '"' && code[i + 1] === '"' && code[i + 2] === '"')
-            || (spec.singleQuoteStrings && ch === '\'' && code[i + 1] === '\'' && code[i + 2] === '\''))) {
-            const end = scanTripleString(code, i, ch.repeat(3));
-            emit(tok('str', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Double-quoted strings
-        if (ch === '"') {
-            const end = scanQuotedString(code, i, '"');
-            emit(tok('str', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Backtick strings (TS template / Go raw / SQL identifier)
-        if (spec.backtickStrings && ch === '`') {
-            let end = i + 1;
-            while (end < len) {
-                if (code[end] === '\\' && spec === TS_JS_SPEC) { end += 2; continue; }
-                if (code[end] === '`') { end++; break; }
-                end++;
-            }
-            emit(tok('str', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Rust char literals vs lifetimes ('a, 'static vs 'x', '\n')
-        if (spec.rustLifetimes && ch === '\'') {
-            if (code[i + 1] === '\\') {
-                const close = code.indexOf('\'', i + 2);
-                if (close !== -1 && close - i <= 12) {
-                    emit(tok('str', code.slice(i, close + 1)));
-                    i = close + 1;
-                    continue;
-                }
-            } else if (i + 2 < len && code[i + 2] === '\'' && code[i + 1] !== '\n') {
-                emit(tok('str', code.slice(i, i + 3)));
-                i += 3;
-                continue;
-            } else if (i + 1 < len && isIdentStart(code[i + 1])) {
-                let end = i + 2;
-                while (end < len && isIdentPart(code[end])) end++;
-                emit(tok('meta', code.slice(i, end)));
-                i = end;
-                continue;
-            }
-        }
-
-        // Single-quoted strings
-        if (spec.singleQuoteStrings && ch === '\'') {
-            const end = scanQuotedString(code, i, '\'');
-            emit(tok('str', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Numbers
-        if (isDigit(ch) && (i === 0 || !isIdentPart(code[i - 1]))) {
-            const end = scanNumber(code, i);
-            emit(tok('num', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-
-        // Identifiers, keywords, types, Rust macros
-        if (isIdentStart(ch)) {
-            let end = i + 1;
-            while (end < len && isIdentPart(code[end])) end++;
-            const word = code.slice(i, end);
-            if (spec.rustMacros && code[end] === '!' && code[end + 1] !== '=') {
-                emit(tok('meta', word + '!'));
-                i = end + 1;
-                continue;
-            }
-            const lookup = spec.caseInsensitive ? word.toLowerCase() : word;
-            if (spec.keywords.has(lookup)) {
-                emit(tok('kw', word));
-            } else if (spec.types.has(lookup) || (spec.pascalTypes && isPascalType(word))) {
-                emit(tok('type', word));
-            } else {
-                if (plainStart === -1) plainStart = i;
-            }
-            i = end;
-            continue;
-        }
-
-        // Plain character (batched into a single escapeHtml call)
-        if (plainStart === -1) plainStart = i;
-        i++;
-    }
-
-    flushPlain(len);
-    return out.join('');
-}
-
-function highlightJson(code: string): string {
-    const out: string[] = [];
-    let i = 0;
-    const len = code.length;
-    while (i < len) {
-        const ch = code[i];
-        if (ch === '/' && code[i + 1] === '/') {
-            const end = scanLineEnd(code, i);
-            out.push(tok('cmt', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '/' && code[i + 1] === '*') {
-            const close = code.indexOf('*/', i + 2);
-            const end = close === -1 ? len : close + 2;
-            out.push(tok('cmt', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '"') {
-            const end = scanQuotedString(code, i, '"');
-            let after = end;
-            while (after < len && (code[after] === ' ' || code[after] === '\t')) after++;
-            out.push(tok(code[after] === ':' ? 'key' : 'str', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if ((ch === '-' && isDigit(code[i + 1] ?? '')) || isDigit(ch)) {
-            const start = i;
-            if (ch === '-') i++;
-            const end = scanNumber(code, i);
-            out.push(tok('num', code.slice(start, end)));
-            i = end;
-            continue;
-        }
-        if (isIdentStart(ch)) {
-            let end = i + 1;
-            while (end < len && isIdentPart(code[end])) end++;
-            const word = code.slice(i, end);
-            if (word === 'true' || word === 'false' || word === 'null') out.push(tok('kw', word));
-            else out.push(escapeHtml(word));
-            i = end;
-            continue;
-        }
-        out.push(escapeHtml(ch));
-        i++;
-    }
-    return out.join('');
+function highlightYamlValue(v: string): string {
+    const t = v.trim();
+    if (!t) return escapeHtml(v);
+    const i = v.indexOf(t);
+    const cls = (t.startsWith('"') && t.endsWith('"')) || (t.startsWith('\'') && t.endsWith('\'')) ? 'str'
+        : /^[&*!]/.test(t) ? 'meta'
+        : YAML_KEYWORDS.has(t.toLowerCase()) ? 'kw'
+        : /^-?(?:0x[0-9a-fA-F_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)$/.test(t) ? 'num' : '';
+    return cls ? `${escapeHtml(v.slice(0, i))}${tok(cls, t)}${escapeHtml(v.slice(i + t.length))}` : escapeHtml(v);
 }
 
 function highlightYaml(code: string): string {
     return code.split('\n').map(line => {
-        const trimmed = line.trim();
-        if (trimmed === '---' || trimmed === '...') return tok('meta', line);
-        if (trimmed.startsWith('#')) return tok('cmt', line);
-
-        // Split inline comment outside quotes
-        let commentIdx = -1;
-        let quote: string | null = null;
-        for (let i = 0; i < line.length; i++) {
-            const ch = line[i];
-            if (quote) {
-                if (ch === '\\' && quote === '"') { i++; continue; }
-                if (ch === quote) quote = null;
-            } else if (ch === '"' || ch === '\'') {
-                quote = ch;
-            } else if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) {
-                commentIdx = i;
-                break;
-            }
-        }
+        const t = line.trim();
+        if (t === '---' || t === '...') return tok('meta', line);
+        if (t.startsWith('#')) return tok('cmt', line);
+        const cmtMatch = /^(?:[^"'#]|"(?:\\.|[^"])*"|'(?:''|[^'])*')*?(?:^|[ \t])(#.*)$/.exec(line);
+        const commentIdx = cmtMatch ? line.length - cmtMatch[1].length : -1;
         const body = commentIdx >= 0 ? line.slice(0, commentIdx) : line;
-        const comment = commentIdx >= 0 ? tok('cmt', line.slice(commentIdx)) : '';
-
-        const keyMatch = /^(\s*(?:-\s+)?)("(?:\\.|[^"])*"|'(?:''|[^'])*'|[A-Za-z0-9_./-]+)(\s*:(?:\s|$))(.*)$/.exec(body);
-        if (keyMatch) {
-            const [, indent, key, colon, rest] = keyMatch;
-            return `${escapeHtml(indent)}${tok('key', key)}${escapeHtml(colon)}${highlightYamlValue(rest)}${comment}`;
-        }
-        const listMatch = /^(\s*-\s+)(.*)$/.exec(body);
-        if (listMatch) {
-            return `${escapeHtml(listMatch[1])}${highlightYamlValue(listMatch[2])}${comment}`;
-        }
-        return `${highlightYamlValue(body)}${comment}`;
+        const cmt = commentIdx >= 0 ? tok('cmt', line.slice(commentIdx)) : '';
+        const km = /^(\s*(?:-\s+)?)("(?:\\.|[^"])*"|'(?:''|[^'])*'|[A-Za-z0-9_./-]+)(\s*:(?:\s|$))(.*)$/.exec(body);
+        if (km) return `${escapeHtml(km[1])}${tok('key', km[2])}${escapeHtml(km[3])}${highlightYamlValue(km[4])}${cmt}`;
+        const lm = /^(\s*-\s+)(.*)$/.exec(body);
+        return lm ? `${escapeHtml(lm[1])}${highlightYamlValue(lm[2])}${cmt}` : `${highlightYamlValue(body)}${cmt}`;
     }).join('\n');
-}
-
-function highlightYamlValue(value: string): string {
-    const trimmed = value.trim();
-    if (!trimmed) return escapeHtml(value);
-    const leadLen = value.indexOf(trimmed);
-    const lead = escapeHtml(value.slice(0, leadLen));
-    const trail = escapeHtml(value.slice(leadLen + trimmed.length));
-    if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith('\'') && trimmed.endsWith('\''))) {
-        return `${lead}${tok('str', trimmed)}${trail}`;
-    }
-    if (trimmed.startsWith('&') || trimmed.startsWith('*') || trimmed.startsWith('!')) {
-        return `${lead}${tok('meta', trimmed)}${trail}`;
-    }
-    if (YAML_KEYWORDS.has(trimmed.toLowerCase())) {
-        return `${lead}${tok('kw', trimmed)}${trail}`;
-    }
-    if (/^-?(?:0x[0-9a-fA-F_]+|0o[0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)$/.test(trimmed)) {
-        return `${lead}${tok('num', trimmed)}${trail}`;
-    }
-    return escapeHtml(value);
-}
-
-function highlightBash(code: string): string {
-    const out: string[] = [];
-    let i = 0;
-    const len = code.length;
-    while (i < len) {
-        const ch = code[i];
-        if (ch === '#' && (i === 0 || /[\s;|&(]/.test(code[i - 1]))) {
-            const end = scanLineEnd(code, i);
-            out.push(tok('cmt', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '"' || ch === '\'') {
-            const end = scanQuotedString(code, i, ch);
-            out.push(tok('str', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '$') {
-            if (code[i + 1] === '{') {
-                const close = code.indexOf('}', i + 2);
-                const end = close === -1 ? len : close + 1;
-                out.push(tok('var', code.slice(i, end)));
-                i = end;
-                continue;
-            }
-            if (i + 1 < len && /[A-Za-z0-9_?@#*$!-]/.test(code[i + 1])) {
-                let end = i + 2;
-                if (isIdentStart(code[i + 1])) {
-                    while (end < len && isIdentPart(code[end])) end++;
-                }
-                out.push(tok('var', code.slice(i, end)));
-                i = end;
-                continue;
-            }
-        }
-        if (isDigit(ch) && (i === 0 || /[\s=:(,[]/.test(code[i - 1]))) {
-            let end = i + 1;
-            while (end < len && isDigit(code[end])) end++;
-            if (end === len || /[\s;)|&\],]/.test(code[end])) {
-                out.push(tok('num', code.slice(i, end)));
-                i = end;
-                continue;
-            }
-        }
-        if (isIdentStart(ch) && (i === 0 || !isIdentPart(code[i - 1]) && code[i - 1] !== '-')) {
-            let end = i + 1;
-            while (end < len && (isIdentPart(code[end]) || code[end] === '-')) end++;
-            const word = code.slice(i, end);
-            if (BASH_KEYWORDS.has(word) && code[end] !== '=') {
-                out.push(tok('kw', word));
-            } else if (code[end] === '=' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(word)) {
-                out.push(tok('var', word));
-            } else {
-                out.push(escapeHtml(word));
-            }
-            i = end;
-            continue;
-        }
-        out.push(escapeHtml(ch));
-        i++;
-    }
-    return out.join('');
-}
-
-function highlightHtml(code: string): string {
-    const out: string[] = [];
-    let i = 0;
-    const len = code.length;
-    while (i < len) {
-        if (code.startsWith('<!--', i)) {
-            const close = code.indexOf('-->', i + 4);
-            const end = close === -1 ? len : close + 3;
-            out.push(tok('cmt', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (code.startsWith('<!', i)) {
-            const close = code.indexOf('>', i + 2);
-            const end = close === -1 ? len : close + 1;
-            out.push(tok('meta', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (code[i] === '<' && i + 1 < len && (code[i + 1] === '/' || /[A-Za-z]/.test(code[i + 1]))) {
-            let p = i + 1;
-            if (code[p] === '/') p++;
-            while (p < len && /[A-Za-z0-9:_-]/.test(code[p])) p++;
-            out.push(tok('tag', code.slice(i, p)));
-            i = p;
-            while (i < len && code[i] !== '>') {
-                if (code[i] === '/' && code[i + 1] === '>') {
-                    out.push(tok('tag', '/>'));
-                    i += 2;
-                    break;
-                }
-                if (/\s/.test(code[i])) {
-                    out.push(escapeHtml(code[i]));
-                    i++;
-                    continue;
-                }
-                if (code[i] === '"' || code[i] === '\'') {
-                    const end = scanQuotedString(code, i, code[i]);
-                    out.push(tok('str', code.slice(i, end)));
-                    i = end;
-                    continue;
-                }
-                if (/[A-Za-z0-9:@_.-]/.test(code[i])) {
-                    let end = i + 1;
-                    while (end < len && /[A-Za-z0-9:@_.-]/.test(code[end])) end++;
-                    out.push(tok('attr', code.slice(i, end)));
-                    i = end;
-                    if (code[i] === '=') {
-                        out.push('=');
-                        i++;
-                        if (i < len && (code[i] === '"' || code[i] === '\'')) {
-                            const strEnd = scanQuotedString(code, i, code[i]);
-                            out.push(tok('str', code.slice(i, strEnd)));
-                            i = strEnd;
-                        } else if (i < len && !/[\s>]/.test(code[i])) {
-                            let valEnd = i;
-                            while (valEnd < len && !/[\s>]/.test(code[valEnd])) valEnd++;
-                            out.push(tok('str', code.slice(i, valEnd)));
-                            i = valEnd;
-                        }
-                    }
-                    continue;
-                }
-                out.push(escapeHtml(code[i]));
-                i++;
-            }
-            if (i < len && code[i] === '>') {
-                out.push(tok('tag', '>'));
-                i++;
-            }
-            continue;
-        }
-        out.push(escapeHtml(code[i]));
-        i++;
-    }
-    return out.join('');
-}
-
-function highlightCss(code: string): string {
-    const out: string[] = [];
-    let i = 0;
-    const len = code.length;
-    while (i < len) {
-        const ch = code[i];
-        if (ch === '/' && code[i + 1] === '*') {
-            const close = code.indexOf('*/', i + 2);
-            const end = close === -1 ? len : close + 2;
-            out.push(tok('cmt', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '/' && code[i + 1] === '/') {
-            const end = scanLineEnd(code, i);
-            out.push(tok('cmt', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '"' || ch === '\'') {
-            const end = scanQuotedString(code, i, ch);
-            out.push(tok('str', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '@' && i + 1 < len && /[A-Za-z-]/.test(code[i + 1])) {
-            let end = i + 2;
-            while (end < len && /[A-Za-z0-9_-]/.test(code[end])) end++;
-            out.push(tok('kw', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '-' && code[i + 1] === '-' && i + 2 < len && /[A-Za-z0-9_-]/.test(code[i + 2])) {
-            let end = i + 2;
-            while (end < len && /[A-Za-z0-9_-]/.test(code[end])) end++;
-            out.push(tok('var', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (ch === '#' && i + 1 < len && /[0-9a-fA-F]/.test(code[i + 1])) {
-            let end = i + 1;
-            while (end < len && /[0-9a-fA-F]/.test(code[end])) end++;
-            const hexLen = end - i - 1;
-            if (hexLen === 3 || hexLen === 4 || hexLen === 6 || hexLen === 8) {
-                out.push(tok('num', code.slice(i, end)));
-                i = end;
-                continue;
-            }
-        }
-        if (isDigit(ch) || (ch === '.' && isDigit(code[i + 1] ?? ''))) {
-            let end = i + 1;
-            while (end < len && (isDigit(code[end]) || code[end] === '.')) end++;
-            while (end < len && (/[A-Za-z%]/.test(code[end]))) end++;
-            out.push(tok('num', code.slice(i, end)));
-            i = end;
-            continue;
-        }
-        if (/[A-Za-z-]/.test(ch)) {
-            let end = i + 1;
-            while (end < len && /[A-Za-z0-9_-]/.test(code[end])) end++;
-            let after = end;
-            while (after < len && (code[after] === ' ' || code[after] === '\t')) after++;
-            const word = code.slice(i, end);
-            if (code[after] === ':' && code[after + 1] !== ':') {
-                out.push(tok('attr', word));
-            } else {
-                out.push(escapeHtml(word));
-            }
-            i = end;
-            continue;
-        }
-        out.push(escapeHtml(ch));
-        i++;
-    }
-    return out.join('');
 }
 
 function highlightDiff(code: string): string {
-    return code.split('\n').map(line => {
-        if (
-            line.startsWith('diff --git ')
-            || line.startsWith('index ')
-            || line.startsWith('--- ')
-            || line.startsWith('+++ ')
-            || line.startsWith('new file')
-            || line.startsWith('deleted file')
-            || line.startsWith('rename from ')
-            || line.startsWith('rename to ')
-        ) {
-            return tok('meta', line);
-        }
-        if (line.startsWith('@@')) return tok('hunk', line);
-        if (line.startsWith('+')) return tok('add', line);
-        if (line.startsWith('-')) return tok('del', line);
-        return escapeHtml(line);
-    }).join('\n');
+    return code.split('\n').map(line =>
+        /^(?:diff --git |index |--- |\+\+\+ |new file|deleted file|rename (?:from|to) )/.test(line) ? tok('meta', line)
+            : line.startsWith('@@') ? tok('hunk', line)
+            : line.startsWith('+') ? tok('add', line)
+            : line.startsWith('-') ? tok('del', line) : escapeHtml(line)
+    ).join('\n');
 }
 
 const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
@@ -1831,18 +1355,9 @@ const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
 };
 
 const HIGHLIGHTERS: Readonly<Record<string, (code: string) => string>> = {
-    rust: c => highlightCodeSpec(c, RUST_SPEC),
-    ts: c => highlightCodeSpec(c, TS_JS_SPEC),
-    python: c => highlightCodeSpec(c, PYTHON_SPEC),
-    swift: c => highlightCodeSpec(c, SWIFT_SPEC),
-    kotlin: c => highlightCodeSpec(c, KOTLIN_SPEC),
-    go: c => highlightCodeSpec(c, GO_SPEC),
-    sql: c => highlightCodeSpec(c, SQL_SPEC),
-    json: highlightJson,
+    ...Object.fromEntries(Object.entries(CODE_RULES).map(([k, rules]) => [k, (c: string) => runTokenizer(c, rules)])),
+    html: c => runTokenizer(c, HTML_RULES),
     yaml: highlightYaml,
-    bash: highlightBash,
-    html: highlightHtml,
-    css: highlightCss,
     diff: highlightDiff,
 };
 

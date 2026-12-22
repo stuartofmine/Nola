@@ -187,16 +187,20 @@ final class MacConversationWindowModel {
         return outcome
     }
 
-    /// Called by the presentation lifecycle; this object starts no polling loop.
+    private func runDetachedQuery<Value: Sendable>(
+        priority: TaskPriority,
+        _ body: @escaping @Sendable (MacApplicationPort, MacApplicationQueryCancellation) async throws -> Value
+    ) async throws -> Value {
+        let store = store, cancellation = MacApplicationQueryCancellation()
+        let task = Task.detached(priority: priority) { try await body(store, cancellation) }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { cancellation.cancel(); task.cancel() }
+    }
+
     @discardableResult
-    func refreshIfChanged(
-        waitMilliseconds: Int = 0,
-        coalescingMilliseconds: Int = 0
-    ) async throws -> Bool {
+    func refreshIfChanged(waitMilliseconds: Int = 0, coalescingMilliseconds: Int = 0) async throws -> Bool {
         guard !isLoading, let conversationID, let window else { return false }
         let expectedGeneration = generation
-        let measurement = MacProjectionApplyMeasurement.begin(session: conversationID,
-            stage: .windowRefresh, generation: expectedGeneration)
+        let measurement = MacProjectionApplyMeasurement.begin(session: conversationID, stage: .windowRefresh, generation: expectedGeneration)
         var measurementOutcome = MacProjectionApplyMeasurement.Outcome.failed
         defer {
             MacProjectionApplyMeasurement.finish(measurement,
@@ -204,73 +208,38 @@ final class MacConversationWindowModel {
                 cursor: projectionMeasurementCursor)
         }
         let beforeOrdinal = requestedBeforeOrdinal
-        let store = store
-        let queryCancellation = MacApplicationQueryCancellation()
-        let query = Task.detached(priority: .utility) { () throws -> PreparedWindow? in
+        let updated: PreparedWindow? = try await runDetachedQuery(priority: .utility) { store, queryCancellation in
             if waitMilliseconds > 0 {
-                let sequence = try store.waitForConversationProjectionCursor(
-                    conversationID, afterSequence: window.eventSequence,
-                    waitMilliseconds: waitMilliseconds, cancellation: queryCancellation
-                )
+                let sequence = try store.waitForConversationProjectionCursor(conversationID, afterSequence: window.eventSequence, waitMilliseconds: waitMilliseconds, cancellation: queryCancellation)
                 guard sequence > window.eventSequence else { return nil }
             }
             let delay = min(max(0, coalescingMilliseconds), 100)
-            if delay > 0 {
-                try await Task.sleep(for: .milliseconds(delay))
-            }
+            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
             try Task.checkCancellation()
-            guard let updated = try store.loadConversationWindowUpdate(
-                conversationID, afterSequence: window.eventSequence,
-                beforeOrdinal: beforeOrdinal
-            ) else { return nil }
+            guard let updated = try store.loadConversationWindowUpdate(conversationID, afterSequence: window.eventSequence, beforeOrdinal: beforeOrdinal) else { return nil }
             try Task.checkCancellation()
             let messages = try MacCanonicalConversationRepository.projectMessages(updated, databaseURL: store.databaseURL)
             try Task.checkCancellation()
             return (window: updated, messages: messages)
         }
-        let updated = try await withTaskCancellationHandler {
-            try await query.value
-        } onCancel: {
-            queryCancellation.cancel()
-            query.cancel()
-        }
         try Task.checkCancellation()
-        guard generation == expectedGeneration,
-              self.window?.eventSequence == window.eventSequence else {
-            measurementOutcome = .discarded
-            return false
-        }
-        guard let updated else {
-            measurementOutcome = .unchanged
-            return false
-        }
+        guard generation == expectedGeneration, self.window?.eventSequence == window.eventSequence else { measurementOutcome = .discarded; return false }
+        guard let updated else { measurementOutcome = .unchanged; return false }
         self.window = updated.window
         if messages != updated.messages { messages = updated.messages }
         measurementOutcome = .applied
         return true
     }
 
-    func readOriginalText(
-        _ reference: MacCanonicalConversationWindow.DeferredTextPart, offsetBytes: UInt64
-    ) async throws -> MacCanonicalTextRange {
-        guard let conversationID, window?.deferredTextParts.contains(reference) == true else {
-            throw MacApplicationServiceError.invalidResponse
-        }
+    func readOriginalText(_ reference: MacCanonicalConversationWindow.DeferredTextPart, offsetBytes: UInt64) async throws -> MacCanonicalTextRange {
+        guard let conversationID, window?.deferredTextParts.contains(reference) == true else { throw MacApplicationServiceError.invalidResponse }
         let expectedGeneration = generation
-        let store = store
-        let queryCancellation = MacApplicationQueryCancellation()
-        let task = Task.detached(priority: .userInitiated) {
+        let range = try await runDetachedQuery(priority: .userInitiated) { store, queryCancellation in
             try Task.checkCancellation()
-            return try store.readConversationTextRange(conversationID, messageID: reference.messageID,
-                partID: reference.partID, offsetBytes: offsetBytes, cancellation: queryCancellation)
-        }
-        let range = try await withTaskCancellationHandler { try await task.value } onCancel: {
-            queryCancellation.cancel()
-            task.cancel()
+            return try store.readConversationTextRange(conversationID, messageID: reference.messageID, partID: reference.partID, offsetBytes: offsetBytes, cancellation: queryCancellation)
         }
         try Task.checkCancellation()
-        guard generation == expectedGeneration, self.conversationID == conversationID,
-              window?.deferredTextParts.contains(reference) == true else { throw CancellationError() }
+        guard generation == expectedGeneration, self.conversationID == conversationID, window?.deferredTextParts.contains(reference) == true else { throw CancellationError() }
         guard range.totalUTF8Bytes == reference.totalUTF8Bytes else { throw MacApplicationServiceError.invalidResponse }
         return range
     }
@@ -521,166 +490,93 @@ final class MacCanonicalConversationRepository {
         return try decoder.decode(StoredMetadata.self, from: sanitized)
     }
 
-    var databaseURL: URL {
-        store.databaseURL
+    private func readAsync<Value: Sendable>(
+        priority: TaskPriority = .userInitiated,
+        _ operation: @escaping @Sendable (MacApplicationPort) throws -> Value
+    ) async throws -> Value {
+        let backgroundStore = store
+        return try await MacConversationReadTask.run(priority: priority) { try operation(backgroundStore) }
     }
 
-    func submissionParentMessageID(conversationID: String) throws -> String? {
-        try store.loadConversationWindow(conversationID, limit: 1, contentByteLimit: 1).projection.messages.last?.messageID
-    }
-
-    var memoryEnabledDefault: Bool {
-        MacAssistantPreferences.memoryEnabled(in: store)
-    }
-
-    func memoryEnabledDefaultAsync() async -> Bool {
-        let store = store
-        return await Task.detached(priority: .userInitiated) {
-            MacAssistantPreferences.memoryEnabled(in: store)
-        }.value
-    }
-
-    func retrievalEnabledDefaultAsync() async -> Bool {
-        let store = store
-        return await Task.detached(priority: .userInitiated) {
-            MacAssistantPreferences.retrievalEnabled(in: store)
-        }.value
-    }
-
-    var userPreferences: String {
-        MacAssistantPreferences.userPreferences(in: store)
-    }
-
-    func activeCanonicalRunID(conversationID: String) throws -> String? {
-        // Execution identity is independent of whether a queued assistant is
-        // represented as a running activity in the visible transcript window.
-        guard let run = try store.activeRunIdentity(conversationID: conversationID),
-              run.kind == "conversation", run.assistantMessageID != nil,
-              !run.runID.isEmpty else { return nil }
-        return run.runID
-    }
-
-    func permissionConfigurationSnapshot(conversationID: String, unresolvedRunIDs: [String],
-                                         sourceUnconfirmed: Bool) throws -> MacApplicationPort.PermissionConfigurationSnapshot {
-        try store.permissionConfigurationSnapshot(conversationID: conversationID,
-            unresolvedRunIDs: unresolvedRunIDs, sourceUnconfirmed: sourceUnconfirmed)
-    }
-
-    func activeCanonicalRunOwner(conversationID: String) throws -> (runID: String, assistantMessageID: String)? {
-        guard let run = try store.activeRunIdentity(conversationID: conversationID), run.kind == "conversation",
-              let assistant = run.assistantMessageID, !assistant.isEmpty else { return nil }
-        return (run.runID, assistant)
-    }
-
-    func activeCanonicalRunOwnerAsync(conversationID: String) async throws -> (runID: String, assistantMessageID: String)? {
-        let store = store
-        return try await MacConversationReadTask.run { () throws -> (runID: String, assistantMessageID: String)? in
-            guard let run = try store.activeRunIdentity(conversationID: conversationID), run.kind == "conversation",
-                  let assistant = run.assistantMessageID, !assistant.isEmpty else { return nil }
-            return (run.runID, assistant)
+    private func enqueueOnMetadataQueue<Value: Sendable>(
+        _ operation: @escaping @Sendable (MacApplicationPort) throws -> Value,
+        completion: @escaping @MainActor @Sendable (Result<Value, Error>) -> Void
+    ) {
+        let backgroundStore = store
+        metadataQueue.async {
+            let result = Result { try operation(backgroundStore) }
+            Task { @MainActor in completion(result) }
         }
     }
 
-    func permissionConfigurationOwnerFactsAsync(conversationID: String, unresolvedRunIDs: [String],
-                                                sourceUnconfirmed: Bool = false) async throws
-        -> MacPermissionConfigurationOwnerFacts {
-        let store = store
-        return try await MacConversationReadTask.run {
-            let unresolved = Set(unresolvedRunIDs)
-            let snapshot = try store.permissionConfigurationSnapshot(conversationID: conversationID,
-                unresolvedRunIDs: unresolved.sorted(), sourceUnconfirmed: sourceUnconfirmed)
+    nonisolated private static func activeConversationRun(store: MacApplicationPort, conversationID: String) throws -> (runID: String, assistantMessageID: String)? {
+        guard let run = try store.activeRunIdentity(conversationID: conversationID), run.kind == "conversation",
+              let assistant = run.assistantMessageID, !assistant.isEmpty, !run.runID.isEmpty else { return nil }
+        return (run.runID, assistant)
+    }
+
+    var databaseURL: URL { store.databaseURL }
+    func submissionParentMessageID(conversationID: String) throws -> String? {
+        try store.loadConversationWindow(conversationID, limit: 1, contentByteLimit: 1).projection.messages.last?.messageID
+    }
+    var memoryEnabledDefault: Bool { MacAssistantPreferences.memoryEnabled(in: store) }
+    func memoryEnabledDefaultAsync() async -> Bool {
+        let store = store; return await Task.detached(priority: .userInitiated) { MacAssistantPreferences.memoryEnabled(in: store) }.value
+    }
+    func retrievalEnabledDefaultAsync() async -> Bool {
+        let store = store; return await Task.detached(priority: .userInitiated) { MacAssistantPreferences.retrievalEnabled(in: store) }.value
+    }
+    var userPreferences: String { MacAssistantPreferences.userPreferences(in: store) }
+    func activeCanonicalRunID(conversationID: String) throws -> String? { try Self.activeConversationRun(store: store, conversationID: conversationID)?.runID }
+    func permissionConfigurationSnapshot(conversationID: String, unresolvedRunIDs: [String], sourceUnconfirmed: Bool) throws -> MacApplicationPort.PermissionConfigurationSnapshot {
+        try store.permissionConfigurationSnapshot(conversationID: conversationID, unresolvedRunIDs: unresolvedRunIDs, sourceUnconfirmed: sourceUnconfirmed)
+    }
+    func activeCanonicalRunOwner(conversationID: String) throws -> (runID: String, assistantMessageID: String)? {
+        try Self.activeConversationRun(store: store, conversationID: conversationID)
+    }
+    func activeCanonicalRunOwnerAsync(conversationID: String) async throws -> (runID: String, assistantMessageID: String)? {
+        try await readAsync { try Self.activeConversationRun(store: $0, conversationID: conversationID) }
+    }
+    func permissionConfigurationOwnerFactsAsync(conversationID: String, unresolvedRunIDs: [String], sourceUnconfirmed: Bool = false) async throws -> MacPermissionConfigurationOwnerFacts {
+        try await readAsync { store in
+            let snapshot = try store.permissionConfigurationSnapshot(conversationID: conversationID, unresolvedRunIDs: Set(unresolvedRunIDs).sorted(), sourceUnconfirmed: sourceUnconfirmed)
             switch snapshot.owner.kind {
             case "inactive": return .inactive
             case "local":
-                guard let runID = snapshot.owner.run_id, !runID.isEmpty else {
-                    throw MacApplicationPortError.invalidResponse
-                }
+                guard let runID = snapshot.owner.run_id, !runID.isEmpty else { throw MacApplicationPortError.invalidResponse }
                 return .local(runID: runID)
             case "remote":
-                guard let identity = snapshot.owner.identity,
-                      identity.conversation_id == conversationID else {
-                    throw MacApplicationPortError.invalidResponse
-                }
+                guard let identity = snapshot.owner.identity, identity.conversation_id == conversationID else { throw MacApplicationPortError.invalidResponse }
                 return .remote(identity)
             default: throw MacApplicationPortError.invalidResponse
             }
         }
     }
-
-    func remoteSubmissionIntent(conversationID: String) throws -> MacRemoteSubmissionIntent? {
-        try store.remoteSubmissionIntent(conversationID: conversationID)
+    func remoteSubmissionIntent(conversationID: String) throws -> MacRemoteSubmissionIntent? { try store.remoteSubmissionIntent(conversationID: conversationID) }
+    func canonicalRunTerminal(conversationID: String, runID: String) throws -> MacCanonicalRunTerminal? { try store.canonicalRunTerminal(conversationID: conversationID, runID: runID) }
+    func requestRunCancellation(_ request: MacRunCancellationRequest) throws -> MacRunCancellationReceipt { try store.requestRunCancellation(request) }
+    func inspectRunRecovery(conversationID: String, expectedRunID: String, assistantMessageID: String) throws -> MacRunRecoveryInspection {
+        try store.inspectRunRecovery(conversationID: conversationID, expectedRunID: expectedRunID, assistantMessageID: assistantMessageID)
     }
-
-    func canonicalRunTerminal(conversationID: String, runID: String) throws -> MacCanonicalRunTerminal? {
-        try store.canonicalRunTerminal(conversationID: conversationID, runID: runID)
+    func inspectRunRecoveryAsync(conversationID: String, expectedRunID: String, assistantMessageID: String) async throws -> MacRunRecoveryInspection {
+        try await readAsync { try $0.inspectRunRecovery(conversationID: conversationID, expectedRunID: expectedRunID, assistantMessageID: assistantMessageID) }
     }
-
-    func requestRunCancellation(_ request: MacRunCancellationRequest) throws -> MacRunCancellationReceipt {
-        try store.requestRunCancellation(request)
-    }
-
-    func inspectRunRecovery(conversationID: String, expectedRunID: String,
-                            assistantMessageID: String) throws -> MacRunRecoveryInspection {
-        try store.inspectRunRecovery(conversationID: conversationID, expectedRunID: expectedRunID,
-                                     assistantMessageID: assistantMessageID)
-    }
-
-    func inspectRunRecoveryAsync(conversationID: String, expectedRunID: String,
-                                 assistantMessageID: String) async throws -> MacRunRecoveryInspection {
-        let store = store
-        return try await MacConversationReadTask.run {
-            try store.inspectRunRecovery(conversationID: conversationID, expectedRunID: expectedRunID,
-                                         assistantMessageID: assistantMessageID)
-        }
-    }
-
-    func makeWindowModel() -> MacConversationWindowModel {
-        MacConversationWindowModel(store: store)
-    }
-
+    func makeWindowModel() -> MacConversationWindowModel { MacConversationWindowModel(store: store) }
     func displayProjectionAsync(conversationID: String) async throws -> MacCanonicalConversationProjectionV1 {
-        let backgroundStore = store
-        let projection = try await MacConversationReadTask.run {
-            try backgroundStore.loadConversationWindow(conversationID).projection
-        }
-        try Task.checkCancellation()
-        return projection
+        let projection = try await readAsync { try $0.loadConversationWindow(conversationID).projection }
+        try Task.checkCancellation(); return projection
     }
-
-    func conversationIDs() throws -> [String] {
-        try store.listConversations().map(\.id)
+    func conversationIDs() throws -> [String] { try store.listConversations().map(\.id) }
+    func loadCanonicalConversationAsync(conversationID: String) async throws -> MacCanonicalConversation? {
+        try await readAsync(priority: .utility) { try $0.loadConversation(conversationID) }
     }
+    @discardableResult func upsertPermissionGrant(_ input: MacCanonicalPermissionGrantInput) throws -> MacCanonicalPermissionGrant { try store.upsertPermissionGrant(input) }
 
-    func loadCanonicalConversationAsync(
-        conversationID: String
-    ) async throws -> MacCanonicalConversation? {
-        let backgroundStore = store
-        return try await MacConversationReadTask.run(priority: .utility) {
-            try backgroundStore.loadConversation(conversationID)
-        }
-    }
-
-    @discardableResult
-    func upsertPermissionGrant(
-        _ input: MacCanonicalPermissionGrantInput
-    ) throws -> MacCanonicalPermissionGrant {
-        try store.upsertPermissionGrant(input)
-    }
-
-    /// Loads lightweight sidebar rows and eagerly projects only the explicitly
-    /// selected transcript. A long-lived local-first archive must not retain a
-    /// historical message merely because its sidebar row is visible.
     func loadSidebar(eagerConversationID: String? = nil) throws -> [MacStoredConversation] {
-        try loadArchives(
-            eagerConversationID: eagerConversationID,
-            loadsAllTranscripts: false
-        )
+        try loadArchives(eagerConversationID: eagerConversationID, loadsAllTranscripts: false)
     }
 
-    private func loadArchives(
-        eagerConversationID: String?,
-        loadsAllTranscripts: Bool
-    ) throws -> [MacStoredConversation] {
+    private func loadArchives(eagerConversationID: String?, loadsAllTranscripts: Bool) throws -> [MacStoredConversation] {
         var archives: [MacStoredConversation] = []
         for summary in try store.listConversations(rootsOnly: !loadsAllTranscripts) {
             do {
@@ -688,159 +584,77 @@ final class MacCanonicalConversationRepository {
                 if !loadsAllTranscripts, eagerConversationID != summary.id,
                    let settings = configuration?.settingsJSON,
                    let object = try JSONSerialization.jsonObject(with: Data(settings.utf8)) as? [String: Any],
-                   object["agentRoomOwner"] != nil {
-                    continue
-                }
-                let metadata = try configuration?.settingsJSON
-                    .map { try decodeStoredMetadata(Data($0.utf8)) }
-                let canonical = MacConversation(
-                    id: summary.id,
-                    title: summary.title,
-                    preview: "",
-                    updatedAt: Self.date(milliseconds: summary.updatedAtMs),
-                    isPinned: false,
-                    isPersisted: true
-                )
-                var conversation = metadata?.applying(to: canonical) ?? canonical
-                conversation.configurationRevision = configuration?.configurationRevision
-                conversation.title = summary.title
-                conversation.updatedAt = Self.date(milliseconds: summary.updatedAtMs)
-                conversation.isPersisted = true
-                if let ws = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
-                    conversation.workspaceRoot = ws
-                }
-                if let lastUserMs = summary.lastUserMessageAtMs {
-                    conversation.lastUserMessageAt = Self.date(milliseconds: lastUserMs)
-                }
-                let shouldLoadTranscript = loadsAllTranscripts
-                    || eagerConversationID == summary.id
+                   object["agentRoomOwner"] != nil { continue }
+                let shouldLoadTranscript = loadsAllTranscripts || eagerConversationID == summary.id
                 let messages: [MacChatMessage]
                 let contextUsage: MacCanonicalConversationProjectionV1.ContextUsage?
                 if shouldLoadTranscript {
                     let loaded = try Self.loadJournalTranscript(store: store, conversationID: summary.id)
                     recordProjectionSequence(loaded.snapshot.sequence, conversationID: summary.id)
-                    messages = loaded.messages
-                    contextUsage = loaded.snapshot.projection.contextUsage
+                    messages = loaded.messages; contextUsage = loaded.snapshot.projection.contextUsage
                 } else {
-                    messages = []
-                    contextUsage = nil
+                    messages = []; contextUsage = nil
                 }
-                if let latestUserText = messages.last(where: { $0.role == .user })?.text {
-                    conversation.preview = String(latestUserText.prefix(120))
-                }
-                archives.append(
-                    MacStoredConversation(
-                        conversation: conversation,
-                        messages: messages,
-                        knowledge: metadata?.knowledge,
-                        contextUsage: contextUsage
-                    )
-                )
+                archives.append(try buildStoredConversation(
+                    id: summary.id, title: summary.title, summary: summary, configuration: configuration,
+                    messages: messages, contextUsage: contextUsage))
             } catch {
-                Logger.shared.log(
-                    "Skipped an unreadable canonical conversation",
-                    level: .error,
-                    category: "MacConversationStore",
-                    metadata: [
-                        "conversation": String(summary.id.prefix(12)),
-                        "error": error.localizedDescription,
-                    ]
-                )
+                Logger.shared.log("Skipped an unreadable canonical conversation", level: .error, category: "MacConversationStore",
+                    metadata: ["conversation": String(summary.id.prefix(12)), "error": error.localizedDescription])
             }
         }
         return archives
     }
 
     private func buildStoredConversation(
-        projection: MacCanonicalConversationProjectionV1,
-        summary: MacCanonicalConversationSummary,
-        configuration: MacCanonicalConversationMetadata?,
-        messages: [MacChatMessage],
-        estimatedUsedTokens: Int? = nil
+        id: String, title: String, summary: MacCanonicalConversationSummary,
+        configuration: MacCanonicalConversationMetadata?, messages: [MacChatMessage],
+        estimatedUsedTokens: Int? = nil, contextUsage: MacCanonicalConversationProjectionV1.ContextUsage?
     ) throws -> MacStoredConversation {
         let metadata = try configuration?.settingsJSON.map { try decodeStoredMetadata(Data($0.utf8)) }
-        let canonical = MacConversation(
-            id: projection.conversationID,
-            title: projection.title,
-            preview: "",
-            updatedAt: Self.date(milliseconds: summary.updatedAtMs),
-            isPinned: false,
-            isPersisted: true
-        )
+        let canonical = MacConversation(id: id, title: title, preview: "", updatedAt: Self.date(milliseconds: summary.updatedAtMs), isPinned: false, isPersisted: true)
         var conversation = metadata?.applying(to: canonical) ?? canonical
         conversation.configurationRevision = configuration?.configurationRevision
-        conversation.title = projection.title
-        conversation.updatedAt = Self.date(milliseconds: summary.updatedAtMs)
-        conversation.isPersisted = true
-        if let ws = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty {
-            conversation.workspaceRoot = ws
-        }
-        if let lastUserMs = summary.lastUserMessageAtMs {
-            conversation.lastUserMessageAt = Self.date(milliseconds: lastUserMs)
-        }
-        if let latestUserText = messages.last(where: { $0.role == .user })?.text {
-            conversation.preview = String(latestUserText.prefix(120))
-        }
-        return MacStoredConversation(
-            conversation: conversation,
-            messages: messages,
-            knowledge: metadata?.knowledge,
-            estimatedUsedTokens: estimatedUsedTokens,
-            contextUsage: projection.contextUsage
-        )
+        conversation.title = title; conversation.updatedAt = Self.date(milliseconds: summary.updatedAtMs); conversation.isPersisted = true
+        if let ws = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !ws.isEmpty { conversation.workspaceRoot = ws }
+        if let lastUserMs = summary.lastUserMessageAtMs { conversation.lastUserMessageAt = Self.date(milliseconds: lastUserMs) }
+        if let latestUserText = messages.last(where: { $0.role == .user })?.text { conversation.preview = String(latestUserText.prefix(120)) }
+        return MacStoredConversation(conversation: conversation, messages: messages, knowledge: metadata?.knowledge,
+            estimatedUsedTokens: estimatedUsedTokens, contextUsage: contextUsage)
     }
 
     func load(conversationID: String, windowed: Bool = false) throws -> MacStoredConversation? {
-        guard let summary = try store.listConversations().first(where: { $0.id == conversationID }) else {
-            return nil
-        }
+        guard let summary = try store.listConversations().first(where: { $0.id == conversationID }) else { return nil }
         let loaded = try Self.loadJournalTranscript(store: store, conversationID: conversationID, windowed: windowed)
         recordProjectionSequence(loaded.snapshot.sequence, conversationID: conversationID)
         let configuration = try store.loadConversationMetadata(conversationID)
-        return try buildStoredConversation(
-            projection: loaded.snapshot.projection,
-            summary: summary,
-            configuration: configuration,
-            messages: loaded.messages
-        )
+        return try buildStoredConversation(id: loaded.snapshot.projection.conversationID, title: loaded.snapshot.projection.title,
+            summary: summary, configuration: configuration, messages: loaded.messages, contextUsage: loaded.snapshot.projection.contextUsage)
     }
 
     func loadAsync(conversationID: String, windowed: Bool = false) async throws -> MacStoredConversation? {
-        let backgroundStore = store
         while true {
             try Task.checkCancellation()
-            let (snapshot, messages, estimatedUsedTokens, summary, metadataJSON) = try await MacConversationReadTask.run {
+            let (snapshot, messages, estimatedUsedTokens, summary, metadataJSON) = try await readAsync { backgroundStore in
                 let loaded = try Self.loadJournalTranscript(store: backgroundStore, conversationID: conversationID, windowed: windowed)
                 try Task.checkCancellation()
-                let snapshot = loaded.snapshot
                 let messages = loaded.messages
-                let transcriptBytes = messages.reduce(into: 0) { total, message in
-                    total += message.text.utf8.count
-                }
-                let estimate = if transcriptBytes > 1_000_000 {
-                    max(1, transcriptBytes / 4)
-                } else {
-                    MacContextTokenEstimator.estimate(
-                        messages: messages, draft: "", promptTemplate: "", userPreferences: ""
-                    )
-                }
+                let transcriptBytes = messages.reduce(into: 0) { $0 += $1.text.utf8.count }
+                let estimate = transcriptBytes > 1_000_000
+                    ? max(1, transcriptBytes / 4)
+                    : MacContextTokenEstimator.estimate(messages: messages, draft: "", promptTemplate: "", userPreferences: "")
                 try Task.checkCancellation()
                 let summary = try backgroundStore.listConversations().first { $0.id == conversationID }
                 try Task.checkCancellation()
-                let metadataJSON = try backgroundStore.loadConversationMetadata(conversationID)
-                return (snapshot, messages, estimate, summary, metadataJSON)
+                return (loaded.snapshot, messages, estimate, summary, try backgroundStore.loadConversationMetadata(conversationID))
             }
             try Task.checkCancellation()
             if let current = projectionSequences[conversationID], current > snapshot.sequence { continue }
             recordProjectionSequence(snapshot.sequence, conversationID: conversationID)
             guard let summary else { return nil }
-            return try buildStoredConversation(
-                projection: snapshot.projection,
-                summary: summary,
-                configuration: metadataJSON,
-                messages: messages,
-                estimatedUsedTokens: estimatedUsedTokens
-            )
+            return try buildStoredConversation(id: snapshot.projection.conversationID, title: snapshot.projection.title,
+                summary: summary, configuration: metadataJSON, messages: messages,
+                estimatedUsedTokens: estimatedUsedTokens, contextUsage: snapshot.projection.contextUsage)
         }
     }
 
@@ -934,24 +748,18 @@ final class MacCanonicalConversationRepository {
     /// without waiting for service I/O. Submission order is also shared with
     /// synchronous imports and deletion; callbacks never mutate another save.
     func enqueueMetadataSave(
-        conversation: MacConversation,
-        knowledge: MacConversationKnowledge?,
+        conversation: MacConversation, knowledge: MacConversationKnowledge?,
         configurationCommitted: @escaping @MainActor @Sendable (Int64) -> Void = { _ in },
         completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void
     ) throws {
         let data = try encoder.encode(StoredMetadata(conversation: conversation, knowledge: knowledge))
-        let conversationID = conversation.id
-        let backgroundStore = store
-        metadataQueue.async {
-            let result = Result { try Self.writeMetadata(data, conversationID: conversationID,
-                expectedRevision: conversation.configurationRevision, store: backgroundStore) }
-            Task { @MainActor in
-                if case .success(let receipt) = result, receipt.previous == conversation.configurationRevision {
-                    configurationCommitted(receipt.current)
-                }
-                completion(result.map { _ in () })
-            }
-        }
+        let conversationID = conversation.id, expectedRevision = conversation.configurationRevision
+        enqueueOnMetadataQueue({
+            try Self.writeMetadata(data, conversationID: conversationID, expectedRevision: expectedRevision, store: $0)
+        }, completion: { result in
+            if case .success(let receipt) = result, receipt.previous == expectedRevision { configurationCommitted(receipt.current) }
+            completion(result.map { _ in () })
+        })
     }
 
     nonisolated private static let configurationKeyAliases = [
@@ -1029,51 +837,38 @@ final class MacCanonicalConversationRepository {
 
     func enqueuePermissionConfiguration(conversationID: String, expectedRevision: Int64, expectedRunID: String?, expectedSourceHostID: String?, mode: MacPermissionMode,
         completion: @escaping @MainActor @Sendable (Result<PermissionConfigurationReceipt, Error>) -> Void) {
-        let backgroundStore = store
-        metadataQueue.async {
-            let result = Result<PermissionConfigurationReceipt, Error> {
-                let committed = try backgroundStore.setConversationPermission(.init(conversationID: conversationID,
-                    expectedRevision: expectedRevision, expectedRunID: expectedRunID,
-                    expectedSourceHostID: expectedSourceHostID, profile: mode.rawValue,
-                    updatedAtMs: Self.milliseconds(.now))).committedSnapshot()
-                guard expectedRevision < Int64.max,
-                      committed["conversationId"] == .string(conversationID),
-                      committed["permissionProfile"] == .string(mode.rawValue),
-                      let value = committed["configurationRevision"],
-                      let decoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(["revision": value])) as? [String: NSNumber],
-                      let revision = decoded["revision"]?.int64Value, revision == expectedRevision + 1 else {
-                    throw MacApplicationPortError.invalidResponse
-                }
-                return .init(mode: mode, revision: revision)
+        enqueueOnMetadataQueue({ backgroundStore in
+            let committed = try backgroundStore.setConversationPermission(.init(conversationID: conversationID,
+                expectedRevision: expectedRevision, expectedRunID: expectedRunID,
+                expectedSourceHostID: expectedSourceHostID, profile: mode.rawValue,
+                updatedAtMs: Self.milliseconds(.now))).committedSnapshot()
+            guard expectedRevision < Int64.max,
+                  committed["conversationId"] == .string(conversationID),
+                  committed["permissionProfile"] == .string(mode.rawValue),
+                  let value = committed["configurationRevision"],
+                  let decoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(["revision": value])) as? [String: NSNumber],
+                  let revision = decoded["revision"]?.int64Value, revision == expectedRevision + 1 else {
+                throw MacApplicationPortError.invalidResponse
             }
-            Task { @MainActor in completion(result) }
-        }
+            return PermissionConfigurationReceipt(mode: mode, revision: revision)
+        }, completion: completion)
     }
 
     func reloadPermissionConfiguration(conversationID: String,
         completion: @escaping @MainActor @Sendable (Result<PermissionConfigurationReceipt, Error>) -> Void) {
-        let backgroundStore = store
-        metadataQueue.async {
-            let result = Result<PermissionConfigurationReceipt, Error> {
-                guard let stored = try backgroundStore.loadConversationMetadata(conversationID) else {
-                    throw MacApplicationPortError.rejected("Conversation is unavailable for permission editing.")
-                }
-                let fields = try Self.modelConfigurationFields(stored)
-                if let raw = fields["permissionModeRawValue"], !(raw is String) {
-                    throw MacApplicationPortError.invalidResponse
-                }
-                let mode = try MacPermissionMode.configured(fields["permissionModeRawValue"] as? String)
-                return .init(mode: mode, revision: try Self.requireConfigurationRevision(stored))
+        enqueueOnMetadataQueue({ backgroundStore in
+            guard let stored = try backgroundStore.loadConversationMetadata(conversationID) else {
+                throw MacApplicationPortError.rejected("Conversation is unavailable for permission editing.")
             }
-            Task { @MainActor in completion(result) }
-        }
+            let fields = try Self.modelConfigurationFields(stored)
+            if let raw = fields["permissionModeRawValue"], !(raw is String) { throw MacApplicationPortError.invalidResponse }
+            return PermissionConfigurationReceipt(mode: try MacPermissionMode.configured(fields["permissionModeRawValue"] as? String),
+                revision: try Self.requireConfigurationRevision(stored))
+        }, completion: completion)
     }
 
     nonisolated struct ModelConfigurationReceipt: Sendable {
-        let selectionID: String?
-        let overrides: [String: MacConversationModelOverride]?
-        let executionHostRawValue: String?
-        let revision: Int64
+        let selectionID: String?; let overrides: [String: MacConversationModelOverride]?; let executionHostRawValue: String?; let revision: Int64
     }
 
     nonisolated enum ModelConfigurationConflict: Error, LocalizedError {
@@ -1083,8 +878,6 @@ final class MacCanonicalConversationRepository {
 
     nonisolated private static func modelConfigurationFields(_ stored: MacCanonicalConversationMetadata) throws -> [String: Any] {
         _ = try requireConfigurationRevision(stored)
-        // No settings row is a current owner inheriting defaults, not a
-        // malformed document. Present documents must be JSON objects.
         guard let json = stored.settingsJSON else { return [:] }
         guard let fields = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
             throw MacApplicationPortError.rejected("Invalid conversation configuration.")
@@ -1094,95 +887,68 @@ final class MacCanonicalConversationRepository {
 
     func reloadModelConfiguration(conversationID: String,
         completion: @escaping @MainActor @Sendable (Result<ModelConfigurationReceipt, Error>) -> Void) {
-        let backgroundStore = store
-        metadataQueue.async {
-            let result = Result<ModelConfigurationReceipt, Error> {
-                guard let stored = try backgroundStore.loadConversationMetadata(conversationID) else {
-                    throw MacApplicationPortError.rejected("Conversation configuration is unavailable.")
-                }
-                let fields = try Self.modelConfigurationFields(stored)
-                let overrides = try (fields["modelOverrides"] as? [String: Any]).map {
-                    try JSONDecoder().decode([String: MacConversationModelOverride].self,
-                        from: JSONSerialization.data(withJSONObject: $0))
-                }
-                return ModelConfigurationReceipt(selectionID: fields["modelSelectionID"] as? String,
-                    overrides: overrides, executionHostRawValue: fields["executionHostRawValue"] as? String,
-                    revision: try Self.requireConfigurationRevision(stored))
+        enqueueOnMetadataQueue({ backgroundStore in
+            guard let stored = try backgroundStore.loadConversationMetadata(conversationID) else {
+                throw MacApplicationPortError.rejected("Conversation configuration is unavailable.")
             }
-            Task { @MainActor in completion(result) }
-        }
+            let fields = try Self.modelConfigurationFields(stored)
+            let overrides = try (fields["modelOverrides"] as? [String: Any]).map {
+                try JSONDecoder().decode([String: MacConversationModelOverride].self, from: JSONSerialization.data(withJSONObject: $0))
+            }
+            return ModelConfigurationReceipt(selectionID: fields["modelSelectionID"] as? String, overrides: overrides,
+                executionHostRawValue: fields["executionHostRawValue"] as? String, revision: try Self.requireConfigurationRevision(stored))
+        }, completion: completion)
     }
 
-    /// One ordered, owner-bound configuration edit. UI changes only after the
-    /// canonical transaction succeeds; metadata saves never own these fields.
     func enqueueModelConfiguration(
-        conversation: MacConversation, selectionID: String?, host: MacExecutionHost? = nil,
-        changesSelection: Bool = true,
+        conversation: MacConversation, selectionID: String?, host: MacExecutionHost? = nil, changesSelection: Bool = true,
         overrideEdit: (key: String, baseline: MacConversationModelOverride, value: MacConversationModelOverride)? = nil,
         completion: @escaping @MainActor @Sendable (Result<ModelConfigurationReceipt, Error>) -> Void
     ) {
-        let backgroundStore = store
-        metadataQueue.async {
-            let result = Result<ModelConfigurationReceipt, Error> {
-                guard let expectedRevision = conversation.configurationRevision else {
-                    throw ModelConfigurationConflict.staleSnapshot
-                }
-                guard let stored = try backgroundStore.loadConversationMetadata(conversation.id) else {
-                    throw MacApplicationPortError.rejected("Conversation configuration is unavailable.")
-                }
-                let fields = try Self.modelConfigurationFields(stored)
-                guard stored.configurationRevision == expectedRevision,
-                      fields["modelSelectionID"] as? String == conversation.modelSelectionID else {
-                    throw ModelConfigurationConflict.staleSnapshot
-                }
-                let receipt: [String: MacCanonicalJSONValue]
-                if let edit = overrideEdit {
-                    let models = fields["modelOverrides"] as? [String: Any] ?? [:]
-                    let current = models[edit.key] as? [String: Any] ?? [:]
-                    let decoded = try JSONDecoder().decode(MacConversationModelOverride.self,
-                        from: JSONSerialization.data(withJSONObject: current))
-                    guard decoded == edit.baseline else {
-                        throw ModelConfigurationConflict.staleSnapshot
-                    }
-                    guard let before = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edit.baseline)) as? [String: Any],
-                          let after = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edit.value)) as? [String: Any] else {
-                        throw MacApplicationPortError.rejected("Invalid model parameter edit.")
-                    }
-                    var changes: [String: Any] = [:]
-                    for key in Set(before.keys).union(after.keys) {
-                        if !NSDictionary(dictionary: ["v": before[key] ?? NSNull()]).isEqual(to: ["v": after[key] ?? NSNull()]) {
-                            changes[key] = after[key] ?? NSNull()
-                        }
-                    }
-                    let json = String(decoding: try JSONSerialization.data(withJSONObject: ["modelOverrides": [edit.key: changes]]), as: UTF8.self)
-                    receipt = try backgroundStore.patchConversationConfiguration(.init(conversationID: conversation.id,
-                        expectedRevision: expectedRevision, patchJSON: json, updatedAtMs: Self.milliseconds(.now))).committedSnapshot()
-                } else {
-                    let selection: SelectConversationExecutionCommand<MacCanonicalJSONValue>.Selection
-                    if changesSelection {
-                        selection = selectionID.map { .model(id: $0, parameters: [:], presentation: [:]) } ?? .inherit
-                    } else if let host {
-                        selection = .location(executionHost: host.rawValue)
-                    } else {
-                        throw MacApplicationPortError.rejected("Missing execution selection")
-                    }
-                    receipt = try backgroundStore.selectConversationExecution(.init(input: .init(
-                        conversation_id: conversation.id, expected_revision: expectedRevision, selection: selection,
-                        updated_at_ms: Self.milliseconds(.now), execution_host: changesSelection ? host?.rawValue : nil))).committedSnapshot()
-                }
-                guard let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)) as? [String: Any] else {
-                    throw MacApplicationPortError.invalidResponse
-                }
-                let overrides = try (value["modelOverrides"] as? [String: Any]).map {
-                    try JSONDecoder().decode([String: MacConversationModelOverride].self,
-                        from: JSONSerialization.data(withJSONObject: $0))
-                }
-                return ModelConfigurationReceipt(selectionID: value["modelSelectionID"] as? String, overrides: overrides,
-                    executionHostRawValue: value["executionHostRawValue"] as? String,
-                    revision: (value["configurationRevision"] as? NSNumber)?.int64Value ?? expectedRevision + 1)
+        enqueueOnMetadataQueue({ backgroundStore in
+            guard let expectedRevision = conversation.configurationRevision else { throw ModelConfigurationConflict.staleSnapshot }
+            guard let stored = try backgroundStore.loadConversationMetadata(conversation.id) else {
+                throw MacApplicationPortError.rejected("Conversation configuration is unavailable.")
             }
-            Task { @MainActor in completion(result) }
-        }
+            let fields = try Self.modelConfigurationFields(stored)
+            guard stored.configurationRevision == expectedRevision,
+                  fields["modelSelectionID"] as? String == conversation.modelSelectionID else { throw ModelConfigurationConflict.staleSnapshot }
+            let receipt: [String: MacCanonicalJSONValue]
+            if let edit = overrideEdit {
+                let current = (fields["modelOverrides"] as? [String: Any] ?? [:])[edit.key] as? [String: Any] ?? [:]
+                guard try JSONDecoder().decode(MacConversationModelOverride.self, from: JSONSerialization.data(withJSONObject: current)) == edit.baseline else {
+                    throw ModelConfigurationConflict.staleSnapshot
+                }
+                guard let before = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edit.baseline)) as? [String: Any],
+                      let after = try JSONSerialization.jsonObject(with: JSONEncoder().encode(edit.value)) as? [String: Any] else {
+                    throw MacApplicationPortError.rejected("Invalid model parameter edit.")
+                }
+                var changes: [String: Any] = [:]
+                for key in Set(before.keys).union(after.keys) where !NSDictionary(dictionary: ["v": before[key] ?? NSNull()]).isEqual(to: ["v": after[key] ?? NSNull()]) {
+                    changes[key] = after[key] ?? NSNull()
+                }
+                let json = String(decoding: try JSONSerialization.data(withJSONObject: ["modelOverrides": [edit.key: changes]]), as: UTF8.self)
+                receipt = try backgroundStore.patchConversationConfiguration(.init(conversationID: conversation.id,
+                    expectedRevision: expectedRevision, patchJSON: json, updatedAtMs: Self.milliseconds(.now))).committedSnapshot()
+            } else {
+                let selection: SelectConversationExecutionCommand<MacCanonicalJSONValue>.Selection
+                if changesSelection { selection = selectionID.map { .model(id: $0, parameters: [:], presentation: [:]) } ?? .inherit }
+                else if let host { selection = .location(executionHost: host.rawValue) }
+                else { throw MacApplicationPortError.rejected("Missing execution selection") }
+                receipt = try backgroundStore.selectConversationExecution(.init(input: .init(
+                    conversation_id: conversation.id, expected_revision: expectedRevision, selection: selection,
+                    updated_at_ms: Self.milliseconds(.now), execution_host: changesSelection ? host?.rawValue : nil))).committedSnapshot()
+            }
+            guard let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)) as? [String: Any] else {
+                throw MacApplicationPortError.invalidResponse
+            }
+            let overrides = try (value["modelOverrides"] as? [String: Any]).map {
+                try JSONDecoder().decode([String: MacConversationModelOverride].self, from: JSONSerialization.data(withJSONObject: $0))
+            }
+            return ModelConfigurationReceipt(selectionID: value["modelSelectionID"] as? String, overrides: overrides,
+                executionHostRawValue: value["executionHostRawValue"] as? String,
+                revision: (value["configurationRevision"] as? NSNumber)?.int64Value ?? expectedRevision + 1)
+        }, completion: completion)
     }
 
     nonisolated private static func requireConfigurationRevision(_ metadata: MacCanonicalConversationMetadata) throws -> Int64 {
@@ -1214,25 +980,10 @@ final class MacCanonicalConversationRepository {
         try writer.commit()
     }
 
-    func restoreCanonicalBackupSnapshot(
-        _ conversations: [MacBackupConversation]
-    ) throws {
-        try MacArchiveRestoreWriter.restore(conversations, port: store)
-    }
-
+    func restoreCanonicalBackupSnapshot(_ conversations: [MacBackupConversation]) throws { try MacArchiveRestoreWriter.restore(conversations, port: store) }
     func restoreCanonicalBackupSnapshotAsync(_ conversations: [MacBackupConversation]) async throws {
-        try Task.checkCancellation()
-        let backgroundStore = store
-        let worker = Task.detached(priority: .utility) {
-            try MacArchiveRestoreWriter.restore(conversations, port: backgroundStore)
-        }
-        try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
+        try await readAsync(priority: .utility) { try MacArchiveRestoreWriter.restore(conversations, port: $0) }
     }
-
     func createEmptyConversation(localModel: MacLocalModelProfile? = nil) throws -> MacConversation {
         let option = localModel.map { MacChatModelOption(source: .local, modelID: $0.id, displayName: $0.displayName) }
         var conversation = MacConversation(title: String(localized: "New Conversation"), preview: "", updatedAt: .now,
@@ -1240,143 +991,57 @@ final class MacCanonicalConversationRepository {
             modelSelectionID: option?.id, executionHostRawValue: option == nil ? nil : MacExecutionHost.local.rawValue,
             executionBackendRawValue: option == nil ? nil : "nola")
         guard let revision = try ensureConversation(conversation) else { throw MacApplicationPortError.invalidResponse }
-        conversation.configurationRevision = revision
-        conversation.isPersisted = true
+        conversation.configurationRevision = revision; conversation.isPersisted = true
         return conversation
     }
-
-    @discardableResult
-    func ensureConversation(_ conversation: MacConversation) throws -> Int64? {
+    @discardableResult func ensureConversation(_ conversation: MacConversation) throws -> Int64? {
         guard try store.loadConversation(conversation.id) == nil else { return conversation.configurationRevision }
-        return try createSnapshot(
-            MacStoredConversation(conversation: conversation, messages: [])
-        )
+        return try createSnapshot(MacStoredConversation(conversation: conversation, messages: []))
     }
-
-    func clear() throws {
-        for conversation in try store.listConversations() {
-            _ = try store.deleteConversation(conversation.id)
-        }
-    }
-
+    func clear() throws { for conversation in try store.listConversations() { _ = try store.deleteConversation(conversation.id) } }
     func contextCheckpointCountAsync(conversationID: String) async throws -> Int {
-        let backgroundStore = store
-        let worker = Task.detached(priority: .utility) {
-            try Task.checkCancellation()
-            let count = try backgroundStore.countContextCheckpoints(conversationID)
-            try Task.checkCancellation()
-            return count
-        }
-        return try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
+        try await readAsync(priority: .utility) { try $0.countContextCheckpoints(conversationID) }
     }
-
-    @discardableResult
-    func commitContextCheckpoint(
-        _ input: MacCanonicalContextCommit
-    ) throws -> MacCanonicalContextAggregate {
-        try store.commitContextCheckpoint(input)
-    }
-
-    func conversationSourceOwner(conversationID: String) throws -> AppleConversationSourceOwner {
-        try store.conversationSourceOwner(conversationID: conversationID)
-    }
-
+    @discardableResult func commitContextCheckpoint(_ input: MacCanonicalContextCommit) throws -> MacCanonicalContextAggregate { try store.commitContextCheckpoint(input) }
+    func conversationSourceOwner(conversationID: String) throws -> AppleConversationSourceOwner { try store.conversationSourceOwner(conversationID: conversationID) }
     func cachedRemotePeers(_ contextIDs: Set<String>, parentID: String) async -> Set<String> {
         guard !contextIDs.isEmpty else { return [] }
         let store = store
         return await Task.detached {
-            guard let parent = try? store.conversationSourceOwner(conversationID: parentID),
-                  case .remote = parent else { return [] }
+            guard let parent = try? store.conversationSourceOwner(conversationID: parentID), case .remote = parent else { return [] }
             return contextIDs.filter { (try? store.conversationSourceOwner(conversationID: $0)) == parent }
         }.value
     }
+    func sessionProjection(conversationID: String) throws -> MacCanonicalSessionProjection? { try store.loadSessionProjection(conversationID) }
+    func sessionProjectionAsync(conversationID: String) async throws -> MacCanonicalSessionProjection? { try await readAsync { try $0.loadSessionProjection(conversationID) } }
+    func conversationPlanAsync(conversationID: String) async throws -> MacCanonicalConversationPlan? { try await readAsync { try $0.conversationPlan(conversationID) } }
+    func permissionProjection(conversationID: String) throws -> MacCorePermissionProjection? { try Self.permissionProjection(store: store, conversationID: conversationID) }
+    func permissionProjectionAsync(conversationID: String) async throws -> MacCorePermissionProjection? { try await readAsync { try Self.permissionProjection(store: $0, conversationID: conversationID) } }
 
-    func sessionProjection(conversationID: String) throws -> MacCanonicalSessionProjection? {
-        try store.loadSessionProjection(conversationID)
-    }
-
-    func sessionProjectionAsync(conversationID: String) async throws -> MacCanonicalSessionProjection? {
-        let store = store
-        return try await MacConversationReadTask.run { try store.loadSessionProjection(conversationID) }
-    }
-
-    func conversationPlanAsync(conversationID: String) async throws -> MacCanonicalConversationPlan? {
-        let store = store
-        return try await MacConversationReadTask.run { try store.conversationPlan(conversationID) }
-    }
-
-    func permissionProjection(conversationID: String) throws -> MacCorePermissionProjection? {
-        try Self.permissionProjection(store: store, conversationID: conversationID)
-    }
-
-    func permissionProjectionAsync(conversationID: String) async throws -> MacCorePermissionProjection? {
-        let store = store
-        return try await MacConversationReadTask.run {
-            try Self.permissionProjection(store: store, conversationID: conversationID)
-        }
-    }
-
-    nonisolated private static func permissionProjection(
-        store: MacApplicationPort, conversationID: String
-    ) throws -> MacCorePermissionProjection? {
-        func activeRunID() throws -> String? {
-            guard let run = try store.activeRunIdentity(conversationID: conversationID),
-                  run.kind == "conversation", run.assistantMessageID != nil,
-                  !run.runID.isEmpty else { return nil }
-            return run.runID
-        }
-        guard let runID = try activeRunID() else { return nil }
+    nonisolated private static func permissionProjection(store: MacApplicationPort, conversationID: String) throws -> MacCorePermissionProjection? {
+        guard let runID = try activeConversationRun(store: store, conversationID: conversationID)?.runID else { return nil }
         try Task.checkCancellation()
         let projection = try store.loadPermissionProjection(conversationID, runID: runID)
         try Task.checkCancellation()
-        guard try activeRunID() == runID else {
+        guard try activeConversationRun(store: store, conversationID: conversationID)?.runID == runID else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Permission Run changed during cold read"))
         }
         return projection
     }
 
-    func conversationProjection(
-        conversationID: String
-    ) throws -> MacCanonicalConversationProjectionV1 {
-        try loadProjection(conversationID: conversationID)
-    }
-
-     func conversationContextUsage(
-        conversationID: String
-    ) throws -> MacCanonicalConversationProjectionV1.ContextUsage {
-        try store.loadConversationContextUsage(conversationID)
-    }
-
-    private func loadProjection(
-        conversationID: String
-    ) throws -> MacCanonicalConversationProjectionV1 {
-        let snapshot = try Self.loadProjection(store: store, conversationID: conversationID)
+    func conversationProjection(conversationID: String) throws -> MacCanonicalConversationProjectionV1 { try loadProjection(conversationID: conversationID) }
+    func conversationContextUsage(conversationID: String) throws -> MacCanonicalConversationProjectionV1.ContextUsage { try store.loadConversationContextUsage(conversationID) }
+    private func loadProjection(conversationID: String) throws -> MacCanonicalConversationProjectionV1 {
+        let snapshot = try store.loadConversationProjectionSnapshot(conversationID)
         recordProjectionSequence(snapshot.sequence, conversationID: conversationID)
         return snapshot.projection
     }
-
-    private func recordProjectionSequence(
-        _ sequence: UInt64,
-        conversationID: String
-    ) {
+    private func recordProjectionSequence(_ sequence: UInt64, conversationID: String) {
         projectionSequences[conversationID] = max(projectionSequences[conversationID] ?? 0, sequence)
-        projectionSequenceOrder.removeAll { $0 == conversationID }
-        projectionSequenceOrder.append(conversationID)
+        projectionSequenceOrder.removeAll { $0 == conversationID }; projectionSequenceOrder.append(conversationID)
         while projectionSequenceOrder.count > maximumTrackedProjectionSequences {
-            let evicted = projectionSequenceOrder.removeFirst()
-            projectionSequences[evicted] = nil
+            projectionSequences[projectionSequenceOrder.removeFirst()] = nil
         }
-    }
-
-    nonisolated private static func loadProjection(
-        store: MacApplicationPort,
-        conversationID: String
-    ) throws -> MacCanonicalConversationSnapshot {
-        try store.loadConversationProjectionSnapshot(conversationID)
     }
 
     /// Archive reads page canonical rows and retain lazy journal references.
@@ -1813,311 +1478,133 @@ final class MacCanonicalConversationRepository {
             )
     }
 
-    nonisolated private static func deliveryState(
-        _ state: MacCanonicalConversationProjectionV1.MessageState
-    ) -> MacChatMessage.DeliveryState {
-        switch state {
-        case .pending, .running: .running
-        case .completed: .completed
-        case .failed: .failed
-        case .cancelled: .cancelled
-        }
+    nonisolated private static func deliveryState(_ state: MacCanonicalConversationProjectionV1.MessageState) -> MacChatMessage.DeliveryState {
+        switch state { case .pending, .running: .running; case .completed: .completed; case .failed: .failed; case .cancelled: .cancelled }
     }
 
-    nonisolated private static func projectAssistantPresentation(
-        _ message: MacCanonicalConversationProjectionV1.Message
-    ) -> MacAssistantPresentation {
+    nonisolated private static func projectAssistantPresentation(_ message: MacCanonicalConversationProjectionV1.Message) -> MacAssistantPresentation {
         var presentation = MacAssistantPresentation.processing()
-        var assembler = MacSemanticStreamAssembler(
-            identitySeed: MacCanonicalMessageIdentity.stableID(message.messageID)?.uuidString
-        )
-        var evidence: [MacCoreEvidencePart] = []
-        var hasAssistantText = false
+        var assembler = MacSemanticStreamAssembler(identitySeed: MacCanonicalMessageIdentity.stableID(message.messageID)?.uuidString)
+        var evidence: [MacCoreEvidencePart] = [], hasAssistantText = false
 
         for part in message.parts {
             switch part {
             case let .historical(value):
                 if let text = value.projection.visibleText, value.projection.canonicalKind == "text" {
-                    hasAssistantText = true
-                    presentation.append(assembler.append(text))
+                    hasAssistantText = true; presentation.append(assembler.append(text))
                 } else if let text = value.projection.decodedText, value.projection.canonicalKind == "reasoning" {
-                    presentation.upsertCoreThinking(partID: value.partID,
-                        title: String(localized: "Thinking Process"), detail: text, isComplete: true)
+                    presentation.upsertCoreThinking(partID: value.partID, title: String(localized: "Thinking Process"), detail: text, isComplete: true)
                 } else if let tool = historicalTool(value) {
-                    presentation.upsertTool(
-                        externalID: value.partID,
-                        title: tool.capabilityID,
-                        detail: tool.output ?? tool.input,
-                        state: tool.state,
-                        arguments: tool.input,
-                        result: tool.output,
-                        affectedFiles: tool.affectedFiles
-                    )
+                    presentation.upsertTool(externalID: value.partID, title: tool.capabilityID, detail: tool.output ?? tool.input,
+                        state: tool.state, arguments: tool.input, result: tool.output, affectedFiles: tool.affectedFiles)
                 }
             case let .text(value):
-                guard value.isDisclosed, !value.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    continue
-                }
-                hasAssistantText = true
-                presentation.append(assembler.append(value.markdown))
+                guard value.isDisclosed, !value.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                hasAssistantText = true; presentation.append(assembler.append(value.markdown))
             case let .reasoning(value):
                 let state = traceState(value.state)
-                presentation.upsertCoreThinking(
-                    partID: value.partID,
-                    title: value.title,
-                    detail: value.summary ?? "",
-                    isComplete: state.isTerminal
-                )
-                // Preserve the canonical lifecycle, including cancellation
-                // and failure, rather than deriving it from the whole message.
-                if let index = presentation.traceItems.firstIndex(where: {
-                    $0.externalID == value.partID && $0.kind == .thinking
-                }) {
+                presentation.upsertCoreThinking(partID: value.partID, title: value.title, detail: value.summary ?? "", isComplete: state.isTerminal)
+                if let index = presentation.traceItems.firstIndex(where: { $0.externalID == value.partID && $0.kind == .thinking }) {
                     presentation.traceItems[index].state = state
                 }
             case let .tool(value):
                 guard !isProtocolPlumbingTool(value.capabilityID) else { continue }
                 let output = value.output?.displayString ?? value.outputPreview
-                let isRecoverableProtocolCorrection = value.state == .failed
-                    && output?.contains("tool_execution_skipped") == true
+                let isSkipped = value.state == .failed && output?.contains("tool_execution_skipped") == true
                 presentation.upsertCanonicalTool(
-                    partID: value.partID,
-                    title: value.title,
-                    input: value.input.displayString,
-                    state: isRecoverableProtocolCorrection ? .completed : traceState(value.state),
-                    metadata: MacAssistantToolMetadata(toolCallID: value.toolCallID,
-                        capabilityID: value.capabilityID, origin: value.origin,
-                        permission: value.permission, summary: value.summary,
-                        outputPreview: value.outputPreview, output: value.output,
-                        fullOutput: value.fullOutput, artifacts: value.artifacts,
+                    partID: value.partID, title: value.title, input: value.input.displayString,
+                    state: isSkipped ? .completed : traceState(value.state),
+                    metadata: MacAssistantToolMetadata(toolCallID: value.toolCallID, capabilityID: value.capabilityID,
+                        origin: value.origin, permission: value.permission, summary: value.summary, outputPreview: value.outputPreview,
+                        output: value.output, fullOutput: value.fullOutput, artifacts: value.artifacts,
                         startedAtMs: value.startedAtMs, finishedAtMs: value.finishedAtMs),
-                    affectedFiles: Array(Set((value.affectedResources.map(\.uri) + value.artifacts.map(\.uri)).compactMap {
-                        filePath(fromResourceURI: $0)
-                    })).sorted()
-                )
+                    affectedFiles: Array(Set((value.affectedResources.map(\.uri) + value.artifacts.map(\.uri)).compactMap { filePath(fromResourceURI: $0) })).sorted())
             case let .source(value):
-                evidence.append(MacCoreEvidencePart(
-                    kind: "source",
-                    id: value.partID,
-                    messageID: message.messageID,
-                    turnID: nil,
-                    sourceID: value.sourceID,
-                    citationID: nil,
-                    title: value.title,
-                    uri: value.uri,
-                    mimeType: value.mimeType,
-                    location: nil,
-                    range: nil,
-                    evidence: value.evidence
-                ))
+                evidence.append(MacCoreEvidencePart(kind: "source", id: value.partID, messageID: message.messageID, turnID: nil,
+                    sourceID: value.sourceID, citationID: nil, title: value.title, uri: value.uri, mimeType: value.mimeType,
+                    location: nil, range: nil, evidence: value.evidence))
             case let .citation(value):
-                evidence.append(MacCoreEvidencePart(
-                    kind: "citation",
-                    id: value.partID,
-                    messageID: message.messageID,
-                    turnID: nil,
-                    sourceID: value.sourceID,
-                    citationID: value.citationID,
-                    title: value.title,
-                    uri: value.uri,
-                    mimeType: value.mimeType,
-                    location: value.location,
-                    range: ifPresentRange(value.rangeStart, value.rangeEnd),
-                    evidence: nil,
-                    originToolCallID: value.originToolCallID
-                ))
+                evidence.append(MacCoreEvidencePart(kind: "citation", id: value.partID, messageID: message.messageID, turnID: nil,
+                    sourceID: value.sourceID, citationID: value.citationID, title: value.title, uri: value.uri, mimeType: value.mimeType,
+                    location: value.location, range: ifPresentRange(value.rangeStart, value.rangeEnd), evidence: nil, originToolCallID: value.originToolCallID))
             case let .task(value):
-                presentation.upsertStatus(
-                    externalID: value.partID,
-                    title: value.displayKey,
-                    detail: value.currentStep
-                        ?? value.progress.map { "\(Int($0 * 100))%" }
-                        ?? value.resultRef
-                        ?? "",
-                    state: traceState(value.state)
-                )
+                presentation.upsertStatus(externalID: value.partID, title: value.displayKey,
+                    detail: value.currentStep ?? value.progress.map { "\(Int($0 * 100))%" } ?? value.resultRef ?? "", state: traceState(value.state))
             case let .skill(value):
-                presentation.upsertTool(
-                    externalID: value.partID,
-                    title: value.displayName,
-                    detail: value.failure
-                        ?? value.resultRef
-                        ?? "",
-                    state: traceState(value.state),
-                    result: value.resultRef
-                )
+                presentation.upsertTool(externalID: value.partID, title: value.displayName,
+                    detail: value.failure ?? value.resultRef ?? "", state: traceState(value.state), result: value.resultRef)
             case let .modelAttempt(value):
-                let attempt = AppleModelAttemptPresentation(state: value.state.rawValue,
-                    provider: value.provider, model: value.model, successorAttemptID: value.fallbackAttemptID,
-                    successorProvider: value.fallbackProvider, successorModel: value.fallbackModel)
-                var details = [attempt.modelName, value.failure.message]
-                if let nextModel = attempt.successorModelName { details.append(nextModel) }
-                let status: MacAssistantTrace.State
-                switch attempt.kind {
-                case .failed: status = .failed
-                case .cancelled: status = .cancelled
-                case .pending, .running: status = .running
-                case .waiting: status = .waiting
-                case .completed: status = .completed
-                case .restarted, .routeChanged, .recorded: status = .incomplete
+                let attempt = AppleModelAttemptPresentation(state: value.state.rawValue, provider: value.provider, model: value.model,
+                    successorAttemptID: value.fallbackAttemptID, successorProvider: value.fallbackProvider, successorModel: value.fallbackModel)
+                let details = [attempt.modelName, value.failure.message, attempt.successorModelName ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+                let status: MacAssistantTrace.State = switch attempt.kind {
+                case .failed: .failed; case .cancelled: .cancelled; case .pending, .running: .running
+                case .waiting: .waiting; case .completed: .completed; case .restarted, .routeChanged, .recorded: .incomplete
                 }
-                presentation.upsertStatus(externalID: value.partID, title: attempt.title(),
-                    detail: details.filter { !$0.isEmpty }.joined(separator: "\n"), state: status)
+                presentation.upsertStatus(externalID: value.partID, title: attempt.title(), detail: details, state: status)
             case let .compaction(value):
-                presentation.upsertCompactionReference(.init(
-                    id: value.partID,
-                    summary: value.summary,
-                    sourceItemIDs: value.sourceItemIDs,
-                    sourceFingerprint: value.sourceFingerprint
-                ))
-                presentation.upsertStatus(
-                    externalID: value.partID,
-                    title: String(localized: "Context compacted"),
-                    detail: value.summary,
-                    state: .completed
-                )
+                presentation.upsertCompactionReference(.init(id: value.partID, summary: value.summary, sourceItemIDs: value.sourceItemIDs, sourceFingerprint: value.sourceFingerprint))
+                presentation.upsertStatus(externalID: value.partID, title: String(localized: "Context compacted"), detail: value.summary, state: .completed)
             case let .error(value):
-                presentation.upsertStatus(
-                    externalID: value.partID,
-                    title: String(localized: String.LocalizationValue(value.displayKey), table: "Chat"),
-                    detail: value.message ?? value.code,
-                    state: value.code == "run_cancelled" ? .cancelled : value.recoverable ? .waiting : .failed
-                )
-            case .attachment, .uiSurface, .uiAction:
-                continue
+                presentation.upsertStatus(externalID: value.partID, title: String(localized: String.LocalizationValue(value.displayKey), table: "Chat"),
+                    detail: value.message ?? value.code, state: value.code == "run_cancelled" ? .cancelled : value.recoverable ? .waiting : .failed)
+            case .attachment, .uiSurface, .uiAction: continue
             }
         }
-        if !hasAssistantText, message.state == .cancelled {
-            presentation.append(assembler.append(String(localized: "Stopped")))
-        }
-        presentation.append(assembler.finish())
-        presentation.updateMutableTextNode(nil)
-        presentation.replaceSourceReferences(
-            MacCoreSourceProjection.project(evidence, messageID: message.messageID)
-        )
-        if message.state != .running && message.state != .pending {
-            // Replaying a stored message is not a new completion event. If an
-            // unfinished Part has no recorded finish time, leave it unknown;
-            // wall-clock timestamps make identical pages compare unequal and
-            // repeatedly invalidate the transcript during history navigation.
-            presentation.finish(finishedAt: nil)
-        }
+        if !hasAssistantText, message.state == .cancelled { presentation.append(assembler.append(String(localized: "Stopped"))) }
+        presentation.append(assembler.finish()); presentation.updateMutableTextNode(nil)
+        presentation.replaceSourceReferences(MacCoreSourceProjection.project(evidence, messageID: message.messageID))
+        if message.state != .running && message.state != .pending { presentation.finish(finishedAt: nil) }
         return presentation
     }
 
-    nonisolated private static func traceState(
-        _ state: MacCanonicalConversationProjectionV1.ActivityState
-    ) -> MacAssistantTrace.State {
+    nonisolated private static func traceState(_ state: MacCanonicalConversationProjectionV1.ActivityState) -> MacAssistantTrace.State {
         switch state {
-        case .pending, .running: .running
-        case .waitingForPermission, .waitingForInput: .waiting
-        case .completed: .completed
-        case .sealed: .incomplete
-        case .cancelled: .cancelled
-        case .failed: .failed
+        case .pending, .running: .running; case .waitingForPermission, .waitingForInput: .waiting
+        case .completed: .completed; case .sealed: .incomplete; case .cancelled: .cancelled; case .failed: .failed
         }
     }
 
     private struct HistoricalTool {
-        let capabilityID: String
-        let state: MacAssistantTrace.State
-        let input: String
-        let output: String?
-        let affectedFiles: [String]
+        let capabilityID: String; let state: MacAssistantTrace.State; let input: String; let output: String?; let affectedFiles: [String]
     }
 
-    /// A historical tool is restored only when the Store verified an actual
-    /// canonical tool schema and its call identity. Arbitrary legacy metadata
-    /// remains available in the history inspector and never becomes a chat row.
-    nonisolated private static func historicalTool(
-        _ part: MacCanonicalConversationProjectionV1.HistoricalPart
-    ) -> HistoricalTool? {
-        let projection = part.projection
-        guard projection.canonicalKind == "tool",
-              projection.binding == "canonical",
-              projection.status.state == .supported || projection.status.state == .deferred,
-              projection.schema == "agent_part" || projection.schema == "message_part_view",
-              let capabilityID = historicalString("capability_id", in: projection),
-              !capabilityID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let stateValue = historicalString("state", in: projection),
-              let state = MacCanonicalConversationProjectionV1.ActivityState(rawValue: stateValue),
-              historicalString(
-                projection.schema == "agent_part" ? "call_id" : "tool_call_id",
-                in: projection
-              ) != nil,
-              let input = historicalValue("input", in: projection) else { return nil }
-        guard !isProtocolPlumbingTool(capabilityID) else { return nil }
-        let outputName = projection.schema == "agent_part" ? "output_preview" : "output"
-        let resourcesName = projection.schema == "agent_part" ? "artifacts" : "affected_resources"
-        let output = historicalValue(outputName, in: projection)?.displayString
-        let traceState = state == .failed && output?.contains("tool_execution_skipped") == true
-            ? MacAssistantTrace.State.completed
-            : traceState(state)
-        return HistoricalTool(
-            capabilityID: capabilityID,
-            state: traceState,
-            input: input.displayString,
-            output: output,
-            affectedFiles: historicalFilePaths(resourcesName, in: projection)
-        )
+    nonisolated private static func historicalTool(_ part: MacCanonicalConversationProjectionV1.HistoricalPart) -> HistoricalTool? {
+        let p = part.projection
+        guard p.canonicalKind == "tool", p.binding == "canonical",
+              p.status.state == .supported || p.status.state == .deferred,
+              p.schema == "agent_part" || p.schema == "message_part_view",
+              let capabilityID = historicalString("capability_id", in: p), !capabilityID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let stateValue = historicalString("state", in: p), let state = MacCanonicalConversationProjectionV1.ActivityState(rawValue: stateValue),
+              historicalString(p.schema == "agent_part" ? "call_id" : "tool_call_id", in: p) != nil,
+              let input = historicalValue("input", in: p), !isProtocolPlumbingTool(capabilityID) else { return nil }
+        let output = historicalValue(p.schema == "agent_part" ? "output_preview" : "output", in: p)?.displayString
+        let resolvedState = state == .failed && output?.contains("tool_execution_skipped") == true ? MacAssistantTrace.State.completed : traceState(state)
+        return HistoricalTool(capabilityID: capabilityID, state: resolvedState, input: input.displayString, output: output,
+            affectedFiles: historicalFilePaths(p.schema == "agent_part" ? "artifacts" : "affected_resources", in: p))
     }
 
-    nonisolated private static func historicalValue(
-        _ name: String,
-        in projection: MacCanonicalConversationProjectionV1.HistoricalProjection
-    ) -> MacCanonicalJSONValue? {
-        guard case let .complete(value)? = projection.fields[name] else { return nil }
-        return value
+    nonisolated private static func historicalValue(_ name: String, in p: MacCanonicalConversationProjectionV1.HistoricalProjection) -> MacCanonicalJSONValue? {
+        guard case let .complete(value)? = p.fields[name] else { return nil }; return value
     }
-
-    nonisolated private static func historicalString(
-        _ name: String,
-        in projection: MacCanonicalConversationProjectionV1.HistoricalProjection
-    ) -> String? {
-        guard case let .string(value)? = historicalValue(name, in: projection) else { return nil }
-        return value
+    nonisolated private static func historicalString(_ name: String, in p: MacCanonicalConversationProjectionV1.HistoricalProjection) -> String? {
+        guard case let .string(value)? = historicalValue(name, in: p) else { return nil }; return value
     }
-
-    nonisolated private static func historicalFilePaths(
-        _ name: String,
-        in projection: MacCanonicalConversationProjectionV1.HistoricalProjection
-    ) -> [String] {
-        guard case let .array(resources)? = historicalValue(name, in: projection) else { return [] }
-        return resources.compactMap { resource in
-            guard case let .object(fields) = resource,
-                  case let .string(uri)? = fields["uri"] else { return nil }
-            return filePath(fromResourceURI: uri)
-        }
+    nonisolated private static func historicalFilePaths(_ name: String, in p: MacCanonicalConversationProjectionV1.HistoricalProjection) -> [String] {
+        guard case let .array(resources)? = historicalValue(name, in: p) else { return [] }
+        return resources.compactMap { if case let .object(fields) = $0, case let .string(uri)? = fields["uri"] { return filePath(fromResourceURI: uri) }; return nil }
     }
-
     nonisolated private static func isProtocolPlumbingTool(_ capabilityID: String) -> Bool {
-        if let meta = appleCoreToolPresentationMeta(capabilityID) {
-            return meta.isPlumbing
-        }
-        let normalized = capabilityID
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return normalized == "tool_search" || normalized == "tool_output" || normalized.hasPrefix("tool_output_")
+        if let meta = appleCoreToolPresentationMeta(capabilityID) { return meta.isPlumbing }
+        let n = capabilityID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return n == "tool_search" || n == "tool_output" || n.hasPrefix("tool_output_")
     }
-
     nonisolated private static func filePath(fromResourceURI uri: String) -> String? {
-        guard let url = URL(string: uri), url.isFileURL else { return nil }
-        return url.standardizedFileURL.path
+        guard let url = URL(string: uri), url.isFileURL else { return nil }; return url.standardizedFileURL.path
     }
-
-    nonisolated private static func ifPresentRange(
-        _ start: UInt64?,
-        _ end: UInt64?
-    ) -> MacCoreCitationRange? {
-        guard let start, let end else { return nil }
-        return MacCoreCitationRange(start: start, end: end)
+    nonisolated private static func ifPresentRange(_ start: UInt64?, _ end: UInt64?) -> MacCoreCitationRange? {
+        guard let start, let end else { return nil }; return MacCoreCitationRange(start: start, end: end)
     }
-
-    nonisolated private static func milliseconds(_ date: Date) -> Int64 {
-        Int64((date.timeIntervalSince1970 * 1_000).rounded())
-    }
-
-    nonisolated private static func date(milliseconds: Int64) -> Date {
-        Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000)
-    }
+    nonisolated private static func milliseconds(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1_000).rounded()) }
+    nonisolated private static func date(milliseconds: Int64) -> Date { Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1_000) }
 }

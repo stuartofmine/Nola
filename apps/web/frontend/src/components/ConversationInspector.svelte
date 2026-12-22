@@ -989,6 +989,218 @@
     {/if}
 {/snippet}
 
+{#snippet stopTaskBtn(task: V2SubagentTask, stopProp = false)}
+    {#if isActiveBackgroundTask(task)}
+        <button type="button" class="task-stop-btn danger" disabled={stoppingTaskIds.has(task.id)} onclick={e => { if (stopProp) e.stopPropagation(); void handleStopTask(task); }}>
+            {t($locale, 'chatInspector.stopTask')}
+        </button>
+    {/if}
+{/snippet}
+
+{#snippet refreshBtn(docked = false)}
+    <button type="button" class="inspector-icon-btn" class:inspector-docked-refresh={docked} title={t($locale, 'chatConversations.refresh')} aria-label={t($locale, 'chatConversations.refresh')} onclick={refreshCurrentTab}>
+        <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" /></svg>
+    </button>
+{/snippet}
+
+{#snippet focusSpotlight(idle: boolean)}
+    {@const status = idle ? 'idle' : currentFocusStatus}
+    <section class="focus-spotlight" data-status={status} data-testid="inspector-focus-card">
+        <div class="focus-eyebrow-row">
+            <span class="focus-dot" class:live={!idle && (streaming || activeSubagentTasks.length > 0)}></span>
+            <span class="focus-eyebrow">
+                {t($locale, idle ? 'chatInspector.focusMainSession' : focusedTask ? 'chatInspector.focusSubagent' : activePlanStep ? 'chatInspector.focusPlanStep' : goal ? 'chatInspector.focusGoal' : 'chatInspector.focusMainSession')}
+            </span>
+            <span class="status-pill" data-status={status}>
+                {status === 'idle' ? t($locale, 'chatInspector.statusIdle') : localizeTaskStatus(status, $locale)}
+            </span>
+        </div>
+        <strong class="focus-title">{idle ? t($locale, 'chatInspector.noLiveTasks') : currentFocusHeadline}</strong>
+        {#if idle}
+            <p class="focus-sub">{t($locale, 'chatInspector.noConversationSelected')}</p>
+        {:else}
+            {#if focusedTask && (focusedTask.agent || formatTaskExecutionTarget(focusedTask) || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
+                <div class="focus-meta-row">
+                    {@render taskMetaBadges(focusedTask)}
+                    {#if selectedFocusTaskId}
+                        <button type="button" class="link-mini" onclick={() => (selectedFocusTaskId = null)}>{t($locale, 'chatInspector.autoFollow')}</button>
+                    {/if}
+                </div>
+            {/if}
+            {#if currentFocusSubtitle}<p class="focus-sub">{currentFocusSubtitle.slice(0, 180)}</p>{/if}
+            {#if effectivePlan.steps.length}
+                <div class="focus-progress">
+                    <div class="focus-progress-track"><div class="focus-progress-fill" style:width={`${Math.round((completedPlanSteps / Math.max(1, effectivePlan.steps.length)) * 100)}%`}></div></div>
+                    <span class="focus-progress-count">{completedPlanSteps} / {effectivePlan.steps.length}</span>
+                </div>
+            {/if}
+            {#if focusedTask && isActiveBackgroundTask(focusedTask)}
+                <div class="inspector-btn-row">{@render stopTaskBtn(focusedTask)}</div>
+            {/if}
+        {/if}
+    </section>
+{/snippet}
+
+{#snippet delegationTree(idle: boolean)}
+    {@const active = !idle && (streaming || activeSubagentTasks.length > 0)}
+    <section class="inspector-section" data-testid="inspector-delegation-tree">
+        <div class="section-row">
+            <h3>{t($locale, 'chatInspector.delegationTitle')}</h3>
+            {#if !idle && displayedTasks.length}
+                <span class="inspector-muted">
+                    {activeSubagentTasks.length > 0 ? t($locale, 'chatInspector.delegationActiveSummary', { active: activeSubagentTasks.length, total: realSubagentTasks.length }) : `${displayedTasks.length}`}
+                </span>
+            {/if}
+        </div>
+        {#if !idle && taskError}<p class="inspector-error" role="alert">{taskError}</p>{/if}
+        <div class="delegation-graph">
+            <div class="main-session-root" class:active>
+                <span class="root-monogram" aria-hidden="true">n</span>
+                <div class="root-copy">
+                    <strong>{t($locale, 'chatInspector.mainSessionNola')}</strong>
+                    <small class="inspector-muted">
+                        {#if !idle && activeSubagentTasks.length > 0}{t($locale, 'chatInspector.coordinatingTasks', { count: activeSubagentTasks.length })}
+                        {:else if !idle && streaming}{t($locale, 'chatInspector.mainResponding')}
+                        {:else}{t($locale, 'chatInspector.mainReadyHint')}{/if}
+                    </small>
+                </div>
+                <span class="status-pill" data-status={active ? 'running' : 'completed'}>
+                    {!idle && activeSubagentTasks.length > 0 ? t($locale, 'chatInspector.statusCoordinating') : !idle && streaming ? localizeTaskStatus('running', $locale) : t($locale, 'chatInspector.statusReady')}
+                </span>
+            </div>
+            {#if idle || rootTasks.length === 0}
+                <p class="delegation-empty inspector-muted">{t($locale, 'chatInspector.noLiveTasks')}</p>
+            {:else}
+                <ul class="delegation-branches">
+                    {#each rootTasks as item (item.id)}
+                        {@const children = childTasksOf(item.id)}
+                        {@const isFocused = focusedTask?.id === item.id}
+                        <li class="delegation-branch">
+                            <div class="delegation-node" class:focused={isFocused} data-status={item.status} role="button" tabindex="0" onclick={() => (selectedFocusTaskId = isFocused ? null : item.id)} onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectedFocusTaskId = isFocused ? null : item.id; } }}>
+                                <span class="node-avatar" aria-hidden="true">{(item.agent || item.title || 'S').slice(0, 1).toUpperCase()}</span>
+                                <div class="task-copy">
+                                    <div class="task-title-row">
+                                        <span class="task-label">{item.title}</span>
+                                        <span class="status-pill" data-status={item.status}>{localizeTaskStatus(item.status, $locale)}</span>
+                                    </div>
+                                    <div class="node-meta-row">
+                                        {@render taskMetaBadges(item)}
+                                        <span class="node-edge-tag">{t($locale, 'chatInspector.delegatedFromMain')}</span>
+                                    </div>
+                                    {#if item.detail}<small class="inspector-muted">{item.detail.slice(0, 140)}</small>{/if}
+                                </div>
+                                {@render stopTaskBtn(item, true)}
+                            </div>
+                            {#if children.length}
+                                <ul class="delegation-subbranches">
+                                    {#each children as child (child.id)}
+                                        <li class="delegation-branch">
+                                            <div class="delegation-node sub" data-status={child.status}>
+                                                <span class="task-dot" aria-hidden="true">
+                                                    {#if child.status === 'completed'}<svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+                                                    {:else if child.status === 'failed'}<svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+                                                    {:else}<svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" /></svg>{/if}
+                                                </span>
+                                                <div class="task-copy">
+                                                    <div class="task-title-row">
+                                                        <span class="task-label">{child.title}</span>
+                                                        <span class="status-pill" data-status={child.status}>{localizeTaskStatus(child.status, $locale)}</span>
+                                                    </div>
+                                                    {#if formatTaskExecutionTarget(child) || child.activeTool || child.branch || (typeof child.steps === 'number' && child.steps > 0)}
+                                                        <div class="node-meta-row">{@render taskMetaBadges(child, false)}</div>
+                                                    {/if}
+                                                    {#if child.detail}<small class="inspector-muted">{child.detail.slice(0, 100)}</small>{/if}
+                                                </div>
+                                                {@render stopTaskBtn(child, true)}
+                                            </div>
+                                        </li>
+                                    {/each}
+                                </ul>
+                            {/if}
+                        </li>
+                    {/each}
+                </ul>
+            {/if}
+        </div>
+    </section>
+{/snippet}
+
+{#snippet contextOverview(idle: boolean)}
+    {@const model = idle ? null : donutModel}
+    {@const showDonut = idle || Boolean(model)}
+    {@const tier = idle ? 'neutral' : cacheHitTier}
+    <section class="inspector-section context-overview-section" data-testid="inspector-context-usage">
+        <div class="section-row">
+            <h3>
+                {t($locale, 'chatInspector.contextStructure')}
+                {#if !idle && contextBreakdown?.estimated}<span class="context-est-pill">{t($locale, 'chatInspector.contextEstimated')}</span>{/if}
+            </h3>
+            {#if !idle}
+                <button type="button" class="context-action compact-btn" disabled={compacting || streaming || messages.length === 0} onclick={handleCompact}>
+                    {compacting ? t($locale, 'chatInspector.compacting') : t($locale, 'chatInspector.compactContext')}
+                </button>
+            {/if}
+        </div>
+        <div class="context-visual-card">
+            {#if showDonut}
+                <div class="context-visual-row">
+                    <div class="context-donut-wrap" role="img" aria-label={model ? t($locale, 'chatInspector.contextUsageAria', { percent: displayedPercent, used: formatCompactTokens(model.usedTokens), window: formatCompactTokens(model.windowTokens) }) : t($locale, 'chatInspector.contextStructure')}>
+                        <svg class="context-donut-svg" viewBox="0 0 104 104" width="104" height="104" aria-hidden="true">
+                            <circle class="context-donut-track" cx="52" cy="52" r="40" fill="none" stroke-width="11" />
+                            {#if model}
+                                {#each model.segments as seg (seg.key)}
+                                    {#if seg.key !== 'remaining'}
+                                        <circle class="context-donut-seg" cx="52" cy="52" r="40" fill="none" stroke={seg.color} stroke-width="11" stroke-dasharray={`${seg.dashLength.toFixed(2)} ${model.circumference.toFixed(2)}`} stroke-dashoffset={seg.dashOffset.toFixed(2)} transform="rotate(-90 52 52)" />
+                                    {/if}
+                                {/each}
+                            {/if}
+                        </svg>
+                        <div class="context-donut-center">
+                            <strong class="context-donut-pct">{model ? `${displayedPercent}%` : '0%'}</strong>
+                            <span class="context-donut-ratio">{model ? `${formatCompactTokens(model.usedTokens)} / ${formatCompactTokens(model.windowTokens)}` : '-- / --'}</span>
+                        </div>
+                    </div>
+                    {#if model}
+                        <ul class="context-legend" aria-label={t($locale, 'chatInspector.contextStructure')}>
+                            {#each model.segments as item (item.key)}
+                                <li class="context-legend-item">
+                                    <span class="context-legend-dot" style:background={item.color} aria-hidden="true"></span>
+                                    <span class="context-legend-name">{t($locale, segmentLabels[item.key])}</span>
+                                    <span class="context-legend-val">{formatCompactTokens(item.tokens)}</span>
+                                </li>
+                            {/each}
+                        </ul>
+                    {:else if idle}
+                        <div class="cache-hit-card" data-tier="neutral">
+                            <div class="cache-hit-head"><span class="cache-hit-dot" aria-hidden="true"></span><span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span></div>
+                            <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
+                        </div>
+                    {/if}
+                </div>
+            {:else}
+                <span class="context-donut-ratio">—</span>
+            {/if}
+            {#if !idle}
+                <div class="cache-hit-card" data-tier={tier}>
+                    <div class="cache-hit-head"><span class="cache-hit-dot" aria-hidden="true"></span><span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span></div>
+                    {#if effectiveCacheHitRate !== null}
+                        <strong class="cache-hit-value">{effectiveCacheHitRate.toFixed(1)}%</strong>
+                        <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheHitRatio', { read: formatCompactTokens(usage.cache_read_tokens), input: formatCompactTokens(usage.input_tokens) })}</span>
+                    {:else}
+                        <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
+                    {/if}
+                </div>
+            {/if}
+            <div class="context-engine-row">
+                <span class="inspector-muted">{t($locale, 'chatInspector.executionEngine')}</span>
+                <strong class="context-engine-val">{executionEngineLabel || 'Nola'} · {idle ? '--' : model ? formatCompactTokens(model.windowTokens) : '—'}</strong>
+            </div>
+        </div>
+        {#if !idle && compactNotice}<p class="inspector-notice" role="status">{compactNotice}</p>{/if}
+        {#if !idle && compactError}<p class="inspector-error" role="alert">{compactError}</p>{/if}
+    </section>
+{/snippet}
+
 {#snippet emptySection(titleKey: string, bodyKey: string)}
     <section class="inspector-section">
         <h3>{t($locale, titleKey)}</h3>
@@ -1015,76 +1227,31 @@
     {#if activePreview}
         <header class="inspector-header">
             <div class="preview-header-title">
-                <button
-                    type="button"
-                    class="inspector-icon-btn"
-                    title={t($locale, 'chatPage.closeReader')}
-                    aria-label={t($locale, 'chatPage.closeReader')}
-                    onclick={closeInlinePreview}
-                >
-                    ←
-                </button>
+                <button type="button" class="inspector-icon-btn" title={t($locale, 'chatPage.closeReader')} aria-label={t($locale, 'chatPage.closeReader')} onclick={closeInlinePreview}>←</button>
                 <div class="preview-title-stack">
                     <h2 class="inspector-title" title={activePreview.path || activePreview.title}>{activePreview.title}</h2>
-                    {#if activePreview.subtitle}
-                        <span class="preview-subtitle">{activePreview.subtitle}</span>
-                    {/if}
+                    {#if activePreview.subtitle}<span class="preview-subtitle">{activePreview.subtitle}</span>{/if}
                 </div>
             </div>
             <div class="inspector-header-actions">
                 {#if activePreview.text || activePreview.path}
-                    <button
-                        type="button"
-                        class="compact-btn"
-                        onclick={() => void copyPreviewContent(activePreview)}
-                    >
-                        {previewCopied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
-                    </button>
+                    <button type="button" class="compact-btn" onclick={() => void copyPreviewContent(activePreview)}>{previewCopied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}</button>
                 {/if}
-                <button
-                    type="button"
-                    class="inspector-icon-btn"
-                    title={t($locale, 'chatInspector.close')}
-                    aria-label={t($locale, 'chatInspector.close')}
-                    onclick={onclose}
-                >
-                    <PrototypeIcon name="close" size={16} />
-                </button>
+                <button type="button" class="inspector-icon-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={onclose}><PrototypeIcon name="close" size={16} /></button>
             </div>
         </header>
         <div class="inspector-body inspector-preview-body" data-testid="inspector-inline-preview">
             {#if activePreview.kind === 'image' && activePreview.imageUrl}
                 <div class="inspector-image-stage">
-                    <img
-                        class="inspector-image-full"
-                        class:pixel-crisp={Boolean(previewImageDims && previewImageDims.width <= 64 && previewImageDims.height <= 64)}
-                        src={activePreview.imageUrl}
-                        alt={activePreview.title}
-                        onload={e => {
-                            const img = e.currentTarget as HTMLImageElement;
-                            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                                previewImageDims = { width: img.naturalWidth, height: img.naturalHeight };
-                            }
-                        }}
-                    />
-                    {#if previewImageDims}
-                        <span class="image-dims-badge">{previewImageDims.width} × {previewImageDims.height} px</span>
-                    {/if}
+                    <img class="inspector-image-full" class:pixel-crisp={Boolean(previewImageDims && previewImageDims.width <= 64 && previewImageDims.height <= 64)} src={activePreview.imageUrl} alt={activePreview.title} onload={e => { const img = e.currentTarget as HTMLImageElement; if (img.naturalWidth > 0 && img.naturalHeight > 0) previewImageDims = { width: img.naturalWidth, height: img.naturalHeight }; }} />
+                    {#if previewImageDims}<span class="image-dims-badge">{previewImageDims.width} × {previewImageDims.height} px</span>{/if}
                 </div>
             {:else if activePreview.kind === 'pdf' && activePreview.pdfUrl}
                 <div class="inspector-pdf-actions">
-                    <a class="pdf-toolbar-pill" href={activePreview.pdfUrl} target="_blank" rel="noopener noreferrer">
-                        {t($locale, 'chatResource.openSeparate')}
-                    </a>
-                    <a class="pdf-toolbar-pill" href={activePreview.pdfUrl} download={activePreview.title}>
-                        {t($locale, 'chatResource.download')}
-                    </a>
+                    <a class="pdf-toolbar-pill" href={activePreview.pdfUrl} target="_blank" rel="noopener noreferrer">{t($locale, 'chatResource.openSeparate')}</a>
+                    <a class="pdf-toolbar-pill" href={activePreview.pdfUrl} download={activePreview.title}>{t($locale, 'chatResource.download')}</a>
                 </div>
-                <iframe
-                    class="inspector-pdf-frame"
-                    title={activePreview.title}
-                    src={activePreview.pdfUrl}
-                ></iframe>
+                <iframe class="inspector-pdf-frame" title={activePreview.title} src={activePreview.pdfUrl}></iframe>
             {:else}
                 <pre class="inspector-text-preview">{activePreview.text ?? activePreview.path ?? ''}</pre>
             {/if}
@@ -1094,26 +1261,8 @@
             <header class="inspector-header">
                 <h2 class="inspector-title">{t($locale, 'chatPage.details')}</h2>
                 <div class="inspector-header-actions">
-                    {#if conversationId}
-                        <button
-                            type="button"
-                            class="inspector-icon-btn"
-                            title={t($locale, 'chatConversations.refresh')}
-                            aria-label={t($locale, 'chatConversations.refresh')}
-                            onclick={refreshCurrentTab}
-                        >
-                            <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
-                                <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
-                            </svg>
-                        </button>
-                    {/if}
-                    <button
-                        type="button"
-                        class="inspector-icon-btn"
-                        title={t($locale, 'chatInspector.close')}
-                        aria-label={t($locale, 'chatInspector.close')}
-                        onclick={onclose}
-                    >
+                    {#if conversationId}{@render refreshBtn(false)}{/if}
+                    <button type="button" class="inspector-icon-btn" title={t($locale, 'chatInspector.close')} aria-label={t($locale, 'chatInspector.close')} onclick={onclose}>
                         <PrototypeIcon name="close" size={16} />
                     </button>
                 </div>
@@ -1151,309 +1300,26 @@
         aria-labelledby={`inspector-tab-${activeTab}`}
     >
         {#if !overlay && conversationId}
-            <div class="inspector-header-actions inspector-docked-actions">
-                <button
-                    type="button"
-                    class="inspector-icon-btn inspector-docked-refresh"
-                    title={t($locale, 'chatConversations.refresh')}
-                    aria-label={t($locale, 'chatConversations.refresh')}
-                    onclick={refreshCurrentTab}
-                >
-                    <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
-                        <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
-                    </svg>
-                </button>
-            </div>
+            <div class="inspector-header-actions inspector-docked-actions">{@render refreshBtn(true)}</div>
         {/if}
         {#if !conversationId}
             {#if activeTab === 'tasks'}
-                <section class="focus-spotlight" data-status="idle" data-testid="inspector-focus-card">
-                    <div class="focus-eyebrow-row">
-                        <span class="focus-dot"></span>
-                        <span class="focus-eyebrow">{t($locale, 'chatInspector.focusMainSession')}</span>
-                        <span class="status-pill" data-status="idle">{t($locale, 'chatInspector.statusIdle')}</span>
-                    </div>
-                    <strong class="focus-title">{t($locale, 'chatInspector.noLiveTasks')}</strong>
-                    <p class="focus-sub">{t($locale, 'chatInspector.noConversationSelected')}</p>
-                </section>
-                <section class="inspector-section" data-testid="inspector-delegation-tree">
-                    <div class="section-row">
-                        <h3>{t($locale, 'chatInspector.delegationTitle')}</h3>
-                    </div>
-                    <div class="delegation-graph">
-                        <div class="main-session-root">
-                            <span class="root-monogram" aria-hidden="true">n</span>
-                            <div class="root-copy">
-                                <strong>{t($locale, 'chatInspector.mainSessionNola')}</strong>
-                                <small class="inspector-muted">{t($locale, 'chatInspector.mainReadyHint')}</small>
-                            </div>
-                            <span class="status-pill" data-status="completed">{t($locale, 'chatInspector.statusReady')}</span>
-                        </div>
-                        <p class="delegation-empty inspector-muted">{t($locale, 'chatInspector.noLiveTasks')}</p>
-                    </div>
-                </section>
+                {@render focusSpotlight(true)}
+                {@render delegationTree(true)}
                 {@render emptySection('chatInspector.goal', 'chatInspector.noGoal')}
             {:else if activeTab === 'artifacts'}
                 {@render emptySection('chatInspector.tabArtifacts', 'chatInspector.noConversationSelected')}
                 {@render emptySection('chatInspector.review', 'chatInspector.noChanges')}
                 {@render emptySection('chatInspector.checkpoints', 'chatInspector.noCheckpoints')}
             {:else}
-                <section class="inspector-section context-overview-section" data-testid="inspector-context-usage">
-                    <div class="section-row">
-                        <h3>{t($locale, 'chatInspector.contextStructure')}</h3>
-                    </div>
-                    <div class="context-visual-card">
-                        <div class="context-visual-row">
-                            <div
-                                class="context-donut-wrap"
-                                role="img"
-                                aria-label={t($locale, 'chatInspector.contextStructure')}
-                            >
-                                <svg class="context-donut-svg" viewBox="0 0 104 104" width="104" height="104" aria-hidden="true">
-                                    <circle
-                                        class="context-donut-track"
-                                        cx="52"
-                                        cy="52"
-                                        r="40"
-                                        fill="none"
-                                        stroke-width="11"
-                                    />
-                                </svg>
-                                <div class="context-donut-center">
-                                    <strong class="context-donut-pct">0%</strong>
-                                    <span class="context-donut-ratio">-- / --</span>
-                                </div>
-                            </div>
-                            <div class="cache-hit-card" data-tier="neutral">
-                                <div class="cache-hit-head">
-                                    <span class="cache-hit-dot" aria-hidden="true"></span>
-                                    <span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span>
-                                </div>
-                                <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
-                            </div>
-                        </div>
-                        <div class="context-engine-row">
-                            <span class="inspector-muted">{t($locale, 'chatInspector.executionEngine')}</span>
-                            <strong class="context-engine-val">{executionEngineLabel || 'Nola'} · --</strong>
-                        </div>
-                    </div>
-                </section>
+                {@render contextOverview(true)}
                 {@render emptySection('chatInspector.tabKnowledge', 'chatInspector.noConversationSelected')}
             {/if}
         {:else}
         {#if visitedTabs.tasks}
         <div class="inspector-tab-pane" hidden={activeTab !== 'tasks'}>
-            <!-- 1. Current Focus Spotlight Card -->
-            <section class="focus-spotlight" data-status={currentFocusStatus} data-testid="inspector-focus-card">
-                <div class="focus-eyebrow-row">
-                    <span class="focus-dot" class:live={streaming || activeSubagentTasks.length > 0}></span>
-                    <span class="focus-eyebrow">
-                        {#if focusedTask}
-                            {t($locale, 'chatInspector.focusSubagent')}
-                        {:else if activePlanStep}
-                            {t($locale, 'chatInspector.focusPlanStep')}
-                        {:else if goal}
-                            {t($locale, 'chatInspector.focusGoal')}
-                        {:else}
-                            {t($locale, 'chatInspector.focusMainSession')}
-                        {/if}
-                    </span>
-                    <span class="status-pill" data-status={currentFocusStatus}>
-                        {currentFocusStatus === 'idle'
-                            ? t($locale, 'chatInspector.statusIdle')
-                            : localizeTaskStatus(currentFocusStatus, $locale)}
-                    </span>
-                </div>
-                <strong class="focus-title">{currentFocusHeadline}</strong>
-                {#if focusedTask && (focusedTask.agent || formatTaskExecutionTarget(focusedTask) || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
-                    <div class="focus-meta-row">
-                        {@render taskMetaBadges(focusedTask)}
-                        {#if selectedFocusTaskId}
-                            <button type="button" class="link-mini" onclick={() => (selectedFocusTaskId = null)}>
-                                {t($locale, 'chatInspector.autoFollow')}
-                            </button>
-                        {/if}
-                    </div>
-                {/if}
-                {#if currentFocusSubtitle}
-                    <p class="focus-sub">{currentFocusSubtitle.slice(0, 180)}</p>
-                {/if}
-                {#if effectivePlan.steps.length}
-                    <div class="focus-progress">
-                        <div class="focus-progress-track">
-                            <div
-                                class="focus-progress-fill"
-                                style:width={`${Math.round((completedPlanSteps / Math.max(1, effectivePlan.steps.length)) * 100)}%`}
-                            ></div>
-                        </div>
-                        <span class="focus-progress-count">{completedPlanSteps} / {effectivePlan.steps.length}</span>
-                    </div>
-                {/if}
-                {#if focusedTask && isActiveBackgroundTask(focusedTask)}
-                    <div class="inspector-btn-row">
-                        <button
-                            type="button"
-                            class="task-stop-btn danger"
-                            disabled={stoppingTaskIds.has(focusedTask.id)}
-                            onclick={() => void handleStopTask(focusedTask)}
-                        >
-                            {t($locale, 'chatInspector.stopTask')}
-                        </button>
-                    </div>
-                {/if}
-            </section>
-
-            <!-- 2. Main Session ↔ Subagent Delegation Tree -->
-            <section class="inspector-section" data-testid="inspector-delegation-tree">
-                <div class="section-row">
-                    <h3>{t($locale, 'chatInspector.delegationTitle')}</h3>
-                    {#if displayedTasks.length}
-                        <span class="inspector-muted">
-                            {activeSubagentTasks.length > 0
-                                ? t($locale, 'chatInspector.delegationActiveSummary', {
-                                      active: activeSubagentTasks.length,
-                                      total: realSubagentTasks.length,
-                                  })
-                                : `${displayedTasks.length}`}
-                        </span>
-                    {/if}
-                </div>
-                {#if taskError}<p class="inspector-error" role="alert">{taskError}</p>{/if}
-
-                <div class="delegation-graph">
-                    <div class="main-session-root" class:active={streaming || activeSubagentTasks.length > 0}>
-                        <span class="root-monogram" aria-hidden="true">n</span>
-                        <div class="root-copy">
-                            <strong>{t($locale, 'chatInspector.mainSessionNola')}</strong>
-                            <small class="inspector-muted">
-                                {#if activeSubagentTasks.length > 0}
-                                    {t($locale, 'chatInspector.coordinatingTasks', { count: activeSubagentTasks.length })}
-                                {:else if streaming}
-                                    {t($locale, 'chatInspector.mainResponding')}
-                                {:else}
-                                    {t($locale, 'chatInspector.mainReadyHint')}
-                                {/if}
-                            </small>
-                        </div>
-                        <span class="status-pill" data-status={streaming || activeSubagentTasks.length > 0 ? 'running' : 'completed'}>
-                            {activeSubagentTasks.length > 0
-                                ? t($locale, 'chatInspector.statusCoordinating')
-                                : streaming
-                                  ? localizeTaskStatus('running', $locale)
-                                  : t($locale, 'chatInspector.statusReady')}
-                        </span>
-                    </div>
-
-                    {#if rootTasks.length === 0}
-                        <p class="delegation-empty inspector-muted">{t($locale, 'chatInspector.noLiveTasks')}</p>
-                    {:else}
-                        <ul class="delegation-branches">
-                            {#each rootTasks as item (item.id)}
-                                {@const children = childTasksOf(item.id)}
-                                {@const isFocused = focusedTask?.id === item.id}
-                                <li class="delegation-branch">
-                                    <div
-                                        class="delegation-node"
-                                        class:focused={isFocused}
-                                        data-status={item.status}
-                                        role="button"
-                                        tabindex="0"
-                                        onclick={() => (selectedFocusTaskId = isFocused ? null : item.id)}
-                                        onkeydown={e => {
-                                            if (e.key === 'Enter' || e.key === ' ') {
-                                                e.preventDefault();
-                                                selectedFocusTaskId = isFocused ? null : item.id;
-                                            }
-                                        }}
-                                    >
-                                        <span class="node-avatar" aria-hidden="true">
-                                            {(item.agent || item.title || 'S').slice(0, 1).toUpperCase()}
-                                        </span>
-                                        <div class="task-copy">
-                                            <div class="task-title-row">
-                                                <span class="task-label">{item.title}</span>
-                                                <span class="status-pill" data-status={item.status}>
-                                                    {localizeTaskStatus(item.status, $locale)}
-                                                </span>
-                                            </div>
-                                            <div class="node-meta-row">
-                                                {@render taskMetaBadges(item)}
-                                                <span class="node-edge-tag">
-                                                    {t($locale, 'chatInspector.delegatedFromMain')}
-                                                </span>
-                                            </div>
-                                            {#if item.detail}
-                                                <small class="inspector-muted">{item.detail.slice(0, 140)}</small>
-                                            {/if}
-                                        </div>
-                                        {#if isActiveBackgroundTask(item)}
-                                            <button
-                                                type="button"
-                                                class="task-stop-btn danger"
-                                                disabled={stoppingTaskIds.has(item.id)}
-                                                onclick={e => {
-                                                    e.stopPropagation();
-                                                    void handleStopTask(item);
-                                                }}
-                                            >
-                                                {t($locale, 'chatInspector.stopTask')}
-                                            </button>
-                                        {/if}
-                                    </div>
-                                    {#if children.length}
-                                        <ul class="delegation-subbranches">
-                                            {#each children as child (child.id)}
-                                                <li class="delegation-branch">
-                                                    <div class="delegation-node sub" data-status={child.status}>
-                                                        <span class="task-dot" aria-hidden="true">
-                                                            {#if child.status === 'completed'}
-                                                                <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
-                                                            {:else if child.status === 'failed'}
-                                                                <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
-                                                            {:else}
-                                                                <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" /></svg>
-                                                            {/if}
-                                                        </span>
-                                                        <div class="task-copy">
-                                                            <div class="task-title-row">
-                                                                <span class="task-label">{child.title}</span>
-                                                                <span class="status-pill" data-status={child.status}>
-                                                                    {localizeTaskStatus(child.status, $locale)}
-                                                                </span>
-                                                            </div>
-                                                            {#if formatTaskExecutionTarget(child) || child.activeTool || child.branch || (typeof child.steps === 'number' && child.steps > 0)}
-                                                                <div class="node-meta-row">
-                                                                    {@render taskMetaBadges(child, false)}
-                                                                </div>
-                                                            {/if}
-                                                            {#if child.detail}
-                                                                <small class="inspector-muted">{child.detail.slice(0, 100)}</small>
-                                                            {/if}
-                                                        </div>
-                                                        {#if isActiveBackgroundTask(child)}
-                                                            <button
-                                                                type="button"
-                                                                class="task-stop-btn danger"
-                                                                disabled={stoppingTaskIds.has(child.id)}
-                                                                onclick={e => {
-                                                                    e.stopPropagation();
-                                                                    void handleStopTask(child);
-                                                                }}
-                                                            >
-                                                                {t($locale, 'chatInspector.stopTask')}
-                                                            </button>
-                                                        {/if}
-                                                    </div>
-                                                </li>
-                                            {/each}
-                                        </ul>
-                                    {/if}
-                                </li>
-                            {/each}
-                        </ul>
-                    {/if}
-                </div>
-            </section>
+            {@render focusSpotlight(false)}
+            {@render delegationTree(false)}
 
             <!-- 3. Proposed Plan (only shown when agent proposes a plan; no Plan/Build mode split) -->
             {#if effectivePlan.summary || effectivePlan.markdown || effectivePlan.steps.length || effectivePlan.status === 'proposed' || effectivePlan.status === 'pending' || effectivePlan.status === 'awaiting_approval'}
@@ -1481,31 +1347,10 @@
                         {/if}
                         <div class="inspector-btn-row">
                             {#if effectivePlan.status === 'awaiting_approval' || effectivePlan.status === 'proposed' || effectivePlan.status === 'pending' || effectivePlan.status === 'draft'}
-                                <button
-                                    type="button"
-                                    class="primary compact-btn"
-                                    disabled={planBusy}
-                                    onclick={() => void handlePlanAction({ action: 'approve' })}
-                                >
-                                    {t($locale, 'chatInspector.planApprove')}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="compact-btn danger"
-                                    disabled={planBusy}
-                                    onclick={() => void handlePlanAction({ action: 'reject' })}
-                                >
-                                    {t($locale, 'chatInspector.planReject')}
-                                </button>
+                                <button type="button" class="primary compact-btn" disabled={planBusy} onclick={() => void handlePlanAction({ action: 'approve' })}>{t($locale, 'chatInspector.planApprove')}</button>
+                                <button type="button" class="compact-btn danger" disabled={planBusy} onclick={() => void handlePlanAction({ action: 'reject' })}>{t($locale, 'chatInspector.planReject')}</button>
                             {/if}
-                            <button
-                                type="button"
-                                class="compact-btn"
-                                disabled={planBusy}
-                                onclick={() => void handlePlanAction({ action: 'clear', enabled: false })}
-                            >
-                                {t($locale, 'chatInspector.planClear')}
-                            </button>
+                            <button type="button" class="compact-btn" disabled={planBusy} onclick={() => void handlePlanAction({ action: 'clear', enabled: false })}>{t($locale, 'chatInspector.planClear')}</button>
                         </div>
                     </div>
                 {#if planError}<p class="inspector-error" role="alert">{planError}</p>{/if}
@@ -1546,36 +1391,12 @@
                         <p class="inspector-muted">{t($locale, 'chatInspector.noGoal')}</p>
                     {/if}
                     {#if showGoalEditor}
-                        <form
-                            class="inspector-form"
-                            onsubmit={e => {
-                                e.preventDefault();
-                                void saveGoal();
-                            }}
-                        >
-                            <input
-                                type="text"
-                                bind:value={goalTitleDraft}
-                                placeholder={t($locale, 'chatInspector.goalTitlePlaceholder')}
-                                aria-label={t($locale, 'chatInspector.goalTitlePlaceholder')}
-                                disabled={goalSaving}
-                            />
-                            <textarea
-                                rows="2"
-                                bind:value={goalDescDraft}
-                                placeholder={t($locale, 'chatInspector.goalDescPlaceholder')}
-                                aria-label={t($locale, 'chatInspector.goalDescPlaceholder')}
-                                disabled={goalSaving}
-                            ></textarea>
+                        <form class="inspector-form" onsubmit={e => { e.preventDefault(); void saveGoal(); }}>
+                            <input type="text" bind:value={goalTitleDraft} placeholder={t($locale, 'chatInspector.goalTitlePlaceholder')} aria-label={t($locale, 'chatInspector.goalTitlePlaceholder')} disabled={goalSaving} />
+                            <textarea rows="2" bind:value={goalDescDraft} placeholder={t($locale, 'chatInspector.goalDescPlaceholder')} aria-label={t($locale, 'chatInspector.goalDescPlaceholder')} disabled={goalSaving}></textarea>
                             <div class="inspector-btn-row">
-                                <button type="submit" class="primary compact-btn" disabled={goalSaving || !goalTitleDraft.trim()}>
-                                    {goal ? t($locale, 'chatInspector.updateGoal') : t($locale, 'chatInspector.setGoal')}
-                                </button>
-                                {#if goal}
-                                    <button type="button" class="compact-btn" disabled={goalSaving} onclick={clearGoal}>
-                                        {t($locale, 'chatInspector.clearGoal')}
-                                    </button>
-                                {/if}
+                                <button type="submit" class="primary compact-btn" disabled={goalSaving || !goalTitleDraft.trim()}>{goal ? t($locale, 'chatInspector.updateGoal') : t($locale, 'chatInspector.setGoal')}</button>
+                                {#if goal}<button type="button" class="compact-btn" disabled={goalSaving} onclick={clearGoal}>{t($locale, 'chatInspector.clearGoal')}</button>{/if}
                             </div>
                         </form>
                     {/if}
@@ -1677,28 +1498,14 @@
                     <h3>{t($locale, 'chatInspector.review')}</h3>
                     <div class="inspector-btn-row">
                         {#if onopenPage && conversationId}
-                            <button
-                                type="button"
-                                class="compact-btn"
-                                onclick={() => onopenPage?.(`/workspace-review?conversation=${encodeURIComponent(conversationId)}`)}
-                            >
-                                {t($locale, 'chatInspector.openReview')}
-                            </button>
+                            <button type="button" class="compact-btn" onclick={() => onopenPage?.(`/workspace-review?conversation=${encodeURIComponent(conversationId)}`)}>{t($locale, 'chatInspector.openReview')}</button>
                         {/if}
-                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('undo')}>
-                            {t($locale, 'chatInspector.undo')}
-                        </button>
-                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('redo')}>
-                            {t($locale, 'chatInspector.redo')}
-                        </button>
+                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('undo')}>{t($locale, 'chatInspector.undo')}</button>
+                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('redo')}>{t($locale, 'chatInspector.redo')}</button>
                     </div>
                 </div>
-                {#if diffNotice}
-                    <p class="inspector-notice" role="status">{diffNotice}</p>
-                {/if}
-                {#if diffError}
-                    <p class="inspector-error" role="alert">{diffError}</p>
-                {/if}
+                {#if diffNotice}<p class="inspector-notice" role="status">{diffNotice}</p>{/if}
+                {#if diffError}<p class="inspector-error" role="alert">{diffError}</p>{/if}
                 {#if diffLoading && !diffSnapshot}
                     <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
                 {:else if diffSnapshot}
@@ -1773,116 +1580,7 @@
 
         {#if visitedTabs.context}
         <div class="inspector-tab-pane" hidden={activeTab !== 'context'}>
-            <section class="inspector-section context-overview-section" data-testid="inspector-context-usage">
-                <div class="section-row">
-                    <h3>
-                        {t($locale, 'chatInspector.contextStructure')}
-                        {#if contextBreakdown?.estimated}
-                            <span class="context-est-pill">{t($locale, 'chatInspector.contextEstimated')}</span>
-                        {/if}
-                    </h3>
-                    <button
-                        type="button"
-                        class="context-action compact-btn"
-                        disabled={compacting || streaming || messages.length === 0}
-                        onclick={handleCompact}
-                    >
-                        {compacting ? t($locale, 'chatInspector.compacting') : t($locale, 'chatInspector.compactContext')}
-                    </button>
-                </div>
-
-                <div class="context-visual-card">
-                    {#if donutModel}
-                    <div class="context-visual-row">
-                        <div
-                            class="context-donut-wrap"
-                            role="img"
-                            aria-label={t($locale, 'chatInspector.contextUsageAria', {
-                                percent: displayedPercent,
-                                used: formatCompactTokens(donutModel.usedTokens),
-                                window: formatCompactTokens(donutModel.windowTokens),
-                            })}
-                        >
-                            <svg class="context-donut-svg" viewBox="0 0 104 104" width="104" height="104" aria-hidden="true">
-                                <circle
-                                    class="context-donut-track"
-                                    cx="52"
-                                    cy="52"
-                                    r="40"
-                                    fill="none"
-                                    stroke-width="11"
-                                />
-                                {#each donutModel.segments as seg (seg.key)}
-                                    {#if seg.key !== 'remaining'}
-                                        <circle
-                                            class="context-donut-seg"
-                                            cx="52"
-                                            cy="52"
-                                            r="40"
-                                            fill="none"
-                                            stroke={seg.color}
-                                            stroke-width="11"
-                                            stroke-dasharray={`${seg.dashLength.toFixed(2)} ${donutModel.circumference.toFixed(2)}`}
-                                            stroke-dashoffset={seg.dashOffset.toFixed(2)}
-                                            transform="rotate(-90 52 52)"
-                                        />
-                                    {/if}
-                                {/each}
-                            </svg>
-                            <div class="context-donut-center">
-                                <strong class="context-donut-pct">{displayedPercent}%</strong>
-                                <span class="context-donut-ratio">
-                                    {formatCompactTokens(donutModel.usedTokens)} / {formatCompactTokens(donutModel.windowTokens)}
-                                </span>
-                            </div>
-                        </div>
-
-                        <ul class="context-legend" aria-label={t($locale, 'chatInspector.contextStructure')}>
-                            {#each donutModel.segments as item (item.key)}
-                                <li class="context-legend-item">
-                                    <span class="context-legend-dot" style:background={item.color} aria-hidden="true"></span>
-                                    <span class="context-legend-name">{t($locale, segmentLabels[item.key])}</span>
-                                    <span class="context-legend-val">{formatCompactTokens(item.tokens)}</span>
-                                </li>
-                            {/each}
-                        </ul>
-                    </div>
-                    {:else}
-                        <span class="context-donut-ratio">—</span>
-                    {/if}
-                    <div class="cache-hit-card" data-tier={cacheHitTier}>
-                        <div class="cache-hit-head">
-                            <span class="cache-hit-dot" aria-hidden="true"></span>
-                            <span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span>
-                        </div>
-                        {#if effectiveCacheHitRate !== null}
-                            <strong class="cache-hit-value">{effectiveCacheHitRate.toFixed(1)}%</strong>
-                            <span class="cache-hit-sub">
-                                {t($locale, 'chatInspector.cacheHitRatio', {
-                                    read: formatCompactTokens(usage.cache_read_tokens),
-                                    input: formatCompactTokens(usage.input_tokens),
-                                })}
-                            </span>
-                        {:else}
-                            <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
-                        {/if}
-                    </div>
-
-                    <div class="context-engine-row">
-                        <span class="inspector-muted">{t($locale, 'chatInspector.executionEngine')}</span>
-                        <strong class="context-engine-val">
-                            {executionEngineLabel || 'Nola'} · {donutModel ? formatCompactTokens(donutModel.windowTokens) : '—'}
-                        </strong>
-                    </div>
-                </div>
-
-                {#if compactNotice}
-                    <p class="inspector-notice" role="status">{compactNotice}</p>
-                {/if}
-                {#if compactError}
-                    <p class="inspector-error" role="alert">{compactError}</p>
-                {/if}
-            </section>
+            {@render contextOverview(false)}
 
             <!-- 2. Conversation Knowledge: Compact 3-Tab Segmented Switcher (Points | Wiki | Recall) -->
             <section class="inspector-section knowledge-segmented-section" data-testid="inspector-knowledge-section">
@@ -1909,41 +1607,13 @@
                     <p class="inspector-muted">{t($locale, 'chatKnowledge.loading')}</p>
                 {:else}
                     {#if knowledgeSubTab === 'points'}
-                        <textarea
-                            class="knowledge-textarea compact"
-                            rows="4"
-                            bind:value={keyPointsDraft}
-                            placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')}
-                            aria-label={t($locale, 'chatKnowledge.knowledgePoints')}
-                            disabled={knowledgeSaving}
-                        ></textarea>
+                        <textarea class="knowledge-textarea compact" rows="4" bind:value={keyPointsDraft} placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')} aria-label={t($locale, 'chatKnowledge.knowledgePoints')} disabled={knowledgeSaving}></textarea>
                     {:else}
-                        <textarea
-                            class="knowledge-textarea compact"
-                            rows="4"
-                            bind:value={wikiDraft}
-                            placeholder={t($locale, 'chatKnowledge.wiki')}
-                            aria-label={t($locale, 'chatKnowledge.wiki')}
-                            disabled={knowledgeSaving}
-                        ></textarea>
+                        <textarea class="knowledge-textarea compact" rows="4" bind:value={wikiDraft} placeholder={t($locale, 'chatKnowledge.wiki')} aria-label={t($locale, 'chatKnowledge.wiki')} disabled={knowledgeSaving}></textarea>
                     {/if}
                     <div class="inspector-btn-row">
-                        <button
-                            type="button"
-                            class="primary compact-btn"
-                            disabled={knowledgeSaving || !knowledgeDirty}
-                            onclick={saveKnowledge}
-                        >
-                            {knowledgeSaving ? t($locale, 'rooms.saving') : t($locale, 'chatKnowledge.save')}
-                        </button>
-                        <button
-                            type="button"
-                            class="compact-btn context-action"
-                            disabled={knowledgeSaving}
-                            onclick={() => conversationId && void loadKnowledge(conversationId, nextTabSignal())}
-                        >
-                            {t($locale, 'chatKnowledge.reload')}
-                        </button>
+                        <button type="button" class="primary compact-btn" disabled={knowledgeSaving || !knowledgeDirty} onclick={saveKnowledge}>{knowledgeSaving ? t($locale, 'rooms.saving') : t($locale, 'chatKnowledge.save')}</button>
+                        <button type="button" class="compact-btn context-action" disabled={knowledgeSaving} onclick={() => conversationId && void loadKnowledge(conversationId, nextTabSignal())}>{t($locale, 'chatKnowledge.reload')}</button>
                     </div>
                     {#if knowledgeNotice}
                         <p class="inspector-notice" role="status">{knowledgeNotice}</p>
@@ -1961,87 +1631,44 @@
                     <div class="wc-row">
                         <span class="wc-label">{t($locale, 'chatInspector.longTermMemory')}</span>
                         <div class="wc-segmented" role="group" aria-label={t($locale, 'chatInspector.longTermMemory')}>
-                            {#each ([
-                                [null, 'chatInspector.memoryDefault'],
-                                [true, 'chatInspector.memoryEnabled'],
-                                [false, 'chatInspector.memoryDisabled'],
-                            ] as const) as [val, labelKey]}
-                                <button
-                                    type="button"
-                                    class="wc-seg-btn"
-                                    class:active={memoryEnabledOverride === val}
-                                    aria-pressed={memoryEnabledOverride === val}
-                                    disabled={workingContextSaving}
-                                    onclick={() => { const prev = memoryEnabledOverride; void patchWorkingContext({ memoryEnabledOverride: val }, () => (memoryEnabledOverride = val), () => (memoryEnabledOverride = prev)); }}
-                                >
-                                    {t($locale, labelKey)}
-                                </button>
+                            {#each ([[null, 'chatInspector.memoryDefault'], [true, 'chatInspector.memoryEnabled'], [false, 'chatInspector.memoryDisabled']] as const) as [val, labelKey]}
+                                <button type="button" class="wc-seg-btn" class:active={memoryEnabledOverride === val} aria-pressed={memoryEnabledOverride === val} disabled={workingContextSaving} onclick={() => { const prev = memoryEnabledOverride; void patchWorkingContext({ memoryEnabledOverride: val }, () => (memoryEnabledOverride = val), () => (memoryEnabledOverride = prev)); }}>{t($locale, labelKey)}</button>
                             {/each}
                         </div>
                     </div>
                     <label class="access-option wc-toggle-row">
                         <span>{t($locale, 'chatInspector.useRetrieval')}</span>
-                        <input
-                            type="checkbox"
-                            role="switch"
-                            checked={useRetrieval}
-                            disabled={workingContextSaving}
-                            onchange={event => { const next = event.currentTarget.checked; const prev = useRetrieval; void patchWorkingContext({ useRetrieval: next }, () => (useRetrieval = next), () => (useRetrieval = prev)); }}
-                        />
+                        <input type="checkbox" role="switch" checked={useRetrieval} disabled={workingContextSaving} onchange={event => { const next = event.currentTarget.checked; const prev = useRetrieval; void patchWorkingContext({ useRetrieval: next }, () => (useRetrieval = next), () => (useRetrieval = prev)); }} />
                     </label>
-                    {#if workingContextError}
-                        <p class="inspector-error" role="alert">{workingContextError}</p>
-                    {/if}
+                    {#if workingContextError}<p class="inspector-error" role="alert">{workingContextError}</p>{/if}
                 </div>
 
                 <details class="inspector-collapsible" bind:open={accessSectionOpen} data-testid="inspector-session-access-section">
                     <summary class="inspector-collapsible-summary">
                         <span>{t($locale, 'conversationAccess.title')}</span>
-                        <span class="status-pill" hidden={!conversationAccess} class:access-pill-overridden={accessOverridden}>
-                            {t($locale, accessOverridden ? 'conversationAccess.overridden' : 'conversationAccess.inherited')}
-                        </span>
+                        <span class="status-pill" hidden={!conversationAccess} class:access-pill-overridden={accessOverridden}>{t($locale, accessOverridden ? 'conversationAccess.overridden' : 'conversationAccess.inherited')}</span>
                     </summary>
                     <div class="inspector-collapsible-body">
                         <section class="inspector-section session-access-card" aria-busy={accessLoading || accessSaving}>
                             <div class="section-row">
                                 <p class="inspector-muted">{t($locale, 'conversationAccess.hint')}</p>
                                 {#if accessOverridden}
-                                    <button
-                                        type="button"
-                                        class="compact-btn"
-                                        disabled={accessSaving || accessLoading}
-                                        onclick={() => accessOverridden && void applyConversationAccessPatch({ blocked: [] })}
-                                    >
-                                        {t($locale, 'conversationAccess.reset')}
-                                    </button>
+                                    <button type="button" class="compact-btn" disabled={accessSaving || accessLoading} onclick={() => accessOverridden && void applyConversationAccessPatch({ blocked: [] })}>{t($locale, 'conversationAccess.reset')}</button>
                                 {/if}
                             </div>
                             {#if conversationAccess}
                                 <div class="access-options" role="group" aria-label={t($locale, 'conversationAccess.title')}>
                                     {#each CONVERSATION_CAPABILITY_GROUPS as group (group)}
                                         {@const allowed = isCapabilityAllowed(conversationAccess, group)}
-                                        {@const groupLabel = t($locale, `conversationAccess.group.${group}`)}
                                         {@const inherited = conversationAccess.inherited_blocked?.includes(group)}
                                         <label class="access-option">
-                                            <span>{groupLabel}{#if inherited} <small>{t($locale, 'conversationAccess.inherited')}</small>{/if}</span>
-                                            <input
-                                                type="checkbox"
-                                                role="switch"
-                                                checked={allowed}
-                                                disabled={accessLoading || inherited}
-                                                aria-disabled={accessSaving || inherited}
-                                                onchange={event => {
-                                                    event.currentTarget.checked = allowed;
-                                                    void applyConversationAccessPatch({ group, allowed: !allowed });
-                                                }}
-                                            />
+                                            <span>{t($locale, `conversationAccess.group.${group}`)}{#if inherited} <small>{t($locale, 'conversationAccess.inherited')}</small>{/if}</span>
+                                            <input type="checkbox" role="switch" checked={allowed} disabled={accessLoading || inherited} aria-disabled={accessSaving || inherited} onchange={event => { event.currentTarget.checked = allowed; void applyConversationAccessPatch({ group, allowed: !allowed }); }} />
                                         </label>
                                     {/each}
                                 </div>
                             {/if}
-                            {#if accessError}
-                                <p class="inspector-error" role="alert">{accessError}</p>
-                            {/if}
+                            {#if accessError}<p class="inspector-error" role="alert">{accessError}</p>{/if}
                         </section>
                     </div>
                 </details>
@@ -2050,24 +1677,11 @@
             <!-- 4. Data Sources Toggles -->
             <section class="inspector-section source-settings" data-testid="inspector-data-sources-section">
                 <div class="section-row">
-                    <h3>
-                        {t($locale, 'chatDataSources.title')}
-                        {#if dataSources.length}
-                            <span class="inspector-muted">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>
-                        {/if}
-                    </h3>
-                    {#if onopenPage}
-                        <button type="button" class="context-action compact-btn" onclick={() => onopenPage?.('/data-sources')}>
-                            {t($locale, 'chatDataSources.manage')}
-                        </button>
-                    {/if}
+                    <h3>{t($locale, 'chatDataSources.title')}{#if dataSources.length} <span class="inspector-muted">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>{/if}</h3>
+                    {#if onopenPage}<button type="button" class="context-action compact-btn" onclick={() => onopenPage?.('/data-sources')}>{t($locale, 'chatDataSources.manage')}</button>{/if}
                 </div>
-                {#if dataSources.length}
-                    <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
-                {/if}
-                {#if dataSourcesNotice}
-                    <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
-                {/if}
+                {#if dataSources.length}<p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>{/if}
+                {#if dataSourcesNotice}<p class="inspector-notice" role="status">{dataSourcesNotice}</p>{/if}
                 {#if dataSourcesLoading && !dataSources.length}
                     <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
                 {:else if dataSources.length === 0}
@@ -2079,45 +1693,25 @@
                             <li class="source-item" class:blocked={isBlocked}>
                                 <label class="source-toggle">
                                     <strong>{src.name}</strong>
-                                    <input
-                                        type="checkbox"
-                                        role="switch"
-                                        checked={!isBlocked && src.enabled}
-                                        disabled={dataSourcesSaving || isBlocked}
-                                        onchange={() => void toggleDataSource(src.id)}
-                                    />
+                                    <input type="checkbox" role="switch" checked={!isBlocked && src.enabled} disabled={dataSourcesSaving || isBlocked} onchange={() => void toggleDataSource(src.id)} />
                                 </label>
                                 <div class="source-row">
                                     {#if src.location}
-                                        <details class="source-location inspector-muted">
-                                            <summary>{sourceKindLabel(src.kind, $locale)}</summary>
-                                            <bdi>{src.location}</bdi>
-                                        </details>
+                                        <details class="source-location inspector-muted"><summary>{sourceKindLabel(src.kind, $locale)}</summary><bdi>{src.location}</bdi></details>
                                     {:else}
                                         <small class="inspector-muted">{sourceKindLabel(src.kind, $locale)}</small>
                                     {/if}
                                     {#if isBlocked}
                                         <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
                                     {:else}
-                                        <button
-                                            type="button"
-                                            class="index-btn"
-                                            disabled={Boolean(indexingSourceIds[src.id])}
-                                            onclick={() => void handleIndexDataSource(src)}
-                                        >
-                                            {indexingSourceIds[src.id]
-                                                ? t($locale, 'chatInspector.indexing')
-                                                : t($locale, 'chatInspector.indexNow')}
-                                        </button>
+                                        <button type="button" class="index-btn" disabled={Boolean(indexingSourceIds[src.id])} onclick={() => void handleIndexDataSource(src)}>{indexingSourceIds[src.id] ? t($locale, 'chatInspector.indexing') : t($locale, 'chatInspector.indexNow')}</button>
                                     {/if}
                                 </div>
                             </li>
                         {/each}
                     </ul>
                 {/if}
-                {#if dataSourcesError}
-                    <p class="inspector-error" role="alert">{dataSourcesError}</p>
-                {/if}
+                {#if dataSourcesError}<p class="inspector-error" role="alert">{dataSourcesError}</p>{/if}
             </section>
 
             <!-- 5. Conditional Managed Browser (hidden when healthy/connected) -->

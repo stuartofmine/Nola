@@ -80,174 +80,50 @@ nonisolated struct MacParsedDiffHunk: Identifiable, Equatable, Sendable {
 nonisolated enum MacUnifiedDiffParser {
     static func parse(_ rawDiff: String) -> [MacParsedDiffHunk] {
         guard !rawDiff.isEmpty else { return [] }
-        let rawLines = rawDiff.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var hunks: [MacParsedDiffHunk] = []
-        var currentRange = ""
-        var currentContext = ""
-        var currentOldStart = 0
-        var currentNewStart = 0
-        var oldLine = 0
-        var newLine = 0
-        var currentLines: [MacParsedDiffLine] = []
-        var currentRawLines: [String] = []
-        var inHunk = false
-        var lineID = 0
+        var hunks: [MacParsedDiffHunk] = [], currentLines: [MacParsedDiffLine] = [], currentRawLines: [String] = []
+        var currentRange = "", currentContext = "", currentOldStart = 0, currentNewStart = 0, oldLine = 0, newLine = 0, inHunk = false, lineID = 0
 
         func flushHunk() {
             guard inHunk else { return }
-            hunks.append(
-                MacParsedDiffHunk(
-                    id: hunks.count,
-                    rangeHeader: currentRange,
-                    contextHeader: currentContext,
-                    oldStart: currentOldStart,
-                    newStart: currentNewStart,
-                    lines: currentLines,
-                    rawText: currentRawLines.joined(separator: "\n")
-                )
-            )
-            currentLines = []
-            currentRawLines = []
-            inHunk = false
+            hunks.append(MacParsedDiffHunk(id: hunks.count, rangeHeader: currentRange, contextHeader: currentContext,
+                oldStart: currentOldStart, newStart: currentNewStart, lines: currentLines, rawText: currentRawLines.joined(separator: "\n")))
+            currentLines = []; currentRawLines = []; inHunk = false
+        }
+        func append(_ kind: MacParsedDiffLine.Kind, old: Int?, new: Int?, text: String) {
+            currentLines.append(MacParsedDiffLine(id: lineID, kind: kind, oldLineNumber: old, newLineNumber: new, text: text))
+            lineID += 1
         }
 
-        for rawLine in rawLines {
+        for rawLine in rawDiff.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
             if rawLine.hasPrefix("@@ ") {
                 flushHunk()
                 let parsed = parseHunkHeader(rawLine)
-                currentRange = parsed.rangeHeader
-                currentContext = parsed.contextHeader
-                currentOldStart = parsed.oldStart
-                currentNewStart = parsed.newStart
-                oldLine = parsed.oldStart
-                newLine = parsed.newStart
-                currentRawLines = [rawLine]
-                inHunk = true
-                continue
-            }
-
-            if !inHunk {
-                // Skip raw git diff boilerplate headers (`diff --git`, `index`, `---`, `+++`, mode lines).
-                if isBoilerplateHeader(rawLine) || rawLine.isEmpty {
-                    continue
-                }
-                continue
-            }
-
-            // If another file header appears unexpectedly, finish current hunk.
-            if rawLine.hasPrefix("diff --git ") {
-                flushHunk()
-                continue
-            }
-
-            currentRawLines.append(rawLine)
-            if rawLine.hasPrefix("+") {
-                currentLines.append(
-                    MacParsedDiffLine(
-                        id: lineID,
-                        kind: .addition,
-                        oldLineNumber: nil,
-                        newLineNumber: newLine,
-                        text: String(rawLine.dropFirst())
-                    )
-                )
-                newLine += 1
-                lineID += 1
-            } else if rawLine.hasPrefix("-") {
-                currentLines.append(
-                    MacParsedDiffLine(
-                        id: lineID,
-                        kind: .deletion,
-                        oldLineNumber: oldLine,
-                        newLineNumber: nil,
-                        text: String(rawLine.dropFirst())
-                    )
-                )
-                oldLine += 1
-                lineID += 1
-            } else if rawLine.hasPrefix("\\") {
-                currentLines.append(
-                    MacParsedDiffLine(
-                        id: lineID,
-                        kind: .meta,
-                        oldLineNumber: nil,
-                        newLineNumber: nil,
-                        text: rawLine
-                    )
-                )
-                lineID += 1
-            } else if rawLine.hasPrefix(" ") {
-                currentLines.append(
-                    MacParsedDiffLine(
-                        id: lineID,
-                        kind: .context,
-                        oldLineNumber: oldLine,
-                        newLineNumber: newLine,
-                        text: String(rawLine.dropFirst())
-                    )
-                )
-                oldLine += 1
-                newLine += 1
-                lineID += 1
-            } else if rawLine.isEmpty {
-                // Trailing newline at end of diff output; skip if at EOF.
-                continue
-            } else {
-                currentLines.append(
-                    MacParsedDiffLine(
-                        id: lineID,
-                        kind: .context,
-                        oldLineNumber: oldLine,
-                        newLineNumber: newLine,
-                        text: rawLine
-                    )
-                )
-                oldLine += 1
-                newLine += 1
-                lineID += 1
+                currentRange = parsed.rangeHeader; currentContext = parsed.contextHeader
+                currentOldStart = parsed.oldStart; currentNewStart = parsed.newStart
+                oldLine = parsed.oldStart; newLine = parsed.newStart; currentRawLines = [rawLine]; inHunk = true
+            } else if !inHunk { continue }
+            else if rawLine.hasPrefix("diff --git ") { flushHunk() }
+            else {
+                currentRawLines.append(rawLine)
+                if rawLine.hasPrefix("+") { append(.addition, old: nil, new: newLine, text: String(rawLine.dropFirst())); newLine += 1 }
+                else if rawLine.hasPrefix("-") { append(.deletion, old: oldLine, new: nil, text: String(rawLine.dropFirst())); oldLine += 1 }
+                else if rawLine.hasPrefix("\\") { append(.meta, old: nil, new: nil, text: rawLine) }
+                else if rawLine.hasPrefix(" ") { append(.context, old: oldLine, new: newLine, text: String(rawLine.dropFirst())); oldLine += 1; newLine += 1 }
+                else if !rawLine.isEmpty { append(.context, old: oldLine, new: newLine, text: rawLine); oldLine += 1; newLine += 1 }
             }
         }
         flushHunk()
         return hunks
     }
 
-    private static func isBoilerplateHeader(_ line: String) -> Bool {
-        line.hasPrefix("diff --git ")
-            || line.hasPrefix("index ")
-            || line.hasPrefix("--- ")
-            || line.hasPrefix("+++ ")
-            || line.hasPrefix("old mode ")
-            || line.hasPrefix("new mode ")
-            || line.hasPrefix("deleted file mode ")
-            || line.hasPrefix("new file mode ")
-            || line.hasPrefix("similarity index ")
-            || line.hasPrefix("dissimilarity index ")
-            || line.hasPrefix("rename from ")
-            || line.hasPrefix("rename to ")
-            || line.hasPrefix("copy from ")
-            || line.hasPrefix("copy to ")
-            || line.hasPrefix("Binary files ")
-    }
-
     private static func parseHunkHeader(_ line: String) -> (rangeHeader: String, contextHeader: String, oldStart: Int, newStart: Int) {
-        guard let closingRange = line.range(of: " @@", range: line.index(line.startIndex, offsetBy: 3)..<line.endIndex) else {
-            return (line, "", 1, 1)
+        guard let closingRange = line.range(of: " @@", range: line.index(line.startIndex, offsetBy: 3)..<line.endIndex) else { return (line, "", 1, 1) }
+        var oldStart = 1, newStart = 1
+        for token in line[line.index(line.startIndex, offsetBy: 3)..<closingRange.lowerBound].split(separator: " ") {
+            if token.hasPrefix("-") { oldStart = Int(token.dropFirst().split(separator: ",").first ?? "") ?? 1 }
+            else if token.hasPrefix("+") { newStart = Int(token.dropFirst().split(separator: ",").first ?? "") ?? 1 }
         }
-        let rangeHeader = String(line[..<closingRange.upperBound])
-        let contextHeader = String(line[closingRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-        let inner = line[line.index(line.startIndex, offsetBy: 3)..<closingRange.lowerBound]
-        var oldStart = 1
-        var newStart = 1
-        for token in inner.split(separator: " ") {
-            if token.hasPrefix("-") {
-                let numberPart = token.dropFirst().split(separator: ",").first ?? ""
-                oldStart = Int(numberPart) ?? 1
-            } else if token.hasPrefix("+") {
-                let numberPart = token.dropFirst().split(separator: ",").first ?? ""
-                newStart = Int(numberPart) ?? 1
-            }
-        }
-        return (rangeHeader, contextHeader, max(oldStart, 1), max(newStart, 1))
+        return (String(line[..<closingRange.upperBound]), String(line[closingRange.upperBound...]).trimmingCharacters(in: .whitespaces), max(oldStart, 1), max(newStart, 1))
     }
 }
 
@@ -310,84 +186,38 @@ struct MacWorkspaceReviewView: View {
     @State private var untrackedSectionExpanded = true
 
     nonisolated struct MacOrchestrationWorkItem: Decodable, Identifiable, Hashable, Sendable {
-        let id: String
-        let title: String
-        let backend: String
-        let roleKind: String?
-        let status: String
-        let branch: String?
-        let outputSummary: String?
-
+        let id, title, backend, status: String; let roleKind, branch, outputSummary: String?
         private enum CodingKeys: String, CodingKey {
-            case id, title, backend, status, branch
-            case roleKind = "role_kind"
-            case role
-            case outputSummary = "output_summary"
-            case summary
+            case id, title, backend, status, branch, role, summary, roleKind = "role_kind", outputSummary = "output_summary"
         }
-
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = try c.decode(String.self, forKey: .id)
-            title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+            id = try c.decode(String.self, forKey: .id); title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
             backend = try c.decodeIfPresent(String.self, forKey: .backend) ?? ""
-            roleKind = try c.decodeIfPresent(String.self, forKey: .roleKind)
-                ?? (try c.decodeIfPresent(String.self, forKey: .role))
-            status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
-            branch = try c.decodeIfPresent(String.self, forKey: .branch)
-            outputSummary = try c.decodeIfPresent(String.self, forKey: .outputSummary)
-                ?? (try c.decodeIfPresent(String.self, forKey: .summary))
+            roleKind = try c.decodeIfPresent(String.self, forKey: .roleKind) ?? (try c.decodeIfPresent(String.self, forKey: .role))
+            status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""; branch = try c.decodeIfPresent(String.self, forKey: .branch)
+            outputSummary = try c.decodeIfPresent(String.self, forKey: .outputSummary) ?? (try c.decodeIfPresent(String.self, forKey: .summary))
         }
     }
 
     nonisolated struct MacOrchestrationRun: Decodable, Identifiable, Hashable, Sendable {
-        let id: String
-        let title: String
-        let status: String
-        let workspaceRoot: String?
-        let mergePolicy: String?
-        let work_items: [MacOrchestrationWorkItem]
-
+        let id, title, status: String; let workspaceRoot, mergePolicy: String?; let work_items: [MacOrchestrationWorkItem]
         private struct NestedRun: Decodable {
-            let id: String
-            let title: String?
-            let status: String?
-            let workspaceRoot: String?
-            let mergePolicy: String?
-
-            private enum CodingKeys: String, CodingKey {
-                case id, title, status
-                case workspaceRoot = "workspace_root"
-                case mergePolicy = "merge_policy"
-            }
+            let id: String; let title, status, workspaceRoot, mergePolicy: String?
+            private enum CodingKeys: String, CodingKey { case id, title, status, workspaceRoot = "workspace_root", mergePolicy = "merge_policy" }
         }
-
         private enum CodingKeys: String, CodingKey {
-            case run, id, title, status
-            case workspaceRoot = "workspace_root"
-            case mergePolicy = "merge_policy"
-            case work_items
-            case workItems
+            case run, id, title, status, work_items, workItems, workspaceRoot = "workspace_root", mergePolicy = "merge_policy"
         }
-
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             if let nested = try c.decodeIfPresent(NestedRun.self, forKey: .run) {
-                id = nested.id
-                title = nested.title ?? ""
-                status = nested.status ?? ""
-                workspaceRoot = nested.workspaceRoot
-                mergePolicy = nested.mergePolicy
+                id = nested.id; title = nested.title ?? ""; status = nested.status ?? ""; workspaceRoot = nested.workspaceRoot; mergePolicy = nested.mergePolicy
             } else {
-                id = try c.decode(String.self, forKey: .id)
-                title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
-                status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
-                workspaceRoot = try c.decodeIfPresent(String.self, forKey: .workspaceRoot)
-                mergePolicy = try c.decodeIfPresent(String.self, forKey: .mergePolicy)
+                id = try c.decode(String.self, forKey: .id); title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+                status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""; workspaceRoot = try c.decodeIfPresent(String.self, forKey: .workspaceRoot); mergePolicy = try c.decodeIfPresent(String.self, forKey: .mergePolicy)
             }
-            work_items = try c.decodeIfPresent([MacOrchestrationWorkItem].self, forKey: .work_items)
-                ?? (try c.decodeIfPresent([MacOrchestrationWorkItem].self, forKey: .workItems))
-                ?? []
+            work_items = try c.decodeIfPresent([MacOrchestrationWorkItem].self, forKey: .work_items) ?? (try c.decodeIfPresent([MacOrchestrationWorkItem].self, forKey: .workItems)) ?? []
         }
     }
 
@@ -628,215 +458,87 @@ struct MacWorkspaceReviewView: View {
         let token = snapshotToken
         VStack(spacing: 0) {
             if let snapshot {
-                // Search / Filter bar
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        macWorkspaceReviewText("mac.workspace.filter.placeholder", "Filter files…"),
-                        text: $fileFilter
-                    )
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .accessibilityIdentifier("mac-git-file-filter")
+                    Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
+                    TextField(macWorkspaceReviewText("mac.workspace.filter.placeholder", "Filter files…"), text: $fileFilter)
+                        .textFieldStyle(.plain).font(.system(size: 12)).accessibilityIdentifier("mac-git-file-filter")
                     if !fileFilter.isEmpty {
-                        Button {
-                            fileFilter = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help(macWorkspaceReviewText("mac.workspace.filter.clear", "Clear Filter"))
+                        Button { fileFilter = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.secondary) }
+                            .buttonStyle(.plain).help(macWorkspaceReviewText("mac.workspace.filter.clear", "Clear Filter"))
                     }
                 }
-                .padding(.horizontal, 9)
-                .frame(height: 28)
+                .padding(.horizontal, 9).frame(height: 28)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(MacDesignColor.hairline, lineWidth: 1)
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(MacDesignColor.hairline, lineWidth: 1))
+                .padding(.horizontal, 10).padding(.vertical, 8)
                 Divider()
+                if !orchestrationRuns.isEmpty && showsOrchestrationBanner { orchestrationBanner; Divider() }
 
-                // Optional Multi-Agent Orchestration banner (outside file list)
-                if !orchestrationRuns.isEmpty && showsOrchestrationBanner {
-                    orchestrationBanner
-                    Divider()
-                }
-
-                // File sections
-                let staged = filteredChanges(snapshot.stagedChanges)
-                let unstaged = filteredChanges(snapshot.workingTreeChanges)
-                let untracked = filteredChanges(snapshot.untrackedChanges)
-                let hasAnyFiltered = !staged.isEmpty || !unstaged.isEmpty || !untracked.isEmpty
-
+                let staged = filteredChanges(snapshot.stagedChanges), unstaged = filteredChanges(snapshot.workingTreeChanges), untracked = filteredChanges(snapshot.untrackedChanges)
                 if snapshot.changes.isEmpty {
                     VStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle")
-                            .font(.system(size: 24))
-                            .foregroundStyle(MacDesignColor.success.opacity(0.8))
-                        Text(macWorkspaceReviewText("mac.workspace.clean.title", "Workspace Is Clean"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text(macWorkspaceReviewText("mac.workspace.clean.detail", "Git reports no staged, modified, or untracked files."))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if !hasAnyFiltered {
+                        Image(systemName: "checkmark.circle").font(.system(size: 24)).foregroundStyle(MacDesignColor.success.opacity(0.8))
+                        Text(macWorkspaceReviewText("mac.workspace.clean.title", "Workspace Is Clean")).font(.system(size: 12.5, weight: .semibold))
+                        Text(macWorkspaceReviewText("mac.workspace.clean.detail", "Git reports no staged, modified, or untracked files.")).font(.system(size: 11)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if staged.isEmpty && unstaged.isEmpty && untracked.isEmpty {
                     VStack(spacing: 8) {
-                        Image(systemName: "line.3.horizontal.decrease.circle")
-                            .font(.system(size: 22))
-                            .foregroundStyle(.secondary)
-                        Text(macWorkspaceReviewText("mac.workspace.filter.empty", "No matching files"))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Button(macWorkspaceReviewText("mac.workspace.filter.clear", "Clear Filter")) {
-                            fileFilter = ""
-                        }
-                        .buttonStyle(MacActionButtonStyle())
-                        .controlSize(.small)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        Image(systemName: "line.3.horizontal.decrease.circle").font(.system(size: 22)).foregroundStyle(.secondary)
+                        Text(macWorkspaceReviewText("mac.workspace.filter.empty", "No matching files")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        Button(macWorkspaceReviewText("mac.workspace.filter.clear", "Clear Filter")) { fileFilter = "" }.buttonStyle(MacActionButtonStyle()).controlSize(.small)
+                    }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             if !staged.isEmpty {
-                                changeSection(
-                                    title: macWorkspaceReviewText("mac.workspace.section.staged", "Staged Changes"),
-                                    count: staged.count,
-                                    isExpanded: $stagedSectionExpanded,
-                                    actionTitle: macWorkspaceReviewText("mac.workspace.action.unstage_all", "Unstage All"),
-                                    actionDisabled: mutationBlocked
-                                ) {
+                                changeSection(title: macWorkspaceReviewText("mac.workspace.section.staged", "Staged Changes"), count: staged.count, isExpanded: $stagedSectionExpanded,
+                                              actionTitle: macWorkspaceReviewText("mac.workspace.action.unstage_all", "Unstage All"), actionDisabled: mutationBlocked) {
                                     runMutation(token) { await unstagePaths(staged) }
-                                } content: {
-                                    ForEach(staged) { change in
-                                        changeRowView(change, snapshot: snapshot)
-                                    }
-                                }
+                                } content: { ForEach(staged) { changeRowView($0, snapshot: snapshot) } }
                             }
-
                             if !unstaged.isEmpty {
-                                changeSection(
-                                    title: macWorkspaceReviewText("mac.workspace.section.changes", "Changes"),
-                                    count: unstaged.count,
-                                    isExpanded: $changesSectionExpanded,
-                                    actionTitle: macWorkspaceReviewText("mac.workspace.action.stage_all", "Stage All"),
-                                    actionDisabled: mutationBlocked
-                                ) {
+                                changeSection(title: macWorkspaceReviewText("mac.workspace.section.changes", "Changes"), count: unstaged.count, isExpanded: $changesSectionExpanded,
+                                              actionTitle: macWorkspaceReviewText("mac.workspace.action.stage_all", "Stage All"), actionDisabled: mutationBlocked) {
                                     runMutation(token) { await stagePaths(unstaged.map(\.path)) }
-                                } content: {
-                                    ForEach(unstaged) { change in
-                                        changeRowView(change, snapshot: snapshot)
-                                    }
-                                }
+                                } content: { ForEach(unstaged) { changeRowView($0, snapshot: snapshot) } }
                             }
-
                             if !untracked.isEmpty {
-                                changeSection(
-                                    title: macWorkspaceReviewText("mac.workspace.section.untracked", "Untracked"),
-                                    count: untracked.count,
-                                    isExpanded: $untrackedSectionExpanded,
-                                    actionTitle: macWorkspaceReviewText("mac.workspace.action.stage_all", "Stage All"),
-                                    actionDisabled: mutationBlocked
-                                ) {
+                                changeSection(title: macWorkspaceReviewText("mac.workspace.section.untracked", "Untracked"), count: untracked.count, isExpanded: $untrackedSectionExpanded,
+                                              actionTitle: macWorkspaceReviewText("mac.workspace.action.stage_all", "Stage All"), actionDisabled: mutationBlocked) {
                                     runMutation(token) { await stagePaths(untracked.map(\.path)) }
-                                } content: {
-                                    ForEach(untracked) { change in
-                                        changeRowView(change, snapshot: snapshot)
-                                    }
-                                }
+                                } content: { ForEach(untracked) { changeRowView($0, snapshot: snapshot) } }
                             }
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 6)
+                        }.padding(.horizontal, 6).padding(.vertical, 6)
                     }
                 }
-
-                if let feedback {
-                    Divider()
-                    operationFeedback(feedback)
-                }
-
-                if !snapshot.changes.isEmpty {
-                    Divider()
-                    commitComposer(snapshot)
-                }
+                if let feedback { Divider(); operationFeedback(feedback) }
+                if !snapshot.changes.isEmpty { Divider(); commitComposer(snapshot) }
             } else if isLoading {
-                ProgressView(macWorkspaceReviewText("mac.workspace.loading", "Reading workspace…"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView(macWorkspaceReviewText("mac.workspace.loading", "Reading workspace…")).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView(
-                    macWorkspaceReviewText("mac.workspace.no_repository.title", "No Repository"),
-                    systemImage: "folder.badge.questionmark",
-                    description: Text(errorMessage ?? macWorkspaceReviewText("mac.workspace.no_repository.detail", "Choose a Git workspace from the chat inspector."))
-                )
+                ContentUnavailableView(macWorkspaceReviewText("mac.workspace.no_repository.title", "No Repository"), systemImage: "folder.badge.questionmark",
+                                       description: Text(errorMessage ?? macWorkspaceReviewText("mac.workspace.no_repository.detail", "Choose a Git workspace from the chat inspector.")))
             }
-        }
-        .background(MacDesignColor.canvas)
+        }.background(MacDesignColor.canvas)
     }
 
     @ViewBuilder
-    private func changeSection<Content: View>(
-        title: String,
-        count: Int,
-        isExpanded: Binding<Bool>,
-        actionTitle: String,
-        actionDisabled: Bool,
-        action: @escaping () -> Void,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
+    private func changeSection<Content: View>(title: String, count: Int, isExpanded: Binding<Bool>, actionTitle: String, actionDisabled: Bool, action: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
-                        isExpanded.wrappedValue.toggle()
-                    }
-                } label: {
+                Button { withAnimation(.easeInOut(duration: 0.14)) { isExpanded.wrappedValue.toggle() } } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10)
-                        Text(title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text(verbatim: "\(count)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
+                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary).frame(width: 10)
+                        Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        Text(verbatim: "\(count)").font(.system(size: 10, weight: .semibold, design: .monospaced)).monospacedDigit().foregroundStyle(.secondary)
+                            .padding(.horizontal, 5).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: Capsule())
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
                 Spacer(minLength: 4)
-
-                Button(actionTitle, action: action)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(actionDisabled ? Color.secondary.opacity(0.5) : MacDesignColor.brand)
-                    .disabled(actionDisabled)
-            }
-            .padding(.horizontal, 6)
-            .padding(.top, 6)
-            .padding(.bottom, 3)
-
-            if isExpanded.wrappedValue {
-                content()
-            }
+                Button(actionTitle, action: action).buttonStyle(.plain).font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(actionDisabled ? Color.secondary.opacity(0.5) : MacDesignColor.brand).disabled(actionDisabled)
+            }.padding(.horizontal, 6).padding(.top, 6).padding(.bottom, 3)
+            if isExpanded.wrappedValue { content() }
         }
     }
 
@@ -865,244 +567,113 @@ struct MacWorkspaceReviewView: View {
         let token = snapshotToken
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: "person.2.wave.2")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(MacDesignColor.brand)
-                Text(macWorkspaceReviewText("mac.workspace.orchestration", "Multi-Agent Runs"))
-                    .font(.system(size: 11, weight: .semibold))
+                Image(systemName: "person.2.wave.2").font(.system(size: 11, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
+                Text(macWorkspaceReviewText("mac.workspace.orchestration", "Multi-Agent Runs")).font(.system(size: 11, weight: .semibold))
                 Spacer()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
-                        showsOrchestrationBanner = false
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help(macWorkspaceReviewText("mac.workspace.dismiss", "Dismiss"))
+                Button { withAnimation(.easeInOut(duration: 0.14)) { showsOrchestrationBanner = false } } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                }.buttonStyle(.plain).help(macWorkspaceReviewText("mac.workspace.dismiss", "Dismiss"))
             }
-
             ForEach(orchestrationRuns) { run in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(run.title)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
+                        Text(run.title).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
                         Spacer()
-                        Text(run.status)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
+                        Text(run.status).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                     }
                     ForEach(run.work_items) { item in
                         HStack(spacing: 6) {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(item.title)
-                                    .font(.system(size: 11))
-                                    .lineLimit(1)
-                                Text("\(item.backend) · \(item.branch ?? item.status)")
-                                    .font(.system(size: 9.5, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                Text(item.title).font(.system(size: 11)).lineLimit(1)
+                                Text("\(item.backend) · \(item.branch ?? item.status)").font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
                             if item.status == "ready_to_merge" {
                                 Button(macWorkspaceReviewText("mac.workspace.merge", "Merge")) {
                                     runMutation(token) { await runOrchestrationCommand("orchestration_merge", key: "work_id", value: item.id) }
-                                }
-                                .buttonStyle(.nolaProminent)
-                                .controlSize(.mini)
-                                .disabled(mutationBlocked)
+                                }.buttonStyle(.nolaProminent).controlSize(.mini).disabled(mutationBlocked)
                                 Button(macWorkspaceReviewText("mac.workspace.discard", "Discard")) {
                                     runMutation(token) { await runOrchestrationCommand("orchestration_discard", key: "work_id", value: item.id) }
-                                }
-                                .buttonStyle(MacActionButtonStyle())
-                                .controlSize(.mini)
-                                .disabled(mutationBlocked)
+                                }.buttonStyle(MacActionButtonStyle()).controlSize(.mini).disabled(mutationBlocked)
                             }
                         }
                     }
-                }
-                .padding(8)
-                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }.padding(8).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
-        }
-        .padding(10)
-        .background(MacDesignColor.panel.opacity(0.75))
+        }.padding(10).background(MacDesignColor.panel.opacity(0.75))
     }
-
-    // MARK: - Right Pane (Modern Diff Viewer)
 
     @ViewBuilder
     private var rightPane: some View {
         let token = snapshotToken
         Group {
             if let change = selectedChange, let snapshot {
-                MacGitDiffDetail(
-                    change: change,
-                    snapshot: snapshot,
-                    rawDiff: diff,
-                    hunks: parsedHunks,
-                    isLoading: isLoadingDiff,
-                    isBusy: mutationBlocked,
-                    wrapLines: $wrapDiffLines,
-                    onStageToggle: {
-                        if change.isStaged {
-                            runMutation(token) { await unstagePaths([change]) }
-                        } else {
-                            runMutation(token) { await stageFile(change) }
-                        }
-                    },
-                    onDiscard: { if !mutationBlocked, token == snapshotToken { discardTarget = change } }
-                )
+                MacGitDiffDetail(change: change, snapshot: snapshot, rawDiff: diff, hunks: parsedHunks, isLoading: isLoadingDiff, isBusy: mutationBlocked,
+                    wrapLines: $wrapDiffLines, onStageToggle: {
+                        if change.isStaged { runMutation(token) { await unstagePaths([change]) } } else { runMutation(token) { await stageFile(change) } }
+                    }, onDiscard: { if !mutationBlocked, token == snapshotToken { discardTarget = change } })
             } else if snapshot?.changes.isEmpty == true {
-                ContentUnavailableView(
-                    macWorkspaceReviewText("mac.workspace.clean.title", "Workspace Is Clean"),
-                    systemImage: "checkmark.circle",
-                    description: Text(macWorkspaceReviewText("mac.workspace.clean.detail", "Git reports no staged, modified, or untracked files."))
-                )
+                ContentUnavailableView(macWorkspaceReviewText("mac.workspace.clean.title", "Workspace Is Clean"), systemImage: "checkmark.circle",
+                                       description: Text(macWorkspaceReviewText("mac.workspace.clean.detail", "Git reports no staged, modified, or untracked files.")))
             } else if snapshot != nil {
-                ContentUnavailableView(
-                    macWorkspaceReviewText("mac.workspace.review.title", "Review Changes"),
-                    systemImage: "doc.text.magnifyingglass",
-                    description: Text(macWorkspaceReviewText("mac.workspace.review.detail", "Select a changed file to inspect its diff."))
-                )
-            } else {
-                Color.clear.accessibilityHidden(true)
-            }
-        }
-        .background(MacDesignColor.canvas)
+                ContentUnavailableView(macWorkspaceReviewText("mac.workspace.review.title", "Review Changes"), systemImage: "doc.text.magnifyingglass",
+                                       description: Text(macWorkspaceReviewText("mac.workspace.review.detail", "Select a changed file to inspect its diff.")))
+            } else { Color.clear.accessibilityHidden(true) }
+        }.background(MacDesignColor.canvas)
     }
 
     // MARK: - Commit Composer
 
     @ViewBuilder
     private func commitComposer(_ snapshot: MacGitWorkspaceSnapshot) -> some View {
-        let token = snapshotToken
-        let stagedCount = snapshot.stagedChanges.count
-        let commitStagedOnly = stagedCount > 0
-        let targetCount = commitStagedOnly ? stagedCount : snapshot.uniqueChangedFileCount
-        let subjectLength = commitSubject.count
-        let counterColor: Color = subjectLength > 72
-            ? MacDesignColor.danger
-            : (subjectLength > 50 ? MacDesignColor.warning : .secondary)
-
+        let token = snapshotToken, stagedCount = snapshot.stagedChanges.count, commitStagedOnly = stagedCount > 0
+        let targetCount = commitStagedOnly ? stagedCount : snapshot.uniqueChangedFileCount, subjectLength = commitSubject.count
+        let counterColor: Color = subjectLength > 72 ? MacDesignColor.danger : (subjectLength > 50 ? MacDesignColor.warning : .secondary)
         VStack(alignment: .leading, spacing: 8) {
-            // Subject line with inline char counter + Generate sparkle button
             HStack(spacing: 6) {
-                TextField(
-                    macWorkspaceReviewText("mac.workspace.commit.placeholder", "Summary (required)"),
-                    text: $commitSubject
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .accessibilityIdentifier("mac-git-commit-summary")
-                .onSubmit {
-                    if canCommit(snapshot) {
-                        runMutation(token) { await performCommit(stagedOnly: commitStagedOnly) }
-                    }
-                }
-
-                if subjectLength > 0 {
-                    Text(verbatim: "\(subjectLength)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(counterColor)
-                }
-
+                TextField(macWorkspaceReviewText("mac.workspace.commit.placeholder", "Summary (required)"), text: $commitSubject)
+                    .textFieldStyle(.plain).font(.system(size: 12)).accessibilityIdentifier("mac-git-commit-summary")
+                    .onSubmit { if canCommit(snapshot) { runMutation(token) { await performCommit(stagedOnly: commitStagedOnly) } } }
+                if subjectLength > 0 { Text(verbatim: "\(subjectLength)").font(.system(size: 10, weight: .medium, design: .monospaced)).monospacedDigit().foregroundStyle(counterColor) }
                 Button {
                     Task {
                         guard let token, token == snapshotToken, !mutationBlocked, !isSuggestingCommit else { return }
-                        isSuggestingCommit = true
-                        defer { isSuggestingCommit = false }
-                        let suggestion = await MacWorkspaceGitService.shared.suggestedCommitMessage(
-                            for: snapshot,
-                            stagedOnly: commitStagedOnly
-                        )
-                        guard token.isCurrent(
-                            generation: snapshotGeneration,
-                            activePath: activePath,
-                            isCancelled: Task.isCancelled
-                        ) else { return }
-                        commitSubject = suggestion
-                        lastSuggestedCommitMessage = suggestion
+                        isSuggestingCommit = true; defer { isSuggestingCommit = false }
+                        let suggestion = await MacWorkspaceGitService.shared.suggestedCommitMessage(for: snapshot, stagedOnly: commitStagedOnly)
+                        guard token.isCurrent(generation: snapshotGeneration, activePath: activePath, isCancelled: Task.isCancelled) else { return }
+                        commitSubject = suggestion; lastSuggestedCommitMessage = suggestion
                     }
                 } label: {
-                    if isSuggestingCommit {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(MacDesignColor.brand)
-                    }
+                    if isSuggestingCommit { ProgressView().controlSize(.mini) }
+                    else { Image(systemName: "sparkles").font(.system(size: 11.5, weight: .medium)).foregroundStyle(MacDesignColor.brand) }
                 }
-                .buttonStyle(.plain)
-                .disabled(isSuggestingCommit || mutationBlocked)
+                .buttonStyle(.plain).disabled(isSuggestingCommit || mutationBlocked)
                 .help(macWorkspaceReviewText("mac.workspace.commit.regenerate", "Generate commit message"))
                 .accessibilityLabel(macWorkspaceReviewText("mac.workspace.commit.regenerate", "Generate commit message"))
             }
-            .padding(.horizontal, 9)
-            .frame(height: 30)
+            .padding(.horizontal, 9).frame(height: 30)
             .background(MacDesignColor.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(MacDesignColor.hairline, lineWidth: 1)
-            )
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(MacDesignColor.hairline, lineWidth: 1))
 
-            // Optional multi-line description
-            TextField(
-                macWorkspaceReviewText("mac.workspace.commit.description_placeholder", "Description (optional)"),
-                text: $commitDescription,
-                axis: .vertical
-            )
-            .textFieldStyle(.plain)
-            .font(.system(size: 11.5))
-            .lineLimit(2...4)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(MacDesignColor.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(MacDesignColor.hairline, lineWidth: 1)
-            )
-            .accessibilityIdentifier("mac-git-commit-description")
+            TextField(macWorkspaceReviewText("mac.workspace.commit.description_placeholder", "Description (optional)"), text: $commitDescription, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 11.5)).lineLimit(2...4).padding(.horizontal, 9).padding(.vertical, 6)
+                .background(MacDesignColor.canvas, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(MacDesignColor.hairline, lineWidth: 1))
+                .accessibilityIdentifier("mac-git-commit-description")
 
-            // Primary Commit CTA (frictionless — no modal dialog!)
-            Button {
-                runMutation(token) { await performCommit(stagedOnly: commitStagedOnly) }
-            } label: {
+            Button { runMutation(token) { await performCommit(stagedOnly: commitStagedOnly) } } label: {
                 HStack(spacing: 6) {
                     if operation == .commit {
-                        ProgressView().controlSize(.mini)
-                        Text(macWorkspaceReviewText("mac.workspace.commit.creating", "Creating commit…"))
+                        ProgressView().controlSize(.mini); Text(macWorkspaceReviewText("mac.workspace.commit.creating", "Creating commit…"))
                     } else {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12))
-                        Text(
-                            commitStagedOnly
-                                ? String(
-                                    format: macWorkspaceReviewText("mac.workspace.commit.staged_count", "Commit Staged (%lld)"),
-                                    Int64(targetCount)
-                                )
-                                : String(
-                                    format: macWorkspaceReviewText("mac.workspace.commit.all_count", "Commit All (%lld)"),
-                                    Int64(targetCount)
-                                )
-                        )
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 12))
+                        Text(String(format: commitStagedOnly ? macWorkspaceReviewText("mac.workspace.commit.staged_count", "Commit Staged (%lld)") : macWorkspaceReviewText("mac.workspace.commit.all_count", "Commit All (%lld)"), Int64(targetCount)))
                     }
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .frame(maxWidth: .infinity)
-                .frame(height: 28)
+                }.font(.system(size: 12, weight: .semibold)).frame(maxWidth: .infinity).frame(height: 28)
             }
-            .buttonStyle(.nolaProminent)
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!canCommit(snapshot))
-            .accessibilityIdentifier("mac-git-commit-all")
-        }
-        .padding(11)
-        .background(MacDesignColor.panel)
+            .buttonStyle(.nolaProminent).keyboardShortcut(.return, modifiers: .command)
+            .disabled(!canCommit(snapshot)).accessibilityIdentifier("mac-git-commit-all")
+        }.padding(11).background(MacDesignColor.panel)
     }
 
     // MARK: - Checkpoint & Worktree Controls
@@ -1165,117 +736,55 @@ struct MacWorkspaceReviewView: View {
             if !worktrees.isEmpty {
                 Section(macWorkspaceReviewText("mac.workspace.worktrees.section", "Worktrees")) {
                     ForEach(worktrees) { worktree in
-                        Button {
-                            guard !mutationBlocked, token == snapshotToken else { return }
-                            switchToWorktree(worktree)
-                        } label: {
-                            let mainSuffix = worktree.isMain
-                                ? " · \(macWorkspaceReviewText("mac.workspace.worktrees.main", "Main"))"
-                                : ""
-                            let folder = worktree.path.lastPathComponent
-                            Label(
-                                "\(worktree.displayBranch) (\(folder))\(mainSuffix)",
-                                systemImage: worktree.isCurrent ? "checkmark" : "arrow.triangle.branch"
-                            )
-                        }
-                        .disabled(mutationBlocked)
+                        Button { guard !mutationBlocked, token == snapshotToken else { return }; switchToWorktree(worktree) } label: {
+                            let mainSuffix = worktree.isMain ? " · \(macWorkspaceReviewText("mac.workspace.worktrees.main", "Main"))" : ""
+                            Label("\(worktree.displayBranch) (\(worktree.path.lastPathComponent))\(mainSuffix)",
+                                  systemImage: worktree.isCurrent ? "checkmark" : "arrow.triangle.branch")
+                        }.disabled(mutationBlocked)
                     }
                 }
                 Divider()
             }
             Button {
                 guard !mutationBlocked, token == snapshotToken else { return }
-                newWorktreeBranch = ""
-                worktreeCreationError = nil
-                showsNewWorktreeSheet = true
-            } label: {
-                Label(
-                    macWorkspaceReviewText("mac.workspace.worktrees.new", "New Worktree…"),
-                    systemImage: "plus.rectangle.on.folder"
-                )
-            }
-            .disabled(mutationBlocked || !snapshot.hasCommits)
+                newWorktreeBranch = ""; worktreeCreationError = nil; showsNewWorktreeSheet = true
+            } label: { Label(macWorkspaceReviewText("mac.workspace.worktrees.new", "New Worktree…"), systemImage: "plus.rectangle.on.folder") }
+                .disabled(mutationBlocked || !snapshot.hasCommits)
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(snapshot.branch)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 170, alignment: .leading)
-                if worktrees.count > 1 {
-                    Text(verbatim: "· \(worktrees.count)")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(Color.primary.opacity(0.06), in: Capsule(style: .continuous))
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 10.5, weight: .semibold))
+                Text(snapshot.branch).font(.system(size: 11.5, weight: .medium)).lineLimit(1).truncationMode(.middle).frame(maxWidth: 170, alignment: .leading)
+                if worktrees.count > 1 { Text(verbatim: "· \(worktrees.count)").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary) }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+            }.padding(.horizontal, 8).frame(height: 22).background(Color.primary.opacity(0.06), in: Capsule(style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
         .help(macWorkspaceReviewText("mac.workspace.worktrees.help", "Switch Git worktree or create a new isolated worktree"))
-        .accessibilityLabel(macWorkspaceReviewText("mac.workspace.worktrees.label", "Git Worktrees"))
-        .accessibilityIdentifier("mac-git-worktrees-menu")
+        .accessibilityLabel(macWorkspaceReviewText("mac.workspace.worktrees.label", "Git Worktrees")).accessibilityIdentifier("mac-git-worktrees-menu")
     }
 
     private var newWorktreeSheet: some View {
         let token = snapshotToken
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.branch")
-                    .foregroundStyle(MacDesignColor.brand)
-                Text(macWorkspaceReviewText("mac.workspace.worktrees.sheet_title", "New Git Worktree"))
-                    .font(.headline)
+                Image(systemName: "arrow.triangle.branch").foregroundStyle(MacDesignColor.brand)
+                Text(macWorkspaceReviewText("mac.workspace.worktrees.sheet_title", "New Git Worktree")).font(.headline)
             }
             Text(macWorkspaceReviewText("mac.workspace.worktrees.sheet_detail", "Create an isolated sibling worktree on a new branch and switch the active workspace to it."))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField(
-                macWorkspaceReviewText("mac.workspace.worktrees.branch_placeholder", "Branch name (e.g. feat/refactor-auth)"),
-                text: $newWorktreeBranch
-            )
-            .textFieldStyle(.roundedBorder)
-            .accessibilityIdentifier("mac-git-new-worktree-branch")
-            .onSubmit {
-                if canCreateWorktree { runMutation(token) { await createWorktree() } }
-            }
-            if let worktreeCreationError {
-                Text(worktreeCreationError)
-                    .font(.caption)
-                    .foregroundStyle(MacDesignColor.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField(macWorkspaceReviewText("mac.workspace.worktrees.branch_placeholder", "Branch name (e.g. feat/refactor-auth)"), text: $newWorktreeBranch)
+                .textFieldStyle(.roundedBorder).accessibilityIdentifier("mac-git-new-worktree-branch")
+                .onSubmit { if canCreateWorktree { runMutation(token) { await createWorktree() } } }
+            if let worktreeCreationError { Text(worktreeCreationError).font(.caption).foregroundStyle(MacDesignColor.danger).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
-                Button(macWorkspaceReviewText("mac.workspace.cancel", "Cancel"), role: .cancel) {
-                    showsNewWorktreeSheet = false
-                }
-                .keyboardShortcut(.cancelAction)
-                .disabled(operation == .createWorktree)
-                Button {
-                    runMutation(token) { await createWorktree() }
-                } label: {
-                    if operation == .createWorktree {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text(macWorkspaceReviewText("mac.workspace.worktrees.create_switch", "Create & Switch"))
-                    }
-                }
-                .buttonStyle(.nolaProminent)
-                .disabled(!canCreateWorktree)
-                .accessibilityIdentifier("mac-git-new-worktree-confirm")
+                Button(macWorkspaceReviewText("mac.workspace.cancel", "Cancel"), role: .cancel) { showsNewWorktreeSheet = false }.keyboardShortcut(.cancelAction).disabled(operation == .createWorktree)
+                Button { runMutation(token) { await createWorktree() } } label: {
+                    if operation == .createWorktree { ProgressView().controlSize(.small) }
+                    else { Text(macWorkspaceReviewText("mac.workspace.worktrees.create_switch", "Create & Switch")) }
+                }.buttonStyle(.nolaProminent).disabled(!canCreateWorktree).accessibilityIdentifier("mac-git-new-worktree-confirm")
             }
-        }
-        .padding(20)
-        .frame(width: 380)
-        .background(MacDesignColor.canvas)
+        }.padding(20).frame(width: 380).background(MacDesignColor.canvas)
     }
 
     private var canCreateWorktree: Bool {
@@ -1686,141 +1195,64 @@ struct MacWorkspaceReviewView: View {
     }
 }
 
-// MARK: - Status Badge
-
 private struct MacGitStatusBadge: View {
     let change: MacGitChange
-
     var body: some View {
         let color = macGitStatusBadgeColor(for: change)
-        Text(change.statusLetter)
-            .font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundStyle(color)
-            .frame(width: 18, height: 18)
+        Text(change.statusLetter).font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(color).frame(width: 18, height: 18)
             .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .stroke(color.opacity(0.28), lineWidth: 0.75)
-            )
+            .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).stroke(color.opacity(0.28), lineWidth: 0.75))
     }
 }
 
-// MARK: - File Row
-
 private struct MacGitChangeRow: View {
-    let change: MacGitChange
-    let isSelected: Bool
-    let isBusy: Bool
-    let onSelect: () -> Void
-    let onStageToggle: () -> Void
-    let onDiscard: () -> Void
-
+    let change: MacGitChange; let isSelected, isBusy: Bool; let onSelect, onStageToggle, onDiscard: () -> Void
     @State private var isHovering = false
-
-    private var fileName: String {
-        URL(fileURLWithPath: change.path).lastPathComponent
-    }
-
-    private var parentDirectory: String {
-        let dir = (change.path as NSString).deletingLastPathComponent
-        return dir == "." ? "" : dir
-    }
+    private var fileName: String { URL(fileURLWithPath: change.path).lastPathComponent }
+    private var parentDirectory: String { let d = (change.path as NSString).deletingLastPathComponent; return d == "." ? "" : d }
 
     var body: some View {
         HStack(spacing: 8) {
             MacGitStatusBadge(change: change)
-
             VStack(alignment: .leading, spacing: 1.5) {
-                Text(fileName)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Text(fileName).font(.system(size: 12, weight: isSelected ? .semibold : .medium)).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle)
                 if !parentDirectory.isEmpty {
-                    Text(parentDirectory)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
+                    Text(parentDirectory).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                 } else if let originalPath = change.originalPath {
-                    Text("← \(URL(fileURLWithPath: originalPath).lastPathComponent)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
+                    Text("← \(URL(fileURLWithPath: originalPath).lastPathComponent)").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                 }
             }
-
             Spacer(minLength: 6)
-
             if isHovering {
                 HStack(spacing: 3) {
                     if !change.isStaged {
                         Button(action: onDiscard) {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 10, weight: .semibold))
-                                .frame(width: 20, height: 20)
+                            Image(systemName: "arrow.uturn.backward").font(.system(size: 10, weight: .semibold)).frame(width: 20, height: 20)
                                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .disabled(isBusy)
-                        .help(macWorkspaceReviewText("mac.workspace.discard", "Discard"))
+                        }.buttonStyle(.plain).foregroundStyle(.secondary).disabled(isBusy).help(macWorkspaceReviewText("mac.workspace.discard", "Discard"))
                     }
-
                     Button(action: onStageToggle) {
-                        Image(systemName: change.isStaged ? "minus" : "plus")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .frame(width: 20, height: 20)
+                        Image(systemName: change.isStaged ? "minus" : "plus").font(.system(size: 10.5, weight: .bold)).frame(width: 20, height: 20)
                             .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(change.isStaged ? MacDesignColor.warning : MacDesignColor.success)
-                    .disabled(isBusy)
-                    .help(
-                        change.isStaged
-                            ? macWorkspaceReviewText("mac.workspace.action.unstage", "Unstage")
-                            : macWorkspaceReviewText("mac.workspace.action.stage", "Stage")
-                    )
+                    }.buttonStyle(.plain).foregroundStyle(change.isStaged ? MacDesignColor.warning : MacDesignColor.success).disabled(isBusy)
+                        .help(change.isStaged ? macWorkspaceReviewText("mac.workspace.action.unstage", "Unstage") : macWorkspaceReviewText("mac.workspace.action.stage", "Stage"))
                 }
-            } else {
-                lineStatsView
-            }
+            } else { lineStatsView }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5.5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                .fill(isSelected ? MacDesignColor.selected : (isHovering ? MacDesignColor.hover : .clear))
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
-        .onHover { isHovering = $0 }
+        .padding(.horizontal, 8).padding(.vertical, 5.5).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6.5, style: .continuous).fill(isSelected ? MacDesignColor.selected : (isHovering ? MacDesignColor.hover : .clear)))
+        .contentShape(Rectangle()).onTapGesture(perform: onSelect).onHover { isHovering = $0 }
     }
 
-    @ViewBuilder
-    private var lineStatsView: some View {
+    @ViewBuilder private var lineStatsView: some View {
         if change.isBinary {
-            Text(macWorkspaceReviewText("mac.workspace.diff.binary_badge", "BIN"))
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 3.5))
+            Text(macWorkspaceReviewText("mac.workspace.diff.binary_badge", "BIN")).font(.system(size: 9.5, weight: .semibold, design: .monospaced)).foregroundStyle(.secondary)
+                .padding(.horizontal, 4).padding(.vertical, 1).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 3.5))
         } else if change.additions > 0 || change.deletions > 0 {
             HStack(spacing: 4) {
-                if change.additions > 0 {
-                    Text(verbatim: "+\(change.additions)")
-                        .foregroundStyle(MacDesignColor.success)
-                }
-                if change.deletions > 0 {
-                    Text(verbatim: "-\(change.deletions)")
-                        .foregroundStyle(MacDesignColor.danger)
-                }
-            }
-            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-            .monospacedDigit()
+                if change.additions > 0 { Text(verbatim: "+\(change.additions)").foregroundStyle(MacDesignColor.success) }
+                if change.deletions > 0 { Text(verbatim: "-\(change.deletions)").foregroundStyle(MacDesignColor.danger) }
+            }.font(.system(size: 10.5, weight: .medium, design: .monospaced)).monospacedDigit()
         }
     }
 }
@@ -1963,127 +1395,52 @@ private struct MacGitDiffDetail: View {
             ScrollView(wrapLines ? [.vertical] : [.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(hunks) { hunk in
-                        MacDiffHunkHeaderBar(
-                            hunk: hunk,
-                            isCopied: copiedHunkID == hunk.id,
-                            onCopy: {
-                                copyText(hunk.rawText)
-                                copiedHunkID = hunk.id
-                                Task {
-                                    try? await Task.sleep(for: .seconds(1.5))
-                                    if copiedHunkID == hunk.id { copiedHunkID = nil }
-                                }
-                            }
-                        )
-                        ForEach(hunk.lines) { line in
-                            MacDiffLineRow(line: line, wrapLines: wrapLines)
+                        MacDiffHunkHeaderBar(hunk: hunk, isCopied: copiedHunkID == hunk.id) {
+                            copyText(hunk.rawText); copiedHunkID = hunk.id
+                            Task { try? await Task.sleep(for: .seconds(1.5)); if copiedHunkID == hunk.id { copiedHunkID = nil } }
                         }
+                        ForEach(hunk.lines) { MacDiffLineRow(line: $0, wrapLines: wrapLines) }
                     }
-                }
-                .padding(.bottom, 20)
-                .frame(
-                    minWidth: viewport.size.width,
-                    maxWidth: wrapLines ? viewport.size.width : nil,
-                    alignment: .topLeading
-                )
-            }
-            .defaultScrollAnchor(.topLeading)
+                }.padding(.bottom, 20).frame(minWidth: viewport.size.width, maxWidth: wrapLines ? viewport.size.width : nil, alignment: .topLeading)
+            }.defaultScrollAnchor(.topLeading)
         }
     }
 
     @ViewBuilder
     private var emptyDiffState: some View {
         VStack(spacing: 10) {
-            Image(systemName: change.isBinary ? "doc.zipper" : "doc.text")
-                .font(.system(size: 28))
-                .foregroundStyle(.secondary)
-            Text(
-                change.isBinary
-                    ? macWorkspaceReviewText("mac.workspace.diff.binary_title", "Binary File Changed")
-                    : macWorkspaceReviewText("mac.workspace.diff.empty.title", "No Text Diff")
-            )
-            .font(.system(size: 13.5, weight: .semibold))
-            Text(
-                change.isBinary
-                    ? macWorkspaceReviewText("mac.workspace.diff.binary_detail", "Binary files cannot be displayed as a line-by-line text diff.")
-                    : macWorkspaceReviewText("mac.workspace.diff.empty.detail", "This file has no textual changes to display.")
-            )
-            .font(.system(size: 11.5))
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: 320)
-
+            Image(systemName: change.isBinary ? "doc.zipper" : "doc.text").font(.system(size: 28)).foregroundStyle(.secondary)
+            Text(change.isBinary ? macWorkspaceReviewText("mac.workspace.diff.binary_title", "Binary File Changed") : macWorkspaceReviewText("mac.workspace.diff.empty.title", "No Text Diff")).font(.system(size: 13.5, weight: .semibold))
+            Text(change.isBinary ? macWorkspaceReviewText("mac.workspace.diff.binary_detail", "Binary files cannot be displayed as a line-by-line text diff.") : macWorkspaceReviewText("mac.workspace.diff.empty.detail", "This file has no textual changes to display."))
+                .font(.system(size: 11.5)).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 320)
             HStack(spacing: 8) {
-                Button(macWorkspaceReviewText("mac.workspace.quick_look", "Quick Look")) {
-                    MacQuickLookController.shared.preview([fileURL])
-                }
-                .buttonStyle(MacActionButtonStyle())
-                .controlSize(.small)
-
-                Button(macWorkspaceReviewText("mac.workspace.reveal", "Reveal in Finder")) {
-                    NSWorkspace.shared.activateFileViewerSelecting([fileURL])
-                }
-                .buttonStyle(MacActionButtonStyle())
-                .controlSize(.small)
-            }
-            .padding(.top, 4)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button(macWorkspaceReviewText("mac.workspace.quick_look", "Quick Look")) { MacQuickLookController.shared.preview([fileURL]) }.buttonStyle(MacActionButtonStyle()).controlSize(.small)
+                Button(macWorkspaceReviewText("mac.workspace.reveal", "Reveal in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([fileURL]) }.buttonStyle(MacActionButtonStyle()).controlSize(.small)
+            }.padding(.top, 4)
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func copyText(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
+    private func copyText(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
 }
 
 private struct MacDiffHunkHeaderBar: View {
-    let hunk: MacParsedDiffHunk
-    let isCopied: Bool
-    let onCopy: () -> Void
-
-    @State private var isHovering = false
-
+    let hunk: MacParsedDiffHunk; let isCopied: Bool; let onCopy: () -> Void; @State private var isHovering = false
     var body: some View {
         HStack(spacing: 8) {
-            Text(hunk.rangeHeader)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(MacDesignColor.info)
-            if !hunk.contextHeader.isEmpty {
-                Text(hunk.contextHeader)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
+            Text(hunk.rangeHeader).font(.system(size: 11, weight: .semibold, design: .monospaced)).foregroundStyle(MacDesignColor.info)
+            if !hunk.contextHeader.isEmpty { Text(hunk.contextHeader).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
             Spacer(minLength: 8)
             if isHovering || isCopied {
                 Button(action: onCopy) {
                     HStack(spacing: 3) {
-                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10))
-                        Text(
-                            isCopied
-                                ? macWorkspaceReviewText("mac.workspace.diff.copied", "Copied")
-                                : macWorkspaceReviewText("mac.workspace.diff.copy_hunk", "Copy Hunk")
-                        )
-                        .font(.system(size: 10, weight: .medium))
-                    }
-                    .foregroundStyle(isCopied ? MacDesignColor.success : .secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
-                }
-                .buttonStyle(.plain)
+                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc").font(.system(size: 10))
+                        Text(isCopied ? macWorkspaceReviewText("mac.workspace.diff.copied", "Copied") : macWorkspaceReviewText("mac.workspace.diff.copy_hunk", "Copy Hunk")).font(.system(size: 10, weight: .medium))
+                    }.foregroundStyle(isCopied ? MacDesignColor.success : .secondary).padding(.horizontal, 6).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                }.buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-        .background(MacDesignColor.info.opacity(0.08))
-        .overlay(alignment: .top) { Divider().opacity(0.6) }
-        .overlay(alignment: .bottom) { Divider().opacity(0.6) }
-        .onHover { isHovering = $0 }
+        .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading).background(MacDesignColor.info.opacity(0.08))
+        .overlay(alignment: .top) { Divider().opacity(0.6) }.overlay(alignment: .bottom) { Divider().opacity(0.6) }.onHover { isHovering = $0 }
     }
 }
 

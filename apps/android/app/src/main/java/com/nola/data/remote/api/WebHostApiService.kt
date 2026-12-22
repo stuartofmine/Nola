@@ -1,12 +1,13 @@
 package com.nola.data.remote.api
 
-import com.nola.core.NolaJson
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.core.CanonicalError
 import com.nola.core.CanonicalErrorParser
+import com.nola.core.NolaJson
 import com.nola.data.local.ConversationControlPatch
 import com.nola.data.local.ConversationRuntimeSnapshot
 import com.nola.data.local.ConversationRuntimeSnapshotDecoder
+import com.nola.data.local.SubagentRoutingConfig
 import com.nola.data.remote.dto.AgentSettingsResponse
 import com.nola.data.remote.dto.ExecutionBackendUsageDto
 import com.nola.data.remote.dto.ExecutionBackendsUsageResponseDto
@@ -18,6 +19,7 @@ import com.nola.data.remote.sse.SseEvent
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
@@ -27,6 +29,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.content.TextContent
 import io.ktor.utils.io.core.readBytes
 import io.ktor.utils.io.readRemaining
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -45,6 +48,7 @@ import java.net.URI
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
@@ -84,6 +88,9 @@ class WebHostApiService @Inject constructor(
     private fun decryptErrorText(text: String, token: String): String =
         decryptEnvelope(text, token)?.toString() ?: text
 
+    private fun encodeWireBody(body: JsonObject, token: String): String =
+        if (token.isNotBlank()) json.encodeToString(MobileCrypto.encryptJsonObject(body, token)) else body.toString()
+
     private suspend fun requestV2Json(
         method: HttpMethod,
         hostBaseUrl: String,
@@ -97,9 +104,7 @@ class WebHostApiService @Inject constructor(
     ): JsonObject {
         val url = webHostV2ApiUrl(hostBaseUrl, path)
         val useMobileCrypto = token.isNotBlank()
-        val bodyText = body?.let {
-            if (useMobileCrypto) json.encodeToString(MobileCrypto.encryptJsonObject(it, token)) else it.toString()
-        }
+        val bodyText = body?.let { encodeWireBody(it, token) }
         val response = client.request(url) {
             this.method = method
             header("X-Nola-Client", "android")
@@ -124,12 +129,7 @@ class WebHostApiService @Inject constructor(
             val decryptedBody = decryptErrorText(text, token)
             val canonicalError = CanonicalErrorParser.parseFromJson(decryptedBody, status)
             if (onRoute != null || canonicalError != null) {
-                throw WebHostStatusException(
-                    statusCode = status,
-                    errorCode = canonicalError?.code,
-                    verificationRoute = route,
-                    canonicalError = canonicalError,
-                )
+                throw WebHostStatusException(status, canonicalError?.code, verificationRoute = route, canonicalError = canonicalError)
             }
             val label = if (method == HttpMethod.Post) "rejected $path" else "${method.value} $path failed"
             error("WebHost v2 $label ($status): $decryptedBody")
@@ -138,29 +138,21 @@ class WebHostApiService @Inject constructor(
         return if (text.isEmpty()) JsonObject(emptyMap()) else decryptOrParseJsonObject(text, token)
     }
 
-    private suspend fun postV2Json(
-        hostBaseUrl: String, token: String, path: String, body: JsonObject, pinnedCertificateSha256: String,
-    ): JsonObject = requestV2Json(HttpMethod.Post, hostBaseUrl, token, path, body, pinnedCertificateSha256)
+    private suspend fun postV2Json(hostBaseUrl: String, token: String, path: String, body: JsonObject, pinnedCertificateSha256: String): JsonObject =
+        requestV2Json(HttpMethod.Post, hostBaseUrl, token, path, body, pinnedCertificateSha256)
 
-    private suspend fun patchV2Json(
-        hostBaseUrl: String, token: String, path: String, body: JsonObject, pinnedCertificateSha256: String,
-    ): JsonObject = requestV2Json(HttpMethod.Patch, hostBaseUrl, token, path, body, pinnedCertificateSha256)
+    private suspend fun patchV2Json(hostBaseUrl: String, token: String, path: String, body: JsonObject, pinnedCertificateSha256: String): JsonObject =
+        requestV2Json(HttpMethod.Patch, hostBaseUrl, token, path, body, pinnedCertificateSha256)
 
     private suspend fun getV2Json(
-        hostBaseUrl: String,
-        token: String,
-        path: String,
-        pinnedCertificateSha256: String,
+        hostBaseUrl: String, token: String, path: String, pinnedCertificateSha256: String,
         client: HttpClient = httpClientFactory.controlClientFor(hostBaseUrl, pinnedCertificateSha256),
         onRoute: ((VerifiedHostTransport) -> Unit)? = null,
     ): JsonObject = requestV2Json(HttpMethod.Get, hostBaseUrl, token, path, null, pinnedCertificateSha256, client, onRoute)
 
-    suspend fun v2CreateConversation(
-        hostBaseUrl: String, token: String, title: String = "", pinnedCertificateSha256: String = "",
-    ): String {
-        val created = postV2Json(hostBaseUrl, token, "chat/conversations", buildJsonObject { put("title", title) }, pinnedCertificateSha256)
-        return created.nonBlankString("conversationId") ?: error("WebHost v2 returned no conversationId")
-    }
+    suspend fun v2CreateConversation(hostBaseUrl: String, token: String, title: String = "", pinnedCertificateSha256: String = ""): String =
+        postV2Json(hostBaseUrl, token, "chat/conversations", buildJsonObject { put("title", title) }, pinnedCertificateSha256)
+            .nonBlankString("conversationId") ?: error("WebHost v2 returned no conversationId")
 
     suspend fun v2ChatHistory(
         hostBaseUrl: String, token: String, localId: String, remoteId: String, expectedHostId: String,
@@ -168,42 +160,26 @@ class WebHostApiService @Inject constructor(
     ): WebHostChatHistory? {
         val path = "chat/conversations/" + URLEncoder.encode(remoteId, "UTF-8")
         if (checkExists) {
-            try {
-                getV2Json(hostBaseUrl, token, "$path/configuration", pinnedCertificateSha256, onRoute = {})
-            } catch (failure: WebHostStatusException) {
-                if (failure.statusCode == 404) return null
-                throw failure
-            }
+            try { getV2Json(hostBaseUrl, token, "$path/configuration", pinnedCertificateSha256, onRoute = {}) }
+            catch (failure: WebHostStatusException) { if (failure.statusCode == 404) return null; throw failure }
         }
         val progress = getV2Json(hostBaseUrl, token, "$path/progress", pinnedCertificateSha256)
-        val body = buildJsonObject { put("operation", "history"); put("expected_host_id", expectedHostId) }
-        val history = postV2Json(hostBaseUrl, token, "$path/messages", body, pinnedCertificateSha256)
+        val history = postV2Json(hostBaseUrl, token, "$path/messages",
+            buildJsonObject { put("operation", "history"); put("expected_host_id", expectedHostId) }, pinnedCertificateSha256)
         return decodeWebHostChatHistory(localId, remoteId, expectedHostId, progress, history)
     }
 
-    suspend fun v2DeleteConversation(
-        hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "",
-    ) {
-        requestV2Json(
-            HttpMethod.Delete, hostBaseUrl, token, "chat/conversations/$conversationId",
-            pinnedCertificateSha256 = pinnedCertificateSha256, allowNotFound = true,
-        )
+    suspend fun v2DeleteConversation(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "") {
+        requestV2Json(HttpMethod.Delete, hostBaseUrl, token, "chat/conversations/$conversationId", pinnedCertificateSha256 = pinnedCertificateSha256, allowNotFound = true)
     }
 
     private fun streamV2(
-        hostBaseUrl: String,
-        token: String,
-        path: String,
-        payload: JsonObject? = null,
-        accept: String = "text/event-stream",
-        extraHeaders: Map<String, String> = emptyMap(),
-        pinnedCertificateSha256: String = "",
+        hostBaseUrl: String, token: String, path: String, payload: JsonObject? = null,
+        accept: String = "text/event-stream", extraHeaders: Map<String, String> = emptyMap(), pinnedCertificateSha256: String = "",
     ): Flow<SseEvent> {
         val url = webHostV2ApiUrl(hostBaseUrl, path)
         val useMobileCrypto = token.isNotBlank()
-        val wireBodyJson = payload?.let {
-            if (useMobileCrypto) json.encodeToString(MobileCrypto.encryptJsonObject(it, token)) else it.toString()
-        }
+        val wireBodyJson = payload?.let { encodeWireBody(it, token) }
         val method = if (wireBodyJson != null) "POST" else "GET"
         val headers = buildMap {
             put("X-Nola-Client", "android")
@@ -217,212 +193,136 @@ class WebHostApiService @Inject constructor(
         }
         val client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256)
         val cryptoToken = token.takeIf { useMobileCrypto }
-        return if (wireBodyJson != null) {
-            sseClient.stream(url, wireBodyJson, headers, cryptoToken, client)
-        } else {
-            sseClient.streamGet(url, headers, cryptoToken, client)
-        }
+        return if (wireBodyJson != null) sseClient.stream(url, wireBodyJson, headers, cryptoToken, client)
+        else sseClient.streamGet(url, headers, cryptoToken, client)
     }
 
-    private fun streamV2Payload(
-        hostBaseUrl: String, token: String, conversationId: String, payload: JsonObject, pinnedCertificateSha256: String,
-    ): Flow<SseEvent> = streamV2(
-        hostBaseUrl = hostBaseUrl,
-        token = token,
-        path = "chat/conversations/$conversationId/messages",
-        payload = payload,
-        extraHeaders = mapOf("Accept-Language" to java.util.Locale.getDefault().toLanguageTag()),
-        pinnedCertificateSha256 = pinnedCertificateSha256,
-    )
+    private fun streamV2Payload(hostBaseUrl: String, token: String, conversationId: String, payload: JsonObject, pinnedCertificateSha256: String): Flow<SseEvent> =
+        streamV2(hostBaseUrl, token, "chat/conversations/$conversationId/messages", payload,
+            extraHeaders = mapOf("Accept-Language" to Locale.getDefault().toLanguageTag()), pinnedCertificateSha256 = pinnedCertificateSha256)
 
     fun v2StreamMessage(
-        hostBaseUrl: String,
-        token: String,
-        conversationId: String,
-        content: String,
-        pinnedCertificateSha256: String = "",
-        attachments: kotlinx.serialization.json.JsonArray? = null,
-        modelId: String? = null,
-        reasoningEffort: String? = null,
-        permissionProfile: String? = null,
-        selectedExperts: kotlinx.serialization.json.JsonArray? = null,
-        deviceBridge: JsonObject? = null,
-    ): Flow<SseEvent> {
-        val payload = buildJsonObject {
-            put("expert_dispatch", "main_agent")
-            put("content", content)
-            if (attachments != null && attachments.isNotEmpty()) put("attachments", attachments)
-            if (!modelId.isNullOrBlank()) put("modelId", modelId)
-            if (!reasoningEffort.isNullOrBlank()) put("reasoningEffort", reasoningEffort)
-            if (!permissionProfile.isNullOrBlank()) put("permissionProfile", permissionProfile)
-            if (selectedExperts != null && selectedExperts.isNotEmpty()) put("selected_experts", selectedExperts)
-            if (deviceBridge != null) put("device_bridge", deviceBridge)
-        }
-        return streamV2Payload(hostBaseUrl, token, conversationId, payload, pinnedCertificateSha256)
-    }
+        hostBaseUrl: String, token: String, conversationId: String, content: String, pinnedCertificateSha256: String = "",
+        attachments: JsonArray? = null, modelId: String? = null, reasoningEffort: String? = null,
+        permissionProfile: String? = null, selectedExperts: JsonArray? = null, deviceBridge: JsonObject? = null,
+    ): Flow<SseEvent> = streamV2Payload(hostBaseUrl, token, conversationId, buildJsonObject {
+        put("expert_dispatch", "main_agent")
+        put("content", content)
+        if (!attachments.isNullOrEmpty()) put("attachments", attachments)
+        if (!modelId.isNullOrBlank()) put("modelId", modelId)
+        if (!reasoningEffort.isNullOrBlank()) put("reasoningEffort", reasoningEffort)
+        if (!permissionProfile.isNullOrBlank()) put("permissionProfile", permissionProfile)
+        if (!selectedExperts.isNullOrEmpty()) put("selected_experts", selectedExperts)
+        if (deviceBridge != null) put("device_bridge", deviceBridge)
+    }, pinnedCertificateSha256)
 
-    suspend fun v2CancelConversation(
-        hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "",
-    ) {
+    suspend fun v2CancelConversation(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "") {
         postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/cancel", JsonObject(emptyMap()), pinnedCertificateSha256)
     }
 
     suspend fun parseDocumentAttachment(
         hostBaseUrl: String, token: String, filename: String, mimeType: String, base64Data: String, pinnedCertificateSha256: String = "",
     ): String? {
-        val response = postV2Json(
-            hostBaseUrl, token, "attachments/parse",
-            buildJsonObject { put("filename", filename); put("mime_type", mimeType); put("data_base64", base64Data) },
-            pinnedCertificateSha256,
-        )
+        val response = postV2Json(hostBaseUrl, token, "attachments/parse",
+            buildJsonObject { put("filename", filename); put("mime_type", mimeType); put("data_base64", base64Data) }, pinnedCertificateSha256)
         if (response["extracted"]?.jsonPrimitive?.booleanOrNull == false) return null
         return response["text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     suspend fun v2RespondPermission(
         hostBaseUrl: String, token: String, conversationId: String, requestId: String, allow: Boolean, scope: String = "once", pinnedCertificateSha256: String = "",
-    ): JsonObject = postV2Json(
-        hostBaseUrl, token, "chat/conversations/$conversationId/permission",
-        buildJsonObject { put("request_id", requestId); put("allow", allow); put("scope", scope) }, pinnedCertificateSha256,
-    )
+    ): JsonObject = postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/permission",
+        buildJsonObject { put("request_id", requestId); put("allow", allow); put("scope", scope) }, pinnedCertificateSha256)
 
     suspend fun v2RespondUserInput(
         hostBaseUrl: String, token: String, conversationId: String, requestId: String, answer: String?, pinnedCertificateSha256: String = "",
-    ): JsonObject = postV2Json(
-        hostBaseUrl, token, "chat/conversations/$conversationId/user-input",
-        buildJsonObject { put("request_id", requestId); if (answer != null) put("answer", answer) }, pinnedCertificateSha256,
-    )
+    ): JsonObject = postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/user-input",
+        buildJsonObject { put("request_id", requestId); if (answer != null) put("answer", answer) }, pinnedCertificateSha256)
 
-    suspend fun v2SubmitUiInteraction(
-        hostBaseUrl: String, token: String, conversationId: String, interaction: JsonObject, pinnedCertificateSha256: String = "",
-    ): JsonObject = postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/ui-interactions", interaction, pinnedCertificateSha256)
+    suspend fun v2SubmitUiInteraction(hostBaseUrl: String, token: String, conversationId: String, interaction: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/ui-interactions", interaction, pinnedCertificateSha256)
 
-    suspend fun v2TruncateConversation(
-        hostBaseUrl: String, token: String, conversationId: String, fromSeq: Long, pinnedCertificateSha256: String = "",
-    ): JsonObject = postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/truncate", buildJsonObject { put("fromSeq", fromSeq) }, pinnedCertificateSha256)
+    suspend fun v2TruncateConversation(hostBaseUrl: String, token: String, conversationId: String, fromSeq: Long, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/truncate", buildJsonObject { put("fromSeq", fromSeq) }, pinnedCertificateSha256)
 
-    suspend fun v2CompactConversation(
-        hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "",
-    ): JsonObject = postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/compact", JsonObject(emptyMap()), pinnedCertificateSha256)
+    suspend fun v2CompactConversation(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/compact", JsonObject(emptyMap()), pinnedCertificateSha256)
 
-    suspend fun v2BranchConversation(
-        hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "",
-    ): JsonObject = postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/branch", JsonObject(emptyMap()), pinnedCertificateSha256)
+    suspend fun v2BranchConversation(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/branch", JsonObject(emptyMap()), pinnedCertificateSha256)
 
-    suspend fun v2WorkspaceReview(
-        hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "",
-    ): JsonObject = getV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/workspace-review", pinnedCertificateSha256)
+    suspend fun v2WorkspaceReview(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = ""): JsonObject =
+        getV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/workspace-review", pinnedCertificateSha256)
 
-    suspend fun listWorkspaceDirectories(
-        hostBaseUrl: String, token: String, path: String? = null, pinnedCertificateSha256: String = "",
-    ): HostWorkspaceDirectoryListing {
-        val queryPath = if (path.isNullOrBlank()) "workspace/directories"
-        else "workspace/directories?path=${URLEncoder.encode(path, Charsets.UTF_8.name())}"
+    suspend fun listWorkspaceDirectories(hostBaseUrl: String, token: String, path: String? = null, pinnedCertificateSha256: String = ""): HostWorkspaceDirectoryListing {
+        val queryPath = if (path.isNullOrBlank()) "workspace/directories" else "workspace/directories?path=${URLEncoder.encode(path, Charsets.UTF_8.name())}"
         return parseHostWorkspaceDirectoryListing(getV2Json(hostBaseUrl, token, queryPath, pinnedCertificateSha256))
     }
 
-    suspend fun updateConversationWorkspace(
-        hostBaseUrl: String, token: String, conversationId: String, workspaceRoot: String, pinnedCertificateSha256: String = "",
-    ): Pair<String, Boolean> {
-        val body = patchV2Json(
-            hostBaseUrl, token, "chat/conversations/$conversationId/workspace",
-            buildJsonObject { put("workspace_root", workspaceRoot) }, pinnedCertificateSha256,
-        )
-        val resolvedRoot = body.nonBlankString("workspace_root") ?: workspaceRoot
-        return resolvedRoot to (body["is_scratch_workspace"]?.jsonPrimitive?.booleanOrNull ?: false)
+    suspend fun updateConversationWorkspace(hostBaseUrl: String, token: String, conversationId: String, workspaceRoot: String, pinnedCertificateSha256: String = ""): Pair<String, Boolean> {
+        val body = patchV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/workspace",
+            buildJsonObject { put("workspace_root", workspaceRoot) }, pinnedCertificateSha256)
+        return (body.nonBlankString("workspace_root") ?: workspaceRoot) to (body["is_scratch_workspace"]?.jsonPrimitive?.booleanOrNull ?: false)
     }
 
-    suspend fun getConversationRuntimeSnapshot(
-        hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = "",
-    ): ConversationRuntimeSnapshot = ConversationRuntimeSnapshotDecoder.decode(
-        conversationId,
-        getV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/runtime-snapshot", pinnedCertificateSha256),
-    )
+    suspend fun getConversationRuntimeSnapshot(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = ""): ConversationRuntimeSnapshot =
+        ConversationRuntimeSnapshotDecoder.decode(conversationId, getV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/runtime-snapshot", pinnedCertificateSha256))
 
-    suspend fun patchConversationRuntimeState(
-        hostBaseUrl: String, token: String, conversationId: String, patch: ConversationControlPatch, pinnedCertificateSha256: String = "",
-    ): ConversationRuntimeSnapshot = ConversationRuntimeSnapshotDecoder.decode(
-        conversationId,
-        patchV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/runtime-state", patch.toJsonObject(), pinnedCertificateSha256),
-    )
+    suspend fun patchConversationRuntimeState(hostBaseUrl: String, token: String, conversationId: String, patch: ConversationControlPatch, pinnedCertificateSha256: String = ""): ConversationRuntimeSnapshot =
+        ConversationRuntimeSnapshotDecoder.decode(conversationId, patchV2Json(hostBaseUrl, token, "chat/conversations/${encodeUrlSegment(conversationId)}/runtime-state", patch.toJsonObject(), pinnedCertificateSha256))
 
-    suspend fun updateConversationModelOverride(
-        hostBaseUrl: String, token: String, conversationId: String, modelOverride: String?, pinnedCertificateSha256: String = "",
-    ): ConversationRuntimeSnapshot {
+    suspend fun updateConversationModelOverride(hostBaseUrl: String, token: String, conversationId: String, modelOverride: String?, pinnedCertificateSha256: String = ""): ConversationRuntimeSnapshot {
         val normalized = modelOverride?.trim()?.takeIf { it.isNotEmpty() }
-        val patch = if (normalized != null) ConversationControlPatch(modelOverride = normalized)
-        else ConversationControlPatch(clearModelOverride = true)
+        val patch = if (normalized != null) ConversationControlPatch(modelOverride = normalized) else ConversationControlPatch(clearModelOverride = true)
         return patchConversationRuntimeState(hostBaseUrl, token, conversationId, patch, pinnedCertificateSha256)
     }
 
-    suspend fun getExecutionBackendsUsage(
-        hostBaseUrl: String, token: String, backendId: String? = null, refresh: Boolean = false, pinnedCertificateSha256: String = "",
-    ): List<ExecutionBackendUsageDto> {
+    suspend fun getExecutionBackendsUsage(hostBaseUrl: String, token: String, backendId: String? = null, refresh: Boolean = false, pinnedCertificateSha256: String = ""): List<ExecutionBackendUsageDto> {
         val params = buildList {
             backendId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("backend_id=${encodeUrlSegment(it)}") }
             if (refresh) add("refresh=true")
         }
         val path = if (params.isEmpty()) "execution-backends/usage" else "execution-backends/usage?${params.joinToString("&")}"
-        val body = getV2Json(hostBaseUrl, token, path, pinnedCertificateSha256)
-        return NolaJson.Lenient.decodeFromJsonElement(ExecutionBackendsUsageResponseDto.serializer(), body).backends
+        return NolaJson.Lenient.decodeFromJsonElement(ExecutionBackendsUsageResponseDto.serializer(), getV2Json(hostBaseUrl, token, path, pinnedCertificateSha256)).backends
     }
 
-    private suspend inline fun runGitHubSkillRequest(
-        fallbackMessage: String,
-        block: () -> JsonObject,
-    ): JsonObject {
+    private suspend inline fun runGitHubSkillRequest(fallbackMessage: String, block: () -> JsonObject): JsonObject {
         val body = try {
             block()
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
+        } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             val detail = (error as? WebHostStatusException)?.canonicalError?.userMessage?.takeIf { it.isNotBlank() }
-                ?: extractGitHubSkillErrorMessage(error.message)
-                ?: error.localizedMessage
-                ?: fallbackMessage
+                ?: extractGitHubSkillErrorMessage(error.message) ?: error.localizedMessage ?: fallbackMessage
             throw IllegalStateException(detail, error)
         }
         if (body["ok"]?.jsonPrimitive?.booleanOrNull == false) {
             val detail = body["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: body["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                ?: fallbackMessage
+                ?: body["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: fallbackMessage
             throw IllegalStateException(detail)
         }
         return body
     }
 
-    suspend fun searchGitHubSkills(
-        hostBaseUrl: String, token: String, query: String, limit: Int = 10, pinnedCertificateSha256: String = "",
-    ): List<GitHubSkillSearchItem> = parseGitHubSkillSearchResults(
-        runGitHubSkillRequest("GitHub skill search failed") {
+    suspend fun searchGitHubSkills(hostBaseUrl: String, token: String, query: String, limit: Int = 10, pinnedCertificateSha256: String = ""): List<GitHubSkillSearchItem> =
+        parseGitHubSkillSearchResults(runGitHubSkillRequest("GitHub skill search failed") {
             getV2Json(hostBaseUrl, token, "skills/github/search?q=${URLEncoder.encode(query.trim(), Charsets.UTF_8.name())}&limit=${limit.coerceIn(1, 30)}", pinnedCertificateSha256)
-        }
-    )
+        })
 
-    suspend fun installGitHubSkill(
-        hostBaseUrl: String, token: String, source: String, skillPath: String? = null, pinnedCertificateSha256: String = "",
-    ): GitHubSkillInstallResult = parseGitHubSkillInstallResult(
-        runGitHubSkillRequest("GitHub skill install failed") {
-            postV2Json(
-                hostBaseUrl, token, "skills/github/install",
-                buildJsonObject {
-                    put("source", source.trim())
-                    skillPath?.trim()?.takeIf { it.isNotEmpty() }?.let { put("skill_path", it) }
-                },
-                pinnedCertificateSha256,
-            )
-        }
-    )
+    suspend fun installGitHubSkill(hostBaseUrl: String, token: String, source: String, skillPath: String? = null, pinnedCertificateSha256: String = ""): GitHubSkillInstallResult =
+        parseGitHubSkillInstallResult(runGitHubSkillRequest("GitHub skill install failed") {
+            postV2Json(hostBaseUrl, token, "skills/github/install", buildJsonObject {
+                put("source", source.trim())
+                skillPath?.trim()?.takeIf { it.isNotEmpty() }?.let { put("skill_path", it) }
+            }, pinnedCertificateSha256)
+        })
 
-    suspend fun expertMessageCommand(hostBaseUrl: String, token: String, operation: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
+    suspend fun expertMessageCommand(hostBaseUrl: String, token: String, operation: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject {
         require(operation in setOf("parent", "admit", "manifest"))
         val payload = buildJsonObject {
             request.forEach { (k, v) -> put(k, v) }
             put("operation", operation)
-            if (!request.containsKey("type")) {
-                put("type", operation)
-            }
+            if (!request.containsKey("type")) put("type", operation)
         }
         return postV2Json(hostBaseUrl, token, "agent-rooms", payload, pinnedCertificateSha256)
     }
@@ -435,231 +335,113 @@ class WebHostApiService @Inject constructor(
             ?: listOf("at", "through", "after", "seal").firstNotNullOfOrNull { key ->
                 ((request[key] as? JsonObject)?.get("identity") as? JsonObject)?.nonBlankString("conversation_id")
             }
-            ?: (((request["snapshot"] as? JsonObject)?.get("at") as? JsonObject)?.get("identity") as? JsonObject)
-                ?.nonBlankString("conversation_id")
-            ?: ((((request["input"] as? JsonObject)?.get("interaction") as? JsonObject)
-                ?.get("identity") as? JsonObject)?.get("owner") as? JsonObject)
-                ?.nonBlankString("conversation_id")
+            ?: (((request["snapshot"] as? JsonObject)?.get("at") as? JsonObject)?.get("identity") as? JsonObject)?.nonBlankString("conversation_id")
+            ?: ((((request["input"] as? JsonObject)?.get("interaction") as? JsonObject)?.get("identity") as? JsonObject)?.get("owner") as? JsonObject)?.nonBlankString("conversation_id")
             ?: ""
     }
 
-    suspend fun goalControl(hostBaseUrl: String, token: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
-        val convId = extractConversationId(request)
-        return postV2Json(hostBaseUrl, token, "chat/conversations/$convId/goal", request, pinnedCertificateSha256)
-    }
+    suspend fun goalControl(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/${extractConversationId(request)}/goal", request, pinnedCertificateSha256)
 
-    suspend fun conversationProgress(hostBaseUrl: String, token: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
+    suspend fun conversationProgress(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject {
         val convId = extractConversationId(request)
-        val expectedHostId = (request["expected_host_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        val expectedHostId = request.nonBlankString("expected_host_id")
         val queryParts = buildList {
-            if (expectedHostId != null) {
-                add("expected_host_id=${java.net.URLEncoder.encode(expectedHostId, "UTF-8")}")
-            }
-            if (convId.isNotBlank()) {
-                add("conversation_id=${java.net.URLEncoder.encode(convId, "UTF-8")}")
-            }
+            if (expectedHostId != null) add("expected_host_id=${URLEncoder.encode(expectedHostId, "UTF-8")}")
+            if (convId.isNotBlank()) add("conversation_id=${URLEncoder.encode(convId, "UTF-8")}")
         }
         val querySuffix = if (queryParts.isEmpty()) "" else "?${queryParts.joinToString("&")}"
         return postV2Json(hostBaseUrl, token, "chat/conversations/$convId/progress$querySuffix", request, pinnedCertificateSha256)
     }
 
-    suspend fun submissionFrontier(hostBaseUrl: String, token: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
-        val convId = extractConversationId(request)
-        return postV2Json(hostBaseUrl, token, "chat/conversations/$convId/configuration", request, pinnedCertificateSha256)
-    }
+    suspend fun submissionFrontier(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/${extractConversationId(request)}/configuration", request, pinnedCertificateSha256)
 
-    suspend fun permissionConfiguration(hostBaseUrl: String, token: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
-        val convId = extractConversationId(request)
-        return postV2Json(hostBaseUrl, token, "chat/conversations/$convId/configuration", request, pinnedCertificateSha256)
-    }
+    suspend fun permissionConfiguration(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/${extractConversationId(request)}/configuration", request, pinnedCertificateSha256)
 
-    suspend fun auxiliaryCommand(hostBaseUrl: String, token: String, action: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
+    suspend fun auxiliaryCommand(hostBaseUrl: String, token: String, action: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject {
         require(action in setOf("prepare", "admit", "invoke", "inspect", "cancel"))
         return postV2Json(hostBaseUrl, token, "auxiliary/$action", request, pinnedCertificateSha256)
     }
 
-    suspend fun agentRoomCommand(hostBaseUrl: String, token: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject =
+    suspend fun agentRoomCommand(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
         postV2Json(hostBaseUrl, token, "agent-rooms", request, pinnedCertificateSha256)
 
-    suspend fun generativeUi(
-        hostBaseUrl: String, token: String, operation: String, request: JsonObject, pinnedCertificateSha256: String = "",
-    ): JsonObject {
+    suspend fun generativeUi(hostBaseUrl: String, token: String, operation: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject {
         val suffix = requireNotNull(GENERATIVE_UI_PATHS[operation]) { "Unsupported generative UI operation: $operation" }
         return postV2Json(hostBaseUrl, token, "chat/conversations/${extractConversationId(request)}/$suffix", request, pinnedCertificateSha256)
     }
 
-    suspend fun readAssistantJournal(hostBaseUrl: String, token: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
+    suspend fun readAssistantJournal(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject {
         val convId = extractConversationId(request)
-        val payload = if (convId.isNotBlank() && !request.containsKey("conversation_id")) {
-            JsonObject(request + ("conversation_id" to JsonPrimitive(convId)))
-        } else {
-            request
-        }
+        val payload = if (convId.isNotBlank() && !request.containsKey("conversation_id")) JsonObject(request + ("conversation_id" to JsonPrimitive(convId))) else request
         return postV2Json(hostBaseUrl, token, "chat/conversations", payload, pinnedCertificateSha256)
     }
 
-    suspend fun observeRemoteConversation(hostBaseUrl: String, token: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
-        val convId = extractConversationId(request)
-        return postV2Json(hostBaseUrl, token, "chat/conversations/$convId/observe", request, pinnedCertificateSha256)
-    }
+    suspend fun observeRemoteConversation(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/${extractConversationId(request)}/observe", request, pinnedCertificateSha256)
 
-    fun resumeRemoteConversation(
-        hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = "",
-    ): Flow<SseEvent> {
+    fun resumeRemoteConversation(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): Flow<SseEvent> {
         val convId = extractConversationId(request)
         require(convId.isNotBlank()) { "Missing conversation_id for remote conversation resume" }
         val queryParts = listOf("expected_host_id", "client_id", "expected_run_id", "assistant_message_id")
             .mapNotNull { key -> request.nonBlankString(key)?.let { "$key=${URLEncoder.encode(it, "UTF-8")}" } }
         val querySuffix = if (queryParts.isEmpty()) "" else "?${queryParts.joinToString("&")}"
-        return streamV2(
-            hostBaseUrl = hostBaseUrl,
-            token = token,
-            path = "chat/conversations/$convId/observe$querySuffix",
-            accept = "text/event-stream, application/json",
-            pinnedCertificateSha256 = pinnedCertificateSha256,
-        )
+        return streamV2(hostBaseUrl, token, "chat/conversations/$convId/observe$querySuffix",
+            accept = "text/event-stream, application/json", pinnedCertificateSha256 = pinnedCertificateSha256)
     }
 
-    suspend fun requestWebManagementUrl(
-        hostBaseUrl: String,
-        token: String,
-        target: String = "/settings#channels",
-        pinnedCertificateSha256: String = ""
-    ): String {
+    suspend fun requestWebManagementUrl(hostBaseUrl: String, token: String, target: String = "/settings#channels", pinnedCertificateSha256: String = ""): String {
         val handoffTarget = runCatching {
-            val response = postV2Json(
-                hostBaseUrl = hostBaseUrl,
-                token = token,
-                path = "web-handoff",
-                body = buildJsonObject { put("target", target) },
-                pinnedCertificateSha256 = pinnedCertificateSha256,
-            )
-            (response["url"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
-                ?: (response["path"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            val response = postV2Json(hostBaseUrl, token, "web-handoff", buildJsonObject { put("target", target) }, pinnedCertificateSha256)
+            response.nonBlankString("url", "path")
         }.getOrNull()
         return webHostControlPlaneUrl(hostBaseUrl, handoffTarget ?: target)
             ?: webHostControlPlaneUrl(hostBaseUrl, target)
             ?: error("Web Agent Host returned an invalid management URL")
     }
 
-    suspend fun getAgentSettings(
-        hostBaseUrl: String,
-        token: String,
-        pinnedCertificateSha256: String = ""
-    ): AgentSettingsResponse {
+    suspend fun getAgentSettings(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = ""): AgentSettingsResponse {
         var verifiedTransport: VerifiedHostTransport? = null
-        val body = getV2Json(
-            hostBaseUrl = hostBaseUrl,
-            token = token,
-            path = "agent/settings",
-            pinnedCertificateSha256 = pinnedCertificateSha256,
-            client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256),
-            onRoute = { verifiedTransport = it },
-        )
+        val body = getV2Json(hostBaseUrl, token, "agent/settings", pinnedCertificateSha256,
+            client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256), onRoute = { verifiedTransport = it })
         return json.decodeFromJsonElement<AgentSettingsResponse>(body).copy(verifiedTransport = verifiedTransport)
     }
 
-    suspend fun getSubagentRoutingConfig(
-        hostBaseUrl: String,
-        token: String,
-        pinnedCertificateSha256: String = "",
-    ): com.nola.data.local.SubagentRoutingConfig {
-        val body = getV2Json(
-            hostBaseUrl = hostBaseUrl,
-            token = token,
-            path = "models",
-            pinnedCertificateSha256 = pinnedCertificateSha256,
-            client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256),
+    suspend fun getSubagentRoutingConfig(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = ""): SubagentRoutingConfig =
+        SubagentRoutingConfig.fromJsonObject(
+            getV2Json(hostBaseUrl, token, "models", pinnedCertificateSha256, client = httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256))["llm"] as? JsonObject
         )
-        return com.nola.data.local.SubagentRoutingConfig.fromJsonObject(body["llm"] as? JsonObject)
-    }
 
-    suspend fun saveSubagentRoutingConfig(
-        hostBaseUrl: String,
-        token: String,
-        config: com.nola.data.local.SubagentRoutingConfig,
-        pinnedCertificateSha256: String = "",
-    ): com.nola.data.local.SubagentRoutingConfig {
-        val body = postV2Json(
-            hostBaseUrl = hostBaseUrl,
-            token = token,
-            path = "models/config",
-            body = config.toJsonObject(),
-            pinnedCertificateSha256 = pinnedCertificateSha256,
-        )
-        return com.nola.data.local.SubagentRoutingConfig.fromJsonObject(body["llm"] as? JsonObject)
-    }
+    suspend fun saveSubagentRoutingConfig(hostBaseUrl: String, token: String, config: SubagentRoutingConfig, pinnedCertificateSha256: String = ""): SubagentRoutingConfig =
+        SubagentRoutingConfig.fromJsonObject(postV2Json(hostBaseUrl, token, "models/config", config.toJsonObject(), pinnedCertificateSha256)["llm"] as? JsonObject)
 
-    suspend fun submitAgentPermissionDecision(
-        hostBaseUrl: String,
-        token: String,
-        payload: Map<String, Any>,
-        pinnedCertificateSha256: String = ""
-    ) {
-        val convId = payload["session_id"]?.toString()
-            ?: payload["conversation_id"]?.toString()
-            ?: "default"
-        val reqId = payload["request_id"]?.toString()
-            ?: payload["id"]?.toString()
-            ?: ""
+    suspend fun submitAgentPermissionDecision(hostBaseUrl: String, token: String, payload: Map<String, Any>, pinnedCertificateSha256: String = "") {
+        val convId = payload["session_id"]?.toString() ?: payload["conversation_id"]?.toString() ?: "default"
+        val reqId = payload["request_id"]?.toString() ?: payload["id"]?.toString() ?: ""
         val resolution = payload["resolution"] as? Map<*, *>
         if (resolution?.get("type") == "intervention") throw WebHostStatusException(422, "unsupported_intervention")
-        val resolutionDecision = resolution?.get("decision")?.toString()?.lowercase()
-        val decisionStr = payload["decision"]?.toString()?.lowercase() ?: resolutionDecision
-        val allow = (payload["allow"] as? Boolean)
-            ?: (payload["approved"] as? Boolean)
-            ?: (decisionStr == "allow" || decisionStr == "approve" || decisionStr == "allow_once" || decisionStr == "allow_conversation" || decisionStr == "allow_always")
-        val scope = payload["scope"]?.toString()?.takeIf { it.isNotBlank() }
-            ?: when {
-                decisionStr == "allow_always" -> "always"
-                decisionStr == "allow_conversation" || payload["remember_for_conversation"] == true -> "session"
-                else -> "once"
-            }
-        v2RespondPermission(
-            hostBaseUrl = hostBaseUrl,
-            token = token,
-            conversationId = convId,
-            requestId = reqId,
-            allow = allow,
-            scope = scope,
-            pinnedCertificateSha256 = pinnedCertificateSha256,
-        )
+        val decisionStr = payload["decision"]?.toString()?.lowercase() ?: resolution?.get("decision")?.toString()?.lowercase()
+        val allow = (payload["allow"] as? Boolean) ?: (payload["approved"] as? Boolean)
+            ?: (decisionStr in setOf("allow", "approve", "allow_once", "allow_conversation", "allow_always"))
+        val scope = payload["scope"]?.toString()?.takeIf { it.isNotBlank() } ?: when {
+            decisionStr == "allow_always" -> "always"
+            decisionStr == "allow_conversation" || payload["remember_for_conversation"] == true -> "session"
+            else -> "once"
+        }
+        v2RespondPermission(hostBaseUrl, token, convId, reqId, allow, scope, pinnedCertificateSha256)
     }
 
-    suspend fun cancelAdmittedRemoteSubmission(
-        hostBaseUrl: String,
-        token: String,
-        identity: RemoteSubmissionIdentity,
-        pinnedCertificateSha256: String = ""
-    ) {
+    suspend fun cancelAdmittedRemoteSubmission(hostBaseUrl: String, token: String, identity: RemoteSubmissionIdentity, pinnedCertificateSha256: String = "") {
         identity.validate()
         postV2Json(hostBaseUrl, token, "chat/conversations/${identity.conversationId}/cancel",
             buildJsonObject { put("identity", identity.wire()) }, pinnedCertificateSha256)
     }
 
-    suspend fun submitAgentDeviceToolResult(
-        hostBaseUrl: String,
-        token: String,
-        payload: Map<String, Any>,
-        pinnedCertificateSha256: String = ""
-    ) {
-        val convId = payload["session_id"]?.toString()?.takeIf { it.isNotBlank() }
-            ?: payload["conversation_id"]?.toString().orEmpty()
-        postV2Json(
-            hostBaseUrl,
-            token,
-            "chat/conversations/$convId/device-tool",
-            MobileCrypto.payloadJsonObject(payload),
-            pinnedCertificateSha256,
-        )
+    suspend fun submitAgentDeviceToolResult(hostBaseUrl: String, token: String, payload: Map<String, Any>, pinnedCertificateSha256: String = "") {
+        val convId = payload["session_id"]?.toString()?.takeIf { it.isNotBlank() } ?: payload["conversation_id"]?.toString().orEmpty()
+        postV2Json(hostBaseUrl, token, "chat/conversations/$convId/device-tool", MobileCrypto.payloadJsonObject(payload), pinnedCertificateSha256)
     }
 
     private fun normalizedTaskPayload(request: JsonObject, receiptOnly: Boolean, includeMessageId: Boolean): Pair<String, JsonObject> {
@@ -668,7 +450,7 @@ class WebHostApiService @Inject constructor(
         val hostId = request.nonBlankString("expected_host_id", "hostId")
         val parentRunId = request.nonBlankString("parent_run_id", "parentRunId")
         val messageId = if (includeMessageId) request.nonBlankString("message_id", "messageId") else null
-        val payload = buildJsonObject {
+        return convId to buildJsonObject {
             request.forEach { (k, v) -> put(k, v) }
             put("receipt_only", receiptOnly)
             put("receiptOnly", receiptOnly)
@@ -678,84 +460,80 @@ class WebHostApiService @Inject constructor(
             if (parentRunId != null && "parent_run_id" !in request) put("parent_run_id", parentRunId)
             if (messageId != null && "message_id" !in request) put("message_id", messageId)
         }
-        return convId to payload
     }
 
-    suspend fun taskCancellationCommand(
-        hostBaseUrl: String, token: String, request: JsonObject, receiptOnly: Boolean, pinnedCertificateSha256: String = "",
-    ): JsonObject {
+    suspend fun taskCancellationCommand(hostBaseUrl: String, token: String, request: JsonObject, receiptOnly: Boolean, pinnedCertificateSha256: String = ""): JsonObject {
         val (convId, payload) = normalizedTaskPayload(request, receiptOnly, includeMessageId = false)
         val taskId = request.nonBlankString("taskId", "task_id")
         val path = if (taskId != null) "chat/conversations/$convId/tasks/$taskId/stop" else "chat/conversations/$convId/cancel"
         return postV2Json(hostBaseUrl, token, path, payload, pinnedCertificateSha256)
     }
 
-    suspend fun taskGuidanceCommand(
-        hostBaseUrl: String, token: String, request: JsonObject, receiptOnly: Boolean, pinnedCertificateSha256: String = "",
-    ): JsonObject {
+    suspend fun taskGuidanceCommand(hostBaseUrl: String, token: String, request: JsonObject, receiptOnly: Boolean, pinnedCertificateSha256: String = ""): JsonObject {
         val (convId, payload) = normalizedTaskPayload(request, receiptOnly, includeMessageId = true)
         return postV2Json(hostBaseUrl, token, "chat/conversations/$convId/messages", payload, pinnedCertificateSha256)
     }
 
-    fun streamAgentTaskEvents(
-        hostBaseUrl: String, token: String, conversationId: String, afterCursor: Long, pinnedCertificateSha256: String = "",
-    ): Flow<SseEvent> {
-        val query = if (afterCursor > 0L) "?afterCursor=$afterCursor" else ""
-        return streamV2(hostBaseUrl, token, "chat/conversations/$conversationId/tasks/events$query", pinnedCertificateSha256 = pinnedCertificateSha256)
-    }
+    fun streamAgentTaskEvents(hostBaseUrl: String, token: String, conversationId: String, afterCursor: Long, pinnedCertificateSha256: String = ""): Flow<SseEvent> =
+        streamV2(hostBaseUrl, token, "chat/conversations/$conversationId/tasks/events${if (afterCursor > 0L) "?afterCursor=$afterCursor" else ""}", pinnedCertificateSha256 = pinnedCertificateSha256)
 
-    suspend fun remoteSubmission(hostBaseUrl: String, token: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
-        val convId = extractConversationId(request)
-        return postV2Json(hostBaseUrl, token, "chat/conversations/$convId", request, pinnedCertificateSha256)
-    }
+    suspend fun remoteSubmission(hostBaseUrl: String, token: String, request: JsonObject, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "chat/conversations/${extractConversationId(request)}", request, pinnedCertificateSha256)
 
-    fun streamBoundAgentRequest(
-        hostBaseUrl: String,
-        token: String,
-        submission: FrozenRemoteSubmission,
-        pinnedCertificateSha256: String = "",
-    ): Flow<SseEvent> {
-        val payload = submission.wireRequest()
-        return streamV2Payload(
-            hostBaseUrl = hostBaseUrl,
-            token = token,
-            conversationId = submission.identity.conversationId,
-            payload = payload,
-            pinnedCertificateSha256 = pinnedCertificateSha256,
-        )
+    fun streamBoundAgentRequest(hostBaseUrl: String, token: String, submission: FrozenRemoteSubmission, pinnedCertificateSha256: String = ""): Flow<SseEvent> =
+        streamV2Payload(hostBaseUrl, token, submission.identity.conversationId, submission.wireRequest(), pinnedCertificateSha256)
+
+    suspend fun fetchArtifactBytes(hostBaseUrl: String, token: String, pathOrUrl: String, pinnedCertificateSha256: String? = null): ByteArray {
+        val trimmed = pathOrUrl.trim()
+        require(trimmed.isNotEmpty()) { "Artifact path or URL is blank" }
+        val url = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) trimmed
+        else {
+            val base = normalizeWebHostBaseUrl(hostBaseUrl)
+            require(base.isNotBlank()) { "Web Host base URL is blank" }
+            if (trimmed.startsWith("/")) "$base$trimmed" else "$base/$trimmed"
+        }
+        val maxBytes = 20 * 1024 * 1024
+        return httpClientFactory.clientFor(hostBaseUrl, pinnedCertificateSha256.orEmpty()).prepareGet(url) {
+            header("X-Nola-Client", "android")
+            header("Accept", "image/*, */*")
+            if (token.isNotBlank()) {
+                header("Authorization", "Bearer $token")
+                mobileAuthHeaders(token, "GET", url, body = "").forEach { (k, v) -> header(k, v) }
+            }
+        }.execute { response ->
+            val status = response.status.value
+            if (status !in 200..299) throw WebHostStatusException(statusCode = status)
+            val bytes = response.bodyAsChannel().readRemaining(maxBytes.toLong() + 1).readBytes()
+            require(bytes.size <= maxBytes) { "Artifact response exceeds 20 MB limit" }
+            bytes
+        }
     }
+}
+
+private fun JsonObject.imageUrlPartUrl(): String? {
+    val type = (this["type"] as? JsonPrimitive)?.contentOrNull
+    if (type != "image_url" && this["image_url"] == null) return null
+    return ((this["image_url"] as? JsonObject)?.get("url") as? JsonPrimitive)?.contentOrNull
+        ?: (this["url"] as? JsonPrimitive)?.contentOrNull
 }
 
 internal fun prepareBoundAgentStreamPayload(req: JsonObject): JsonObject {
     val messages = req["messages"] as? JsonArray
-    val lastUserMessage = messages
-        ?.lastOrNull { (it as? JsonObject)?.get("role")?.let { r -> (r as? JsonPrimitive)?.contentOrNull } == "user" }
-        as? JsonObject
+    val lastUserMessage = messages?.lastOrNull { ((it as? JsonObject)?.get("role") as? JsonPrimitive)?.contentOrNull == "user" } as? JsonObject
         ?: (messages?.lastOrNull() as? JsonObject)
 
     val contentElement = lastUserMessage?.get("content")
     val extractedText = when (contentElement) {
         is JsonPrimitive -> contentElement.contentOrNull.orEmpty()
-        is JsonArray -> contentElement.mapNotNull { part ->
-            val obj = part as? JsonObject ?: return@mapNotNull null
-            (obj["text"] as? JsonPrimitive)?.contentOrNull
-                ?: (obj["content"] as? JsonPrimitive)?.contentOrNull
-        }.joinToString("\n")
+        is JsonArray -> contentElement.mapNotNull { (it as? JsonObject)?.nonBlankString("text", "content") }.joinToString("\n")
         else -> ""
     }
-    val prompt = extractedText.ifEmpty {
-        (req["content"] as? JsonPrimitive)?.contentOrNull
-            ?: (req["prompt"] as? JsonPrimitive)?.contentOrNull
-            ?: ""
-    }
+    val prompt = extractedText.ifEmpty { req.nonBlankString("content", "prompt") ?: "" }
 
+    val seenDataUrls = mutableSetOf<String>()
     val mergedAttachments = buildList<JsonElement> {
-        val seenDataUrls = mutableSetOf<String>()
         fun addAttachment(element: JsonElement) {
-            val obj = element as? JsonObject
-            val dataUrl = (obj?.get("dataUrl") as? JsonPrimitive)?.contentOrNull
-                ?: (obj?.get("data_url") as? JsonPrimitive)?.contentOrNull
+            val dataUrl = (element as? JsonObject)?.nonBlankString("dataUrl", "data_url")
             if (dataUrl != null && !seenDataUrls.add(dataUrl)) return
             add(element)
         }
@@ -765,19 +543,12 @@ internal fun prepareBoundAgentStreamPayload(req: JsonObject): JsonObject {
             var imageIndex = 0
             for (part in contentElement) {
                 val obj = part as? JsonObject ?: continue
-                val type = (obj["type"] as? JsonPrimitive)?.contentOrNull
-                if (type != "image_url" && obj["image_url"] == null) continue
-                val url = ((obj["image_url"] as? JsonObject)?.get("url") as? JsonPrimitive)?.contentOrNull
-                    ?: (obj["url"] as? JsonPrimitive)?.contentOrNull
-                    ?: continue
-                if (url.isBlank() || !seenDataUrls.add(url)) continue
+                val url = obj.imageUrlPartUrl()?.takeIf { it.isNotBlank() } ?: continue
+                if (!seenDataUrls.add(url)) continue
                 imageIndex++
-                val mimeType = if (url.startsWith("data:")) {
-                    url.removePrefix("data:").substringBefore(';').substringBefore(',').trim().takeIf { it.isNotEmpty() }
-                } else null
+                val mimeType = if (url.startsWith("data:")) url.removePrefix("data:").substringBefore(';').substringBefore(',').trim().takeIf { it.isNotEmpty() } else null
                 val ext = mimeType?.substringAfter('/')?.substringBefore('+')?.takeIf { it.isNotBlank() } ?: "png"
-                val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-                    ?: "image-$imageIndex.$ext"
+                val name = obj.nonBlankString("name") ?: (obj["image_url"] as? JsonObject)?.nonBlankString("name") ?: "image-$imageIndex.$ext"
                 add(buildJsonObject {
                     put("name", name)
                     put("dataUrl", url)
@@ -787,9 +558,37 @@ internal fun prepareBoundAgentStreamPayload(req: JsonObject): JsonObject {
         }
     }
 
+    // Strip duplicated inline base64 data:image/... image_url parts from messages so images
+    // are only transmitted once via payload["attachments"] (avoids 2x wire bloat / HTTP 413).
+    val sanitizedMessages = messages?.let { msgArray ->
+        JsonArray(msgArray.map { element ->
+            val msgObj = element as? JsonObject ?: return@map element
+            val msgContent = msgObj["content"]
+            val hasDuplicateAttachments = msgObj === lastUserMessage && msgObj.containsKey("attachments")
+            val strippedContent: JsonElement? = if (msgContent is JsonArray) {
+                var removedAny = false
+                val kept = msgContent.filter { part ->
+                    val partUrl = (part as? JsonObject)?.imageUrlPartUrl() ?: return@filter true
+                    val isExtracted = partUrl.startsWith("data:", ignoreCase = true) || partUrl in seenDataUrls
+                    if (isExtracted) { removedAny = true; false } else true
+                }
+                if (!removedAny) null else if (kept.isEmpty()) JsonPrimitive("") else JsonArray(kept)
+            } else null
+
+            if (strippedContent == null && !hasDuplicateAttachments) msgObj else buildJsonObject {
+                msgObj.forEach { (key, value) ->
+                    when {
+                        key == "content" && strippedContent != null -> put(key, strippedContent)
+                        key == "attachments" && hasDuplicateAttachments -> Unit
+                        else -> put(key, value)
+                    }
+                }
+            }
+        })
+    }
+
     val modelIntent = req["model_intent"] as? JsonObject
-    val modelId = req.nonBlankString("modelId", "model_id")
-        ?: modelIntent?.nonBlankString("profile_id", "model_id", "modelId")
+    val modelId = req.nonBlankString("modelId", "model_id") ?: modelIntent?.nonBlankString("profile_id", "model_id", "modelId")
     val reasoningEffort = req.nonBlankString("reasoningEffort", "reasoning_effort")
     val permissionProfile = req.nonBlankString("permissionProfile", "permission_profile")
     val selectedExperts = req["selected_experts"] as? JsonArray
@@ -798,7 +597,7 @@ internal fun prepareBoundAgentStreamPayload(req: JsonObject): JsonObject {
     return buildJsonObject {
         req.forEach { (key, value) -> put(key, value) }
         put("content", prompt)
-        if (!messages.isNullOrEmpty()) put("messages", messages)
+        if (!sanitizedMessages.isNullOrEmpty()) put("messages", sanitizedMessages)
         if (mergedAttachments.isNotEmpty()) put("attachments", JsonArray(mergedAttachments))
         modelId?.let { put("modelId", it) }
         reasoningEffort?.let { put("reasoningEffort", it) }
@@ -820,10 +619,13 @@ class WebHostStatusException(
         ?: ("Web Host request failed ($statusCode)" + (errorCode?.let { ": $it" } ?: ""))
 )
 
+private val WEB_HOST_ERROR_CODE_REGEX = Regex("[a-z][a-z0-9_]{0,95}")
+private val URL_API_MOBILE_SUFFIX_REGEX = Regex("/api/mobile(?:/.*)?$", RegexOption.IGNORE_CASE)
+private val URL_API_SUFFIX_REGEX = Regex("/api(?:/.*)?$", RegexOption.IGNORE_CASE)
+private val URL_VERSION_SUFFIX_REGEX = Regex("/v\\d+(?:/.*)?$", RegexOption.IGNORE_CASE)
+
 internal fun boundedWebHostErrorCode(error: JsonObject): String? =
-    ((error["code"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
-        ?: (error["error"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content)
-        ?.takeIf { it.matches(Regex("[a-z][a-z0-9_]{0,95}")) }
+    error.nonBlankString("code", "error")?.takeIf { it.matches(WEB_HOST_ERROR_CODE_REGEX) }
 
 /** Only bounded source identities are retained; arbitrary Host error text is never journaled. */
 internal fun boundedExpertRejection(value: JsonObject): JsonObject? {
@@ -834,9 +636,10 @@ internal fun boundedExpertRejection(value: JsonObject): JsonObject? {
 }
 
 /** Shared production control transport; a 4xx is never a successful absence. */
-internal suspend fun postEncryptedWebHostRequest(client: HttpClient, url: String, token: String,
-    request: JsonObject, maximumRequestBytes: Int = 64 * 1024,
-    maximumResponseBytes: Int = 16 * 1024 * 1024): JsonObject {
+internal suspend fun postEncryptedWebHostRequest(
+    client: HttpClient, url: String, token: String, request: JsonObject,
+    maximumRequestBytes: Int = 64 * 1024, maximumResponseBytes: Int = 16 * 1024 * 1024,
+): JsonObject {
     require(maximumResponseBytes in 1..16 * 1024 * 1024)
     require(request.toString().toByteArray(Charsets.UTF_8).size <= maximumRequestBytes)
     val body = NolaJson.Wire.encodeToString(MobileCrypto.encryptJsonObject(request, token))
@@ -847,73 +650,55 @@ internal suspend fun postEncryptedWebHostRequest(client: HttpClient, url: String
         setBody(TextContent(body, ContentType.Application.Json))
     }.execute { response ->
         if (response.status.value !in 200..299) {
-            // Only an authenticated, bounded protocol code is exposed; never log arbitrary Host text.
             var expertRejection: JsonObject? = null
             var canonicalError: CanonicalError? = null
             val code = try {
                 val errorBytes = response.bodyAsChannel().readRemaining(16_385).readBytes()
                 require(errorBytes.size <= 16_384)
-                val errorEnvelope = Json.decodeFromString<EncryptedEnvelope>(errorBytes.decodeToString(throwOnInvalidSequence = true))
-                val error = MobileCrypto.decryptJsonObject(errorEnvelope, token)
+                val error = MobileCrypto.decryptJsonObject(Json.decodeFromString<EncryptedEnvelope>(errorBytes.decodeToString(throwOnInvalidSequence = true)), token)
                 expertRejection = boundedExpertRejection(error)
                 canonicalError = CanonicalErrorParser.parseFromJsonObject(error, response.status.value)
                 boundedWebHostErrorCode(error) ?: canonicalError?.code
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) { null }
             throw WebHostStatusException(response.status.value, code, expertRejection, canonicalError = canonicalError)
         }
-        // Read at most one byte beyond the wire budget, including chunked responses.
-        // Streaming execute also closes the response when validation throws.
         val bytes = response.bodyAsChannel().readRemaining(maximumResponseBytes.toLong() + 1).readBytes()
         require(bytes.size <= maximumResponseBytes) { "Web Host response exceeds byte limit" }
-        val envelope = Json.decodeFromString<EncryptedEnvelope>(bytes.decodeToString(throwOnInvalidSequence = true))
-        MobileCrypto.decryptJsonObject(envelope, token)
+        MobileCrypto.decryptJsonObject(Json.decodeFromString<EncryptedEnvelope>(bytes.decodeToString(throwOnInvalidSequence = true)), token)
     }
 }
 
 internal fun mobileAuthHeaders(
-    token: String,
-    method: String,
-    url: String,
+    token: String, method: String, url: String,
     timestamp: Long = System.currentTimeMillis() / 1_000L,
     nonce: String = UUID.randomUUID().toString().lowercase(),
-    body: String = ""
+    body: String = "",
 ): Map<String, String> {
-    val bodyDigest = MessageDigest.getInstance("SHA-256")
-        .digest(body.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    val proof = mobileAuthProof(token, method, url, timestamp, nonce, bodyDigest)
+    val bodyDigest = MessageDigest.getInstance("SHA-256").digest(body.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }
     return mapOf(
         "X-Nola-Mobile-Timestamp" to timestamp.toString(),
         "X-Nola-Mobile-Nonce" to nonce,
         "X-Nola-Mobile-Body-SHA256" to bodyDigest,
-        "X-Nola-Mobile-Auth" to proof
+        "X-Nola-Mobile-Auth" to mobileAuthProof(token, method, url, timestamp, nonce, bodyDigest),
     )
 }
 
 /** Match a frozen credential without consuming/re-serializing the HTTP body. */
-internal fun mobileAuthProof(token: String, method: String, url: String,
-    timestamp: Long, nonce: String, bodyDigest: String): String {
+internal fun mobileAuthProof(token: String, method: String, url: String, timestamp: Long, nonce: String, bodyDigest: String): String {
     val path = runCatching { URI(url).rawPath + (URI(url).rawQuery?.let { "?$it" } ?: "") }.getOrDefault("/")
     val message = "v1\n${method.trim().uppercase()}\n$path\n$timestamp\n${nonce.trim()}\n$bodyDigest"
-    val mac = Mac.getInstance("HmacSHA256")
-    mac.init(SecretKeySpec(token.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(token.toByteArray(Charsets.UTF_8), "HmacSHA256")) }
     return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(message.toByteArray(Charsets.UTF_8)))
 }
 
 internal fun normalizeWebHostBaseUrl(raw: String): String {
     var value = raw.trim()
     if (value.isBlank()) return ""
-    if (!value.startsWith("http://", ignoreCase = true) && !value.startsWith("https://", ignoreCase = true)) {
-        value = "http://$value"
-    }
-    value = value.substringBefore('#').substringBefore('?').trimEnd('/')
-    return value
-        .replace(Regex("/api/mobile(?:/.*)?$", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("/api(?:/.*)?$", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("/v\\d+(?:/.*)?$", RegexOption.IGNORE_CASE), "")
-        .trimEnd('/')
+    if (!value.startsWith("http://", ignoreCase = true) && !value.startsWith("https://", ignoreCase = true)) value = "http://$value"
+    return value.substringBefore('#').substringBefore('?').trimEnd('/')
+        .replace(URL_API_MOBILE_SUFFIX_REGEX, "").replace(URL_API_SUFFIX_REGEX, "").replace(URL_VERSION_SUFFIX_REGEX, "").trimEnd('/')
 }
 
 internal fun isLocalOrPrivateWebHost(raw: String): Boolean {
@@ -921,51 +706,39 @@ internal fun isLocalOrPrivateWebHost(raw: String): Boolean {
     if (uri.userInfo != null) return false
     val host = uri.host?.trim()?.trim('[', ']')?.lowercase().orEmpty()
     if (host.isEmpty()) return false
-    if (host == "localhost" || host == "localhost.localdomain" || host.endsWith(".localhost") || host.endsWith(".local")) {
-        return true
-    }
+    if (host == "localhost" || host == "localhost.localdomain" || host.endsWith(".localhost") || host.endsWith(".local")) return true
     if (host == "::1" || host == "0:0:0:0:0:0:0:1") return true
     if (host.contains(':')) {
         val firstGroup = host.substringBefore(':').toIntOrNull(16) ?: return false
         return firstGroup in 0xfc00..0xfdff || firstGroup in 0xfe80..0xfebf
     }
-    val labels = host.split('.')
-    if (labels.size != 4) return false
-    val parts = labels.mapNotNull(String::toIntOrNull)
+    val parts = host.split('.').mapNotNull(String::toIntOrNull)
     if (parts.size != 4 || parts.any { it !in 0..255 }) return false
-    return parts[0] == 10 ||
-        parts[0] == 127 ||
-        (parts[0] == 172 && parts[1] in 16..31) ||
-        (parts[0] == 192 && parts[1] == 168) ||
-        (parts[0] == 169 && parts[1] == 254)
+    return parts[0] == 10 || parts[0] == 127 || (parts[0] == 172 && parts[1] in 16..31) ||
+        (parts[0] == 192 && parts[1] == 168) || (parts[0] == 169 && parts[1] == 254)
 }
 
 internal fun isAllowedWebHostTransport(raw: String): Boolean {
     val uri = runCatching { URI(normalizeWebHostBaseUrl(raw)) }.getOrNull() ?: return false
     if (uri.userInfo != null) return false
-    val scheme = uri.scheme?.lowercase() ?: return false
-    if (scheme == "https") return !uri.host.isNullOrBlank()
-    if (scheme != "http") return false
-    return isLocalOrPrivateWebHost(raw)
+    return when (uri.scheme?.lowercase()) {
+        "https" -> !uri.host.isNullOrBlank()
+        "http" -> isLocalOrPrivateWebHost(raw)
+        else -> false
+    }
 }
 
-internal fun webHostV2ApiUrl(hostBaseUrl: String, path: String): String {
-    val base = normalizeWebHostBaseUrl(hostBaseUrl)
-    return "$base/api/mobile/${path.trimStart('/')}"
-}
+internal fun webHostV2ApiUrl(hostBaseUrl: String, path: String): String =
+    "${normalizeWebHostBaseUrl(hostBaseUrl)}/api/mobile/${path.trimStart('/')}"
 
 internal fun webHostControlPlaneUrl(hostBaseUrl: String, path: String): String? {
     val base = runCatching { URI(normalizeWebHostBaseUrl(hostBaseUrl)) }.getOrNull() ?: return null
     val scheme = base.scheme ?: return null
     val host = base.host ?: return null
     val requested = runCatching { URI(path.trim()) }.getOrNull()
-    if (requested?.isAbsolute == true) {
-        return requested.takeIf { it.scheme == "http" || it.scheme == "https" }?.toString()
-    }
+    if (requested?.isAbsolute == true) return requested.takeIf { it.scheme == "http" || it.scheme == "https" }?.toString()
     val cleanPath = requested?.path.orEmpty().trimStart('/').ifEmpty { "settings" }
-    return runCatching {
-        URI(scheme, null, host, base.port, "/$cleanPath", requested?.query, requested?.fragment).toString()
-    }.getOrNull()
+    return runCatching { URI(scheme, null, host, base.port, "/$cleanPath", requested?.query, requested?.fragment).toString() }.getOrNull()
 }
 
 private fun JsonObject.nonBlankString(vararg keys: String): String? =

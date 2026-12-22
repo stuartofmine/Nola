@@ -20,139 +20,60 @@
 
 import Foundation
 
-nonisolated public struct PromptSegment {
-    public let role: String
-    public let content: String
-}
+nonisolated public struct PromptSegment { public let role, content: String }
 
 nonisolated public struct UserMCPServer: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
-    public var name: String
-    public var endpoint: String
-    public var description: String
+    public var name, endpoint, description: String
     public var enabled: Bool
-    public var serverID: String?
-    public var availability: String?
-    public var protocolVersion: String?
-    public var tools: [String]?
-    public var resources: [String]?
-    public var resourceTemplates: [String]?
-    public var prompts: [String]?
+    public var serverID, availability, protocolVersion: String?
+    public var tools, resources, resourceTemplates, prompts: [String]?
 
-    public init(
-        id: UUID = UUID(),
-        name: String,
-        endpoint: String,
-        description: String = "",
-        enabled: Bool = true,
-        serverID: String? = nil,
-        availability: String? = nil,
-        protocolVersion: String? = nil,
-        tools: [String]? = nil,
-        resources: [String]? = nil,
-        resourceTemplates: [String]? = nil,
-        prompts: [String]? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.endpoint = endpoint
-        self.description = description
-        self.enabled = enabled
-        self.serverID = serverID
-        self.availability = availability
-        self.protocolVersion = protocolVersion
-        self.tools = tools
-        self.resources = resources
-        self.resourceTemplates = resourceTemplates
-        self.prompts = prompts
+    public init(id: UUID = UUID(), name: String, endpoint: String, description: String = "", enabled: Bool = true,
+                serverID: String? = nil, availability: String? = nil, protocolVersion: String? = nil,
+                tools: [String]? = nil, resources: [String]? = nil, resourceTemplates: [String]? = nil, prompts: [String]? = nil) {
+        self.id = id; self.name = name; self.endpoint = endpoint; self.description = description; self.enabled = enabled
+        self.serverID = serverID; self.availability = availability; self.protocolVersion = protocolVersion
+        self.tools = tools; self.resources = resources; self.resourceTemplates = resourceTemplates; self.prompts = prompts
     }
 }
 
 nonisolated public struct UserUploadedContextItem: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
-    public var name: String
-    public var content: String
-    public var description: String
+    public var name, content, description: String
     public var enabled: Bool
-    public var version: String?
-    public var requiredTools: [String]?
-    public var validationSteps: [String]?
-    public var packageReference: String?
+    public var version, packageReference: String?
+    public var requiredTools, validationSteps: [String]?
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
         case id, name, content, description, enabled, version, requiredTools, validationSteps, packageReference
     }
 
-    public init(
-        id: UUID = UUID(),
-        name: String,
-        content: String,
-        description: String = "",
-        enabled: Bool = true,
-        version: String? = nil,
-        requiredTools: [String]? = nil,
-        validationSteps: [String]? = nil,
-        packageReference: String? = nil
-    ) {
-        self.id = id
-        self.name = name
-        self.content = content
-        self.description = description
-        self.enabled = enabled
-        self.version = version
-        self.requiredTools = requiredTools
-        self.validationSteps = validationSteps
-        self.packageReference = packageReference
+    public init(id: UUID = UUID(), name: String, content: String, description: String = "", enabled: Bool = true,
+                version: String? = nil, requiredTools: [String]? = nil, validationSteps: [String]? = nil, packageReference: String? = nil) {
+        self.id = id; self.name = name; self.content = content; self.description = description; self.enabled = enabled
+        self.version = version; self.requiredTools = requiredTools; self.validationSteps = validationSteps; self.packageReference = packageReference
     }
 }
 
-nonisolated public enum ChatMemoryNamespace: String, Codable, Equatable {
-    case longTerm = "long_term"
-    case userPreferences = "user_preferences"
-}
-
-nonisolated public enum ChatMemoryRecordKind: String, Codable, Equatable {
-    case semantic
-    case procedural
-}
-
-nonisolated public enum ChatMemoryRetention: String, Codable, Equatable {
-    case durable
-    case session
-    case ephemeral
-}
+nonisolated public enum ChatMemoryNamespace: String, Codable, Equatable { case longTerm = "long_term", userPreferences = "user_preferences" }
+nonisolated public enum ChatMemoryRecordKind: String, Codable, Equatable { case semantic, procedural }
+nonisolated public enum ChatMemoryRetention: String, Codable, Equatable { case durable, session, ephemeral }
 
 nonisolated public struct ChatMemoryProvenance: Codable, Equatable {
     public var source: String
-    public var sourceID: String?
-    public var conversationID: UUID?
-    public var messageID: UUID?
-    public var model: String?
-    public var route: String?
-
-    public init(
-        source: String,
-        sourceID: String? = nil,
-        conversationID: UUID? = nil,
-        messageID: UUID? = nil,
-        model: String? = nil,
-        route: String? = nil
-    ) {
-        self.source = source
-        self.sourceID = sourceID
-        self.conversationID = conversationID
-        self.messageID = messageID
-        self.model = model
-        self.route = route
+    public var sourceID, model, route: String?
+    public var conversationID, messageID: UUID?
+    public init(source: String, sourceID: String? = nil, conversationID: UUID? = nil, messageID: UUID? = nil, model: String? = nil, route: String? = nil) {
+        self.source = source; self.sourceID = sourceID; self.conversationID = conversationID; self.messageID = messageID; self.model = model; self.route = route
     }
 }
 
 nonisolated public struct ChatMemoryRecord: Codable, Equatable, Identifiable {
-    public var id: String
+    public var id, text: String
     public var owner: CoreMemoryOwner
     public var namespace: ChatMemoryNamespace
     public var kind: ChatMemoryRecordKind
-    public var text: String
     public var confidence: Double?
     public var provenance: ChatMemoryProvenance
     public var observedAt: Date?
@@ -160,77 +81,40 @@ nonisolated public struct ChatMemoryRecord: Codable, Equatable, Identifiable {
     public var supersedes: [String]
     public var sensitivity: String?
 
-    public init(
-        id: String,
-        owner: CoreMemoryOwner = .localProfile,
-        namespace: ChatMemoryNamespace,
-        kind: ChatMemoryRecordKind,
-        text: String,
-        confidence: Double? = nil,
-        provenance: ChatMemoryProvenance,
-        observedAt: Date? = nil,
-        retention: ChatMemoryRetention = .durable,
-        supersedes: [String] = [],
-        sensitivity: String? = nil
-    ) {
-        self.id = id
-        self.owner = owner
-        self.namespace = namespace
-        self.kind = kind
-        self.text = text
-        self.confidence = confidence
-        self.provenance = provenance
-        self.observedAt = observedAt
-        self.retention = retention
-        self.supersedes = supersedes
-        self.sensitivity = sensitivity
+    public init(id: String, owner: CoreMemoryOwner = .localProfile, namespace: ChatMemoryNamespace, kind: ChatMemoryRecordKind, text: String,
+                confidence: Double? = nil, provenance: ChatMemoryProvenance, observedAt: Date? = nil,
+                retention: ChatMemoryRetention = .durable, supersedes: [String] = [], sensitivity: String? = nil) {
+        self.id = id; self.owner = owner; self.namespace = namespace; self.kind = kind; self.text = text; self.confidence = confidence
+        self.provenance = provenance; self.observedAt = observedAt; self.retention = retention; self.supersedes = supersedes; self.sensitivity = sensitivity
     }
 }
 
 nonisolated public struct ChatMemoryProfile: Codable, Equatable {
-    // Edit precondition only: not serialized, synchronized or used as canonical state.
     var canonicalMemorySnapshot: [IOSCanonicalMemoryRecord]? = []
     var uploadedDocumentRevision: Int64?
     var uploadedDocumentsReadable = false
-    public var longTermMemory: String
-    public var userPreferences: String
+    public var longTermMemory, userPreferences: String
     public var memoryRecords: [ChatMemoryRecord]
     public var mcpServers: [UserMCPServer]
-    public var uploadedSkills: [UserUploadedContextItem]
-    public var uploadedDocuments: [UserUploadedContextItem]
+    public var uploadedSkills, uploadedDocuments: [UserUploadedContextItem]
 
-    public init(
-        longTermMemory: String = "",
-        userPreferences: String = "",
-        memoryRecords: [ChatMemoryRecord] = [],
-        mcpServers: [UserMCPServer] = [],
-        uploadedSkills: [UserUploadedContextItem] = [],
-        uploadedDocuments: [UserUploadedContextItem] = []
-    ) {
-        self.longTermMemory = longTermMemory
-        self.userPreferences = userPreferences
+    public init(longTermMemory: String = "", userPreferences: String = "", memoryRecords: [ChatMemoryRecord] = [],
+                mcpServers: [UserMCPServer] = [], uploadedSkills: [UserUploadedContextItem] = [], uploadedDocuments: [UserUploadedContextItem] = []) {
+        self.longTermMemory = longTermMemory; self.userPreferences = userPreferences
         self.memoryRecords = Self.normalizedRecords(memoryRecords)
-        self.mcpServers = mcpServers
-        self.uploadedSkills = uploadedSkills
-        self.uploadedDocuments = uploadedDocuments
+        self.mcpServers = mcpServers; self.uploadedSkills = uploadedSkills; self.uploadedDocuments = uploadedDocuments
     }
 
     public static let empty = ChatMemoryProfile()
-
-    private enum CodingKeys: String, CodingKey {
-        case longTermMemory, userPreferences, memoryRecords, mcpServers, uploadedSkills, uploadedDocuments
-    }
+    private enum CodingKeys: String, CodingKey { case longTermMemory, userPreferences, memoryRecords, mcpServers, uploadedSkills, uploadedDocuments }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.longTermMemory = try container.decode(String.self, forKey: .longTermMemory)
-        self.userPreferences = try container.decode(String.self, forKey: .userPreferences)
-        self.memoryRecords = Self.normalizedRecords(
-            try container.decode([ChatMemoryRecord].self, forKey: .memoryRecords)
-        )
-        self.mcpServers = try container.decode([UserMCPServer].self, forKey: .mcpServers)
-        self.uploadedSkills = try container.decode([UserUploadedContextItem].self, forKey: .uploadedSkills)
-        self.uploadedDocuments = try container.decode([UserUploadedContextItem].self, forKey: .uploadedDocuments)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        longTermMemory = try c.decode(String.self, forKey: .longTermMemory); userPreferences = try c.decode(String.self, forKey: .userPreferences)
+        memoryRecords = Self.normalizedRecords(try c.decode([ChatMemoryRecord].self, forKey: .memoryRecords))
+        mcpServers = try c.decode([UserMCPServer].self, forKey: .mcpServers)
+        uploadedSkills = try c.decode([UserUploadedContextItem].self, forKey: .uploadedSkills)
+        uploadedDocuments = try c.decode([UserUploadedContextItem].self, forKey: .uploadedDocuments)
     }
 
     public var activeMemoryRecords: [ChatMemoryRecord] {
@@ -238,141 +122,76 @@ nonisolated public struct ChatMemoryProfile: Codable, Equatable {
         return memoryRecords.filter { !superseded.contains($0.id) }
     }
 
-    public func addingMemory(
-        longTerm additions: [String],
-        preferences preferenceAdditions: [String],
-        provenance: ChatMemoryProvenance,
-        observedAt: Date
-    ) -> ChatMemoryProfile {
-        var records = memoryRecords
-        var recordKeys = Set(records.map(Self.logicalKey))
+    private func withMetadataPreserved(_ result: ChatMemoryProfile) -> ChatMemoryProfile {
+        var copy = result
+        copy.canonicalMemorySnapshot = canonicalMemorySnapshot
+        copy.uploadedDocumentRevision = uploadedDocumentRevision
+        copy.uploadedDocumentsReadable = uploadedDocumentsReadable
+        return copy
+    }
 
+    public func addingMemory(longTerm additions: [String], preferences preferenceAdditions: [String], provenance: ChatMemoryProvenance, observedAt: Date) -> ChatMemoryProfile {
+        var records = memoryRecords, recordKeys = Set(records.map(Self.logicalKey))
         func append(_ values: [String], namespace: ChatMemoryNamespace, kind: ChatMemoryRecordKind, confidence: Double) {
             for value in values {
                 let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                let key = Self.logicalKey(namespace: namespace, kind: kind, text: text)
-                guard recordKeys.insert(key).inserted else { continue }
-                records.append(ChatMemoryRecord(
-                    id: "memory:\(UUID().uuidString)",
-                    namespace: namespace,
-                    kind: kind,
-                    text: text,
-                    confidence: confidence,
-                    provenance: provenance,
-                    observedAt: observedAt,
-                    retention: .durable
-                ))
+                guard !text.isEmpty, recordKeys.insert(Self.logicalKey(namespace: namespace, kind: kind, text: text)).inserted else { continue }
+                records.append(ChatMemoryRecord(id: "memory:\(UUID().uuidString)", namespace: namespace, kind: kind, text: text, confidence: confidence, provenance: provenance, observedAt: observedAt, retention: .durable))
             }
         }
-
         append(additions, namespace: .longTerm, kind: .semantic, confidence: 0.76)
         append(preferenceAdditions, namespace: .userPreferences, kind: .procedural, confidence: 0.8)
-        var result = ChatMemoryProfile(
+        return withMetadataPreserved(ChatMemoryProfile(
             longTermMemory: Self.mergedMemoryText(existing: longTermMemory, additions: additions),
             userPreferences: Self.mergedMemoryText(existing: userPreferences, additions: preferenceAdditions),
-            memoryRecords: records,
-            mcpServers: mcpServers,
-            uploadedSkills: uploadedSkills,
-            uploadedDocuments: uploadedDocuments
-        )
-        result.canonicalMemorySnapshot = canonicalMemorySnapshot
-        result.uploadedDocumentRevision = uploadedDocumentRevision
-        result.uploadedDocumentsReadable = uploadedDocumentsReadable
-        return result
+            memoryRecords: records, mcpServers: mcpServers, uploadedSkills: uploadedSkills, uploadedDocuments: uploadedDocuments
+        ))
     }
 
-    public func replacingMemoryText(
-        longTermMemory newLongTermMemory: String,
-        userPreferences newUserPreferences: String,
-        mcpServers: [UserMCPServer],
-        uploadedSkills: [UserUploadedContextItem],
-        uploadedDocuments: [UserUploadedContextItem],
-        provenance: ChatMemoryProvenance,
-        observedAt: Date
-    ) -> ChatMemoryProfile {
-        let existingByKey = Dictionary(
-            memoryRecords.map { (Self.logicalKey($0), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+    public func replacingMemoryText(longTermMemory newLongTermMemory: String, userPreferences newUserPreferences: String,
+                                    mcpServers: [UserMCPServer], uploadedSkills: [UserUploadedContextItem], uploadedDocuments: [UserUploadedContextItem],
+                                    provenance: ChatMemoryProvenance, observedAt: Date) -> ChatMemoryProfile {
+        let existingByKey = Dictionary(memoryRecords.map { (Self.logicalKey($0), $0) }, uniquingKeysWith: { first, _ in first })
         var reconciled: [ChatMemoryRecord] = []
-
         func append(_ value: String, namespace: ChatMemoryNamespace, kind: ChatMemoryRecordKind) {
             for text in Self.memoryLines(value) {
                 let key = Self.logicalKey(namespace: namespace, kind: kind, text: text)
-                if let existing = existingByKey[key] {
-                    reconciled.append(existing)
-                } else {
-                    reconciled.append(ChatMemoryRecord(
-                        id: "memory:\(UUID().uuidString)",
-                        namespace: namespace,
-                        kind: kind,
-                        text: text,
-                        confidence: nil,
-                        provenance: provenance,
-                        observedAt: observedAt,
-                        retention: .durable
-                    ))
-                }
+                reconciled.append(existingByKey[key] ?? ChatMemoryRecord(id: "memory:\(UUID().uuidString)", namespace: namespace, kind: kind, text: text, confidence: nil, provenance: provenance, observedAt: observedAt, retention: .durable))
             }
         }
-
         append(newLongTermMemory, namespace: .longTerm, kind: .semantic)
         append(newUserPreferences, namespace: .userPreferences, kind: .procedural)
-        var result = ChatMemoryProfile(
-            longTermMemory: newLongTermMemory,
-            userPreferences: newUserPreferences,
-            memoryRecords: reconciled,
-            mcpServers: mcpServers,
-            uploadedSkills: uploadedSkills,
-            uploadedDocuments: uploadedDocuments
-        )
-        result.canonicalMemorySnapshot = canonicalMemorySnapshot
-        result.uploadedDocumentRevision = uploadedDocumentRevision
-        result.uploadedDocumentsReadable = uploadedDocumentsReadable
-        return result
+        return withMetadataPreserved(ChatMemoryProfile(
+            longTermMemory: newLongTermMemory, userPreferences: newUserPreferences, memoryRecords: reconciled,
+            mcpServers: mcpServers, uploadedSkills: uploadedSkills, uploadedDocuments: uploadedDocuments
+        ))
     }
 
     private static func normalizedRecords(_ existing: [ChatMemoryRecord]) -> [ChatMemoryRecord] {
-        var records: [ChatMemoryRecord] = []
-        var keys = Set<String>()
+        var records: [ChatMemoryRecord] = [], keys = Set<String>()
         for record in existing {
             let text = record.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !record.id.isEmpty, !text.isEmpty else { continue }
-            let key = logicalKey(namespace: record.namespace, kind: record.kind, text: text)
-            guard keys.insert(key).inserted else { continue }
+            guard !record.id.isEmpty, !text.isEmpty, keys.insert(logicalKey(namespace: record.namespace, kind: record.kind, text: text)).inserted else { continue }
             var normalized = record
             normalized.text = text
-            if normalized.confidence?.isFinite != true { normalized.confidence = nil }
-            normalized.confidence = normalized.confidence.map { min(1, max(0, $0)) }
+            normalized.confidence = normalized.confidence.flatMap { $0.isFinite ? min(1, max(0, $0)) : nil }
             normalized.supersedes = Array(Set(normalized.supersedes.filter { !$0.isEmpty })).sorted()
             records.append(normalized)
         }
-
         return records
     }
 
     private static func memoryLines(_ value: String) -> [String] {
-        value.split(separator: "\n", omittingEmptySubsequences: true)
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        value.split(separator: "\n", omittingEmptySubsequences: true).map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
     }
 
-    private static func logicalKey(_ record: ChatMemoryRecord) -> String {
-        logicalKey(namespace: record.namespace, kind: record.kind, text: record.text)
-    }
-
-    private static func logicalKey(
-        namespace: ChatMemoryNamespace,
-        kind: ChatMemoryRecordKind,
-        text: String
-    ) -> String {
+    private static func logicalKey(_ record: ChatMemoryRecord) -> String { logicalKey(namespace: record.namespace, kind: record.kind, text: record.text) }
+    private static func logicalKey(namespace: ChatMemoryNamespace, kind: ChatMemoryRecordKind, text: String) -> String {
         "\(namespace.rawValue)|\(kind.rawValue)|\(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
     }
 
     private static func mergedMemoryText(existing: String, additions: [String]) -> String {
-        var lines = memoryLines(existing)
-        var seen = Set(lines.map { $0.lowercased() })
+        var lines = memoryLines(existing), seen = Set(lines.map { $0.lowercased() })
         for addition in additions {
             let normalized = addition.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !normalized.isEmpty, seen.insert(normalized.lowercased()).inserted else { continue }
@@ -384,15 +203,10 @@ nonisolated public struct ChatMemoryProfile: Codable, Equatable {
 
 nonisolated public enum ChatMemoryProfileStoreError: LocalizedError {
     case textTooLong(field: String, maxCharacters: Int)
-
     public var errorDescription: String? {
         switch self {
         case .textTooLong(let field, let maxCharacters):
-            return String(
-                format: NSLocalizedString("context.error.text_too_long", value: "%@ cannot exceed %d characters.", comment: "Context memory field length limit error"),
-                field,
-                maxCharacters
-            )
+            String(format: NSLocalizedString("context.error.text_too_long", value: "%@ cannot exceed %d characters.", comment: "Context memory field length limit error"), field, maxCharacters)
         }
     }
 }
@@ -445,23 +259,17 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
         }
     }
 
-    private let encoder: JSONEncoder
-    private let decoder: JSONDecoder
     private let queue: DispatchQueue
     private let uploadedDocumentsKey = "assistant.uploaded_documents"
     private let maxCharacters = 6_000
     private let applicationRuntime: IOSApplicationRuntime
 
     public convenience init() {
-        guard let store = IOSApplicationRuntime.shared else {
-            preconditionFailure("Nola Application runtime is unavailable")
-        }
+        guard let store = IOSApplicationRuntime.shared else { preconditionFailure("Nola Application runtime is unavailable") }
         self.init(applicationRuntime: store)
     }
 
     init(applicationRuntime: IOSApplicationRuntime) {
-        self.encoder = JSONEncoder()
-        self.decoder = JSONDecoder()
         self.queue = DispatchQueue(label: "com.nola.chat.memoryProfile")
         self.applicationRuntime = applicationRuntime
     }
@@ -656,7 +464,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
             for item in normalized where item.content.count > maxCharacters * 8 {
                 throw ChatMemoryProfileStoreError.textTooLong(field: item.name, maxCharacters: maxCharacters * 8)
             }
-            let valueJSON = String(decoding: try encoder.encode(normalized), as: UTF8.self)
+            let valueJSON = String(decoding: try AppleJSONCodec.encoder.encode(normalized), as: UTF8.self)
             let saved: IOSCanonicalProductSetting
             do {
                 saved = try applicationRuntime.putProductSettingChecked(key: uploadedDocumentsKey, valueJSON: valueJSON,
@@ -682,7 +490,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
             mcpServers: servers, uploadedSkills: skills)
         do {
             if let setting = try applicationRuntime.productSetting(key: uploadedDocumentsKey) {
-                result.uploadedDocuments = try decoder.decode([StoredDocument].self, from: Data(setting.valueJSON.utf8)).map(\.item)
+                result.uploadedDocuments = try AppleJSONCodec.decoder.decode([StoredDocument].self, from: Data(setting.valueJSON.utf8)).map(\.item)
                 result.uploadedDocumentRevision = setting.revision
             }
             result.uploadedDocumentsReadable = true
@@ -698,19 +506,10 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
             longTermMemory: profile.longTermMemory.trimmingCharacters(in: .whitespacesAndNewlines),
             userPreferences: profile.userPreferences.trimmingCharacters(in: .whitespacesAndNewlines),
             memoryRecords: profile.memoryRecords,
-            mcpServers: profile.mcpServers
-                .filter { !$0.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                .map {
-                    UserMCPServer(
-                        id: $0.id,
-                        name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            ? "MCP Server"
-                            : $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                        endpoint: $0.endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
-                        description: $0.description.trimmingCharacters(in: .whitespacesAndNewlines),
-                        enabled: $0.enabled
-                    )
-                },
+            mcpServers: profile.mcpServers.filter { !$0.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map {
+                let n = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return UserMCPServer(id: $0.id, name: n.isEmpty ? "MCP Server" : n, endpoint: $0.endpoint.trimmingCharacters(in: .whitespacesAndNewlines), description: $0.description.trimmingCharacters(in: .whitespacesAndNewlines), enabled: $0.enabled)
+            },
             uploadedSkills: normalizeUploadedItems(profile.uploadedSkills),
             uploadedDocuments: normalizeUploadedItems(profile.uploadedDocuments)
         )
@@ -719,217 +518,105 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
     private static func validated(_ profile: ChatMemoryProfile, maxCharacters: Int) throws -> ChatMemoryProfile {
         let normalized = normalized(profile)
         if normalized.longTermMemory.count > maxCharacters {
-            throw ChatMemoryProfileStoreError.textTooLong(
-                field: NSLocalizedString("context.field.long_term_memory", value: "Long-term memory", comment: "Long-term memory field label"),
-                maxCharacters: maxCharacters
-            )
+            throw ChatMemoryProfileStoreError.textTooLong(field: NSLocalizedString("context.field.long_term_memory", value: "Long-term memory", comment: ""), maxCharacters: maxCharacters)
         }
         if normalized.userPreferences.count > maxCharacters {
-            throw ChatMemoryProfileStoreError.textTooLong(
-                field: NSLocalizedString("context.field.user_preferences", value: "User preferences", comment: "User preferences field label"),
-                maxCharacters: maxCharacters
-            )
+            throw ChatMemoryProfileStoreError.textTooLong(field: NSLocalizedString("context.field.user_preferences", value: "User preferences", comment: ""), maxCharacters: maxCharacters)
         }
-        for record in normalized.memoryRecords where record.text.count > maxCharacters {
-            throw ChatMemoryProfileStoreError.textTooLong(
-                field: NSLocalizedString("context.field.memory_record", value: "Memory record", comment: "Memory record field label"),
-                maxCharacters: maxCharacters
-            )
+        if normalized.memoryRecords.contains(where: { $0.text.count > maxCharacters }) {
+            throw ChatMemoryProfileStoreError.textTooLong(field: NSLocalizedString("context.field.memory_record", value: "Memory record", comment: ""), maxCharacters: maxCharacters)
         }
         for item in normalized.uploadedSkills {
             let limit = item.packageReference == nil ? maxCharacters * 8 : 200_000
             if item.content.count > limit {
-                throw ChatMemoryProfileStoreError.textTooLong(
-                    field: String(
-                        format: NSLocalizedString("context.field.skill_named", value: "Skill: %@", comment: "Named skill field label"),
-                        item.name
-                    ),
-                    maxCharacters: limit
-                )
+                throw ChatMemoryProfileStoreError.textTooLong(field: String(format: NSLocalizedString("context.field.skill_named", value: "Skill: %@", comment: ""), item.name), maxCharacters: limit)
             }
         }
         for item in normalized.uploadedDocuments where item.content.count > maxCharacters * 8 {
-            throw ChatMemoryProfileStoreError.textTooLong(
-                field: String(
-                    format: NSLocalizedString("context.field.document_named", value: "Document: %@", comment: "Named document field label"),
-                    item.name
-                ),
-                maxCharacters: maxCharacters * 8
-            )
+            throw ChatMemoryProfileStoreError.textTooLong(field: String(format: NSLocalizedString("context.field.document_named", value: "Document: %@", comment: ""), item.name), maxCharacters: maxCharacters * 8)
         }
         return normalized
     }
 
     private static func normalizeUploadedItems(_ items: [UserUploadedContextItem]) -> [UserUploadedContextItem] {
-        items
-            .filter { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .map { item in
-                var result = item
-                let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                result.name = name.isEmpty ? "Uploaded Context" : name
-                result.description = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
-                return result
-            }
+        items.filter { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { item in
+            var result = item
+            let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            result.name = name.isEmpty ? "Uploaded Context" : name
+            result.description = item.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            return result
+        }
     }
 }
 
 nonisolated public struct ConversationContextUsage {
     nonisolated public struct ContextSuggestion: Identifiable, Equatable {
         nonisolated public enum Severity: String, Codable {
-            case high
-            case medium
-            case low
-            case info
-
-            var priority: Int {
-                switch self {
-                case .high:
-                    return 3
-                case .medium:
-                    return 2
-                case .low:
-                    return 1
-                case .info:
-                    return 0
-                }
-            }
+            case high, medium, low, info
+            var priority: Int { switch self { case .high: 3; case .medium: 2; case .low: 1; case .info: 0 } }
         }
-
-        public var id: String {
-            "\(severity.rawValue)-\(title)-\(detail)"
-        }
-
+        public var id: String { "\(severity.rawValue)-\(title)-\(detail)" }
         public let severity: Severity
-        public let title: String
-        public let detail: String
+        public let title, detail: String
         public let estimatedSavingsTokens: Int
     }
 
-    public let estimatedTokenLimit: Int
-    public let totalTokens: Int
-    public let percentage: Int
-    public let activeMessageTokens: Int
-    public let sessionMemoryTokens: Int
-    public let longTermMemoryTokens: Int
-    public let userPreferencesTokens: Int
-    public let mcpServersTokens: Int
-    public let uploadedSkillsTokens: Int
-    public let uploadedDocumentsTokens: Int
-    public let supplementalTokens: Int
-    public let activeMessageCount: Int
-    public let archivedMessageCount: Int
-    public let sessionMemory: String
-    public let longTermMemory: String
-    public let userPreferences: String
+    public let estimatedTokenLimit, totalTokens, percentage, activeMessageTokens, sessionMemoryTokens, longTermMemoryTokens, userPreferencesTokens, mcpServersTokens, uploadedSkillsTokens, uploadedDocumentsTokens, supplementalTokens, activeMessageCount, archivedMessageCount: Int
+    public let sessionMemory, longTermMemory, userPreferences, coreAction: String
     public let mcpServers: [UserMCPServer]
-    public let uploadedSkills: [UserUploadedContextItem]
-    public let uploadedDocuments: [UserUploadedContextItem]
+    public let uploadedSkills, uploadedDocuments: [UserUploadedContextItem]
     public let lastCompactedAt: Date?
     public let suggestionDetails: [ContextSuggestion]
     public let suggestions: [String]
-    public let coreAction: String
-    public var cacheInputTokens: Int? = nil
-    public var cachedInputTokens: Int? = nil
-    public var cacheWriteInputTokens: Int? = nil
-    public var promptCacheStatus: String? = nil
-    public var cacheHitRateBps: UInt16? = nil
-    public var cacheReportedRequests: UInt64? = nil
-    public var cacheUnreportedRequests: UInt64? = nil
+    public var cacheInputTokens, cachedInputTokens, cacheWriteInputTokens: Int?
+    public var promptCacheStatus, measuredRequestID, cacheDiagnosticRequestID, cacheDiagnosticAttemptID: String?
+    public var cacheHitRateBps: UInt16?
+    public var cacheReportedRequests, cacheUnreportedRequests: UInt64?
     public var hasCommittedTokenTotals = false
     public var hasEstimatedBreakdown = true
     public var contextIsEstimated = false
-    public var measuredRequestID: String? = nil
-    public var cacheDiagnosticRequestID: String? = nil
-    public var cacheDiagnosticAttemptID: String? = nil
 
     public static func withoutBreakdown() -> Self {
-        var value = Self(estimatedTokenLimit: 0, totalTokens: 0, percentage: 0,
-            activeMessageTokens: 0, sessionMemoryTokens: 0, longTermMemoryTokens: 0,
-            userPreferencesTokens: 0, mcpServersTokens: 0, uploadedSkillsTokens: 0,
-            uploadedDocumentsTokens: 0, supplementalTokens: 0, activeMessageCount: 0,
-            archivedMessageCount: 0, sessionMemory: "", longTermMemory: "", userPreferences: "",
-            mcpServers: [], uploadedSkills: [], uploadedDocuments: [], lastCompactedAt: nil,
-            suggestionDetails: [], suggestions: [], coreAction: "none")
+        var value = Self(estimatedTokenLimit: 0, totalTokens: 0, percentage: 0, activeMessageTokens: 0, sessionMemoryTokens: 0, longTermMemoryTokens: 0,
+            userPreferencesTokens: 0, mcpServersTokens: 0, uploadedSkillsTokens: 0, uploadedDocumentsTokens: 0, supplementalTokens: 0,
+            activeMessageCount: 0, archivedMessageCount: 0, sessionMemory: "", longTermMemory: "", userPreferences: "", coreAction: "none",
+            mcpServers: [], uploadedSkills: [], uploadedDocuments: [], lastCompactedAt: nil, suggestionDetails: [], suggestions: [])
         value.hasEstimatedBreakdown = false
         return value
     }
 
     public func replacingTokenTotals(
-        usedTokens: Int,
-        limitTokens: Int,
-        cacheInputTokens: Int? = nil,
-        cachedInputTokens: Int? = nil,
-        cacheWriteInputTokens: Int? = nil,
-        promptCacheStatus: String? = nil,
-        cacheHitRateBps: UInt16? = nil,
-        cacheReportedRequests: UInt64? = nil,
-        cacheUnreportedRequests: UInt64? = nil,
-        hasCommittedTokenTotals: Bool = true,
-        contextIsEstimated: Bool = false,
-        measuredRequestID: String? = nil,
-        cacheDiagnosticRequestID: String? = nil,
-        cacheDiagnosticAttemptID: String? = nil
+        usedTokens: Int, limitTokens: Int, cacheInputTokens: Int? = nil, cachedInputTokens: Int? = nil, cacheWriteInputTokens: Int? = nil,
+        promptCacheStatus: String? = nil, cacheHitRateBps: UInt16? = nil, cacheReportedRequests: UInt64? = nil, cacheUnreportedRequests: UInt64? = nil,
+        hasCommittedTokenTotals: Bool = true, contextIsEstimated: Bool = false, measuredRequestID: String? = nil,
+        cacheDiagnosticRequestID: String? = nil, cacheDiagnosticAttemptID: String? = nil
     ) -> ConversationContextUsage {
-        let safeUsed = max(0, usedTokens)
-        let safeLimit = max(0, limitTokens)
+        let safeUsed = max(0, usedTokens), safeLimit = max(0, limitTokens)
         var result = ConversationContextUsage(
-            estimatedTokenLimit: safeLimit,
-            totalTokens: safeUsed,
+            estimatedTokenLimit: safeLimit, totalTokens: safeUsed,
             percentage: safeLimit > 0 ? Int(min(100, (Double(safeUsed) / Double(safeLimit) * 100).rounded())) : 0,
-            activeMessageTokens: activeMessageTokens,
-            sessionMemoryTokens: sessionMemoryTokens,
-            longTermMemoryTokens: longTermMemoryTokens,
-            userPreferencesTokens: userPreferencesTokens,
-            mcpServersTokens: mcpServersTokens,
-            uploadedSkillsTokens: uploadedSkillsTokens,
-            uploadedDocumentsTokens: uploadedDocumentsTokens,
-            supplementalTokens: supplementalTokens,
-            activeMessageCount: activeMessageCount,
-            archivedMessageCount: archivedMessageCount,
-            sessionMemory: sessionMemory,
-            longTermMemory: longTermMemory,
-            userPreferences: userPreferences,
-            mcpServers: mcpServers,
-            uploadedSkills: uploadedSkills,
-            uploadedDocuments: uploadedDocuments,
-            lastCompactedAt: lastCompactedAt,
-            suggestionDetails: suggestionDetails,
-            suggestions: suggestions,
-            coreAction: coreAction
+            activeMessageTokens: activeMessageTokens, sessionMemoryTokens: sessionMemoryTokens, longTermMemoryTokens: longTermMemoryTokens,
+            userPreferencesTokens: userPreferencesTokens, mcpServersTokens: mcpServersTokens, uploadedSkillsTokens: uploadedSkillsTokens,
+            uploadedDocumentsTokens: uploadedDocumentsTokens, supplementalTokens: supplementalTokens, activeMessageCount: activeMessageCount,
+            archivedMessageCount: archivedMessageCount, sessionMemory: sessionMemory, longTermMemory: longTermMemory,
+            userPreferences: userPreferences, coreAction: coreAction, mcpServers: mcpServers, uploadedSkills: uploadedSkills,
+            uploadedDocuments: uploadedDocuments, lastCompactedAt: lastCompactedAt, suggestionDetails: suggestionDetails, suggestions: suggestions
         )
-        result.cacheInputTokens = cacheInputTokens
-        result.cachedInputTokens = cachedInputTokens
-        result.cacheWriteInputTokens = cacheWriteInputTokens
-        result.promptCacheStatus = promptCacheStatus
-        result.contextIsEstimated = contextIsEstimated
-        result.measuredRequestID = measuredRequestID
-        result.cacheDiagnosticRequestID = cacheDiagnosticRequestID
-        result.cacheDiagnosticAttemptID = cacheDiagnosticAttemptID
-        result.cacheHitRateBps = cacheHitRateBps
-        result.cacheReportedRequests = cacheReportedRequests
-        result.cacheUnreportedRequests = cacheUnreportedRequests
-        result.hasCommittedTokenTotals = hasCommittedTokenTotals && safeLimit > 0
-        result.hasEstimatedBreakdown = hasEstimatedBreakdown
+        result.cacheInputTokens = cacheInputTokens; result.cachedInputTokens = cachedInputTokens; result.cacheWriteInputTokens = cacheWriteInputTokens
+        result.promptCacheStatus = promptCacheStatus; result.contextIsEstimated = contextIsEstimated; result.measuredRequestID = measuredRequestID
+        result.cacheDiagnosticRequestID = cacheDiagnosticRequestID; result.cacheDiagnosticAttemptID = cacheDiagnosticAttemptID
+        result.cacheHitRateBps = cacheHitRateBps; result.cacheReportedRequests = cacheReportedRequests; result.cacheUnreportedRequests = cacheUnreportedRequests
+        result.hasCommittedTokenTotals = hasCommittedTokenTotals && safeLimit > 0; result.hasEstimatedBreakdown = hasEstimatedBreakdown
         return result
     }
 }
 
 nonisolated public struct ContextMemorySearchHit: Identifiable, Equatable {
-    nonisolated public enum Source: String {
-        case sessionMemory = "session_memory"
-        case compactSnapshot = "compact_snapshot"
-        case archivedMessage = "archived_message"
-    }
-
-    public var id: String {
-        "\(source.rawValue)-\(referenceID)-\(score)-\(createdAt?.timeIntervalSince1970 ?? 0)"
-    }
-
+    nonisolated public enum Source: String { case sessionMemory = "session_memory", compactSnapshot = "compact_snapshot", archivedMessage = "archived_message" }
+    public var id: String { "\(source.rawValue)-\(referenceID)-\(score)-\(createdAt?.timeIntervalSince1970 ?? 0)" }
     public let source: Source
-    public let sourceLabel: String
+    public let sourceLabel, preview, referenceID: String
     public let score: Int
-    public let preview: String
-    public let referenceID: String
     public let createdAt: Date?
 }
 
@@ -1014,25 +701,24 @@ public final class DefaultContextManager {
         let captured=(client as? ModelService)?.captureAuxiliaryProvider()
         var provider:LLMClient = captured?.provider ?? client
         if let remote=provider as? WebAgentProvider {provider=try await remote.freezeAuxiliaryModel()}
-        let profile:IOSCanonicalModelProfile? = try conversation.selectedModelInfo.flatMap { selected in
-            let value=try store.executeRemoteJournalCommand(.object(["type":.string("model"),
-                "command":.object(["type":.string("get_profile"),"id":.string(selected.id)])]))
-            return try JSONDecoder().decode(IOSCanonicalModelProfile?.self,from:JSONEncoder().encode(value))
+        let profile: IOSCanonicalModelProfile? = try conversation.selectedModelInfo.flatMap { selected in
+            let value = try store.executeRemoteJournalCommand(.object(["type": .string("model"), "command": .object(["type": .string("get_profile"), "id": .string(selected.id)])]))
+            return try AppleJSONCodec.decoder.decode(IOSCanonicalModelProfile?.self, from: AppleJSONCodec.encoder.encode(value))
         }
-        if let physical=provider as? OpenAIProvider,let profile {
-            guard profile.modelName==physical.auxiliaryModelIdentity else {throw ContextOutboundPreparationError.coreUnavailable}
+        if let physical = provider as? OpenAIProvider, let profile {
+            guard profile.modelName == physical.auxiliaryModelIdentity else { throw ContextOutboundPreparationError.coreUnavailable }
         }
-        let frozenRevision=profile.map {UInt64(max(0,$0.revision))} ?? captured?.revision ?? 0
+        let frozenRevision = profile.map { UInt64(max(0, $0.revision)) } ?? captured?.revision ?? 0
         func field(_ object: [String: AgentCoreJSONValue], _ key: String) -> String? {
             if case .string(let value)? = object[key] { return value }; return nil
         }
         func step(_ value: [String: AgentCoreJSONValue]) throws -> [String: AgentCoreJSONValue] {
-            guard case .object(let result) = try store.executeRemoteJournalCommand(.object([
-                "type": .string("step_compaction_summary"), "step": .object(value)
-            ])) else { throw ContextOutboundPreparationError.coreUnavailable }
+            guard case .object(let result) = try store.executeRemoteJournalCommand(.object(["type": .string("step_compaction_summary"), "step": .object(value)])) else {
+                throw ContextOutboundPreparationError.coreUnavailable
+            }
             return result
         }
-        var source = try JSONDecoder().decode([AgentCoreJSONValue].self, from: JSONEncoder().encode(archive.messages))
+        var source = try AppleJSONCodec.decoder.decode([AgentCoreJSONValue].self, from: AppleJSONCodec.encoder.encode(archive.messages))
         if let previous = archive.existingSummary, !previous.isEmpty {
             source.insert(.object(["role": .string("assistant"), "content": .string(previous)]), at: 0)
         }
@@ -1133,75 +819,36 @@ public final class DefaultContextManager {
         }
 
         if access?.blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue) != true, PersonalIntelligenceCore.isMemorySelectionAvailable {
-            let formatter = ISO8601DateFormatter()
             let records = profile.activeMemoryRecords.map { memory in
                 let provenanceKind: CoreMemoryProvenanceKind = switch memory.provenance.source {
-                case "manual_profile_edit": .explicitUser
-                case "assistant_memory_tool": .agentInference
-                default: .other
+                case "manual_profile_edit": .explicitUser; case "assistant_memory_tool": .agentInference; default: .other
                 }
-                let retention: CoreMemoryRetention = switch memory.retention {
-                case .durable: .permanent
-                case .session, .ephemeral: .session
-                }
+                let retention: CoreMemoryRetention = memory.retention == .durable ? .permanent : .session
                 return CoreMemoryRecord(
-                    id: memory.id,
-                    owner: memory.owner,
-                    namespace: .personal,
-                    scope: .global,
-                    kind: memory.kind == .procedural ? .preference : .reference,
-                    content: memory.text,
-                    tags: [memory.namespace.rawValue, memory.kind.rawValue],
-                    confidence: memory.confidence ?? 0.6,
-                    importance: 0.5,
-                    sensitivity: memory.sensitivity,
-                    retention: retention,
-                    supersedes: memory.supersedes,
+                    id: memory.id, owner: memory.owner, namespace: .personal, scope: .global,
+                    kind: memory.kind == .procedural ? .preference : .reference, content: memory.text,
+                    tags: [memory.namespace.rawValue, memory.kind.rawValue], confidence: memory.confidence ?? 0.6,
+                    importance: 0.5, sensitivity: memory.sensitivity, retention: retention, supersedes: memory.supersedes,
                     provenance: CoreMemoryProvenance(
-                        kind: provenanceKind,
-                        source: memory.provenance.sourceID ?? "nola://memory/\(memory.id)",
-                        sessionID: memory.provenance.conversationID?.uuidString,
-                        turnID: memory.provenance.messageID?.uuidString,
-                        observedAt: memory.observedAt.map { formatter.string(from: $0) }
+                        kind: provenanceKind, source: memory.provenance.sourceID ?? "nola://memory/\(memory.id)",
+                        sessionID: memory.provenance.conversationID?.uuidString, turnID: memory.provenance.messageID?.uuidString,
+                        observedAt: memory.observedAt.map { AppleJSONCodec.iso8601String(from: $0) }
                     )
                 )
             }
-            guard let plan = PersonalIntelligenceCore.selectMemories(
-                CoreMemorySelectionInput(
-                    policy: CoreMemoryPolicy(
-                        longTermEnabled: true,
-                        automaticExtractionEnabled: true,
-                        searchLimit: 20,
-                        minimumConfidence: 0.5,
-                        maximumAgeDays: 365
-                    ),
-                    records: records,
-                    mode: .residentProfile,
-                    allowedNamespaces: [.personal],
-                    includeSessionRetention: false,
-                    now: formatter.string(from: Date()),
-                    maximumInputTokens: 1_024,
-                    tokenAccounting: .coreEstimate
-                )
-            ) else { throw ContextOutboundPreparationError.coreUnavailable }
-            let selected = plan.selected
-            for memory in selected {
+            guard let plan = PersonalIntelligenceCore.selectMemories(CoreMemorySelectionInput(
+                policy: CoreMemoryPolicy(longTermEnabled: true, automaticExtractionEnabled: true, searchLimit: 20, minimumConfidence: 0.5, maximumAgeDays: 365),
+                records: records, mode: .residentProfile, allowedNamespaces: [.personal], includeSessionRetention: false,
+                now: AppleJSONCodec.iso8601String(from: Date()), maximumInputTokens: 1_024, tokenAccounting: .coreEstimate
+            )) else { throw ContextOutboundPreparationError.coreUnavailable }
+            for memory in plan.selected {
                 let content = memory.requiresCurrentStateVerification
                     ? memory.record.content + "\n\n[Verify mutable current state before relying on this memory.]"
                     : memory.record.content
-                components.append(
-                    Self.durableMemoryComponent(
-                        id: "profile:memory:\(memory.record.id)",
-                        content: content,
-                        source: .init(
-                            platform: .ios,
-                            uri: memory.record.provenance.source,
-                            title: "Long-term memory",
-                            observedAt: memory.record.provenance.observedAt,
-                            authorization: "internal"
-                        )
-                    )
-                )
+                components.append(Self.durableMemoryComponent(
+                    id: "profile:memory:\(memory.record.id)", content: content,
+                    source: .init(platform: .ios, uri: memory.record.provenance.source, title: "Long-term memory", observedAt: memory.record.provenance.observedAt, authorization: "internal")
+                ))
             }
         }
         if access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) != true { append(.sessionMemory, "conversation:\(conversation.id.uuidString):session_memory", conversation.sessionMemory) }
@@ -1306,167 +953,72 @@ public final class DefaultContextManager {
     }
 
     private func buildContextSuggestionDetails(
-        percentage: Int,
-        totalTokens: Int,
-        tokenLimit: Int,
-        activeMessageTokens: Int,
-        activeMessageCount: Int,
-        sessionMemoryTokens: Int,
-        longTermMemoryTokens: Int,
-        userPreferencesTokens: Int,
-        mcpServersTokens: Int,
-        uploadedSkillsTokens: Int,
-        uploadedDocumentsTokens: Int,
-        supplementalTokens: Int,
-        archivedMessageCount: Int
+        percentage: Int, totalTokens: Int, tokenLimit: Int, activeMessageTokens: Int, activeMessageCount: Int,
+        sessionMemoryTokens: Int, longTermMemoryTokens: Int, userPreferencesTokens: Int, mcpServersTokens: Int,
+        uploadedSkillsTokens: Int, uploadedDocumentsTokens: Int, supplementalTokens: Int, archivedMessageCount: Int
     ) -> [ConversationContextUsage.ContextSuggestion] {
-        let safeTotalTokens = max(1, totalTokens)
-        let uploadedContextTokens = uploadedSkillsTokens + uploadedDocumentsTokens
-        let activeShare = Int(round((Double(activeMessageTokens) / Double(safeTotalTokens)) * 100.0))
-        let supplementalShare = Int(round((Double(supplementalTokens) / Double(safeTotalTokens)) * 100.0))
-
-        var suggestions: [ConversationContextUsage.ContextSuggestion] = []
-        var seenTitles = Set<String>()
-
-        func addSuggestion(
-            _ severity: ConversationContextUsage.ContextSuggestion.Severity,
-            _ title: String,
-            _ detail: String,
-            _ estimatedSavingsTokens: Int
-        ) {
-            guard !seenTitles.contains(title) else { return }
-            seenTitles.insert(title)
-            suggestions.append(
-                ConversationContextUsage.ContextSuggestion(
-                    severity: severity,
-                    title: title,
-                    detail: detail,
-                    estimatedSavingsTokens: max(0, estimatedSavingsTokens)
-                )
-            )
+        let safeTotal = max(1, totalTokens)
+        let uploadedTokens = uploadedSkillsTokens + uploadedDocumentsTokens
+        let activeShare = Int(round((Double(activeMessageTokens) / Double(safeTotal)) * 100.0))
+        let supplementalShare = Int(round((Double(supplementalTokens) / Double(safeTotal)) * 100.0))
+        var suggestions: [ConversationContextUsage.ContextSuggestion] = [], seenTitles = Set<String>()
+        func loc(_ key: String, _ fallback: String) -> String { NSLocalizedString(key, value: fallback, comment: "") }
+        func add(_ severity: ConversationContextUsage.ContextSuggestion.Severity, _ title: String, _ detail: String, _ savings: Int) {
+            guard seenTitles.insert(title).inserted else { return }
+            suggestions.append(.init(severity: severity, title: title, detail: detail, estimatedSavingsTokens: max(0, savings)))
         }
-
         if percentage >= 90 {
-            addSuggestion(
-                .high,
-                NSLocalizedString("context.suggestion.near_limit.title", value: "Context near limit", comment: "Context near limit suggestion title"),
-                String(
-                    format: NSLocalizedString("context.suggestion.near_limit.detail", value: "Currently around %d/%d tokens. Compact first before continuing long-chain reasoning.", comment: "Context near limit suggestion detail"),
-                    totalTokens,
-                    tokenLimit
-                ),
-                max(1_500, Int(Double(activeMessageTokens) * 0.35))
-            )
+            add(.high, loc("context.suggestion.near_limit.title", "Context near limit"),
+                String(format: loc("context.suggestion.near_limit.detail", "Currently around %d/%d tokens. Compact first before continuing long-chain reasoning."), totalTokens, tokenLimit),
+                max(1_500, Int(Double(activeMessageTokens) * 0.35)))
         } else if percentage >= 75 {
-            addSuggestion(
-                .medium,
-                NSLocalizedString("context.suggestion.high_watermark.title", value: "Context usage is high", comment: "High context usage suggestion title"),
-                String(
-                    format: NSLocalizedString("context.suggestion.high_watermark.detail", value: "Currently around %d/%d tokens. Compact early to avoid truncation on upcoming requests.", comment: "High context usage suggestion detail"),
-                    totalTokens,
-                    tokenLimit
-                ),
-                max(1_000, Int(Double(activeMessageTokens) * 0.28))
-            )
+            add(.medium, loc("context.suggestion.high_watermark.title", "Context usage is high"),
+                String(format: loc("context.suggestion.high_watermark.detail", "Currently around %d/%d tokens. Compact early to avoid truncation on upcoming requests."), totalTokens, tokenLimit),
+                max(1_000, Int(Double(activeMessageTokens) * 0.28)))
         }
-
         if activeMessageTokens >= 4_000 && activeShare >= 45 {
-            addSuggestion(
-                .medium,
-                NSLocalizedString("context.suggestion.active_messages.title", value: "Active messages using high share", comment: "Active messages high share suggestion title"),
-                String(
-                    format: NSLocalizedString("context.suggestion.active_messages.detail", value: "Active messages account for about %d%% of context (%d messages). Consider folding earlier turns.", comment: "Active messages high share suggestion detail"),
-                    activeShare,
-                    activeMessageCount
-                ),
-                max(900, Int(Double(activeMessageTokens) * 0.25))
-            )
+            add(.medium, loc("context.suggestion.active_messages.title", "Active messages using high share"),
+                String(format: loc("context.suggestion.active_messages.detail", "Active messages account for about %d%% of context (%d messages). Consider folding earlier turns."), activeShare, activeMessageCount),
+                max(900, Int(Double(activeMessageTokens) * 0.25)))
         }
-
         if sessionMemoryTokens >= 5_000 {
-            addSuggestion(
-                .medium,
-                NSLocalizedString("context.suggestion.session_memory.title", value: "Session memory is long", comment: "Session memory long suggestion title"),
-                NSLocalizedString("context.suggestion.session_memory.detail", value: "Remove completed stages and duplicate constraints; keep facts, decisions, and open items.", comment: "Session memory long suggestion detail"),
-                max(500, Int(Double(sessionMemoryTokens) * 0.2))
-            )
+            add(.medium, loc("context.suggestion.session_memory.title", "Session memory is long"),
+                loc("context.suggestion.session_memory.detail", "Remove completed stages and duplicate constraints; keep facts, decisions, and open items."),
+                max(500, Int(Double(sessionMemoryTokens) * 0.2)))
         }
-
-        if uploadedContextTokens >= 4_000 {
-            addSuggestion(
-                .medium,
-                NSLocalizedString("context.suggestion.uploaded_context.title", value: "Uploaded skills/documents using high share", comment: "Uploaded context high share suggestion title"),
-                NSLocalizedString("context.suggestion.uploaded_context.detail", value: "Enable only the items needed for the current task and disable the rest.", comment: "Uploaded context high share suggestion detail"),
-                max(600, Int(Double(uploadedContextTokens) * 0.35))
-            )
+        if uploadedTokens >= 4_000 {
+            add(.medium, loc("context.suggestion.uploaded_context.title", "Uploaded skills/documents using high share"),
+                loc("context.suggestion.uploaded_context.detail", "Enable only the items needed for the current task and disable the rest."),
+                max(600, Int(Double(uploadedTokens) * 0.35)))
         }
-
         if longTermMemoryTokens >= 2_000 {
-            addSuggestion(
-                .low,
-                NSLocalizedString("context.suggestion.long_term_memory.title", value: "Long-term memory can be trimmed", comment: "Long-term memory trim suggestion title"),
-                NSLocalizedString("context.suggestion.long_term_memory.detail", value: "Keep only stable cross-session facts and avoid saving one-off goals to long-term memory.", comment: "Long-term memory trim suggestion detail"),
-                max(200, Int(Double(longTermMemoryTokens) * 0.15))
-            )
+            add(.low, loc("context.suggestion.long_term_memory.title", "Long-term memory can be trimmed"),
+                loc("context.suggestion.long_term_memory.detail", "Keep only stable cross-session facts and avoid saving one-off goals to long-term memory."),
+                max(200, Int(Double(longTermMemoryTokens) * 0.15)))
         }
-
         if userPreferencesTokens >= 1_500 {
-            addSuggestion(
-                .low,
-                NSLocalizedString("context.suggestion.user_preferences.title", value: "User preferences can be simplified", comment: "User preferences simplify suggestion title"),
-                NSLocalizedString("context.suggestion.user_preferences.detail", value: "Keep a few stable output style rules; place temporary preferences in the current conversation.", comment: "User preferences simplify suggestion detail"),
-                max(150, Int(Double(userPreferencesTokens) * 0.2))
-            )
+            add(.low, loc("context.suggestion.user_preferences.title", "User preferences can be simplified"),
+                loc("context.suggestion.user_preferences.detail", "Keep a few stable output style rules; place temporary preferences in the current conversation."),
+                max(150, Int(Double(userPreferencesTokens) * 0.2)))
         }
-
         if mcpServersTokens >= 2_500 {
-            addSuggestion(
-                .low,
-                NSLocalizedString("context.suggestion.mcp_servers.title", value: "MCP descriptions are verbose", comment: "MCP descriptions verbose suggestion title"),
-                NSLocalizedString("context.suggestion.mcp_servers.detail", value: "Shorten endpoint descriptions to keep only the key details needed for tool calls.", comment: "MCP descriptions verbose suggestion detail"),
-                max(200, Int(Double(mcpServersTokens) * 0.2))
-            )
+            add(.low, loc("context.suggestion.mcp_servers.title", "MCP descriptions are verbose"),
+                loc("context.suggestion.mcp_servers.detail", "Shorten endpoint descriptions to keep only the key details needed for tool calls."),
+                max(200, Int(Double(mcpServersTokens) * 0.2)))
         }
-
         if supplementalTokens >= 3_000 && supplementalShare >= 20 {
-            addSuggestion(
-                .info,
-                NSLocalizedString("context.suggestion.supplemental.title", value: "Supplemental system context share is high", comment: "Supplemental context high share suggestion title"),
-                String(
-                    format: NSLocalizedString("context.suggestion.supplemental.detail", value: "Supplemental context accounts for about %d%%. Narrow data source injection scope if needed.", comment: "Supplemental context high share suggestion detail"),
-                    supplementalShare
-                ),
-                0
-            )
+            add(.info, loc("context.suggestion.supplemental.title", "Supplemental system context share is high"),
+                String(format: loc("context.suggestion.supplemental.detail", "Supplemental context accounts for about %d%%. Narrow data source injection scope if needed."), supplementalShare), 0)
         }
-
         if archivedMessageCount > 0 {
-            addSuggestion(
-                .info,
-                NSLocalizedString("context.suggestion.archived_messages.title", value: "Earlier messages folded", comment: "Archived messages folded suggestion title"),
-                String(
-                    format: NSLocalizedString("context.suggestion.archived_messages.detail", value: "%d earlier messages have been removed from model context while remaining in local history.", comment: "Archived messages folded suggestion detail"),
-                    archivedMessageCount
-                ),
-                0
-            )
+            add(.info, loc("context.suggestion.archived_messages.title", "Earlier messages folded"),
+                String(format: loc("context.suggestion.archived_messages.detail", "%d earlier messages have been removed from model context while remaining in local history."), archivedMessageCount), 0)
         }
-
         if suggestions.isEmpty && percentage <= 55 {
-            addSuggestion(
-                .info,
-                NSLocalizedString("context.suggestion.healthy.title", value: "Context status is healthy", comment: "Healthy context suggestion title"),
-                NSLocalizedString("context.suggestion.healthy.detail", value: "No compaction needed right now; continue your current workflow.", comment: "Healthy context suggestion detail"),
-                0
-            )
+            add(.info, loc("context.suggestion.healthy.title", "Context status is healthy"),
+                loc("context.suggestion.healthy.detail", "No compaction needed right now; continue your current workflow."), 0)
         }
-
-        return suggestions.sorted {
-            if $0.severity.priority != $1.severity.priority {
-                return $0.severity.priority > $1.severity.priority
-            }
-            return $0.estimatedSavingsTokens > $1.estimatedSavingsTokens
-        }
+        return suggestions.sorted { $0.severity.priority != $1.severity.priority ? $0.severity.priority > $1.severity.priority : $0.estimatedSavingsTokens > $1.estimatedSavingsTokens }
     }
 
     private func memoryQueryTerms(_ query: String) -> [String] {
@@ -1531,231 +1083,87 @@ public final class DefaultContextManager {
         return snippet
     }
 
-    public func searchRawMemory(
-        for conversationId: UUID,
-        query: String,
-        limit: Int = 12
-    ) async throws -> [ContextMemorySearchHit] {
-        guard let conversation = try store.getConversation(conversationId: conversationId) else {
-            return []
-        }
+    public func searchRawMemory(for conversationId: UUID, query: String, limit: Int = 12) async throws -> [ContextMemorySearchHit] {
+        guard let conversation = try store.getConversation(conversationId: conversationId) else { return [] }
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let terms = memoryQueryTerms(normalized)
-        let hasQuery = !normalized.isEmpty
-        let safeLimit = max(1, min(limit, 50))
-
+        let terms = memoryQueryTerms(normalized), hasQuery = !normalized.isEmpty, safeLimit = max(1, min(limit, 50))
         let messages = try store.getMessages(conversationId: conversationId, limit: 0)
         var hits: [ContextMemorySearchHit] = []
-
-        func appendHit(
-            source: ContextMemorySearchHit.Source,
-            sourceLabel: String,
-            text: String,
-            createdAt: Date?,
-            score: Int,
-            referenceID: String
-        ) {
+        func appendHit(_ source: ContextMemorySearchHit.Source, label: String, text: String, at: Date?, score: Int, ref: String) {
             let preview = memoryPreview(text: text, query: normalized, terms: terms)
             guard !preview.isEmpty else { return }
-            hits.append(
-                ContextMemorySearchHit(
-                    source: source,
-                    sourceLabel: sourceLabel,
-                    score: max(0, score),
-                    preview: preview,
-                    referenceID: referenceID,
-                    createdAt: createdAt
-                )
-            )
+            hits.append(.init(source: source, sourceLabel: label, preview: preview, referenceID: ref, score: max(0, score), createdAt: at))
         }
-
         let sessionText = conversation.sessionMemory.trimmingCharacters(in: .whitespacesAndNewlines)
         let sessionScore = hasQuery ? memoryMatchScore(text: sessionText, query: normalized, terms: terms) : 0
         if !sessionText.isEmpty && (sessionScore > 0 || !hasQuery) {
-            appendHit(
-                source: .sessionMemory,
-                sourceLabel: "Session memory",
-                text: sessionText,
-                createdAt: conversation.lastCompactedAt ?? conversation.lastActiveAt,
-                score: sessionScore,
-                referenceID: conversation.id.uuidString
-            )
+            appendHit(.sessionMemory, label: "Session memory", text: sessionText, at: conversation.lastCompactedAt ?? conversation.lastActiveAt, score: sessionScore, ref: conversation.id.uuidString)
         }
-
         for entry in conversation.compactedMemoryEntries.reversed() {
-            let combinedText = [entry.summary, entry.rawExcerpt]
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
-            guard !combinedText.isEmpty else { continue }
-            let score = hasQuery ? memoryMatchScore(text: combinedText, query: normalized, terms: terms) : 0
+            let combined = [entry.summary, entry.rawExcerpt].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
+            guard !combined.isEmpty else { continue }
+            let score = hasQuery ? memoryMatchScore(text: combined, query: normalized, terms: terms) : 0
             if score > 0 || !hasQuery {
-                appendHit(
-                    source: .compactSnapshot,
-                    sourceLabel: NSLocalizedString("context.search.source.compact_snapshot", value: "Compact snapshot", comment: "Context search source label for compact snapshot"),
-                    text: combinedText,
-                    createdAt: entry.createdAt,
-                    score: score,
-                    referenceID: entry.id.uuidString
-                )
+                appendHit(.compactSnapshot, label: NSLocalizedString("context.search.source.compact_snapshot", value: "Compact snapshot", comment: ""), text: combined, at: entry.createdAt, score: score, ref: entry.id.uuidString)
             }
         }
-
-        let archivedMessageIDs = archivedMessageIDs(in: conversation)
-        for msg in messages where archivedMessageIDs.contains(msg.canonicalMessageID) {
+        let archivedIDs = archivedMessageIDs(in: conversation)
+        for msg in messages where archivedIDs.contains(msg.canonicalMessageID) {
             let content = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty else { continue }
             let score = hasQuery ? memoryMatchScore(text: content, query: normalized, terms: terms) : 0
             if score > 0 {
-                appendHit(
-                    source: .archivedMessage,
-                    sourceLabel: NSLocalizedString("context.search.source.archived_message", value: "Folded message", comment: "Context search source label for archived message"),
-                    text: content,
-                    createdAt: msg.createdAt,
-                    score: score,
-                    referenceID: msg.id.uuidString
-                )
+                appendHit(.archivedMessage, label: NSLocalizedString("context.search.source.archived_message", value: "Folded message", comment: ""), text: content, at: msg.createdAt, score: score, ref: msg.id.uuidString)
             }
         }
-
-        return hits
-            .sorted {
-                if $0.score != $1.score {
-                    return $0.score > $1.score
-                }
-                return ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast)
-            }
-            .prefix(safeLimit)
-            .map { $0 }
+        return Array(hits.sorted { $0.score != $1.score ? $0.score > $1.score : ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }.prefix(safeLimit))
     }
 
     public func estimateContextUsage(for conversationId: UUID, maxTokens: Int) async throws -> ConversationContextUsage {
         let messages = try store.getMessages(conversationId: conversationId, limit: 0)
         guard let conversation = try store.getConversation(conversationId: conversationId) else {
-            return ConversationContextUsage(
-                estimatedTokenLimit: maxTokens,
-                totalTokens: 0,
-                percentage: 0,
-                activeMessageTokens: 0,
-                sessionMemoryTokens: 0,
-                longTermMemoryTokens: 0,
-                userPreferencesTokens: 0,
-                mcpServersTokens: 0,
-                uploadedSkillsTokens: 0,
-                uploadedDocumentsTokens: 0,
-                supplementalTokens: 0,
-                activeMessageCount: 0,
-                archivedMessageCount: 0,
-                sessionMemory: "",
-                longTermMemory: "",
-                userPreferences: "",
-                mcpServers: [],
-                uploadedSkills: [],
-                uploadedDocuments: [],
-                lastCompactedAt: nil,
-                suggestionDetails: [],
-                suggestions: [],
-                coreAction: "ready"
-            )
+            return ConversationContextUsage(estimatedTokenLimit: maxTokens, totalTokens: 0, percentage: 0, activeMessageTokens: 0, sessionMemoryTokens: 0, longTermMemoryTokens: 0,
+                userPreferencesTokens: 0, mcpServersTokens: 0, uploadedSkillsTokens: 0, uploadedDocumentsTokens: 0, supplementalTokens: 0,
+                activeMessageCount: 0, archivedMessageCount: 0, sessionMemory: "", longTermMemory: "", userPreferences: "", coreAction: "ready",
+                mcpServers: [], uploadedSkills: [], uploadedDocuments: [], lastCompactedAt: nil, suggestionDetails: [], suggestions: [])
         }
-
         let profile = profileStore.loadProfile()
-        let archivedMessageIDs = archivedMessageIDs(in: conversation)
-        let activeMessages = messages.filter { !archivedMessageIDs.contains($0.canonicalMessageID) }
-        let archivedMessages = messages.filter { archivedMessageIDs.contains($0.canonicalMessageID) }
+        let archivedIDs = archivedMessageIDs(in: conversation)
+        let activeMessages = messages.filter { !archivedIDs.contains($0.canonicalMessageID) }
+        let archivedCount = messages.count - activeMessages.count
         let access = try (store as? LocalConversationStore)?.conversationAccess(for: conversation.id)
-        let usageComponents = try await coreComponents(
-            conversation: conversation,
-            profile: profile,
-            access: access
-        )
-        let prepared = AgentCoreContextEngine.contextPrepare(contextInput(
-            activeMessages: activeMessages,
-            components: usageComponents,
-            tools: [],
-            budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens),
-            mode: .normal,
+        let usageComponents = try await coreComponents(conversation: conversation, profile: profile, access: access)
+        guard let prepared = AgentCoreContextEngine.contextPrepare(contextInput(
+            activeMessages: activeMessages, components: usageComponents, tools: [],
+            budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens), mode: .normal,
             existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
-        ))
-        guard let prepared else {
-            throw ContextOutboundPreparationError.coreUnavailable
-        }
+        )) else { throw ContextOutboundPreparationError.coreUnavailable }
         func componentTokens(_ kinds: Set<AgentCoreContextComponentKind>) -> Int {
-            prepared.componentMetrics
-                .filter { kinds.contains($0.kind) }
-                .reduce(0) { $0 + $1.usedTokens }
+            prepared.componentMetrics.filter { kinds.contains($0.kind) }.reduce(0) { $0 + $1.usedTokens }
         }
-        let usedComponentTokens = prepared.componentMetrics.reduce(0) { $0 + $1.usedTokens }
-        let activeMessageTokens = max(0, prepared.metrics.messageTokens - usedComponentTokens)
-        let sessionMemoryTokens = componentTokens([.sessionMemory])
-        let longTermMemoryTokens = componentTokens([.memory])
-        let userPreferencesTokens = componentTokens([.userPreference])
-        let mcpServersTokens = componentTokens([.mcp])
-        let uploadedSkillsTokens = componentTokens([.skill])
-        let uploadedDocumentsTokens = componentTokens([.document])
-        let supplementalTokens = componentTokens([
-            .system,
-            .promptTemplate,
-            .personalIntelligence,
-            .attachment,
-            .webRetrieval,
-            .platformData
-        ])
-        let totalTokens = prepared.metrics.totalPromptTokens
-        let tokenLimit = prepared.metrics.promptTokenLimit
+        let activeMessageTokens = max(0, prepared.metrics.messageTokens - prepared.componentMetrics.reduce(0) { $0 + $1.usedTokens })
+        let sessionTokens = componentTokens([.sessionMemory]), longTermTokens = componentTokens([.memory]), prefTokens = componentTokens([.userPreference])
+        let mcpTokens = componentTokens([.mcp]), skillTokens = componentTokens([.skill]), docTokens = componentTokens([.document])
+        let suppTokens = componentTokens([.system, .promptTemplate, .personalIntelligence, .attachment, .webRetrieval, .platformData])
+        let totalTokens = prepared.metrics.totalPromptTokens, tokenLimit = prepared.metrics.promptTokenLimit
         let percentage = tokenLimit > 0 ? min(100, Int((Double(totalTokens) / Double(tokenLimit)) * 100.0)) : 0
-
         let suggestionDetails = buildContextSuggestionDetails(
-            percentage: percentage,
-            totalTokens: totalTokens,
-            tokenLimit: tokenLimit,
-            activeMessageTokens: activeMessageTokens,
-            activeMessageCount: activeMessages.count,
-            sessionMemoryTokens: sessionMemoryTokens,
-            longTermMemoryTokens: longTermMemoryTokens,
-            userPreferencesTokens: userPreferencesTokens,
-            mcpServersTokens: mcpServersTokens,
-            uploadedSkillsTokens: uploadedSkillsTokens,
-            uploadedDocumentsTokens: uploadedDocumentsTokens,
-            supplementalTokens: supplementalTokens,
-            archivedMessageCount: archivedMessages.count
+            percentage: percentage, totalTokens: totalTokens, tokenLimit: tokenLimit, activeMessageTokens: activeMessageTokens, activeMessageCount: activeMessages.count,
+            sessionMemoryTokens: sessionTokens, longTermMemoryTokens: longTermTokens, userPreferencesTokens: prefTokens, mcpServersTokens: mcpTokens,
+            uploadedSkillsTokens: skillTokens, uploadedDocumentsTokens: docTokens, supplementalTokens: suppTokens, archivedMessageCount: archivedCount
         )
-        let suggestions = suggestionDetails.map { detail in
-            let title = detail.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let body = detail.detail.trimmingCharacters(in: .whitespacesAndNewlines)
-            if title.isEmpty {
-                return body
-            }
-            if body.isEmpty {
-                return title
-            }
-            return "\(title)：\(body)"
+        let suggestions = suggestionDetails.map { d -> String in
+            let t = d.title.trimmingCharacters(in: .whitespacesAndNewlines), b = d.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? b : (b.isEmpty ? t : "\(t)：\(b)")
         }
-
         return ConversationContextUsage(
-            estimatedTokenLimit: tokenLimit,
-            totalTokens: totalTokens,
-            percentage: percentage,
-            activeMessageTokens: activeMessageTokens,
-            sessionMemoryTokens: sessionMemoryTokens,
-            longTermMemoryTokens: longTermMemoryTokens,
-            userPreferencesTokens: userPreferencesTokens,
-            mcpServersTokens: mcpServersTokens,
-            uploadedSkillsTokens: uploadedSkillsTokens,
-            uploadedDocumentsTokens: uploadedDocumentsTokens,
-            supplementalTokens: supplementalTokens,
-            activeMessageCount: activeMessages.count,
-            archivedMessageCount: archivedMessages.count,
-            sessionMemory: conversation.sessionMemory,
-            longTermMemory: profile.longTermMemory,
-            userPreferences: profile.userPreferences,
-            mcpServers: profile.mcpServers,
-            uploadedSkills: profile.uploadedSkills,
-            uploadedDocuments: profile.uploadedDocuments,
-            lastCompactedAt: conversation.lastCompactedAt,
-            suggestionDetails: suggestionDetails,
-            suggestions: suggestions,
-            coreAction: prepared.action
+            estimatedTokenLimit: tokenLimit, totalTokens: totalTokens, percentage: percentage, activeMessageTokens: activeMessageTokens,
+            sessionMemoryTokens: sessionTokens, longTermMemoryTokens: longTermTokens, userPreferencesTokens: prefTokens, mcpServersTokens: mcpTokens,
+            uploadedSkillsTokens: skillTokens, uploadedDocumentsTokens: docTokens, supplementalTokens: suppTokens,
+            activeMessageCount: activeMessages.count, archivedMessageCount: archivedCount, sessionMemory: conversation.sessionMemory,
+            longTermMemory: profile.longTermMemory, userPreferences: profile.userPreferences, coreAction: prepared.action,
+            mcpServers: profile.mcpServers, uploadedSkills: profile.uploadedSkills, uploadedDocuments: profile.uploadedDocuments,
+            lastCompactedAt: conversation.lastCompactedAt, suggestionDetails: suggestionDetails, suggestions: suggestions
         )
     }
 

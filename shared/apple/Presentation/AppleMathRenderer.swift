@@ -154,9 +154,11 @@ enum AppleMathRenderer {
     }
 
     #if os(macOS)
-    static func renderMath(latex: String, display: Bool) -> (image: NSImage, baselineOffset: CGFloat)? {
-        let fontSize: CGFloat = display ? 19.5 : 15.5
-        let key = "\(display ? "D" : "I"):\(Int(fontSize)):\(latex)" as NSString
+    static func renderMath(latex: String, display: Bool, fontScale: CGFloat = 1.0) -> (image: NSImage, baselineOffset: CGFloat)? {
+        let clampedScale = max(0.5, fontScale)
+        let fontSize: CGFloat = (display ? 19.5 : 15.5) * clampedScale
+        let scaleKey = Int((clampedScale * 100).rounded())
+        let key = "\(display ? "D" : "I"):\(scaleKey):\(latex)" as NSString
         if let cached = cache.object(forKey: key) { return (cached.image, cached.baselineOffset) }
         let rendered = containsNonLatinMathText(latex)
             ? renderComposite(latex: latex, display: display, fontSize: fontSize)
@@ -227,8 +229,9 @@ enum AppleMathRenderer {
         }
 
         #if os(macOS)
-        let baseFontSize: CGFloat = display ? 17.5 : 14.0
-        let scriptFontSize: CGFloat = display ? 12.5 : 10.5
+        let scale = fontSize / (display ? 19.5 : 15.5)
+        let baseFontSize: CGFloat = (display ? 17.5 : 14.0) * scale
+        let scriptFontSize: CGFloat = (display ? 12.5 : 10.5) * scale
         #else
         let baseFontSize = max(13, fontSize * 0.88)
         let scriptFontSize = max(10, fontSize * 0.64)
@@ -328,7 +331,8 @@ enum AppleMathRenderer {
     ) -> (image: PlatformImage, baselineOffset: CGFloat)? {
         let cleaned = plainFallbackText(latex)
         #if os(macOS)
-        let font = NSFont.systemFont(ofSize: display ? 17.5 : 14.5, weight: .regular)
+        let scale = fontSize / (display ? 19.5 : 15.5)
+        let font = NSFont.systemFont(ofSize: (display ? 17.5 : 14.5) * scale, weight: .regular)
         let attr = NSAttributedString(string: cleaned, attributes: [.font: font, .foregroundColor: NSColor.black])
         let size = attr.size()
         let padH: CGFloat = display ? 4 : 2, padV: CGFloat = display ? 4 : 1

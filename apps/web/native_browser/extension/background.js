@@ -1457,8 +1457,21 @@ async function trustedInteract(tab, kind, args) {
 
   if (kind === "type_text") {
     // Focusing one document and then sending tab-wide CDP text can type into a
-    // replacement document. Keep focus and text mutation in the same binding.
-    await focusEditableTarget(tab.id, args);
+    // replacement document. Keep focus and text mutation in the same binding for
+    // standard visible form controls; fall back to CDP debugger input for
+    // terminal/canvas surfaces (e.g. xterm.js, hidden .xterm-helper-textarea,
+    // <canvas>, [role="application"]).
+    try {
+      await focusEditableTarget(tab.id, args);
+    } catch (error) {
+      const msg = String(error && error.message ? error.message : "");
+      const canFallback =
+        error &&
+        error.actionStatus === "not_started" &&
+        (msg.includes("Target is not editable") || msg.includes("No matching target found"));
+      if (!canFallback) throw error;
+      await typeTextViaDebugger(tab.id, args, error);
+    }
     await sleep(350);
     return captureAfterAction({ tabId: tab.id, screenshot: args.screenshot !== false });
   }
@@ -1537,6 +1550,163 @@ async function resolveDragPoints(tabId, args) {
 
 async function focusEditableTarget(tabId, args) {
   return executeBoundPageInteraction(tabId, "type_text", args || {});
+}
+
+async function typeTextViaDebugger(tabId, args, originalError) {
+  const safeArgs = args || {};
+  await withDebugger(tabId, async (debuggee) => {
+    const clickPoint = async (x, y) => {
+      await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x,
+        y,
+        button: "none",
+        buttons: 0,
+      });
+      await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x,
+        y,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+      });
+      await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x,
+        y,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+    };
+
+    if (safeArgs.x !== undefined && safeArgs.y !== undefined) {
+      await clickPoint(Number(safeArgs.x), Number(safeArgs.y));
+    } else if (safeArgs.selector) {
+      const locateExpr = `(() => {
+        const sel = ${JSON.stringify(String(safeArgs.selector))};
+        const findInRoot = (root) => {
+          if (!root || !root.querySelector) return null;
+          let found = null;
+          try { found = root.querySelector(sel); } catch (_) { return null; }
+          if (found) return found;
+          for (const node of root.querySelectorAll("*")) {
+            if (node.shadowRoot) {
+              const nested = findInRoot(node.shadowRoot);
+              if (nested) return nested;
+            }
+          }
+          return null;
+        };
+        const el = findInRoot(document);
+        if (!el) return { found: false };
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          if (typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+          }
+          const r = el.getBoundingClientRect();
+          return { found: true, click: true, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }
+        if (typeof el.focus === "function") {
+          el.focus();
+          return { found: true, click: false };
+        }
+        return { found: false };
+      })()`;
+      const locateRes = await sendDebuggerCommand(debuggee, "Runtime.evaluate", {
+        expression: locateExpr,
+        returnByValue: true,
+      });
+      const located = locateRes && locateRes.result && locateRes.result.value;
+      if (!located || !located.found) {
+        throw originalError || notStartedError("No matching target found");
+      }
+      if (located.click) {
+        await clickPoint(located.x, located.y);
+      }
+    }
+
+    const inspectExpr = `(() => {
+      let el = document.activeElement;
+      while (el) {
+        const nested = (el.shadowRoot && el.shadowRoot.activeElement) || (el.contentDocument && el.contentDocument.activeElement);
+        if (!nested) break;
+        el = nested;
+      }
+      if (!el) return { ok: false, error: "No focused element" };
+      if (el.disabled || el.readOnly) return { ok: false, error: "Target is disabled or read-only" };
+      const tag = (el.tagName || "").toLowerCase();
+      const role = (el.getAttribute && (el.getAttribute("role") || "") || "").toLowerCase();
+      const isTextField = Boolean(
+        el.isContentEditable ||
+        tag === "textarea" ||
+        (tag === "input" && !["button", "submit", "reset", "checkbox", "radio", "file", "hidden", "image"].includes(el.type))
+      );
+      const hasFocusableTabIndex = Boolean(
+        el.hasAttribute && el.hasAttribute("tabindex") &&
+        parseInt(el.getAttribute("tabindex"), 10) >= 0 &&
+        tag !== "body" && tag !== "html"
+      );
+      const isTerminal = Boolean(
+        tag === "canvas" ||
+        role === "application" ||
+        role === "textbox" ||
+        (el.classList && (
+          el.classList.contains("xterm") ||
+          el.classList.contains("xterm-screen") ||
+          el.classList.contains("xterm-helper-textarea")
+        )) ||
+        hasFocusableTabIndex
+      );
+      if (!isTextField && !isTerminal) {
+        return { ok: false, error: "Focused element is not editable or a terminal surface" };
+      }
+      if (isTextField && ${Boolean(safeArgs.clear)}) {
+        if (tag === "textarea" || tag === "input") {
+          try { el.select(); } catch (_) {}
+        } else if (el.isContentEditable) {
+          try {
+            const range = el.ownerDocument.createRange();
+            range.selectNodeContents(el);
+            const sel = el.ownerDocument.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          } catch (_) {}
+        }
+      }
+      return { ok: true, mode: isTextField ? "text_field" : "terminal" };
+    })()`;
+    const inspectRes = await sendDebuggerCommand(debuggee, "Runtime.evaluate", {
+      expression: inspectExpr,
+      returnByValue: true,
+    });
+    const inspected = inspectRes && inspectRes.result && inspectRes.result.value;
+    if (!inspected || !inspected.ok) {
+      throw originalError || notStartedError((inspected && inspected.error) || "Target is not editable");
+    }
+
+    const text = String(safeArgs.text ?? "");
+    const pressEnter = Boolean(safeArgs.press_enter || safeArgs.submit);
+    if (inspected.mode === "text_field") {
+      if (text.length > 0) {
+        await sendDebuggerCommand(debuggee, "Input.insertText", { text });
+      } else if (safeArgs.clear) {
+        await dispatchDebuggerKey(debuggee, "Backspace");
+      }
+      if (pressEnter) {
+        await dispatchDebuggerKey(debuggee, "Enter");
+      }
+    } else {
+      if (text.length > 0) {
+        await dispatchDebuggerText(debuggee, text);
+      }
+      if (pressEnter) {
+        await dispatchDebuggerKey(debuggee, "Enter");
+      }
+    }
+  });
 }
 
 async function executeBoundPageInteraction(tabId, kind, args) {
@@ -1680,8 +1850,27 @@ async function dispatchDebuggerKey(debuggee, key, extra = {}) {
 }
 
 async function dispatchDebuggerText(debuggee, text) {
-  for (const char of String(text || "")) {
-    const definition = keyDefinition(char);
+  const chars = Array.from(String(text || ""));
+  for (let i = 0; i < chars.length; i += 1) {
+    const char = chars[i];
+    if (char === "\r") {
+      if (chars[i + 1] === "\n") i += 1;
+      await dispatchDebuggerKey(debuggee, "Enter");
+      continue;
+    }
+    if (char === "\n") {
+      await dispatchDebuggerKey(debuggee, "Enter");
+      continue;
+    }
+    if (char === "\t") {
+      await dispatchDebuggerKey(debuggee, "Tab");
+      continue;
+    }
+    if ((char.codePointAt(0) || 0) > 127) {
+      await sendDebuggerCommand(debuggee, "Input.insertText", { text: char });
+      continue;
+    }
+    const definition = char === " " ? keyDefinition("Space") : keyDefinition(char);
     await sendDebuggerCommand(debuggee, "Input.dispatchKeyEvent", {
       type: "rawKeyDown",
       key: definition.key,
