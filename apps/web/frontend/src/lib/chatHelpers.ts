@@ -228,8 +228,13 @@ export function mergeCanonicalWithPartialAssistant(
 ): V2Message[] {
     const base = canonicalMessages.map((m, idx) => (idx === canonicalMessages.length - 1 ? markRunningToolCallsFailed(m) : m));
     if (!hasAssistantOutput || !partialAssistant) return base;
-    if (base.length > preSendCount && base.slice(preSendCount).some(m => m.role === 'assistant')) return base;
-    return [...base, markRunningToolCallsFailed({ ...partialAssistant, streaming: false })];
+    if (base.length > preSendCount && base.slice(preSendCount).some(m => m.role === 'assistant' && !isEmptyAssistantMessage(m))) return base;
+    const merged = markRunningToolCallsFailed({ ...partialAssistant, streaming: false });
+    const last = base[base.length - 1];
+    if (last && isEmptyAssistantMessage(last)) {
+        return [...base.slice(0, -1), merged];
+    }
+    return [...base, merged];
 }
 
 export function shouldShowMessageBody(msg: V2Message): boolean {

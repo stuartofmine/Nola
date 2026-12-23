@@ -351,17 +351,33 @@ struct ChatCanonicalExecutionProcess: View {
     }
     private var isActivelyThinking: Bool { activeThinkingSummary != nil }
 
+    private static let headingPrefixRegex = try? NSRegularExpression(pattern: #"(?m)^\s*#{1,6}\s+"#)
+    private static let boldRegex = try? NSRegularExpression(pattern: #"\*\*(.+?)\*\*"#)
+    private static let inlineCodeRegex = try? NSRegularExpression(pattern: #"`([^`]+)`"#)
+    private static let multiNewlineRegex = try? NSRegularExpression(pattern: #"\n{3,}"#)
+
     private static func cleanLivePreview(_ raw: String) -> String {
-        raw.replacingOccurrences(of: #"(?m)^\s*#{1,6}\s+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\*\*(.+?)\*\*"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var s = raw
+        if let re = headingPrefixRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+        }
+        if let re = boldRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+        }
+        if let re = inlineCodeRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "$1")
+        }
+        if let re = multiNewlineRegex {
+            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "\n\n")
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var activeThinkingHeading: String? {
         guard let detail = activeThinkingSummary else { return nil }
-        for rawLine in detail.components(separatedBy: .newlines).reversed() {
+        // Bound scan to the tail so 5+ minute reasoning streams stay O(1) on the main thread.
+        let tail = detail.count > 2048 ? String(detail.suffix(2048)) : detail
+        for rawLine in tail.split(separator: "\n", omittingEmptySubsequences: true).reversed() {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
             if line.hasPrefix("**") {
@@ -494,8 +510,10 @@ struct ChatCanonicalExecutionProcess: View {
 
             if let summary = activeThinkingSummary, !expanded {
                 liveThinkingPreview(summary)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: activeThinkingSummary != nil && !expanded)
         .onAppear { if isActivelyThinking { startShimmerIfNeeded() } }
         .onChange(of: hasStartedText) { _, started in
             if started && expanded { withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) { expanded = false } }
@@ -585,8 +603,12 @@ struct ChatCanonicalExecutionProcess: View {
     }
 
     private func liveThinkingPreview(_ summary: String) -> some View {
-        let previewText = Self.cleanLivePreview(summary)
-        let needsTopMask = previewText.count > 110 || previewText.components(separatedBy: .newlines).count > 3
+        // Slice to a bounded tail BEFORE running regexes and CoreText layout so long
+        // reasoning streams never starve the main thread or trigger Jetsam OOM / watchdog.
+        let tail = Self.liveReasoningTail(summary, maxChars: 1200, maxLines: 10)
+        let previewText = Self.cleanLivePreview(tail)
+        let needsTopMask = summary.count > 110 || previewText.split(separator: "\n", omittingEmptySubsequences: false).count > 3
+        let summaryByteCount = summary.utf8.count
         return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -602,7 +624,7 @@ struct ChatCanonicalExecutionProcess: View {
             .padding(.leading, 12)
             .overlay(alignment: .leading) { Rectangle().fill(DesignTokens.borderColor).frame(width: 2).padding(.leading, 7) }
             .padding(.top, 2).padding(.bottom, 6)
-            .onChange(of: summary) { _, _ in proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
+            .onChange(of: summaryByteCount) { _, _ in proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
             .onAppear { proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
         }
         .transition(.opacity)
@@ -755,12 +777,14 @@ private struct ChatBoundedReasoningScrollView: View {
 enum ChatThinkingDisclosurePolicy {
     static func initialExpanded(isFinished: Bool) -> Bool { !isFinished }
     static func expandedAfterStatusChange(current: Bool, isFinished: Bool, userChangedExpansion: Bool = false) -> Bool {
-        !isFinished && !userChangedExpansion ? true : current
+        if userChangedExpansion { return current }
+        return !isFinished
     }
 }
 
 struct ChatThinkingProcessView: View {
     let text: String; let isFinished: Bool; let isRetrieving: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded: Bool
     @State private var userChangedExpansion = false
 
@@ -795,9 +819,11 @@ struct ChatThinkingProcessView: View {
             .strokeBorder(DesignTokens.borderColor.opacity(isExpanded ? 0.8 : 0.45), lineWidth: 0.5))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.assistant.thinking")
+        .animation(reduceMotion ? nil : ReasoningMotion.surface, value: isExpanded)
         .onChange(of: isFinished) { _, finished in
-            isExpanded = ChatThinkingDisclosurePolicy.expandedAfterStatusChange(
+            let next = ChatThinkingDisclosurePolicy.expandedAfterStatusChange(
                 current: isExpanded, isFinished: finished, userChangedExpansion: userChangedExpansion)
+            withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) { isExpanded = next }
         }
     }
 }

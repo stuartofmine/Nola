@@ -11,9 +11,33 @@ use nola_types::{CapabilityDomain, ModelTier, ToolExecutionResult, ToolSchema, T
 use serde_json::{json, Value};
 
 use super::{
-    parse_reasoning_effort_strict, ExternalAgentOrchestrator, MergePolicy, WorkItemSpec,
-    WorkRoleKind, WorkspaceMode,
+    parse_reasoning_effort_strict, ExternalAgentOrchestrator, MergePolicy, OrchestrationRun,
+    WorkItem, WorkItemSpec, WorkRoleKind, WorkspaceMode, KIND_ORCHESTRATION_RUN,
+    KIND_ORCHESTRATION_WORK_ITEM,
 };
+
+fn ensure_run_owned_by_session(store: &Store, ctx: &ToolContext, run_id: &str) -> Result<(), String> {
+    let run: OrchestrationRun = store
+        .get_module_record(KIND_ORCHESTRATION_RUN, run_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("orchestration run '{run_id}' not found"))?;
+    if let Some(owner) = run.conversation_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if owner != ctx.session_id.trim() {
+            return Err(format!(
+                "orchestration run '{run_id}' does not belong to the active conversation"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_work_owned_by_session(store: &Store, ctx: &ToolContext, work_id: &str) -> Result<(), String> {
+    let item: WorkItem = store
+        .get_module_record(KIND_ORCHESTRATION_WORK_ITEM, work_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("work item '{work_id}' not found"))?;
+    ensure_run_owned_by_session(store, ctx, &item.run_id)
+}
 
 pub fn register_orchestration_tools(registry: &mut ToolRegistry, store: Store) {
     registry.register(Arc::new(DispatchExternalWorkTool { store: store.clone() }));
@@ -203,6 +227,9 @@ impl ToolHandler for AwaitExternalWorkTool {
         let Some(run_id) = args.str_any(&["run_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing run_id", None);
         };
+        if let Err(e) = ensure_run_owned_by_session(&self.store, ctx, run_id) {
+            return ToolExecutionResult::err_structured("forbidden", &e, None);
+        }
         let timeout_secs = args.u64_any(&["timeout_secs"])
             .unwrap_or(120);
         match ExternalAgentOrchestrator::global().await_run(
@@ -242,10 +269,13 @@ impl ToolHandler for SendExternalFollowupTool {
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let Some(work_id) = args.str_any(&["work_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing work_id", None);
         };
+        if let Err(e) = ensure_work_owned_by_session(&self.store, ctx, work_id) {
+            return ToolExecutionResult::err_structured("forbidden", &e, None);
+        }
         let Some(prompt) = args.str_any(&["prompt"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing prompt", None);
         };
@@ -283,10 +313,13 @@ impl ToolHandler for InspectWorkDiffTool {
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let Some(work_id) = args.str_any(&["work_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing work_id", None);
         };
+        if let Err(e) = ensure_work_owned_by_session(&self.store, ctx, work_id) {
+            return ToolExecutionResult::err_structured("forbidden", &e, None);
+        }
         match ExternalAgentOrchestrator::global().inspect_work_diff(&self.store, work_id) {
             Ok(report) => ToolExecutionResult::ok_structured(
                 serde_json::to_value(&report).unwrap_or(Value::Null),
@@ -322,10 +355,13 @@ impl ToolHandler for MergeOrDiscardWorkTool {
         }
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let Some(work_id) = args.str_any(&["work_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing work_id", None);
         };
+        if let Err(e) = ensure_work_owned_by_session(&self.store, ctx, work_id) {
+            return ToolExecutionResult::err_structured("forbidden", &e, None);
+        }
         let action = args.str_any(&["action"]).unwrap_or("merge");
         let res = match action {
             "discard" => ExternalAgentOrchestrator::global().discard_work_branch(&self.store, work_id),

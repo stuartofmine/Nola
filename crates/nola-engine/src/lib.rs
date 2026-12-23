@@ -22,6 +22,7 @@ pub mod policy;
 pub mod runtime;
 pub mod subagents;
 pub mod toolsets;
+pub mod verify_gate;
 
 pub use atif::AtifRecorder;
 pub use catalog::{ForceToolSet, ToolCatalog};
@@ -74,4 +75,10 @@ pub use subagents::{
     register_subagent_tools, ListExecutionTargetsTool, ParentSessionConfig, SubagentManager,
     SubagentObserver, SubagentSpawnOptions, SubagentTaskSnapshot, SubagentToolFactory, TaskStatus,
     WaitMode,
+};
+pub use verify_gate::{
+    audit_git_patch, clean_subprocess_env, is_hard_protected_rel_path, is_subpath_ci,
+    normalize_rel_path, paths_overlap_ci, preflight_cross_platform_paths, CapabilityGrant,
+    ClusterGateSnapshot, RoleProfile, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
+    VerifyTaskMode, HARD_PROTECTED_PREFIXES,
 };

@@ -79,12 +79,12 @@ impl NotificationKind {
             Self::ApprovalRequired | Self::QuestionPending | Self::RunBlocked => {
                 NotificationTier::Critical
             }
-            Self::OrchestrationReadyToMerge | Self::RunFailed | Self::OrchestrationFailed | Self::AutomationFailed => {
-                NotificationTier::Actionable
-            }
-            Self::LongTurnCompleted | Self::OrchestrationCompleted | Self::AutomationCompleted => {
-                NotificationTier::Digest
-            }
+            Self::OrchestrationReadyToMerge
+            | Self::RunFailed
+            | Self::OrchestrationFailed
+            | Self::AutomationFailed
+            | Self::AutomationCompleted => NotificationTier::Actionable,
+            Self::LongTurnCompleted | Self::OrchestrationCompleted => NotificationTier::Digest,
         }
     }
 }
@@ -112,8 +112,6 @@ pub fn is_blocked_passive_source(raw_source: &str) -> bool {
             | "birthday"
             | "birthdays"
             | "contacts"
-            | "reminder"
-            | "reminders"
             | "delegation_accepted"
             | "cancelled"
             | "canceled"
@@ -957,6 +955,12 @@ fn dispatch_in_tx(
         merged.dedupe_key = candidate.dedupe_key;
         merged.count = merged.count.saturating_add(1);
         merged.updated_at_ms = ts_ms;
+        if candidate.conversation_id.is_some() {
+            merged.conversation_id = candidate.conversation_id;
+        }
+        if candidate.run_id.is_some() {
+            merged.run_id = candidate.run_id;
+        }
         for (k, v) in candidate.params {
             merged.params.insert(k, v);
         }

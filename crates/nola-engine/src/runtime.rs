@@ -1229,6 +1229,8 @@ impl ConversationRuntime {
                 if entry.try_reserve(Arc::clone(&cancel_flag)) { return true; }
                 entry.phase == ConversationPhase::Cancelling
                     || entry.cancel_flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
+                    || entry.turn_slot_owner.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
+                    || (entry.turn_slot_owner.is_some() && entry.live_turn.is_none())
             };
             if !is_cancelling || std::time::Instant::now() >= deadline { return false; }
             std::thread::sleep(std::time::Duration::from_millis(25));

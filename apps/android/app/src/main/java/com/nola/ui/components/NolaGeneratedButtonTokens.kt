@@ -121,27 +121,27 @@ object NolaButtonTokens {
     val dark: NolaButtonPalette = NolaButtonPalette(
         primary =
             NolaButtonVariantTokens(
-                fill = Color(0xFF3F3F47),
-                hoverFill = Color(0xFF4C4C56),
-                pressedFill = Color(0xFF585864),
-                disabledFill = Color(0x0FFFFFFF),
-                border = Color(0x3DFFFFFF),
-                hoverBorder = Color(0x57FFFFFF),
-                disabledBorder = Color(0x14FFFFFF),
-                foreground = Color(0xFFF5F5F7),
-                disabledForeground = Color(0x6BFFFFFF),
+                fill = Color(0xFF2563EB),
+                hoverFill = Color(0xFF3B82F6),
+                pressedFill = Color(0xFF1D4ED8),
+                disabledFill = Color(0x243B82F6),
+                border = Color(0x8C60A5FA),
+                hoverBorder = Color(0xB893C5FD),
+                disabledBorder = Color(0x2960A5FA),
+                foreground = Color(0xFFFFFFFF),
+                disabledForeground = Color(0x73FFFFFF),
             ),
         secondary =
             NolaButtonVariantTokens(
-                fill = Color(0x0FFFFFFF),
-                hoverFill = Color(0x1CFFFFFF),
-                pressedFill = Color(0x29FFFFFF),
-                disabledFill = Color(0x0AFFFFFF),
-                border = Color(0x1FFFFFFF),
-                hoverBorder = Color(0x38FFFFFF),
-                disabledBorder = Color(0x14FFFFFF),
-                foreground = Color(0xFFF5F5F7),
-                disabledForeground = Color(0x7AFFFFFF),
+                fill = Color(0x1F6366F1),
+                hoverFill = Color(0x336366F1),
+                pressedFill = Color(0x476366F1),
+                disabledFill = Color(0x0D6366F1),
+                border = Color(0x3894B3FF),
+                hoverBorder = Color(0x61A5B4FC),
+                disabledBorder = Color(0x1A94B3FF),
+                foreground = Color(0xFFE2E8F0),
+                disabledForeground = Color(0x73E2E8F0),
             ),
         destructive =
             NolaButtonVariantTokens(
@@ -170,19 +170,19 @@ object NolaButtonTokens {
         ghost =
             NolaGhostButtonTokens(
                 fill = Color.Transparent,
-                hoverFill = Color(0x17FFFFFF),
-                pressedFill = Color(0x26FFFFFF),
-                foreground = Color(0xFFF5F5F7),
-                disabledForeground = Color(0x6BFFFFFF),
+                hoverFill = Color(0x246366F1),
+                pressedFill = Color(0x386366F1),
+                foreground = Color(0xFFE2E8F0),
+                disabledForeground = Color(0x6BE2E8F0),
             ),
         choice =
             NolaChoiceButtonTokens(
-                fill = Color(0xFF1E1E22),
-                selectedFill = Color(0xFF2C2C32),
-                border = Color(0x1AFFFFFF),
-                selectedBorder = Color(0x42FFFFFF),
-                foreground = Color(0xFFD4D4DC),
-                selectedForeground = Color(0xFFF5F5F7),
+                fill = Color(0xFF151D30),
+                selectedFill = Color(0xFF2563EB),
+                border = Color(0x2E94B3FF),
+                selectedBorder = Color(0xA660A5FA),
+                foreground = Color(0xFFCBD5E1),
+                selectedForeground = Color(0xFFFFFFFF),
             ),
     )
 

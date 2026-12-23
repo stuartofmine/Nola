@@ -323,9 +323,15 @@ class StrictVisionToolModelServer:
                             candidate_text = " ".join(
                                 p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text"
                             )
-                        if candidate_text.strip().startswith("<runtime_reminder"):
+                        cleaned_candidate = re.sub(
+                            r"\s*<runtime_reminder\b[^>]*>.*?</runtime_reminder>\s*",
+                            "",
+                            candidate_text,
+                            flags=re.S,
+                        ).strip()
+                        if not cleaned_candidate:
                             continue
-                        last_user_text = candidate_text
+                        last_user_text = cleaned_candidate
 
                 with parent.lock:
                     parent.requests_log.append({

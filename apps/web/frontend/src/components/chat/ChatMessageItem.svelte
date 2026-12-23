@@ -53,10 +53,10 @@
         const timer = setTimeout(() => { replyWaitingMounted = false; }, 240);
         return () => clearTimeout(timer);
     });
-    let prevHasBodyContent = $state(false);
+    let prevHasBodyContent = untrack(() => Boolean(msg.content?.trim()));
     $effect(() => {
         const hasBody = Boolean(msg.content?.trim());
-        if (isStreamingMessage && hasBody && !prevHasBodyContent && reasoningOpen) ontoggleReasoning(msg.id, false);
+        if (hasBody && !prevHasBodyContent && reasoningOpen) ontoggleReasoning(msg.id, false);
         prevHasBodyContent = hasBody;
     });
 
@@ -103,7 +103,7 @@
     $effect(() => {
         if (reasoningOpen) { reasoningMounted = true; return; }
         if (!reasoningMounted) return;
-        const timer = setTimeout(() => { reasoningMounted = false; }, 240); return () => clearTimeout(timer);
+        const timer = setTimeout(() => { reasoningMounted = false; }, 300); return () => clearTimeout(timer);
     });
     const showLiveThinkingPreview = $derived(isActivelyThinking && !reasoningOpen);
     const activeThinkingHeading = $derived.by(() => {
@@ -340,11 +340,13 @@
     .attachment-chip.has-thumb { border-radius: 10px; padding: 4px 8px 4px 4px; } .attachment-chip-btn { color: var(--content); cursor: pointer; min-width: 0; min-height: 0; } .attachment-chip-btn:hover { border-color: var(--info); }
     .attachment-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); flex-shrink: 0; } .attachment-thumb.message-thumb { width: 48px; height: 48px; }
     .expert-chip { border-color: var(--info); color: var(--content); }
-    .process-disclosure { padding: 2px 0; font-size: 13px; min-width: 0; }
-    .process-trigger { width: 100%; border: 0; border-radius: 8px; background: transparent; padding: 3px 2px; font: inherit; font-size: 12px; text-align: start; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 8px; min-height: 28px; min-width: 0; contain: layout style; transition: color 140ms ease; }
-    .process-trigger:hover { color: var(--content); } .process-status-slot { width: 16px; height: 16px; display: inline-grid; place-items: center; flex: none; }
-    .process-live-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex: none; background: var(--accent, var(--info)); animation: processBreath 2.4s ease-in-out infinite; }
-    @keyframes processBreath { 0%, 100% { opacity: 0.65; } 50% { opacity: 1; } }
+    .process-disclosure { padding: 2px 0; font-size: 13px; min-width: 0; border-radius: 12px; border: 1px solid transparent; background: transparent; transition: background-color 240ms cubic-bezier(.32, .72, 0, 1), border-color 240ms cubic-bezier(.32, .72, 0, 1), padding 240ms cubic-bezier(.32, .72, 0, 1), box-shadow 240ms cubic-bezier(.32, .72, 0, 1); }
+    .process-disclosure.open { padding: 4px 10px 6px; background: color-mix(in srgb, var(--surface-raised, var(--panel)) 74%, transparent); border-color: var(--glass-rim, var(--border)); box-shadow: 0 2px 10px color-mix(in srgb, #000 7%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+    .process-trigger { width: 100%; border: 0; border-radius: 9px; background: transparent; padding: 3px 6px; margin-inline: -4px; font: inherit; font-size: 12px; text-align: start; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 8px; min-height: 28px; min-width: 0; contain: layout style; transition: color 150ms ease, background-color 150ms ease; }
+    .process-disclosure.open .process-trigger { margin-inline: 0; padding-inline: 4px; }
+    .process-trigger:hover { color: var(--content); background: color-mix(in srgb, var(--content) 4.5%, transparent); } .process-status-slot { width: 16px; height: 16px; display: inline-grid; place-items: center; flex: none; }
+    .process-live-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex: none; background: var(--accent, var(--info)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, var(--info)) 18%, transparent); animation: processBreath 2.2s ease-in-out infinite; }
+    @keyframes processBreath { 0%, 100% { opacity: 0.62; transform: scale(0.92); } 50% { opacity: 1; transform: scale(1.06); } }
     .process-done-icon { width: 12px; height: 12px; flex: none; color: var(--muted); }
     .process-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); line-height: 1.35; }
     .process-trigger:hover .process-title:not(.shimmer) { color: var(--content); } .process-title.shimmer { color: var(--content); animation: thinkingPulse 1.8s ease-in-out infinite; }
@@ -354,14 +356,15 @@
     .thinking-active-step { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 400; color: var(--muted); opacity: 0.85; }
     .process-trailing { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none; }
     .process-tool-count { display: inline-flex; align-items: center; gap: 4px; padding: 1.5px 6px; border-radius: 999px; background: color-mix(in srgb, var(--content) 6%, transparent); color: var(--muted); font-size: 11px; font-weight: 550; font-variant-numeric: tabular-nums; line-height: 1.3; }
-    .disclosure-chevron { color: var(--ink-muted); opacity: 0.75; } .process-disclosure.open .disclosure-chevron { transform: rotate(180deg); opacity: 0.95; }
-    .reasoning-live-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 220ms cubic-bezier(.22, 1, .36, 1), opacity 180ms ease; }
-    .reasoning-live-collapse.visible { grid-template-rows: 1fr; opacity: 1; } .process-disclosure.open .reasoning-live-collapse { transition: none; }
+    .disclosure-chevron { color: var(--ink-muted); opacity: 0.72; transition: transform 280ms cubic-bezier(.32, .72, 0, 1), opacity 180ms ease; } .process-disclosure.open .disclosure-chevron { transform: rotate(180deg); opacity: 0.96; }
+    .reasoning-live-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transform: translateY(-3px); transition: grid-template-rows 260ms cubic-bezier(.32, .72, 0, 1), opacity 200ms ease-out, transform 240ms cubic-bezier(.32, .72, 0, 1); }
+    .reasoning-live-collapse.visible { grid-template-rows: 1fr; opacity: 1; transform: translateY(0); } .process-disclosure.open .reasoning-live-collapse { transition: none; }
     .reasoning-live-window { margin: 4px 0 6px 4px; padding: 2px 0 2px 12px; border-left: 2px solid var(--hairline); max-height: 78px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
     .reasoning-live-window.masked { -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 100%); mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 100%); }
     .reasoning-live-window::-webkit-scrollbar { display: none; } .reasoning-live-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; color: var(--muted); opacity: 0.9; }
-    .reasoning-reveal { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease; }
-    .process-disclosure.open .reasoning-reveal { grid-template-rows: 1fr; opacity: 1; } .reasoning-clip { min-height: 0; min-width: 0; overflow: hidden; }
+    .reasoning-reveal { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(.32, .72, 0, 1), opacity 200ms ease-out; }
+    .process-disclosure.open .reasoning-reveal { grid-template-rows: 1fr; opacity: 1; } .reasoning-clip { min-height: 0; min-width: 0; overflow: hidden; transform: translateY(-4px); transition: transform 260ms cubic-bezier(.32, .72, 0, 1); }
+    .process-disclosure.open .reasoning-clip { transform: translateY(0); }
     .reasoning-prose { margin: 6px 0 8px 4px; padding: 2px 6px 2px 12px; border-left: 2px solid var(--hairline); max-height: 320px; overflow-y: auto; overscroll-behavior: contain; font-size: 12.5px; line-height: 1.62; color: var(--muted); }
     .reasoning-prose :global(p) { margin: 0 0 0.55em; } .reasoning-prose :global(p:last-child) { margin-bottom: 0; }
     .reasoning-prose :global(strong) { color: color-mix(in srgb, var(--content) 82%, var(--muted)); font-weight: 600; }

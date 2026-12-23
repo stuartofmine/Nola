@@ -75,6 +75,7 @@ impl ModulesSuite {
                 }
             }
             let incoming_defaults = field("defaults").and_then(Value::as_object);
+            let explicit_execution_backend = field("execution_backend").or_else(|| field("executionBackend"));
             for (snake_key, camel_key) in [
                 ("execution_backend", "executionBackend"),
                 ("default_workspace_mode", "defaultWorkspaceMode"),
@@ -85,7 +86,16 @@ impl ModulesSuite {
                     .or_else(|| incoming_defaults.and_then(|d| d.get(camel_key).or_else(|| d.get(snake_key))));
                 if let Some(value) = candidate {
                     if let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        object.insert(snake_key.into(), json!(text));
+                        let normalized = if snake_key == "execution_backend" && text.eq_ignore_ascii_case("open_code") {
+                            "opencode"
+                        } else {
+                            text
+                        };
+                        if snake_key == "execution_backend" && normalized.eq_ignore_ascii_case("nola") {
+                            object.remove(snake_key);
+                        } else {
+                            object.insert(snake_key.into(), json!(normalized));
+                        }
                     } else {
                         object.remove(snake_key);
                     }
@@ -95,6 +105,48 @@ impl ModulesSuite {
             let old_defaults = object.remove("defaults").unwrap_or_else(|| json!({}));
             let incoming = field("defaults").and_then(Value::as_object);
             let mut defaults = incoming.cloned().or_else(|| old_defaults.as_object().cloned()).unwrap_or_default();
+            // Keep top-level `execution_backend` and `defaults.expertExecutor` strictly synchronized
+            // so Web edits (top-level) and Apple/Android edits (`defaults.expertExecutor`) never split-brain.
+            if let Some(explicit_val) = explicit_execution_backend {
+                let normalized = explicit_val
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("nola"))
+                    .map(|s| if s.eq_ignore_ascii_case("open_code") { "opencode" } else { s });
+                if let Some(backend) = normalized {
+                    object.insert("execution_backend".into(), json!(backend));
+                    let exec_obj = defaults
+                        .entry("expertExecutor".to_string())
+                        .or_insert_with(|| json!({}));
+                    if let Some(map) = exec_obj.as_object_mut() {
+                        map.insert("backend".into(), json!(backend));
+                    } else {
+                        *exec_obj = json!({ "backend": backend });
+                    }
+                } else {
+                    object.remove("execution_backend");
+                    defaults.remove("expertExecutor");
+                }
+            } else if let Some(exec_backend) = defaults
+                .get("expertExecutor")
+                .and_then(|v| v.get("backend"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("nola"))
+                .map(str::to_string)
+            {
+                let normalized = if exec_backend.eq_ignore_ascii_case("open_code") {
+                    "opencode".to_string()
+                } else {
+                    exec_backend
+                };
+                object.insert("execution_backend".into(), json!(normalized));
+                if let Some(map) = defaults.get_mut("expertExecutor").and_then(Value::as_object_mut) {
+                    map.insert("backend".into(), json!(normalized));
+                }
+            } else if incoming.is_some() && !defaults.contains_key("expertExecutor") && old_defaults.get("expertExecutor").is_some() {
+                object.remove("execution_backend");
+            }
             let explicit_model = field("model_override").or_else(|| field("modelOverride"));
             let model = if let Some(value) = explicit_model {
                 value.as_str()
@@ -557,10 +609,10 @@ fn execute_single_expert_turn(
         "nola"
     };
     let attribution = nola_types::ReplyAttribution::resolve(
-        Some(backend_str),
-        Some(cfg.route.model.as_str()),
         Some(expert.id.as_str()),
         Some(expert.name.as_str()),
+        Some(backend_str),
+        Some(cfg.route.model.as_str()),
     );
     let mut reply = json!({
         "room_id": turn_ctx.room.id,

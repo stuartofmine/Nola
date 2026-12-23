@@ -313,13 +313,14 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("directory.db"))
         let local = UUID().uuidString, second = UUID().uuidString, remote = UUID().uuidString
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         try runtime.createConversation(id: local, title: "本机对话", settingsJSON: "{}",
-            createdAtMs: 1000, updatedAtMs: 1000)
+            createdAtMs: nowMs - 2000, updatedAtMs: nowMs - 2000)
         try runtime.createConversation(id: second, title: "本机笔记", settingsJSON: "{}",
-            createdAtMs: 1500, updatedAtMs: 1500)
+            createdAtMs: nowMs - 1500, updatedAtMs: nowMs - 1500)
         try runtime.createConversation(id: remote, title: "离线主机对话",
             settingsJSON: #"{"executionHostBinding":{"baseURL":"http://127.0.0.1:1"}}"#,
-            createdAtMs: 2000, updatedAtMs: 2000)
+            createdAtMs: nowMs - 1000, updatedAtMs: nowMs - 1000)
         let container = ServiceContainer(applicationRuntime: runtime)
         func list(in view: UIView) -> UICollectionView? {
             if let collection = view as? UICollectionView { return collection }

@@ -1671,4 +1671,24 @@
     <string name="models_subagent_routing_load_failed">サブエージェントのルーティング設定を読み込めませんでした。</string>
     <string name="models_subagent_routing_save_failed">サブエージェントのルーティング設定を保存できませんでした。</string>
     <string name="models_subagent_routing_custom">%1$s（カスタム）</string>
+    <string name="information_search_placeholder">記憶・ナレッジ・データソースを検索</string>
+    <string name="information_sources_and_connections">データソースと接続</string>
+    <string name="information_connected_count">%1$d 件接続済み</string>
+    <string name="information_host_unpaired">ホスト未接続</string>
+    <string name="information_host_connect_hint">接続</string>
+    <string name="information_host_connected">接続済み</string>
+    <string name="information_source_synced">同期済み</string>
+    <string name="information_source_needs_attention">再認証が必要</string>
+    <string name="information_recent_highlights">最近の記録</string>
+    <string name="information_tag_memory">記憶</string>
+    <string name="information_tag_knowledge">知識</string>
+    <string name="information_tag_source">データ</string>
+    <string name="information_search_empty">一致する記憶・ナレッジ・データソースはありません</string>
+    <string name="activity_tab_running">実行中</string>
+    <string name="activity_tab_automation">自動化</string>
+    <string name="activity_section_briefings">定期レポート</string>
+    <string name="activity_manage_rules">ルール管理</string>
+    <string name="activity_tag_briefing">レポート</string>
+    <string name="activity_tag_automation">自動</string>
+    <string name="activity_tag_highlight">注目</string>
 </resources>

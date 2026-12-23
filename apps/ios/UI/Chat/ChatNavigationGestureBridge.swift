@@ -32,10 +32,29 @@ struct ChatNavigationGestureBridge: UIViewControllerRepresentable {
             view.isUserInteractionEnabled = false
         }
 
+        override func willMove(toParent parent: UIViewController?) {
+            super.willMove(toParent: parent)
+            if parent == nil {
+                restoreGesture()
+            }
+        }
+
         override func didMove(toParent parent: UIViewController?) {
             super.didMove(toParent: parent)
             if parent != nil {
                 attachIfNeeded()
+            } else {
+                restoreGesture()
+            }
+        }
+
+        deinit {
+            let rec = recognizer
+            let orig = originalDelegate
+            let wasEnabled = originallyEnabled
+            if let rec, rec.delegate === self {
+                rec.delegate = orig
+                rec.isEnabled = wasEnabled
             }
         }
 
@@ -50,10 +69,18 @@ struct ChatNavigationGestureBridge: UIViewControllerRepresentable {
         }
 
         private func attachIfNeeded() {
-            guard let gesture = navigationController?.interactivePopGestureRecognizer else { return }
+            guard let nav = navigationController, let gesture = nav.interactivePopGestureRecognizer else { return }
+            if let coordinator = nav.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                    self?.attachIfNeeded()
+                }
+                return
+            }
             if gesture.delegate !== self {
                 recognizer = gesture
-                originalDelegate = gesture.delegate
+                if gesture.delegate !== self {
+                    originalDelegate = gesture.delegate
+                }
                 originallyEnabled = gesture.isEnabled
                 gesture.delegate = self
             }

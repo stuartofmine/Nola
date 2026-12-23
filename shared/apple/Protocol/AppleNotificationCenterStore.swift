@@ -112,14 +112,42 @@ final class MacNotificationCenterStore {
     private static var cachedAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     private static var hasLoadedOnce = false
 
+    typealias CoreNotificationsLoader = @Sendable () throws -> [MacNotificationInboxItem]
+    typealias CoreNotificationReadMarker = @Sendable (String?) throws -> Void
+
     var items: [MacNotificationInboxItem]
     var authorizationStatus: UNAuthorizationStatus
     var isLoading = false
     var isRefreshing = false
     var errorMessage: String?
     private let center = UNUserNotificationCenter.current()
+    private let coreNotificationsLoader: CoreNotificationsLoader
+    private let coreNotificationReadMarker: CoreNotificationReadMarker
 
-    init() { items = Self.cachedItems; authorizationStatus = Self.cachedAuthorizationStatus }
+    init(
+        coreNotificationsLoader: @escaping CoreNotificationsLoader = {
+            let locale = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first
+            return try MacApplicationPort.shared.listCoreNotifications(unreadOnly: false, locale: locale).map { core in
+                MacNotificationInboxItem(
+                    identifier: "core-notif-\(core.id)",
+                    title: core.title,
+                    body: core.body,
+                    date: Date(timeIntervalSince1970: Double(core.createdAtMs) / 1_000.0),
+                    deliveryState: .history,
+                    conversationID: core.conversationID,
+                    isRead: core.isRead
+                )
+            }
+        },
+        coreNotificationReadMarker: @escaping CoreNotificationReadMarker = { id in
+            try MacApplicationPort.shared.markCoreNotificationRead(id: id)
+        }
+    ) {
+        self.coreNotificationsLoader = coreNotificationsLoader
+        self.coreNotificationReadMarker = coreNotificationReadMarker
+        items = Self.cachedItems
+        authorizationStatus = Self.cachedAuthorizationStatus
+    }
 
     var delivered: [MacNotificationInboxItem] { items.filter { $0.deliveryState == .delivered } }
     var scheduled: [MacNotificationInboxItem] { items.filter { $0.deliveryState == .scheduled } }
@@ -134,17 +162,35 @@ final class MacNotificationCenterStore {
         let deliveredNotifications = await center.deliveredNotifications()
         let pendingRequests = await center.pendingNotificationRequests()
         let historyItems = await MacNotificationHistoryRepository.shared.items()
+        let loader = coreNotificationsLoader
+        let coreItems = (try? await Task.detached(priority: .utility) { try loader() }.value) ?? []
         authorizationStatus = settings.authorizationStatus
 
+        let coreReadByID = Dictionary(coreItems.map { ($0.identifier, $0.isRead) }, uniquingKeysWith: { first, _ in first })
         let readByID = Dictionary(historyItems.map { ($0.identifier, $0.isRead) }, uniquingKeysWith: { first, _ in first })
-        let deliveredItems = deliveredNotifications.map { makeItem(request: $0.request, date: $0.date, state: .delivered, isRead: readByID[$0.request.identifier] ?? false) }
-        let pendingItems = pendingRequests.map { makeItem(request: $0, date: scheduledDate(for: $0.trigger), state: .scheduled, isRead: true) }
-        let deliveredIDs = Set(deliveredItems.map(\.identifier))
-        let retainedHistory = historyItems.filter { !deliveredIDs.contains($0.identifier) }.map {
-            MacNotificationInboxItem(identifier: $0.identifier, title: $0.title, body: $0.body, date: $0.date,
-                                     deliveryState: .history, conversationID: $0.conversationID, isRead: $0.isRead)
+        let deliveredItems = deliveredNotifications.map {
+            let id = $0.request.identifier
+            let isRead = (readByID[id] ?? false) || (coreReadByID[id] ?? false)
+            return makeItem(request: $0.request, date: $0.date, state: .delivered, isRead: isRead)
         }
-        items = AppleNotificationOrdering.sortNewestFirst(deliveredItems + retainedHistory + pendingItems, date: \.date, id: \.identifier)
+        let pendingItems = pendingRequests.map { makeItem(request: $0, date: scheduledDate(for: $0.trigger), state: .scheduled, isRead: true) }
+        var seenIDs = Set(deliveredItems.map(\.identifier))
+        let mergedCoreItems = coreItems.compactMap { item -> MacNotificationInboxItem? in
+            guard seenIDs.insert(item.identifier).inserted else { return nil }
+            let isRead = item.isRead || (readByID[item.identifier] ?? false)
+            return MacNotificationInboxItem(
+                identifier: item.identifier, title: item.title, body: item.body, date: item.date,
+                deliveryState: .history, conversationID: item.conversationID, isRead: isRead
+            )
+        }
+        let retainedHistory = historyItems.compactMap { item -> MacNotificationInboxItem? in
+            guard seenIDs.insert(item.identifier).inserted else { return nil }
+            return MacNotificationInboxItem(
+                identifier: item.identifier, title: item.title, body: item.body, date: item.date,
+                deliveryState: .history, conversationID: item.conversationID, isRead: item.isRead
+            )
+        }
+        items = AppleNotificationOrdering.sortNewestFirst(deliveredItems + mergedCoreItems + retainedHistory + pendingItems, date: \.date, id: \.identifier)
         Self.cachedItems = items; Self.cachedAuthorizationStatus = authorizationStatus; Self.hasLoadedOnce = true
         updateDockBadge()
     }
@@ -170,12 +216,19 @@ final class MacNotificationCenterStore {
     func markRead(_ item: MacNotificationInboxItem) async {
         guard item.deliveryState != .scheduled else { return }
         await MacNotificationHistoryRepository.shared.markRead(identifier: item.identifier, fallbackItem: item)
+        if item.identifier.hasPrefix("core-notif-") {
+            let coreID = String(item.identifier.dropFirst("core-notif-".count))
+            let marker = coreNotificationReadMarker
+            _ = try? await Task.detached(priority: .utility) { try marker(coreID) }.value
+        }
         if let index = items.firstIndex(where: { $0.identifier == item.identifier }) { items[index].isRead = true }
         syncCacheAndBadge()
     }
 
     func markAllRead() async {
         await MacNotificationHistoryRepository.shared.markAllRead(including: delivered)
+        let marker = coreNotificationReadMarker
+        _ = try? await Task.detached(priority: .utility) { try marker(nil) }.value
         for i in items.indices where items[i].deliveryState != .scheduled { items[i].isRead = true }
         syncCacheAndBadge()
     }

@@ -754,39 +754,67 @@ fn extract_channel_messages_from_events(
         }
     };
 
-    let mut messaging_items = Vec::new();
-    for ev in events {
-        if !matches!(ev.kind.as_str(), "messaging_inbound" | "messaging_outbound") {
-            continue;
-        }
-        if ev.payload.get("channel_id").and_then(Value::as_str).is_some_and(|c| c != channel_id) {
-            continue;
-        }
-        if ev.kind == "messaging_inbound" {
-            let sender = ev.payload.get("sender").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            messaging_items.push(build_item(ev, "inbound", &["text", "content"], sender, true));
-        } else {
-            messaging_items.push(build_item(ev, "outbound", &["text", "reply", "content"], "assistant".into(), true));
-        }
-    }
-    if !messaging_items.is_empty() {
-        return messaging_items;
-    }
+    let mut items: Vec<ImChannelMessageItem> = Vec::new();
+    let mut last_chat_assistant_text: Option<String> = None;
 
-    let mut fallback_items = Vec::new();
     for ev in events {
         match ev.kind.as_str() {
+            "messaging_inbound" => {
+                if ev.payload.get("channel_id").and_then(Value::as_str).is_some_and(|c| c != channel_id) {
+                    continue;
+                }
+                let sender = ev.payload.get("sender").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                last_chat_assistant_text = None;
+                items.push(build_item(ev, "inbound", &["text", "content"], sender, true));
+            }
+            "messaging_outbound" => {
+                if ev.payload.get("channel_id").and_then(Value::as_str).is_some_and(|c| c != channel_id) {
+                    continue;
+                }
+                let item = build_item(ev, "outbound", &["text", "reply", "content"], "assistant".into(), true);
+                let trimmed = item.text.trim();
+                if !trimmed.is_empty() && last_chat_assistant_text.as_deref() == Some(trimmed) {
+                    if let Some(prev) = items.last_mut().filter(|p| p.direction == "outbound") {
+                        if prev.attachments.is_empty() && !item.attachments.is_empty() {
+                            prev.attachments = item.attachments;
+                        }
+                        if prev.chat_id.is_empty() && !item.chat_id.is_empty() {
+                            prev.chat_id = item.chat_id;
+                        }
+                        last_chat_assistant_text = None;
+                        continue;
+                    }
+                }
+                last_chat_assistant_text = None;
+                items.push(item);
+            }
             "user_message" | "chat_user" => {
                 let sender = ev.payload.get("sender").and_then(Value::as_str).unwrap_or("user").trim().to_string();
-                fallback_items.push(build_item(ev, "inbound", &["text", "content"], sender, false));
+                last_chat_assistant_text = None;
+                items.push(build_item(ev, "inbound", &["text", "content"], sender, false));
             }
             "assistant_message" | "chat_assistant" => {
-                fallback_items.push(build_item(ev, "outbound", &["text", "content"], "assistant".into(), false));
+                let item = build_item(ev, "outbound", &["text", "content"], "assistant".into(), false);
+                let trimmed = item.text.trim().to_string();
+                last_chat_assistant_text = (!trimmed.is_empty()).then_some(trimmed);
+                items.push(item);
+            }
+            "turn_completed" => {
+                let text = ["final_text", "text", "content"]
+                    .iter()
+                    .find_map(|k| ev.payload.get(*k).and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(t) = text {
+                    if last_chat_assistant_text.is_none() {
+                        last_chat_assistant_text = Some(t.to_string());
+                    }
+                }
             }
             _ => {}
         }
     }
-    fallback_items
+    items
 }
 
 /// List conversations belonging to a messaging channel, sorted descending by `updated_at_ms`.

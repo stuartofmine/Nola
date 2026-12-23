@@ -114,27 +114,27 @@ public enum AppleButtonTokens {
     public static let dark = AppleButtonPalette(
         primary:
             AppleButtonVariantTokens(
-                fill: Color(red: 0.2471, green: 0.2471, blue: 0.2784),
-                hoverFill: Color(red: 0.2980, green: 0.2980, blue: 0.3373),
-                pressedFill: Color(red: 0.3451, green: 0.3451, blue: 0.3922),
-                disabledFill: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.0600),
-                border: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.2400),
-                hoverBorder: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.3400),
-                disabledBorder: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.0800),
-                foreground: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
-                disabledForeground: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.4200)
+                fill: Color(red: 0.1451, green: 0.3882, blue: 0.9216),
+                hoverFill: Color(red: 0.2314, green: 0.5098, blue: 0.9647),
+                pressedFill: Color(red: 0.1137, green: 0.3059, blue: 0.8471),
+                disabledFill: Color(red: 0.2314, green: 0.5098, blue: 0.9647, opacity: 0.1400),
+                border: Color(red: 0.3765, green: 0.6471, blue: 0.9804, opacity: 0.5500),
+                hoverBorder: Color(red: 0.5765, green: 0.7725, blue: 0.9922, opacity: 0.7200),
+                disabledBorder: Color(red: 0.3765, green: 0.6471, blue: 0.9804, opacity: 0.1600),
+                foreground: Color(red: 1.0000, green: 1.0000, blue: 1.0000),
+                disabledForeground: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.4500)
             ),
         secondary:
             AppleButtonVariantTokens(
-                fill: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.0600),
-                hoverFill: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.1100),
-                pressedFill: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.1600),
-                disabledFill: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.0400),
-                border: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.1200),
-                hoverBorder: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.2200),
-                disabledBorder: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.0800),
-                foreground: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
-                disabledForeground: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.4800)
+                fill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.1200),
+                hoverFill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.2000),
+                pressedFill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.2800),
+                disabledFill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.0500),
+                border: Color(red: 0.5804, green: 0.7020, blue: 1.0000, opacity: 0.2200),
+                hoverBorder: Color(red: 0.6471, green: 0.7059, blue: 0.9882, opacity: 0.3800),
+                disabledBorder: Color(red: 0.5804, green: 0.7020, blue: 1.0000, opacity: 0.1000),
+                foreground: Color(red: 0.8863, green: 0.9098, blue: 0.9412),
+                disabledForeground: Color(red: 0.8863, green: 0.9098, blue: 0.9412, opacity: 0.4500)
             ),
         destructive:
             AppleButtonVariantTokens(
@@ -163,19 +163,19 @@ public enum AppleButtonTokens {
         ghost:
             AppleGhostButtonTokens(
                 fill: Color.clear,
-                hoverFill: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.0900),
-                pressedFill: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.1500),
-                foreground: Color(red: 0.9608, green: 0.9608, blue: 0.9686),
-                disabledForeground: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.4200)
+                hoverFill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.1400),
+                pressedFill: Color(red: 0.3882, green: 0.4000, blue: 0.9451, opacity: 0.2200),
+                foreground: Color(red: 0.8863, green: 0.9098, blue: 0.9412),
+                disabledForeground: Color(red: 0.8863, green: 0.9098, blue: 0.9412, opacity: 0.4200)
             ),
         choice:
             AppleChoiceButtonTokens(
-                fill: Color(red: 0.1176, green: 0.1176, blue: 0.1333),
-                selectedFill: Color(red: 0.1725, green: 0.1725, blue: 0.1961),
-                border: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.1000),
-                selectedBorder: Color(red: 1.0000, green: 1.0000, blue: 1.0000, opacity: 0.2600),
-                foreground: Color(red: 0.8314, green: 0.8314, blue: 0.8627),
-                selectedForeground: Color(red: 0.9608, green: 0.9608, blue: 0.9686)
+                fill: Color(red: 0.0824, green: 0.1137, blue: 0.1882),
+                selectedFill: Color(red: 0.1451, green: 0.3882, blue: 0.9216),
+                border: Color(red: 0.5804, green: 0.7020, blue: 1.0000, opacity: 0.1800),
+                selectedBorder: Color(red: 0.3765, green: 0.6471, blue: 0.9804, opacity: 0.6500),
+                foreground: Color(red: 0.7961, green: 0.8353, blue: 0.8824),
+                selectedForeground: Color(red: 1.0000, green: 1.0000, blue: 1.0000)
             )
     )
 

@@ -165,23 +165,19 @@ fun ConversationListScreen(
     val waitingCount = conversations.count { activity[it.id]?.isWaitingForUser == true }
     var archivedExpanded by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
-    var groupByWorkspace by remember { mutableStateOf(AndroidConversationOrganizationPrefs.isGroupByWorkspace(context)) }
     var autoArchiveDays by remember { mutableStateOf(AndroidConversationOrganizationPrefs.autoArchiveDays(context)) }
     DisposableEffect(context) {
         val prefs = context.getSharedPreferences("nola_conversation_org_prefs", Context.MODE_PRIVATE)
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-            groupByWorkspace = AndroidConversationOrganizationPrefs.isGroupByWorkspace(context)
             autoArchiveDays = AndroidConversationOrganizationPrefs.autoArchiveDays(context)
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     LaunchedEffect(context) {
-        val (coreGroup, coreDays) = AndroidConversationOrganizationPrefs.syncFromCore(context)
-        groupByWorkspace = coreGroup; autoArchiveDays = coreDays
+        val (_, coreDays) = AndroidConversationOrganizationPrefs.syncFromCore(context)
+        autoArchiveDays = coreDays
     }
-    var collapsedWorkspaces by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val defaultWorkspaceLabel = stringResource(R.string.conversations_default_workspace)
     val deleteTarget = deleteTargetId?.let { id -> conversations.firstOrNull { it.id == id } }
     val timeFmt = remember(Locale.getDefault()) { DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()) }
     val dayFmt = remember(Locale.getDefault()) { DateFormat.getDateInstance(DateFormat.SHORT, Locale.getDefault()) }
@@ -276,12 +272,6 @@ fun ConversationListScreen(
             val partitioned = remember(visible, pinnedConversationIds, archivedConversationIds, autoArchiveDays, currentConversationId) {
                 partitionConversations(visible, pinnedConversationIds, archivedConversationIds, autoArchiveDays, currentConversationId)
             }
-            val workspaceGroups = remember(partitioned.active, groupByWorkspace, search, defaultWorkspaceLabel) {
-                if (!groupByWorkspace || search.isNotBlank()) emptyList()
-                else partitioned.active.groupByTo(LinkedHashMap()) { it.workspaceRoot?.trim().orEmpty() }.entries
-                    .sortedByDescending { e -> e.value.maxOfOrNull { it.lastActiveAt } ?: 0L }
-                    .map { (k, list) -> WorkspaceConversationGroup(k, AndroidConversationOrganizationPrefs.workspaceDisplayName(k, defaultWorkspaceLabel), list) }
-            }
             val showArchivedItems = archivedExpanded || search.isNotBlank()
             fun LazyListScope.conversationRows(list: List<Conversation>, isPinned: Boolean, isArchived: Boolean) {
                 items(list, key = { it.id }, contentType = { "conversation_row" }) { conv ->
@@ -318,35 +308,14 @@ fun ConversationListScreen(
                     }
                     conversationRows(partitioned.pinned, isPinned = true, isArchived = false)
                 }
-                if (groupByWorkspace && search.isBlank() && workspaceGroups.isNotEmpty()) {
-                    workspaceGroups.forEach { group ->
-                        val isCollapsed = group.key in collapsedWorkspaces
-                        item(key = "section.workspace.${group.key}", contentType = "workspace_header") {
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 6.dp)
-                                    .clickable { collapsedWorkspaces = if (isCollapsed) collapsedWorkspaces - group.key else collapsedWorkspaces + group.key }
-                                    .padding(horizontal = nolaPageGutter(), vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(if (isCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                                Icon(Icons.Filled.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
-                                Text(group.label, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text(group.items.size.toString(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        if (!isCollapsed) conversationRows(group.items, isPinned = false, isArchived = false)
+                if (partitioned.pinned.isNotEmpty() && partitioned.active.isNotEmpty()) {
+                    item(key = "section.recent", contentType = "section_header") {
+                        Text(stringResource(R.string.conversations_section_recent), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp).testTag("chat.conversations.section.recent"))
                     }
-                } else {
-                    if (partitioned.pinned.isNotEmpty() && partitioned.active.isNotEmpty()) {
-                        item(key = "section.recent", contentType = "section_header") {
-                            Text(stringResource(R.string.conversations_section_recent), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp).testTag("chat.conversations.section.recent"))
-                        }
-                    }
-                    conversationRows(partitioned.active, isPinned = false, isArchived = false)
                 }
+                conversationRows(partitioned.active, isPinned = false, isArchived = false)
                 if (partitioned.archived.isNotEmpty()) {
                     item(key = "section.archived", contentType = "archived_header") {
                         Row(

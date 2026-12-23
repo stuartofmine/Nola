@@ -47,7 +47,7 @@
 
 主线架构指南和 15 个模块均可切换中英文。补充规范和带日期的审计保留原文。源码入口用于确认实现位置；验收范围记录实际运行的设备、模型与场景。例如，提交回执能验证事务成功，回到页面能否继续输入需要在目标客户端操作验证。
 
-- [所有权决策](总体设计/架构决策与所有权.md) · [Core 与 Host 分层](总体设计/CORE_HOST_LAYERING.md) · [执行权限与证据](总体设计/执行权限与证据边界_20261016.md)
-- [运行时接口](模块/01-领域与协议/CURRENT_RUNTIME_INTERFACES.md) · [A2UI 运行时](模块/13-客户端投影/A2UI_RUNTIME_CONTRACT.md) · [会话聚合](模块/04-存储与索引/CONVERSATION_AGGREGATE_CONTRACT_20261015.md)
+- [所有权决策](总体设计/架构决策与所有权.md) · [Core 与 Host 分层](总体设计/CORE_HOST_LAYERING.md) · [执行权限与证据](总体设计/执行权限与证据边界_20261016.md) · [消息渠道入站认证](总体设计/消息渠道入站认证与回复授权边界_20261017.md) · [网络外发权限边界](总体设计/网络上传与消息发送操作权限边界_20261017.md)
+- [运行时接口](模块/01-领域与协议/CURRENT_RUNTIME_INTERFACES.md) · [A2UI 运行时](模块/13-客户端投影/A2UI_RUNTIME_CONTRACT.md) · [会话聚合](模块/04-存储与索引/CONVERSATION_AGGREGATE_CONTRACT_20261015.md) · [RFC-001 异构验收运行时](../rfc-001-heterogeneous-verify-runtime.md)
 - [交互与原型](../design/README.md) · [各平台接入](../platforms/README.md) · [验收范围](../quality/VALIDATION_SCOPE.md) · [11 月 8 日源码审计](总体设计/ARCHITECTURE_SOURCE_AUDIT_20261108.md)
 - [Rust 构建缓存](工程规范/RUST_BUILD_CACHE.md) · [跨语言编码规范](工程规范/CODING_STANDARDS_RUST_SWIFT_KOTLIN.md) · [测试架构](模块/15-观测与验收/TESTING_ARCHITECTURE.md)

@@ -1155,11 +1155,19 @@ private struct MacCanonicalPartFlowView: View {
         }
         let flow = MacCanonicalPartFlow.segments(renderableParts)
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(flow) { segment in
+            ForEach(Array(flow.enumerated()), id: \.element.id) { index, segment in
                 if segment.kind == .process {
                     let states = MacCanonicalPartFlow.states(segment.parts)
                     let isTrailingLive = isStreaming && flow.last?.id == segment.id
                     let delivery = isTrailingLive ? MacCanonicalPartFlow.delivery(states) : nil
+                    let hasFollowingText = flow.dropFirst(index + 1).contains { later in
+                        later.parts.contains { part in
+                            if case .text(let value) = part {
+                                return value.isDisclosed && !value.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            }
+                            return false
+                        }
+                    }
                     MacJournalProcessView(partIDs: segment.parts.map(\.partID),
                         delivery: delivery,
                         requiresAttention: delivery == .running && (states.contains(.waitingForPermission) || states.contains(.waitingForInput)),
@@ -1167,10 +1175,11 @@ private struct MacCanonicalPartFlowView: View {
                         attentionState: states.contains(.waitingForPermission) ? "waiting_for_permission"
                             : states.contains(.waitingForInput) ? "waiting_for_input" : nil,
                         reasoningOnly: !segment.parts.contains { if case .tool = $0 { true } else { false } },
-                        hasLiveReasoning: delivery == .running && segment.parts.contains {
+                        hasLiveReasoning: delivery == .running && !hasFollowingText && segment.parts.contains {
                             if case .reasoning(let reasoning) = $0 { return reasoning.state == .running }
                             return false
                         },
+                        hasStartedText: hasFollowingText,
                         currentActivityTitle: delivery == .running ? MacCanonicalPartFlow.currentActivityTitle(segment.parts) : nil) {
                             ForEach(segment.parts, id: \.partID) { part in partView(part) }
                         }

@@ -546,15 +546,70 @@ fn home_dir() -> Option<PathBuf> {
 fn apply_real_user_env(cmd: &mut std::process::Command) {
     if let Some(real_home) = home_dir() {
         cmd.env("HOME", &real_home);
-        for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+        for key in [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+        ] {
             if let Some(val) = std::env::var_os(key) {
-                if val
-                    .to_string_lossy()
-                    .contains("/Library/Application Support/Nola/")
+                let s = val.to_string_lossy();
+                if s.contains("/Library/Application Support/Nola/")
+                    || s.contains("/Library/Caches/com.gaojc.Nola")
+                    || s.contains("/Library/Caches/Nola")
                 {
                     cmd.env_remove(key);
                 }
             }
+        }
+        // Augment minimal macOS GUI PATH (/usr/bin:/bin:/usr/sbin:/sbin) so Node/npm/bun/Homebrew
+        // based external CLIs (e.g. `#!/usr/bin/env node`) can locate their runtime.
+        let mut extra_dirs: Vec<PathBuf> = vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/opt/homebrew/sbin"),
+            PathBuf::from("/usr/local/bin"),
+            real_home.join(".local/bin"),
+            real_home.join(".cargo/bin"),
+            real_home.join(".bun/bin"),
+            real_home.join(".volta/bin"),
+            real_home.join(".npm-global/bin"),
+            real_home.join("Library/pnpm"),
+            real_home.join(".local/share/pnpm"),
+            real_home.join(".opencode/bin"),
+            real_home.join(".antigravity/antigravity/bin"),
+        ];
+        if let Ok(entries) = std::fs::read_dir(real_home.join(".nvm/versions/node")) {
+            let mut nvm_bins: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            nvm_bins.sort();
+            nvm_bins.reverse();
+            extra_dirs.extend(nvm_bins);
+        }
+        let existing_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut merged: Vec<PathBuf> = Vec::new();
+        for dir in std::env::split_paths(&existing_path) {
+            if !dir.as_os_str().is_empty() && !merged.iter().any(|p| p == &dir) {
+                merged.push(dir);
+            }
+        }
+        for dir in extra_dirs {
+            if dir.is_dir() && !merged.iter().any(|p| p == &dir) {
+                merged.push(dir);
+            }
+        }
+        if let Ok(joined) = std::env::join_paths(&merged) {
+            cmd.env("PATH", joined);
+        }
+    }
+    // Never leak Nola internal tokens, secrets, or permission profile overrides into external CLIs
+    // or any child processes they spawn.
+    for (key, _) in std::env::vars_os() {
+        let key_str = key.to_string_lossy();
+        if key_str.starts_with("NOLA_") {
+            cmd.env_remove(&key);
         }
     }
 }
@@ -2083,10 +2138,97 @@ struct ExternalStreamState {
     opencode_reported_tool_part_ids: std::collections::HashSet<String>,
 }
 
+fn resolve_tool_progress_locale() -> &'static str {
+    static OS_LOCALE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let raw = OS_LOCALE.get_or_init(|| {
+        for key in ["NOLA_LOCALE", "LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(key) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() && trimmed != "C" && trimmed != "POSIX" {
+                    return trimmed.to_string();
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(out) = std::process::Command::new("/usr/bin/defaults")
+                .args(["read", "-g", "AppleLanguages"])
+                .output()
+            {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    for line in stdout.lines() {
+                        let cleaned = line.trim().trim_matches(|c| c == '"' || c == ',' || c == '(' || c == ')');
+                        if !cleaned.is_empty() {
+                            return cleaned.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        "en".to_string()
+    });
+    let lower = raw.to_ascii_lowercase().replace('_', "-");
+    if lower.starts_with("zh-hant") || lower.starts_with("zh-tw") || lower.starts_with("zh-hk") || lower.starts_with("zh-mo") {
+        "zh-Hant"
+    } else if lower.starts_with("zh") {
+        "zh-Hans"
+    } else if lower.starts_with("ja") {
+        "ja"
+    } else if lower.starts_with("ko") {
+        "ko"
+    } else if lower.starts_with("de") {
+        "de"
+    } else if lower.starts_with("es") {
+        "es"
+    } else if lower.starts_with("fr") {
+        "fr"
+    } else if lower.starts_with("ru") {
+        "ru"
+    } else {
+        "en"
+    }
+}
+
+fn localized_tool_verb(verb: &str) -> &'static str {
+    let loc = resolve_tool_progress_locale();
+    match (verb, loc) {
+        ("Running", "zh-Hans") => "正在运行",
+        ("Running", "zh-Hant") => "正在執行",
+        ("Running", "ja") => "実行中",
+        ("Running", "ko") => "실행 중",
+        ("Running", "de") => "Ausführen",
+        ("Running", "es") => "Ejecutando",
+        ("Running", "fr") => "Exécution",
+        ("Running", "ru") => "Выполнение",
+        ("Running", _) => "Running",
+        ("Calling", "zh-Hans") => "正在调用",
+        ("Calling", "zh-Hant") => "正在呼叫",
+        ("Calling", "ja") => "呼び出し中",
+        ("Calling", "ko") => "호출 중",
+        ("Calling", "de") => "Aufruf",
+        ("Calling", "es") => "Llamando a",
+        ("Calling", "fr") => "Appel de",
+        ("Calling", "ru") => "Вызов",
+        ("Calling", _) => "Calling",
+        ("ApplyingFileChanges", "zh-Hans") => "正在应用文件更改",
+        ("ApplyingFileChanges", "zh-Hant") => "正在套用檔案變更",
+        ("ApplyingFileChanges", "ja") => "ファイル変更を適用中",
+        ("ApplyingFileChanges", "ko") => "파일 변경 사항 적용 중",
+        ("ApplyingFileChanges", "de") => "Dateiänderungen werden angewendet",
+        ("ApplyingFileChanges", "es") => "Aplicando cambios de archivos",
+        ("ApplyingFileChanges", "fr") => "Application des modifications de fichiers",
+        ("ApplyingFileChanges", "ru") => "Применение изменений файлов",
+        ("ApplyingFileChanges", _) => "Applying file changes",
+        _ => "Calling",
+    }
+}
+
 fn format_tool_progress_delta(verb: &str, detail: &str) -> String {
+    let localized_verb = localized_tool_verb(verb);
     let trimmed = detail.trim();
     if trimmed.is_empty() {
-        return format!("\n> {verb}...\n");
+        return format!("\n> {localized_verb}…\n");
     }
     let single_line: String = trimmed
         .chars()
@@ -2094,7 +2236,7 @@ fn format_tool_progress_delta(verb: &str, detail: &str) -> String {
         .take(120)
         .collect();
     let suffix = if trimmed.chars().count() > 120 { "…" } else { "" };
-    format!("\n> {verb} `{single_line}{suffix}`...\n")
+    format!("\n> {localized_verb} `{single_line}{suffix}`…\n")
 }
 
 fn emit_codex_delta(
@@ -2210,7 +2352,7 @@ fn emit_codex_item_started_progress(item: &Value, events: &mut Vec<ExternalAgent
         }
         "file_change" | "fileChange" => {
             events.push(ExternalAgentStreamEvent::ReasoningDelta(
-                "\n> Applying file changes...\n".to_string(),
+                format_tool_progress_delta("ApplyingFileChanges", ""),
             ));
         }
         _ => {}
@@ -2584,7 +2726,7 @@ fn parse_external_stream_line_with_state(
             } else if matches!(ev_type, "tool_use" | "tool_call")
                 || matches!(part_type, "tool_use" | "tool_call" | "tool")
             {
-                let tool_name = v
+                let raw_tool_name = v
                     .pointer("/part/tool")
                     .and_then(Value::as_str)
                     .or_else(|| v.pointer("/part/name").and_then(Value::as_str))
@@ -2592,6 +2734,15 @@ fn parse_external_stream_line_with_state(
                     .or_else(|| v["name"].as_str())
                     .filter(|s| !s.is_empty())
                     .unwrap_or("tool");
+                let inner_code_tool = if raw_tool_name == "execute" {
+                    v.pointer("/part/state/metadata/metadata/toolCalls/0/tool")
+                        .or_else(|| v.pointer("/part/metadata/metadata/toolCalls/0/tool"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                };
+                let tool_name = inner_code_tool.unwrap_or(raw_tool_name);
                 let should_report = match part_id {
                     Some(ref pid) => state.opencode_reported_tool_part_ids.insert(pid.clone()),
                     None => true,
@@ -2992,9 +3143,11 @@ fn run_codex_app_server_turn<F>(
     bin_path: &Path,
     prompt: &str,
     workspace: &Path,
+    db_path: Option<&Path>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
+    enable_mcp_bridge: bool,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     on_event: &mut F,
 ) -> CodexAppServerAttempt
@@ -3017,12 +3170,29 @@ where
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    let mut app_server_args = vec!["app-server".to_string()];
+    if enable_mcp_bridge {
+        if let Some((nola_exe_str, mcp_args)) = resolve_nola_mcp_bridge_command(workspace, db_path) {
+            let args_toml = mcp_args
+                .iter()
+                .map(|a| toml_quote(a))
+                .collect::<Vec<_>>()
+                .join(", ");
+            app_server_args.push("-c".to_string());
+            app_server_args.push(format!(
+                "mcp_servers.nola.command={}",
+                toml_quote(&nola_exe_str)
+            ));
+            app_server_args.push("-c".to_string());
+            app_server_args.push(format!("mcp_servers.nola.args=[{args_toml}]"));
+        }
+    }
     let Ok(mut child) = cmd
         .current_dir(workspace)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .arg("app-server")
+        .args(&app_server_args)
         .spawn()
     else {
         return CodexAppServerAttempt::FallbackToExec;
@@ -3625,13 +3795,55 @@ where
     }))
 }
 
+pub(crate) const PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE: &str =
+    "assistant.external_agent.mcp_bridge_enabled";
+
+static LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn set_cached_external_mcp_bridge_enabled(enabled: bool) {
+    LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED.store(enabled, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn read_external_agent_mcp_bridge_enabled(store: &nola_store::Store) -> bool {
+    if std::env::var("NOLA_DISABLE_EXTERNAL_MCP_BRIDGE")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        return false;
+    }
+    let read_kv_bool = |key: &str| {
+        store.get_kv(key).ok().flatten().and_then(|raw| {
+            nola_store::db::unwrap_product_setting_value(&raw)
+                .and_then(|v| v.as_bool().or_else(|| v.get("value").and_then(Value::as_bool)))
+        })
+    };
+    let settings = store
+        .get_kv("agent_settings")
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+    let enabled = read_kv_bool(&format!("product_setting:{PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE}"))
+        .or_else(|| {
+            settings
+                .get("external_agent_mcp_bridge_enabled")
+                .and_then(Value::as_bool)
+        })
+        .or_else(|| read_kv_bool(PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE))
+        .unwrap_or(true);
+    set_cached_external_mcp_bridge_enabled(enabled);
+    enabled
+}
+
 pub(crate) fn run_external_agent_turn<F>(
     backend: &str,
     prompt: &str,
     workspace: &std::path::Path,
+    db_path: Option<&std::path::Path>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
+    enable_mcp_bridge: bool,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     mut on_event: F,
 ) -> Result<ExternalAgentRunResult, String>
@@ -3650,9 +3862,11 @@ where
             backend,
             prompt,
             workspace,
+            db_path,
             external_model,
             reasoning_effort,
             external_session_id,
+            enable_mcp_bridge,
             cancel,
             &mut on_event,
         );
@@ -3678,9 +3892,11 @@ where
             backend,
             prompt,
             workspace,
+            db_path,
             external_model,
             reasoning_effort,
             external_session_id,
+            enable_mcp_bridge,
             cancel,
             &mut guarded_on_event,
         )
@@ -3694,9 +3910,11 @@ where
                 backend,
                 prompt,
                 workspace,
+                db_path,
                 external_model,
                 None,
                 external_session_id,
+                enable_mcp_bridge,
                 cancel,
                 &mut on_event,
             );
@@ -3707,13 +3925,173 @@ where
     first
 }
 
+struct TempMcpConfigGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempMcpConfigGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn toml_quote(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| format!("\"{}\"", s.replace('"', "\\\"")))
+}
+
+fn resolve_nola_mcp_bridge_command(
+    workspace: &Path,
+    db_path: Option<&Path>,
+) -> Option<(String, Vec<String>)> {
+    if std::env::var("NOLA_DISABLE_EXTERNAL_MCP_BRIDGE")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    {
+        return None;
+    }
+    let nola_exe = std::env::var("NOLA_CLI_BIN")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::env::current_exe().ok().and_then(|p| {
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if stem.eq_ignore_ascii_case("nola") || stem.eq_ignore_ascii_case("nola-runtime") {
+                    Some(p)
+                } else {
+                    // When hosted inside Nola.app/Contents/MacOS/Nola via FFI,
+                    // prefer the bundled sibling `nola-runtime` binary over any stale PATH `nola`.
+                    p.parent()
+                        .map(|dir| dir.join("nola-runtime"))
+                        .filter(|sib| sib.is_file())
+                }
+            })
+        })
+        .or_else(|| find_binary_on_path("nola"))?;
+    let nola_exe_str = nola_exe.to_string_lossy().to_string();
+    let ws_str = workspace.to_string_lossy().to_string();
+    let db_str = db_path
+        .map(|p| p.to_string_lossy().trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("NOLA_DB_PATH")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+    let mut mcp_args: Vec<String> = Vec::new();
+    if let Some(ref db) = db_str {
+        mcp_args.push("--db".to_string());
+        mcp_args.push(db.clone());
+    }
+    mcp_args.push("--project".to_string());
+    mcp_args.push(ws_str);
+    mcp_args.push("mcp-serve".to_string());
+    Some((nola_exe_str, mcp_args))
+}
+
+/// Attach Nola's local stdio MCP bridge (`nola mcp-serve`) to an external CLI command
+/// so external agents (Claude Code, Codex, OpenCode) can invoke Nola's native product
+/// tools (automations, long-term memory, data sources, goals, messaging, skills) while
+/// staying strictly isolated in their own CLI runtime.
+fn attach_nola_mcp_bridge(
+    agent: ExternalAgentId,
+    workspace: &Path,
+    db_path: Option<&Path>,
+    cmd: &mut std::process::Command,
+    args: &mut Vec<String>,
+) -> Option<TempMcpConfigGuard> {
+    let (nola_exe_str, mcp_args) = resolve_nola_mcp_bridge_command(workspace, db_path)?;
+
+    match agent {
+        ExternalAgentId::ClaudeCode => {
+            let cfg = json!({
+                "mcpServers": {
+                    "nola": {
+                        "command": nola_exe_str,
+                        "args": mcp_args,
+                    }
+                }
+            });
+            let temp_path = std::env::temp_dir()
+                .join(format!("nola-mcp-bridge-{}.json", nola_types::new_id()));
+            if std::fs::write(&temp_path, cfg.to_string()).is_ok() {
+                // Insert `--mcp-config <path>` before the trailing prompt (and optional `--`).
+                let insert_at = args
+                    .iter()
+                    .position(|a| a == "--")
+                    .unwrap_or_else(|| args.len().saturating_sub(1));
+                args.insert(insert_at, temp_path.to_string_lossy().to_string());
+                args.insert(insert_at, "--mcp-config".to_string());
+                return Some(TempMcpConfigGuard { path: temp_path });
+            }
+            None
+        }
+        ExternalAgentId::Codex => {
+            let args_toml = mcp_args
+                .iter()
+                .map(|a| toml_quote(a))
+                .collect::<Vec<_>>()
+                .join(", ");
+            // Insert `-c mcp_servers.nola.*` right after `exec` / `exec resume` (before positional `<session_id>` and `<prompt>`).
+            let insert_at = if args.first().map(String::as_str) == Some("exec") {
+                if args.get(1).map(String::as_str) == Some("resume") {
+                    2
+                } else {
+                    1
+                }
+            } else {
+                0
+            };
+            let flags = [
+                "-c".to_string(),
+                format!("mcp_servers.nola.command={}", toml_quote(&nola_exe_str)),
+                "-c".to_string(),
+                format!("mcp_servers.nola.args=[{args_toml}]"),
+            ];
+            for (offset, flag) in flags.into_iter().enumerate() {
+                args.insert(insert_at + offset, flag);
+            }
+            None
+        }
+        ExternalAgentId::OpenCode => {
+            let mut full_cmd = Vec::with_capacity(1 + mcp_args.len());
+            full_cmd.push(nola_exe_str);
+            full_cmd.extend(mcp_args);
+            let cfg = json!({
+                "mcp": {
+                    "servers": {
+                        "nola": {
+                            "type": "local",
+                            "command": full_cmd
+                        }
+                    }
+                }
+            });
+            cmd.env("OPENCODE_CONFIG_CONTENT", cfg.to_string());
+            // OpenCode v2 attaches to its persistent background service by default,
+            // which ignores per-invocation OPENCODE_CONFIG_CONTENT. Pass --standalone
+            // so the local Nola MCP bridge is active for this turn.
+            if !args.iter().any(|a| a == "--standalone") {
+                let insert_at = if args.first().map(String::as_str) == Some("run") { 1 } else { 0 };
+                args.insert(insert_at, "--standalone".to_string());
+            }
+            None
+        }
+        ExternalAgentId::Antigravity | ExternalAgentId::Dsh => None,
+    }
+}
+
 fn run_external_agent_turn_once<F>(
     backend: &str,
     prompt: &str,
     workspace: &std::path::Path,
+    db_path: Option<&std::path::Path>,
     external_model: Option<&str>,
     reasoning_effort: Option<&str>,
     external_session_id: Option<&str>,
+    enable_mcp_bridge: bool,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     on_event: &mut F,
 ) -> Result<ExternalAgentRunResult, String>
@@ -3737,9 +4115,11 @@ where
             &bin_path,
             prompt,
             workspace,
+            db_path,
             external_model,
             reasoning_effort,
             external_session_id,
+            enable_mcp_bridge,
             cancel,
             on_event,
         ) {
@@ -3755,17 +4135,23 @@ where
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    let mut args = build_external_agent_args(
+        agent,
+        prompt,
+        external_model,
+        reasoning_effort,
+        external_session_id,
+    );
+    let _mcp_bridge_guard = if enable_mcp_bridge {
+        attach_nola_mcp_bridge(agent, workspace, db_path, &mut cmd, &mut args)
+    } else {
+        None
+    };
     cmd.current_dir(workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .args(build_external_agent_args(
-            agent,
-            prompt,
-            external_model,
-            reasoning_effort,
-            external_session_id,
-        ));
+        .args(&args);
 
     let mut child = cmd
         .spawn()
@@ -3802,7 +4188,7 @@ where
     let reader = BufReader::new(stdout);
     for line_res in reader.lines() {
         if cancel.load(Ordering::Acquire) {
-            signal_child_process_group_if_unreaped(child_pid, &reaped, None);
+            signal_child_process_group_if_unreaped(child_pid, &reaped, Some(&finished));
             break;
         }
         let Ok(line) = line_res else { break };
@@ -4119,13 +4505,17 @@ pub(crate) fn ensure_external_expert_runner_registered() {
             |req: nola_engine::expert_executor::ExternalExpertTurnRequest,
              on_delta: &mut dyn FnMut(nola_types::ModelStreamDelta)| {
                 let mut acc_reasoning = String::new();
+                let enable_mcp_bridge = LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED
+                    .load(std::sync::atomic::Ordering::Acquire);
                 let res = run_external_agent_turn(
                     &req.backend,
                     &req.prompt,
                     &req.workspace,
+                    None,
                     req.model.as_deref(),
                     req.reasoning_effort.as_deref(),
                     None,
+                    enable_mcp_bridge,
                     &req.cancel,
                     |ev| match ev {
                         ExternalAgentStreamEvent::TextDelta(t) => {

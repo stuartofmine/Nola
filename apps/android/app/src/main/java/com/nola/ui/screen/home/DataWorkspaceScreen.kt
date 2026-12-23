@@ -104,74 +104,490 @@ internal fun DataWorkspaceScreen(
     }
 }
 
-/** Show actionable source issues first, then one count per destination. */
+/** Mobile Information Hub: unified search + Data Sources & Connections hero + 2-col counters + single-row highlight. */
 @Composable
-internal fun InformationOverview(onOpen: (Int) -> Unit, viewModel: InformationOverviewViewModel = hiltViewModel()) {
+internal fun InformationOverview(
+    onOpen: (Int) -> Unit,
+    onOpenHost: (() -> Unit)? = null,
+    onOpenConversation: ((String) -> Unit)? = null,
+    viewModel: InformationOverviewViewModel = hiltViewModel(),
+) {
     val overview by viewModel.state.collectAsStateWithLifecycle()
     val gutter = nolaPageGutter()
-    val sections = remember {
-        listOf(
-            Triple(4, R.string.workspace_knowledge, R.string.information_knowledge_subtitle),
-            Triple(1, R.string.workspace_memory, R.string.information_memory_subtitle),
-            Triple(0, R.string.data_sources_screen_title, R.string.information_data_sources_subtitle),
-        )
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val normalizedQuery = searchQuery.trim()
+    val isSearching = normalizedQuery.isNotEmpty()
+    val untitledLabel = stringResource(R.string.conversation_untitled)
+
+    val matchedSources = remember(overview.dataSources, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) emptyList()
+        else overview.dataSources.filter {
+            it.name.contains(normalizedQuery, ignoreCase = true) ||
+                it.location.contains(normalizedQuery, ignoreCase = true)
+        }
     }
+    val matchedMemories = remember(overview.memories, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) emptyList()
+        else overview.memories.filter {
+            it.content.contains(normalizedQuery, ignoreCase = true) ||
+                it.tags.any { tag -> tag.contains(normalizedQuery, ignoreCase = true) }
+        }
+    }
+    val matchedKnowledge = remember(overview.knowledgeItems, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) emptyList()
+        else overview.knowledgeItems.filter {
+            it.title.contains(normalizedQuery, ignoreCase = true)
+        }
+    }
+
     LifecycleResumeEffect(Unit) { viewModel.refresh(); onPauseOrDispose { } }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("information.overview"), horizontalAlignment = Alignment.CenterHorizontally) {
-        NolaRootPageTitle(stringResource(R.string.tab_information), Modifier.widthIn(max = 720.dp).padding(horizontal = gutter))
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .testTag("information.overview"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        NolaRootPageTitle(
+            stringResource(R.string.tab_information),
+            Modifier.widthIn(max = 720.dp).padding(horizontal = gutter),
+        )
         LazyColumn(
             modifier = Modifier.widthIn(max = 720.dp).weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = gutter, end = gutter, top = 6.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (overview.attentionSourceCount > 0) {
-                item(key = "info_attention", contentType = "attention") {
-                    Row(
-                        Modifier.fillMaxWidth().nolaSurface(radius = 18.dp).clickable(role = Role.Button) { onOpen(0) }.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(stringResource(R.string.information_hero_attention), color = NolaColors.warning, style = MaterialTheme.typography.titleSmall)
-                            Text(stringResource(R.string.information_hero_attention_sources, overview.attentionSourceCount), style = MaterialTheme.typography.bodyMedium)
+            item(key = "info_search", contentType = "search") {
+                NolaListSearch(
+                    value = searchQuery,
+                    placeholder = stringResource(R.string.information_search_placeholder),
+                    onValueChange = { searchQuery = it },
+                    onSearch = {},
+                    onClear = { searchQuery = "" },
+                    modifier = Modifier.testTag("information.search"),
+                )
+            }
+
+            if (isSearching) {
+                val hasAnyMatch = matchedSources.isNotEmpty() || matchedMemories.isNotEmpty() || matchedKnowledge.isNotEmpty()
+                if (!hasAnyMatch) {
+                    item(key = "info_search_empty", contentType = "search_empty") {
+                        NolaEmptyState(
+                            icon = Icons.Filled.Search,
+                            title = stringResource(R.string.information_search_empty),
+                        )
+                    }
+                } else {
+                    if (matchedSources.isNotEmpty()) {
+                        item(key = "search_sec_sources", contentType = "search_header") {
+                            InformationHubSectionLabel(stringResource(R.string.data_sources_screen_title))
                         }
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                        item(key = "search_card_sources", contentType = "search_group") {
+                            InformationGlassCard {
+                                matchedSources.take(5).forEachIndexed { index, source ->
+                                    InformationDataSourceRow(source = source, onClick = { onOpen(0) })
+                                    if (index != matchedSources.take(5).lastIndex) {
+                                        HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 24.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (matchedMemories.isNotEmpty()) {
+                        item(key = "search_sec_memories", contentType = "search_header") {
+                            InformationHubSectionLabel(stringResource(R.string.workspace_memory))
+                        }
+                        item(key = "search_card_memories", contentType = "search_group") {
+                            InformationGlassCard {
+                                matchedMemories.take(5).forEachIndexed { index, memory ->
+                                    InformationCompactTextRow(
+                                        tag = stringResource(R.string.information_tag_memory),
+                                        title = memory.content.lineSequence().firstOrNull { it.isNotBlank() }?.trim() ?: memory.content.trim(),
+                                        timeLabel = relativeTime(Instant.ofEpochMilli(maxOf(memory.updatedAt, memory.createdAt))),
+                                        onClick = { onOpen(1) },
+                                    )
+                                    if (index != matchedMemories.take(5).lastIndex) {
+                                        HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (matchedKnowledge.isNotEmpty()) {
+                        item(key = "search_sec_knowledge", contentType = "search_header") {
+                            InformationHubSectionLabel(stringResource(R.string.workspace_knowledge))
+                        }
+                        item(key = "search_card_knowledge", contentType = "search_group") {
+                            InformationGlassCard {
+                                matchedKnowledge.take(5).forEachIndexed { index, item ->
+                                    InformationCompactTextRow(
+                                        tag = stringResource(R.string.information_tag_knowledge),
+                                        title = item.title.ifBlank { untitledLabel },
+                                        timeLabel = relativeTime(Instant.ofEpochMilli(item.updatedAtMs)),
+                                        onClick = { onOpenConversation?.invoke(item.id) ?: onOpen(4) },
+                                    )
+                                    if (index != matchedKnowledge.take(5).lastIndex) {
+                                        HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }
-            item(key = "info_entries_card", contentType = "entries_card") {
-                val cardShape = NolaContinuousShape(18.dp)
-                Column(Modifier.fillMaxWidth().clip(cardShape).background(NolaColors.glassBrush, cardShape).border(0.75.dp, NolaColors.hairlineBorder, cardShape).padding(horizontal = 14.dp)) {
-                    sections.forEachIndexed { index, (page, label, subtitle) ->
-                        val count = when (page) { 4 -> overview.knowledgeCount; 1 -> overview.memoryCount; else -> overview.dataSourceCount }
+            } else {
+                // Primary Hero Card: Data Sources & Connections
+                item(key = "info_sources_hero", contentType = "sources_hero") {
+                    InformationGlassCard {
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 66.dp).clickable(role = Role.Button) { onOpen(page) }
-                                .testTag("information.category.$page").padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("information.category.0")
+                                .clickable(role = Role.Button) { onOpen(0) }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                painterResource(when (page) { 4 -> R.drawable.nola_file; 0 -> R.drawable.nola_folder; else -> R.drawable.nola_person }),
-                                null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface,
+                                painterResource(R.drawable.nola_folder),
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                                tint = MaterialTheme.colorScheme.onSurface,
                             )
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(stringResource(label), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurface)
-                                Text(stringResource(subtitle), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(count.toString(), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = stringResource(R.string.information_sources_and_connections),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.information_connected_count,
+                                    overview.connectedSourceCount + if (overview.pairedHost != null) 1 else 0,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        if (index != sections.lastIndex) HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 35.dp))
+
+                        HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp)
+
+                        // Paired Host Row
+                        val host = overview.pairedHost
+                        val hostStatusLabel = when {
+                            host == null -> stringResource(R.string.information_host_connect_hint)
+                            !host.lastTransportTag.isNullOrBlank() -> host.lastTransportTag
+                            else -> stringResource(R.string.information_host_connected)
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 46.dp)
+                                .clickable(role = Role.Button) { onOpenHost?.invoke() ?: onOpen(0) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(7.dp)
+                                    .background(
+                                        if (host != null) NolaColors.success else NolaColors.inkMuted.copy(alpha = 0.45f),
+                                        CircleShape,
+                                    ),
+                            )
+                            Icon(
+                                painterResource(R.drawable.nola_host),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = host?.displayName?.takeIf { it.isNotBlank() }
+                                    ?: stringResource(R.string.information_host_unpaired),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                                color = if (host != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = hostStatusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        // Real Data Sources compact single-line rows
+                        val visibleSources = overview.dataSources.take(5)
+                        visibleSources.forEach { source ->
+                            HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 17.dp))
+                            InformationDataSourceRow(source = source, onClick = { onOpen(0) })
+                        }
                     }
                 }
-            }
-            overview.lastUpdatedAtMs?.let { ts ->
-                item(key = "info_updated", contentType = "updated") {
-                    Text(
-                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ts)),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp),
-                    )
+
+                // Compact 2-column counter cards: Long-Term Memory & Conversation Knowledge (NO detail previews)
+                item(key = "info_counter_grid", contentType = "counter_grid") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        InformationCounterCard(
+                            iconRes = R.drawable.nola_person,
+                            title = stringResource(R.string.workspace_memory),
+                            count = overview.memoryCount,
+                            testTag = "information.category.1",
+                            onClick = { onOpen(1) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        InformationCounterCard(
+                            iconRes = R.drawable.nola_file,
+                            title = stringResource(R.string.workspace_knowledge),
+                            count = overview.knowledgeCount,
+                            testTag = "information.category.4",
+                            onClick = { onOpen(4) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                // Single-row "Recent Highlights" (hidden when empty)
+                overview.recentHighlight?.let { highlight ->
+                    item(key = "info_recent_highlight", contentType = "recent_highlight") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InformationHubSectionLabel(stringResource(R.string.information_recent_highlights))
+                            InformationGlassCard {
+                                val tagLabel = when (highlight.kind) {
+                                    InformationHighlightKind.MEMORY -> stringResource(R.string.information_tag_memory)
+                                    InformationHighlightKind.KNOWLEDGE -> stringResource(R.string.information_tag_knowledge)
+                                    InformationHighlightKind.DATA_SOURCE -> stringResource(R.string.information_tag_source)
+                                }
+                                InformationCompactTextRow(
+                                    tag = tagLabel,
+                                    title = highlight.title.ifBlank { untitledLabel },
+                                    timeLabel = relativeTime(Instant.ofEpochMilli(highlight.timestampMs)),
+                                    onClick = {
+                                        if (highlight.conversationId != null && onOpenConversation != null) {
+                                            onOpenConversation(highlight.conversationId)
+                                        } else {
+                                            onOpen(highlight.targetPage)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun InformationGlassCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val cardShape = NolaContinuousShape(20.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .background(NolaColors.glassBrush, cardShape)
+            .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        content = content,
+    )
+}
+
+@Composable
+private fun InformationHubSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+}
+
+@Composable
+private fun InformationDataSourceRow(
+    source: CustomDataSourceConfig,
+    onClick: () -> Unit,
+) {
+    val needsAttention = source.enabled && (!source.lastError.isNullOrBlank() || source.lastSuccessfulReadAt == null)
+    val isConnected = source.enabled && !needsAttention && (source.isUsable || source.lastSuccessfulReadAt != null)
+    val dotColor = when {
+        needsAttention -> NolaColors.warning
+        isConnected -> NolaColors.success
+        else -> NolaColors.inkMuted.copy(alpha = 0.45f)
+    }
+    val statusText = when {
+        !source.enabled -> stringResource(R.string.data_sources_status_disabled)
+        needsAttention -> stringResource(R.string.information_source_needs_attention)
+        source.lastSuccessfulReadAt != null -> relativeTime(Instant.ofEpochMilli(source.lastSuccessfulReadAt))
+        else -> stringResource(R.string.information_source_synced)
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(7.dp).background(dotColor, CircleShape))
+        Text(
+            text = source.name,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (needsAttention) NolaColors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun InformationCounterCard(
+    iconRes: Int,
+    title: String,
+    count: Int,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cardShape = NolaContinuousShape(20.dp)
+    Column(
+        modifier = modifier
+            .clip(cardShape)
+            .background(NolaColors.glassBrush, cardShape)
+            .border(0.75.dp, NolaColors.hairlineBorder, cardShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(testTag)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontSize = 28.sp,
+                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun InformationCompactTextRow(
+    tag: String,
+    title: String,
+    timeLabel: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Text(
+            text = tag,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = timeLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -672,6 +672,7 @@ struct ChatView: View {
     @State private var selectedExternalModelID = ""
     @State private var selectedReasoningEffort = ""
     @State private var currentHostSettings: WebAgentProvider.HostAgentSettings?
+    @State private var currentVerifyHostEndpoint: IOSVerifyHostEndpoint?
     @State private var currentHostWorkspaceRoot: String?
     @State private var currentHostWorkspaceIsScratch = false
     @State private var currentHostModelOverride: String?
@@ -958,6 +959,11 @@ struct ChatView: View {
     }
 
     private func prepareChatPresentation() {
+        // Ensure onAppear is strictly idempotent so returning from child routes never duplicates
+        // Combine subscriptions or triggers re-entrant @State churn.
+        stateObservers.removeAll()
+        convObserver?.cancel()
+        convObserver = nil
         let runtime = container.applicationRuntime
         Task { @MainActor in
             do { availableModels = try await runtime.listModelProfilesAsync().compactMap(ModelSelectionManager.modelInfo(from:)) }
@@ -1651,7 +1657,7 @@ struct ChatView: View {
             } else {
                 chatTopBar(showsHistoryToggle: showsHistoryToggle)
             }
-            if hostConnectionPhase != .connected, let hostName = composerHostName {
+            if (hostConnectionPhase == .unavailable || hostConnectionPhase == .unconfigured), let hostName = composerHostName {
                 hostWorkspacePillBar(hostName: hostName)
             }
             if let expertSendError {
@@ -2119,7 +2125,8 @@ struct ChatView: View {
             onShowHostModels: {
                 composerFocused = false
                 activeSheet = .hostWorkspacePicker(.models)
-            }
+            },
+            verifyHostEndpoint: selectedModel?.isWebBackend == true ? currentVerifyHostEndpoint : nil
         )
     }
 
@@ -2769,7 +2776,6 @@ struct ChatView: View {
             },
             accessControl: ChatRenderSection { composerPermissionMenu }
         )
-        .id(composerDrafts.selected)
         .onChange(of: inputText) { _, _ in highlightedCommandID = nil; dismissedCommand = nil; commandError = nil; highlightedExpertID = nil; if dismissedExpertMention != inputText { dismissedExpertMention = nil } }
     }
 
@@ -4193,6 +4199,11 @@ struct ChatView: View {
                     baseURL: baseURL, token: resolvedToken,
                     pinnedCertificateSHA256: model.tlsCertificateSHA256,
                     expectedHostId: expectedHostID))
+                currentVerifyHostEndpoint = IOSVerifyHostEndpoint(
+                    baseURL: baseURL,
+                    token: resolvedToken,
+                    pinnedSHA256: model.tlsCertificateSHA256
+                )
                 let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - probeStart) * 1000.0).rounded()))
                 let transport = IOSPairedHostRoster.transportLabel(for: baseURL)
                 guard !Task.isCancelled, hostSkillsRequestID == requestID else { return }

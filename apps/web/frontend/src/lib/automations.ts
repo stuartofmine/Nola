@@ -1,7 +1,7 @@
 import { executionConversationLink } from './results.ts';
 import { randomId } from './randomId.ts';
 export const automationFormats = ['agent', 'data_source', 'webhook', 'html', 'search', 'rss', 'json', 'icalendar', 'file', 'folder', 'script'] as const;
-export const automationFrequencies = ['daily', 'weekdays', 'weekly', 'monthly', 'hourly', 'every_30m', 'every_15m', 'every_5m', 'custom_cron', 'manual'] as const;
+export const automationFrequencies = ['daily', 'weekdays', 'weekly', 'monthly', 'hourly', 'every_30m', 'every_15m', 'every_5m', 'custom_cron', 'once', 'manual'] as const;
 export const automationPermissionProfiles = ['workspace_auto', 'cautious', 'allow_all'] as const;
 export const automationCapabilityDomains = ['files', 'shell', 'network', 'mcp', 'browser_desktop'] as const;
 export type AutomationCapabilityDomain = typeof automationCapabilityDomains[number];
@@ -54,6 +54,9 @@ export interface Automation {
     id: string; name: string; url: string; format: string; userPrompt: string; revision?: number;
     frequency: string; weekday: number | null; time: string; timezone: string;
     cron?: string; notifyChannelId?: string;
+    runAtMs?: number | null;
+    nextScheduledAt?: string | null;
+    oneShot?: boolean;
     enabled: boolean; updatedAt: string; scriptApproved: boolean | null;
     scriptCwd: string | null; latestResult: { resultId: string; status: string; createdAt: string } | null;
     approvedCapabilities?: AutomationCapabilityDomain[];
@@ -101,8 +104,22 @@ export function parseAutomations(value: unknown): Automation[] {
         ids.add(item.id);
         const approvedCapabilities = normalizeApprovedCapabilities(item.approvedCapabilities);
         const authorizationApproved = item.authorizationApproved === true;
+        const runAtMs = typeof item.runAtMs === 'number' && Number.isFinite(item.runAtMs)
+            ? item.runAtMs
+            : typeof item.run_at_ms === 'number' && Number.isFinite(item.run_at_ms)
+                ? item.run_at_ms
+                : null;
+        const nextScheduledAt = typeof item.nextScheduledAt === 'string' && item.nextScheduledAt.trim()
+            ? item.nextScheduledAt.trim()
+            : typeof item.next_scheduled_at === 'string' && item.next_scheduled_at.trim()
+                ? item.next_scheduled_at.trim()
+                : null;
+        const oneShot = item.oneShot === true || item.one_shot === true || item.frequency === 'once';
         return {
             ...item,
+            runAtMs,
+            nextScheduledAt,
+            oneShot,
             scriptApproved: item.scriptApproved === true ? true : item.scriptApproved === false ? false : null,
             approvedCapabilities,
             authorizationApproved,
@@ -152,41 +169,51 @@ export function automationScript(action: Automation): { script: string; cwd: str
         return { script: value.script, cwd: value.cwd };
     } catch { return null; }
 }
-export function automationEditDraft(action: Automation): AutomationDraft {
+export function automationEditDraft(action: Automation, fallbackWorkspaceRoot = ''): AutomationDraft {
+    if (!automationKnown(action) || !Number.isSafeInteger(action.revision) || action.revision! < 1) {
+        throw new Error('automation.invalidDraft');
+    }
     const execution = automationExecutionSpec(action);
     const spec = (action.executionSpec as { spec?: Record<string, unknown> })?.spec;
-    if (!execution || !automationKnown(action) || !Number.isSafeInteger(action.revision) || action.revision! < 1
-        || action.timezone !== 'local' || spec?.model_selection !== 'use_current_default_at_admission'
-        || !Array.isArray(spec.context_refs) || spec.context_refs.length || !Array.isArray(spec.skill_refs)) throw new Error('automation.invalidDraft');
     const script = automationScript(action);
     if (action.format === 'script' && !script) throw new Error('automation.scriptUnavailable');
     const approvedCapabilities = action.approvedCapabilities?.length
         ? normalizeApprovedCapabilities(action.approvedCapabilities)
         : defaultApprovedCapabilitiesForFormat(action.format);
+    const frequency = (automationFrequencies as readonly string[]).includes(action.frequency)
+        ? action.frequency
+        : action.oneShot
+            ? 'once'
+            : 'manual';
+    const rawSkillRefs = Array.isArray(spec?.skill_refs)
+        ? spec.skill_refs.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [];
     const draft: AutomationDraft = {
         ...newAutomationDraft(),
         name: action.name,
         format: action.format,
         source: action.url,
-        prompt: execution.prompt,
-        workspaceRoot: execution.root,
-        permissionProfile: execution.permission,
+        prompt: execution?.prompt ?? (action.format === 'script' ? '' : action.userPrompt),
+        workspaceRoot: execution?.root || fallbackWorkspaceRoot.trim(),
+        permissionProfile: execution?.permission ?? 'workspace_auto',
         approvedCapabilities,
         authorizationApproved: action.authorizationApproved === true,
         script: script?.script ?? '',
         cwd: script?.cwd ?? '',
-        frequency: action.frequency,
+        frequency,
         weekday: action.weekday ?? 1,
-        time: action.time,
+        time: /^([01]\d|2[0-3]):[0-5]\d/.test(action.time) ? action.time.slice(0, 5) : '09:00',
         cron: action.cron ?? '',
         notifyChannelId: action.notifyChannelId ?? '',
-        skillIds: [...spec.skill_refs] as string[],
+        skillIds: rawSkillRefs,
     };
-    automationCreateRequest(draft);
     return draft;
 }
 export function automationCanEdit(action: Automation): boolean {
-    try { automationEditDraft(action); return true; } catch { return false; }
+    if (!automationKnown(action)) return false;
+    if (!Number.isSafeInteger(action.revision) || action.revision! < 1) return false;
+    if (action.format === 'script' && !automationScript(action)) return false;
+    return true;
 }
 export interface AutomationSkill { id: string; name: string; description: string }
 export function parseAutomationSkills(value: unknown): AutomationSkill[] {
@@ -201,7 +228,7 @@ export function parseAutomationSkills(value: unknown): AutomationSkill[] {
     });
 }
 export function automationEditRequest(action: Automation, draft: AutomationDraft): Record<string, unknown> {
-    automationEditDraft(action);
+    if (!automationCanEdit(action)) throw new Error('automation.invalidDraft');
     const definition = automationCreateRequest(draft);
     delete definition.authorizationApproved;
     return { expectedRevision: action.revision, definition };

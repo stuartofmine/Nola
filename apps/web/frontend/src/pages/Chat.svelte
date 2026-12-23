@@ -129,6 +129,7 @@
     let transcriptSearchQuery = $state('');
     let transcriptSearchIndex = $state(0);
     let transcriptSearchInputEl = $state<HTMLInputElement>();
+    let transcriptSearchCompositionEndMs = 0;
     const transcriptSearchMatches = $derived.by(() => {
         const q = transcriptSearchQuery.trim().toLowerCase();
         return !transcriptSearchOpen || !q ? ([] as string[]) : messages.filter(m => m.content?.toLowerCase().includes(q)).map(m => m.id);
@@ -381,6 +382,16 @@
     let hostNeedsModel = $state(false);
     let selectedModelId = $state('');
     let externalBackends = $state<V2ExecutionBackendUsageItem[]>([]);
+    function readEnabledExternalModelIds(): Record<string, string[]> {
+        const defaults = readWebPreferences().externalAgentDefaults ?? {};
+        const out: Record<string, string[]> = {};
+        for (const [id, entry] of Object.entries(defaults)) {
+            if (entry.enabledModelIds?.length) out[id] = entry.enabledModelIds;
+            else if (entry.modelId) out[id] = [entry.modelId];
+        }
+        return out;
+    }
+    let enabledExternalModelIds = $state<Record<string, string[]>>(readEnabledExternalModelIds());
     const initialWebPrefs = readWebPreferences();
     const initialExternalDefault = initialWebPrefs.defaultExecutionBackend !== 'nola'
         ? initialWebPrefs.externalAgentDefaults?.[initialWebPrefs.defaultExecutionBackend]
@@ -688,7 +699,7 @@
         const q = expertQuery.trim().toLowerCase();
         const selectedIds = new Set(selectedExperts.map(e => e.id));
         return availableExperts.filter(exp => {
-            if (exp.enabled === false || exp.subagentCallable === false || selectedIds.has(exp.id)) return false;
+            if (exp.enabled === false || selectedIds.has(exp.id)) return false;
             return !q || exp.name.toLowerCase().includes(q) || exp.id.toLowerCase().includes(q) || (exp.description ?? '').toLowerCase().includes(q);
         });
     });
@@ -1555,6 +1566,7 @@
             const trailing = messages.at(-1);
             const hasTrailingAssistant = Boolean(trailing && trailing.role === 'assistant' && (trailing.streaming || !trailing.seq));
             const targetId = hasTrailingAssistant && trailing ? trailing.id : assistantId;
+            const preReconnectCount = hasTrailingAssistant ? Math.max(0, messages.length - 1) : messages.length;
             if (!hasTrailingAssistant) {
                 messages = [...messages, {
                     id: assistantId, renderKey: assistantId, role: 'assistant',
@@ -1590,11 +1602,21 @@
                         void scrollToBottom(false);
                     },
                     ...liveStream.callbacks,
-                    onTurnCompleted: (_finalText, _turnUsage, outcome, turnAttachments) => {
+                    onTurnCompleted: (finalText, _turnUsage, outcome, turnAttachments) => {
                         if (serial !== generation) return;
                         liveStream.flushDeltas();
                         if (outcome || turnAttachments?.length) {
                             liveStream.updateMessage(m => ({ ...m, ...(outcome ? { outcome } : {}), ...(turnAttachments?.length ? { attachments: turnAttachments } : {}) }));
+                        }
+                        if (finalText) {
+                            liveStream.updateMessage(m => {
+                                if (!m.content) return { ...m, content: finalText };
+                                if (finalText.trim() && !m.content.includes(finalText.trim()) && liveStream.consumeTextBreakAfterTool()) {
+                                    const sep = m.content.endsWith('\n\n') ? '' : m.content.endsWith('\n') ? '\n' : '\n\n';
+                                    return { ...m, content: m.content + sep + finalText };
+                                }
+                                return m;
+                            });
                         }
                         streaming = false; cancellationNotice = null;
                         if (isPinnedToBottom) { followLockUntil = Math.max(followLockUntil, performance.now() + 260); void scrollToBottom(false); }
@@ -1613,8 +1635,19 @@
                 if (!pending.questions.length) questionAnswerDraft = '';
                 if (isActiveConversationPhase(snapshot.phase)) queueObservation(convId, serial, 0);
                 else {
+                    liveStream.flushDeltas();
+                    const reconnectedAssistant = messages.find(m => m.id === targetId);
+                    const hasOutput = reconnectedAssistant ? !isEmptyAssistantMessage(reconnectedAssistant) : false;
                     await reloadActiveConversation(convId, serial);
-                    if (serial === generation) { streaming = false; cancellationNotice = null; setStatusNotice(''); }
+                    if (serial === generation && active?.conversationId === convId) {
+                        if (hasOutput && reconnectedAssistant) {
+                            const lastCanonical = messages.at(-1);
+                            if (!lastCanonical || lastCanonical.role !== 'assistant' || isEmptyAssistantMessage(lastCanonical)) {
+                                applyCanonicalMessages(mergeCanonicalWithPartialAssistant(messages, preReconnectCount, reconnectedAssistant, true));
+                            }
+                        }
+                        streaming = false; cancellationNotice = null; setStatusNotice('');
+                    }
                 }
             } finally {
                 liveStream.flushDeltas();
@@ -1687,7 +1720,7 @@
             if (expertTriggerRange !== null) { expertPickerOpen = false; expertTriggerRange = null; expertQuery = ''; }
             return;
         }
-        const match = before.match(/(?:^|\s)@([^\s@]{0,40})$/);
+        const match = before.match(/(?<![A-Za-z0-9._%+@-])@([^\s@，。！？、；：]{0,40})$/);
         if (match) {
             expertTriggerRange = { start: cursor - match[1].length - 1, end: cursor };
             expertQuery = match[1]; expertHighlightIdx = 0;
@@ -2599,7 +2632,9 @@
                         applyCanonicalMessages(canonical.messages);
                         restoreSentDraft();
                     } else if (canonical.messages.length) {
-                        applyCanonicalMessages(isError ? mergeCanonicalWithPartialAssistant(canonical.messages, preSendMessageCount, currentAssistant, hasOutput) : canonical.messages);
+                        const lastCanonical = canonical.messages[canonical.messages.length - 1];
+                        const missingCompletedReply = hasOutput && (canonical.messages.length <= preSendMessageCount + 1 || lastCanonical?.role !== 'assistant' || isEmptyAssistantMessage(lastCanonical));
+                        applyCanonicalMessages((isError || missingCompletedReply) ? mergeCanonicalWithPartialAssistant(canonical.messages, preSendMessageCount, currentAssistant, hasOutput) : canonical.messages);
                     } else if (isError && !hasOutput) {
                         messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
                         restoreSentDraft();
@@ -2979,7 +3014,7 @@
                 if (target.pathname !== '/chat') { event.preventDefault(); openManagementTab(target.pathname + target.search + target.hash); }
             }],
             ['nola:models-updated', () => { void refreshHostIdentity(); void refreshModelChoices(); }],
-            ['nola:preferences-changed', () => { cachedSendShortcut = readWebPreferences().sendShortcut; if (!active) applyBackendPrefs(undefined, true); }],
+            ['nola:preferences-changed', () => { cachedSendShortcut = readWebPreferences().sendShortcut; enabledExternalModelIds = readEnabledExternalModelIds(); if (!active) applyBackendPrefs(undefined, true); }],
             [openChatWithPromptEvent, event => {
                 if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail !== 'object') return;
                 const detail = event.detail as OpenChatWithPromptDetail;
@@ -3036,10 +3071,15 @@
         {reasoningEffort}
         nolaModels={modelChoices}
         {externalBackends}
+        {enabledExternalModelIds}
         disabled={streaming || loading}
         onSelectExecutionBackend={backendId => applyBackendPrefs(backendId, true)}
         onSelectNolaModel={modelId => void handleModelChange(modelId)}
         onSelectExternalModel={modelId => {
+            selectedExternalModelId = modelId;
+        }}
+        onSelectExternalBackendAndModel={(backendId, modelId) => {
+            applyBackendPrefs(backendId, true);
             selectedExternalModelId = modelId;
         }}
         onSelectReasoningEffort={effort => void handleReasoningEffortChange(effort)}
@@ -3131,7 +3171,7 @@
                 <button type="button" class="icon-btn sidebar-toggle" title={t($locale, 'shell.toggleSidebar')} aria-label={t($locale, 'shell.toggleSidebar')} aria-expanded={sidebarOpen} onclick={() => (sidebarOpen = !sidebarOpen)}>
                     <PrototypeIcon name="sidebar" size={16} />
                 </button>
-                <button type="button" class="icon-btn new-conversation" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} disabled={streaming} onclick={() => (conversationManager ? void conversationManager.createConversation() : startNewChat())}>
+                <button type="button" class="icon-btn new-conversation" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} onclick={() => (conversationManager ? void conversationManager.createConversation() : startNewChat())}>
                     <PrototypeIcon name="edit" size={16} />
                 </button>
                 <button type="button" class="icon-btn" title={t($locale, 'shell.toggleAppearance')} aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}>
@@ -3214,7 +3254,7 @@
                 <button type="button" class="icon-btn" aria-label={t($locale, 'chatPage.openConversations')} onclick={() => navigateWorkspace('/conversations')}>
                     <PrototypeIcon name="back" size={18} />
                 </button>
-                <button type="button" class="icon-btn" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} disabled={streaming} onclick={startNewChat}>
+                <button type="button" class="icon-btn" title={t($locale, 'shell.conversations.new')} aria-label={t($locale, 'shell.conversations.new')} onclick={startNewChat}>
                     <PrototypeIcon name="plus" size={18} />
                 </button>
             {/if}
@@ -3226,7 +3266,7 @@
                 pageTitles={pluginPageTitles}
                 {ownerKey}
                 conversationId={active?.conversationId ?? null}
-                canRename={!!active && !streaming}
+                canRename={!!active}
                 onselect={handleSelectContentTab}
                 onclose={handleCloseContentTab}
                 onrename={renameConversation}
@@ -3359,7 +3399,7 @@
                                 {@render inspectorActions(true)}
                                 {@render searchAction(true)}
                                 {#if active}
-                                    <button type="button" class="topbar-pill topbar-icon-pill" disabled={streaming}
+                                    <button type="button" class="topbar-pill topbar-icon-pill"
                                         onclick={() => { moreActions?.close(); void contentTitle?.beginRename(); }}>
                                         <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
                                             <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" />
@@ -3393,7 +3433,9 @@
                             <input bind:this={transcriptSearchInputEl} type="search" class="transcript-search-input"
                                 bind:value={transcriptSearchQuery} placeholder={t($locale, 'chatPage.searchConversationPlaceholder')}
                                 aria-label={t($locale, 'chatPage.searchConversation')} oninput={() => { transcriptSearchIndex = 0; }}
+                                oncompositionend={() => { transcriptSearchCompositionEndMs = Date.now(); }}
                                 onkeydown={event => {
+                                    if (isImeComposingKeyEvent(event, transcriptSearchCompositionEndMs)) return;
                                     if (event.key === 'Enter') { event.preventDefault(); stepTranscriptSearch(event.shiftKey ? -1 : 1); }
                                     else if (event.key === 'Escape') { event.preventDefault(); closeTranscriptSearch(); }
                                 }} />

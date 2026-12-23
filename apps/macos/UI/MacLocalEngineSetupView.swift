@@ -105,7 +105,11 @@ struct MacLocalEngineSetupView: View {
                     Text(verbatim: "\(MacLocalModelAcquisition.formatGigabytes(done)) / \(MacLocalModelAcquisition.formatGigabytes(total))")
                     if let speed = progress.speedBytesPerSec, speed > 0 {
                         Text("·")
-                        Text(verbatim: "\(MacLocalModelAcquisition.formatGigabytes(Int64(speed)))/s")
+                        Text(verbatim: MacLocalModelAcquisition.formatSpeed(speed))
+                        if total > done, let eta = MacLocalModelAcquisition.formatETA(Double(total - done) / speed) {
+                            Text("·")
+                            Text(String(localized: "local.acquire.remaining") + " " + eta)
+                        }
                     }
                     Spacer()
                 }
@@ -243,7 +247,6 @@ struct MacLocalEngineSetupView: View {
             #if arch(arm64)
             if engine != .mlx, !status.canInstall, let useMLX {
                 Button(String(localized: "Use built-in MLX", table: "ModelCenter"), action: useMLX)
-                    .disabled(acquisition.downloading)
                     .accessibilityIdentifier("local-engine-use-mlx")
             }
             #endif

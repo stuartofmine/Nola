@@ -53,11 +53,23 @@ fn remove(tx: &StoreTx<'_>, id: &str) -> std::result::Result<(), StoreError> {
 // Preserve individually revoked grants on harmless edits. Only an explicit approval
 // may issue them again. Native execution specs can hold a prompt outside userPrompt.
 fn finish(mut next: Value, old: Option<&Value>, id: &str, ts: i64, approve: bool, revoke: bool) -> Value {
+    let old_run_at = old.and_then(|v| v.i64_any(&["run_at_ms", "runAtMs"]));
+    let new_run_at = next.i64_any(&["run_at_ms", "runAtMs"]);
+    let rescheduled_newer = match (old_run_at, new_run_at) {
+        (Some(prev_ms), Some(next_ms)) => next_ms > prev_ms,
+        (None, Some(_)) => true,
+        _ => false,
+    };
     let fields = next.as_object_mut().expect("validated definition");
     for key in APPROVAL { fields.remove(*key); }
+    for key in ["nextScheduledAt", "next_scheduled_at_ms"] { fields.remove(key); }
     // Execution history belongs to the scheduler, not the editor or import payload.
+    // Clear last_run_ms when a one-shot automation is rescheduled to a newer target timestamp.
     for key in ["last_run_ms", "lastRunMs", "latestResult"] {
         fields.remove(key);
+        if rescheduled_newer && matches!(key, "last_run_ms" | "lastRunMs") {
+            continue;
+        }
         if let Some(value) = old.and_then(|v| v.get(key)) { fields.insert(key.into(), value.clone()); }
     }
     let rev = old.map_or(1, |v| revision(v) + 1);

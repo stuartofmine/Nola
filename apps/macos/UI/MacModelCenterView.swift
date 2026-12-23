@@ -245,6 +245,7 @@ struct MacModelCenterView: View {
         .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in preference.scheduleReload() }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in preference.scheduleReload() }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacLocalModelRuntimeDidChange)) { _ in preference.scheduleReload() }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacPersistentDataDidChange)) { _ in preference.scheduleReload() }
     }
 
     private func tabLayer<Content: View>(_ tab: MacModelCenterNavigationState.Tab, @ViewBuilder content: () -> Content) -> some View {
@@ -343,6 +344,7 @@ private struct MacExternalAgentCardView: View {
     @State private var isHovered = false
     @State private var isModelsExpanded = false
     @State private var preferredModelID: String?
+    @State private var enabledModelIDs: [String]
     @State private var preferredEffort: String?
     @State private var modelSearchText = ""
     @State private var copiedInstallCommand = false
@@ -350,6 +352,7 @@ private struct MacExternalAgentCardView: View {
     init(backend: MacRemoteExecutionBackend) {
         self.backend = backend
         _preferredModelID = State(initialValue: MacAssistantPreferences.preferredExternalModelID(for: backend.id))
+        _enabledModelIDs = State(initialValue: MacAssistantPreferences.enabledExternalModelIDs(for: backend.id))
         _preferredEffort = State(initialValue: MacAssistantPreferences.preferredExternalReasoningEffort(for: backend.id))
     }
 
@@ -414,12 +417,35 @@ private struct MacExternalAgentCardView: View {
         macExternalAgentLocalized(zhHans: "已复制", zhHant: "已複製", en: "Copied", ja: "コピー済み", ko: "복사됨", de: "Kopiert", es: "Copiado", fr: "Copié", ru: "Скопировано")
     }
 
-    private func selectModel(_ item: MacRemoteExecutionBackend.Model) {
-        preferredModelID = item.id
-        MacAssistantPreferences.setPreferredExternalModelID(item.id, for: backend.id)
-        if let currentEffort = preferredEffort, !item.reasoningEfforts.isEmpty,
-           !item.reasoningEfforts.contains(where: { $0.caseInsensitiveCompare(currentEffort) == .orderedSame }) {
-            preferredEffort = nil; MacAssistantPreferences.setPreferredExternalReasoningEffort(nil, for: backend.id)
+    private func isModelEnabled(_ item: MacRemoteExecutionBackend.Model) -> Bool {
+        if !enabledModelIDs.isEmpty { return enabledModelIDs.contains(item.id) }
+        return activeModel?.id == item.id
+    }
+
+    private func toggleModel(_ item: MacRemoteExecutionBackend.Model) {
+        var next = enabledModelIDs
+        if next.isEmpty, let initial = activeModel?.id, initial != item.id {
+            next.append(initial)
+        }
+        if let idx = next.firstIndex(of: item.id) {
+            next.remove(at: idx)
+            enabledModelIDs = next
+            MacAssistantPreferences.setEnabledExternalModelIDs(next, for: backend.id)
+            if preferredModelID == item.id {
+                let fallback = next.first
+                preferredModelID = fallback
+                MacAssistantPreferences.setPreferredExternalModelID(fallback, for: backend.id)
+            }
+        } else {
+            next.append(item.id)
+            enabledModelIDs = next
+            preferredModelID = item.id
+            MacAssistantPreferences.setEnabledExternalModelIDs(next, for: backend.id)
+            MacAssistantPreferences.setPreferredExternalModelID(item.id, for: backend.id)
+            if let currentEffort = preferredEffort, !item.reasoningEfforts.isEmpty,
+               !item.reasoningEfforts.contains(where: { $0.caseInsensitiveCompare(currentEffort) == .orderedSame }) {
+                preferredEffort = nil; MacAssistantPreferences.setPreferredExternalReasoningEffort(nil, for: backend.id)
+            }
         }
     }
 
@@ -541,8 +567,8 @@ private struct MacExternalAgentCardView: View {
                                 ScrollView(.vertical, showsIndicators: true) {
                                     LazyVStack(alignment: .leading, spacing: 5) {
                                         ForEach(filteredModels) { item in
-                                            let isSelected = activeModel?.id == item.id
-                                            Button { withAnimation(.easeOut(duration: 0.16)) { selectModel(item) } } label: {
+                                            let isSelected = isModelEnabled(item)
+                                            Button { withAnimation(.easeOut(duration: 0.16)) { toggleModel(item) } } label: {
                                                 HStack(spacing: 8) {
                                                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.caption)
                                                         .foregroundStyle(isSelected ? accentColor : secondaryInk.opacity(0.6))
@@ -601,6 +627,7 @@ private struct MacExternalAgentCardView: View {
         .onHover { isHovered = $0 }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             preferredModelID = MacAssistantPreferences.preferredExternalModelID(for: backend.id)
+            enabledModelIDs = MacAssistantPreferences.enabledExternalModelIDs(for: backend.id)
             preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: backend.id)
         }
     }

@@ -84,7 +84,9 @@ internal class ConversationComposerDrafts(
         internal val loadedRevision: ConversationDraftRepository.SubmissionRevision?)
     data class SubmissionTicket internal constructor(internal val capture: SubmissionCapture,
         internal val frozen: ConversationDraftRepository.SubmissionRevision)
-    private val callbacks = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Use Dispatchers.Main (not .immediate) so draft loads triggered while entering a conversation
+    // never synchronously mutate Compose snapshot state inside an active composition frame.
+    private val callbacks = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     // Accepted keystroke saves finish even when the screen's ViewModel closes.
     private val saves = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val drafts = mutableStateMapOf<String, ConversationComposerDraft>()

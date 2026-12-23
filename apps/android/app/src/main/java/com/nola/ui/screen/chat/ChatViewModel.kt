@@ -197,6 +197,9 @@ class ChatViewModel @Inject constructor(
     @ApplicationContext private val context: Context
 ) : ViewModel() {
 
+    fun currentVerifyHostConfig(): Pair<String, String>? =
+        webAgentProvider.config?.takeIf { it.hostBaseUrl.isNotBlank() }?.let { it.hostBaseUrl to it.token }
+
     suspend fun loadQueuedMessages(conversationId: String): List<com.nola.data.local.QueuedMessageItem> =
         withContext(Dispatchers.IO) {
             runCatching { applicationRuntime.conversationRuntimeSnapshot(conversationId).queuedMessages }
@@ -2415,7 +2418,12 @@ class ChatViewModel @Inject constructor(
                     _uiState.update { state ->
                         val failedBySeal = sealKind in setOf("failed", "blocked", "incomplete")
                         val hadStreamError = !state.error.isNullOrBlank()
-                        val preservePartials = active || failedBySeal || hadStreamError
+                        val hasTrailingAssistantText = snapshot.messages.lastOrNull()?.let { last ->
+                            last.role == ChatRole.assistant && last.text.isNotBlank()
+                        } == true
+                        val preserveUnpersistedResponse = !active && !failedBySeal && !hadStreamError &&
+                            state.currentResponse.isNotBlank() && !hasTrailingAssistantText
+                        val preservePartials = active || failedBySeal || hadStreamError || preserveUnpersistedResponse
                         val nextProcessingState = when {
                             active -> ProcessingState.Streaming
                             failedBySeal || hadStreamError -> ProcessingState.Error

@@ -1669,4 +1669,24 @@
     <string name="models_subagent_routing_load_failed">Impossible de charger les paramètres de routage des sous-agents.</string>
     <string name="models_subagent_routing_save_failed">Impossible d\'enregistrer les paramètres de routage des sous-agents.</string>
     <string name="models_subagent_routing_custom">%1$s (Personnalisé)</string>
+    <string name="information_search_placeholder">Rechercher souvenirs, connaissances ou sources</string>
+    <string name="information_sources_and_connections">Sources de données et connexions</string>
+    <string name="information_connected_count">%1$d connectées</string>
+    <string name="information_host_unpaired">Hôte non connecté</string>
+    <string name="information_host_connect_hint">Connecter</string>
+    <string name="information_host_connected">Connecté</string>
+    <string name="information_source_synced">Synchronisé</string>
+    <string name="information_source_needs_attention">À vérifier</string>
+    <string name="information_recent_highlights">Points récents</string>
+    <string name="information_tag_memory">Mémoire</string>
+    <string name="information_tag_knowledge">Connaissance</string>
+    <string name="information_tag_source">Source</string>
+    <string name="information_search_empty">Aucun souvenir, connaissance ou source correspondant</string>
+    <string name="activity_tab_running">En cours</string>
+    <string name="activity_tab_automation">Automatisation</string>
+    <string name="activity_section_briefings">Rapports réguliers</string>
+    <string name="activity_manage_rules">Gérer les règles</string>
+    <string name="activity_tag_briefing">Rapport</string>
+    <string name="activity_tag_automation">Auto</string>
+    <string name="activity_tag_highlight">Focus</string>
 </resources>

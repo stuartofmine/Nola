@@ -719,7 +719,12 @@ impl MemoryWorker {
                 if superseded_ids.contains(&active[j].0.id) {
                     continue;
                 }
-                if active[i].0.namespace != active[j].0.namespace || active[i].1.kind != active[j].1.kind {
+                if active[i].0.namespace != active[j].0.namespace
+                    || active[i].1.kind != active[j].1.kind
+                    || active[i].1.scope != active[j].1.scope
+                    || active[i].1.owner != active[j].1.owner
+                    || active[i].1.sensitivity != active[j].1.sensitivity
+                {
                     continue;
                 }
                 let sim = token_jaccard(

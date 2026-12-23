@@ -97,7 +97,7 @@
         if (busy || creating) return;
         editorOpener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
         editing = action ? structuredClone($state.snapshot(action)) : undefined;
-        draft = editing ? automationEditDraft(editing) : { ...newAutomationDraft(), ...(hostDefaultWorkspace ? { workspaceRoot: hostDefaultWorkspace } : {}), ...(initialName ? { name: initialName } : {}), permissionProfile: 'workspace_auto' };
+        draft = editing ? automationEditDraft(editing, hostDefaultWorkspace) : { ...newAutomationDraft(), ...(hostDefaultWorkspace ? { workspaceRoot: hostDefaultWorkspace } : {}), ...(initialName ? { name: initialName } : {}), permissionProfile: 'workspace_auto' };
         capabilitiesCustomized = !!editing; draftBaseline = JSON.stringify(draft); creating = true; error = ''; workspaceInvalid = revisionConflict = false;
         void refreshSkills(); void loadDataSources(); await tick();
         if (!disposed && editorDialog && !editorDialog.open) editorDialog.showModal();
@@ -132,7 +132,7 @@
             const current = latest.find(i => i.id === editing?.id);
             if (!current || !automationCanEdit(current)) { error = 'automation.editUnavailable'; return; }
             void loadDataSources();
-            const updated = automationEditDraft(current);
+            const updated = automationEditDraft(current, hostDefaultWorkspace);
             editing = current; draft = updated; capabilitiesCustomized = true; draftBaseline = JSON.stringify(updated); revisionConflict = workspaceInvalid = false; error = '';
         } catch { if (!disposed) error = 'automation.loadFailed'; }
         finally { if (!disposed) busy = false; }
@@ -219,9 +219,25 @@
             const candidate = typeof res.default_workspace_dir === 'string' ? res.default_workspace_dir.trim() : '';
             if (candidate && isAbsoluteWorkspaceRoot(candidate)) {
                 hostDefaultWorkspace = candidate;
-                if (creating && !editing && !draft.workspaceRoot.trim() && JSON.stringify(draft) === draftBaseline) { draft.workspaceRoot = candidate; draftBaseline = JSON.stringify(draft); }
+                if (creating && !draft.workspaceRoot.trim() && JSON.stringify(draft) === draftBaseline) { draft.workspaceRoot = candidate; draftBaseline = JSON.stringify(draft); }
             }
         } catch {}
+    }
+    function formatScheduledTime(action: Automation, currentLocale: string): string {
+        if (!action.enabled) return '';
+        let date: Date | null = null;
+        if (typeof action.runAtMs === 'number' && Number.isFinite(action.runAtMs) && action.runAtMs > 0) {
+            date = new Date(action.runAtMs);
+        } else if (action.nextScheduledAt) {
+            const parsed = Date.parse(action.nextScheduledAt);
+            if (Number.isFinite(parsed)) date = new Date(parsed);
+        }
+        if (!date || Number.isNaN(date.getTime())) return '';
+        try {
+            return new Intl.DateTimeFormat(currentLocale, { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+        } catch {
+            return date.toLocaleString();
+        }
     }
     onMount(() => {
         const initialDraft = pageLocation.read().searchParams.get('draft');
@@ -370,12 +386,13 @@
         {@const executionSpec = automationExecutionSpec(action)}
         {@const script = automationScript(action)}
         {@const statusKind = automationNeedsAuthorization(action) ? 'pending' : action.enabled ? 'enabled' : 'disabled'}
+        {@const scheduledDisplay = formatScheduledTime(action, $locale)}
         <article class="automation-row">
             <div class="heading"><div class="action-identity"><span class="task-icon"><PrototypeIcon name="automation" size={18} /></span><h2>{action.name}</h2><span class="badge" data-status={statusKind}>{t($locale, `automation.${statusKind}`)}</span></div><button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={() => openEditor(action)}>{t($locale, 'automation.edit')}</button></div>
             {#if action.url && action.url !== executionSpec?.root}<p class="source">{action.url}</p>{/if}
-            {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `automation.permission.${executionSpec.permission}`)}</dd></div></dl>{/if}
+            {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `automation.permission.${executionSpec.permission}`)}</dd></div></dl>{:else if action.userPrompt && action.format !== 'script'}<p class="task-prompt">{action.userPrompt}</p>{/if}
             {#if action.approvedCapabilities?.length}<div class="capability-pills" aria-label={t($locale, 'automation.executionAuthorization')}>{#each action.approvedCapabilities as capability (capability)}<span class="nola-pill">{(automationCapabilityDomains as readonly string[]).includes(capability) ? t($locale, `securityPolicy.domain.${capability}`) : capability}</span>{/each}</div>{/if}
-            <p class="muted">{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`} · {t($locale, 'automation.schedule')}: {(automationFrequencies as readonly string[]).includes(action.frequency) ? t($locale, `automation.${action.frequency}`) : action.frequency}{#if action.frequency === 'custom_cron' && action.cron} ({action.cron}){:else if automationFrequencyNeedsTime(action.frequency)} {action.time}{/if} {action.frequency === 'weekly' && action.weekday ? automationWeekday(action.weekday, $locale) : ''} · {action.timezone === 'local' ? t($locale, 'modelDisplay.localTimezone') : action.timezone}</p>
+            <p class="muted">{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`} · {t($locale, 'automation.schedule')}: {(automationFrequencies as readonly string[]).includes(action.frequency) ? t($locale, `automation.${action.frequency}`) : action.frequency}{#if action.frequency === 'custom_cron' && action.cron} ({action.cron}){:else if automationFrequencyNeedsTime(action.frequency)} {action.time}{/if} {action.frequency === 'weekly' && action.weekday ? automationWeekday(action.weekday, $locale) : ''} · {action.timezone === 'local' ? t($locale, 'modelDisplay.localTimezone') : action.timezone}{#if scheduledDisplay} · {t($locale, action.frequency === 'once' || action.oneShot ? 'automation.scheduledAt' : 'automation.nextRun')}: <time class="scheduled-at">{scheduledDisplay}</time>{/if}</p>
             {#if action.format === 'script'}<details open={action.scriptApproved !== true}><summary>{t($locale, 'automation.scriptPreview')}</summary>{#if script}<pre>{script.script}</pre><p>{t($locale, 'automation.cwd')}: {script.cwd || action.scriptCwd || t($locale, 'automation.unspecified')}</p><p class="muted">{t($locale, 'automation.policyHint')}</p>{:else}<p role="alert" class="error">{t($locale, 'automation.scriptUnavailable')}</p>{/if}</details>{/if}
             <div class="buttons">{#if automationNeedsAuthorization(action)}<button type="button" class="primary" disabled={busy || creating} onclick={() => openAuthorizeDialog(action)}>{t($locale, 'automation.authorize')}</button>{/if}<button type="button" disabled={busy || !capabilities.manualRun || !automationCanRun(action)} onclick={() => mutate(action, 'run')}>{t($locale, 'automation.runNow')}</button><button type="button" disabled={busy || !Number.isSafeInteger(action.revision) || action.revision! <= 0 || !automationKnown(action) || (!action.enabled && !automationCanRun(action))} onclick={() => mutate(action, 'toggle')}>{t($locale, action.enabled ? 'automation.pause' : 'automation.enable')}</button><a href={automationHistoryLink(action)}>{t($locale, 'automation.history')}</a><ActionDisclosure label={t($locale, 'remote.more_actions')}><button type="button" class="danger" aria-label={`${t($locale, 'automation.delete')}: ${action.name}`} disabled={busy} onclick={() => mutate(action, 'delete')}>{t($locale, 'automation.delete')}</button></ActionDisclosure></div>
         </article>

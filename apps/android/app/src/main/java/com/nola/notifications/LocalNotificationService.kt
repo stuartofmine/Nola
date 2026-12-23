@@ -23,7 +23,7 @@ class LocalNotificationService @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     @SuppressLint("MissingPermission")
-    fun showScheduledActionResult(title: String, body: String, notificationId: Int) {
+    fun showScheduledActionResult(title: String, body: String, notificationId: Int, urgent: Boolean = false) {
         if (!canPostNotifications()) return
         ensureChannel()
 
@@ -37,12 +37,12 @@ class LocalNotificationService @Inject constructor(
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val notification = NotificationCompat.Builder(context, if (urgent) URGENT_CHANNEL_ID else CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(contentIntent)
             .setAutoCancel(true)
             .build()
@@ -62,15 +62,25 @@ class LocalNotificationService @Inject constructor(
         ).apply {
             description = context.getString(R.string.scheduled_channel_desc)
         }
+        val urgentChannel = NotificationChannel(
+            URGENT_CHANNEL_ID,
+            context.getString(R.string.scheduled_title),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.scheduled_channel_desc)
+        }
         manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(urgentChannel)
     }
 
     private fun canPostNotifications(): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     }
 
     companion object {
         private const val CHANNEL_ID = "scheduled_actions"
+        private const val URGENT_CHANNEL_ID = "scheduled_actions_urgent"
     }
 }

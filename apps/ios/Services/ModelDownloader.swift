@@ -480,6 +480,11 @@ public final class ModelDownloader: ObservableObject {
                     do {
                         if attemptCount > 1 {
                             try? FileManager.default.removeItem(at: destinationURL)
+                            await MainActor.run {
+                                self.lastDownloadedBytes = accumulatedBytes
+                                self.lastProgressUpdate = Date()
+                                self.downloadSpeed = 0
+                            }
                             logger.log(.info, "ModelDownloader", "Retrying download", metadata: ["file": fileInfo.name, "attempt": "\(attemptCount)/\(maxRetries)"])
                         }
                         try await downloadSingleFile(from: fileURL, fileName: fileInfo.name, to: destinationURL, fileSize: fileInfo.size, previousBytes: accumulatedBytes, totalBytes: model.totalSize)
@@ -703,26 +708,34 @@ public final class ModelDownloader: ObservableObject {
                 else { candidate.cancel(); task = transfers.session.downloadTask(with: url) }
             } else { task = transfers.session.downloadTask(with: url) }
             task.taskDescription = key
-            transfers.observe(task, completion: completion)
             self.activeDownloadTask = task
-            self.progressObservation = task.progress.observe(\.fractionCompleted, options: [.new]) { progress, _ in
-                let totalDownloaded = previousBytes + Int64(Double(fileSize) * progress.fractionCompleted)
-                Task { @MainActor in
-                    guard !self.isPaused, !self.isCancelled, self.activeDownloadTask === task else { return }
-                    self.downloadedBytes = totalDownloaded
-                    let overall = totalBytes > 0 ? Double(totalDownloaded) / Double(totalBytes) : 0
-                    let now = Date(), elapsed = now.timeIntervalSince(self.lastProgressUpdate)
-                    if elapsed >= 1 {
-                        self.downloadSpeed = Double(totalDownloaded - self.lastDownloadedBytes) / elapsed
-                        self.lastDownloadedBytes = totalDownloaded; self.lastProgressUpdate = now
-                        if fileSize > 10_000_000 {
-                            self.logger.log(.debug, "ModelDownloader", "Progress update", metadata: [
-                                "progress": String(format: "%.1f%%", overall * 100), "downloaded": self.formatBytes(totalDownloaded),
-                                "total": self.formatBytes(totalBytes), "speed": self.formatBytes(Int64(self.downloadSpeed)) + "/s"
-                            ])
-                        }
+            let handleProgress: @MainActor @Sendable (Int64) -> Void = { fileBytesWritten in
+                guard !self.isPaused, !self.isCancelled, self.activeDownloadTask === task else { return }
+                let clampedFileBytes = max(0, min(fileBytesWritten, fileSize))
+                let totalDownloaded = previousBytes + clampedFileBytes
+                self.downloadedBytes = totalDownloaded
+                let overall = totalBytes > 0 ? Double(totalDownloaded) / Double(totalBytes) : 0
+                let now = Date(), elapsed = now.timeIntervalSince(self.lastProgressUpdate)
+                if elapsed >= 1 {
+                    let delta = max(0, totalDownloaded - self.lastDownloadedBytes)
+                    self.downloadSpeed = Double(delta) / elapsed
+                    self.lastDownloadedBytes = totalDownloaded; self.lastProgressUpdate = now
+                    if fileSize > 10_000_000 {
+                        self.logger.log(.debug, "ModelDownloader", "Progress update", metadata: [
+                            "progress": String(format: "%.1f%%", overall * 100), "downloaded": self.formatBytes(totalDownloaded),
+                            "total": self.formatBytes(totalBytes), "speed": self.formatBytes(Int64(self.downloadSpeed)) + "/s"
+                        ])
                     }
-                    self.state = .downloading(progress: max(0.0, min(0.99, overall)))
+                }
+                self.state = .downloading(progress: max(0.0, min(0.99, overall)))
+            }
+            transfers.observe(task, progress: { totalBytesWritten, _ in
+                handleProgress(totalBytesWritten)
+            }, completion: completion)
+            self.progressObservation = task.progress.observe(\.fractionCompleted, options: [.new]) { progress, _ in
+                let fileBytes = Int64(Double(fileSize) * progress.fractionCompleted)
+                Task { @MainActor in
+                    handleProgress(fileBytes)
                 }
             }
             task.resume()
@@ -795,7 +808,9 @@ final class IOSModelBackgroundTransfers: NSObject, @preconcurrency URLSessionDow
 
     private let intentKey = "nola.model-download.in-flight"
     typealias Completion = @Sendable (URL?, URLResponse?, Error?) -> Void
+    typealias ProgressHandler = @MainActor @Sendable (Int64, Int64) -> Void
     private var observers: [Int: Completion] = [:]
+    private var progressHandlers: [Int: ProgressHandler] = [:]
     private var stagingErrors: [Int: Error] = [:]
     var eventsDelivered: (() -> Void)?
     private var backgroundBatchEnded = false
@@ -824,8 +839,25 @@ final class IOSModelBackgroundTransfers: NSObject, @preconcurrency URLSessionDow
         finishBackgroundWakeIfReady()
     }
 
-    func observe(_ task: URLSessionDownloadTask, completion: @escaping Completion) {
+    func observe(
+        _ task: URLSessionDownloadTask,
+        progress: ProgressHandler? = nil,
+        completion: @escaping Completion
+    ) {
         observers[task.taskIdentifier] = completion
+        if let progress {
+            progressHandlers[task.taskIdentifier] = progress
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        progressHandlers[downloadTask.taskIdentifier]?(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
     func stagedFile(for key: String) -> URL? {
@@ -865,6 +897,7 @@ final class IOSModelBackgroundTransfers: NSObject, @preconcurrency URLSessionDow
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        progressHandlers.removeValue(forKey: task.taskIdentifier)
         let failure = stagingErrors.removeValue(forKey: task.taskIdentifier) ?? error
         let staged = task.taskDescription.flatMap(stagedFile(for:))
         if let observer = observers.removeValue(forKey: task.taskIdentifier) {

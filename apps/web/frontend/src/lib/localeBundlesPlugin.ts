@@ -46,6 +46,7 @@ const ORDERED_LOCALE_FILES = [
     'localModelCenter.ts',
     'executionScope.ts',
     'securityPolicy.ts',
+    'verifyRuntime.ts',
 ] as const;
 
 interface ToolNamesPayload {

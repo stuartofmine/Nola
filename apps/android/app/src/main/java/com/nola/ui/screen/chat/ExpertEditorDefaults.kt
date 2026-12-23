@@ -7,7 +7,7 @@ import kotlinx.serialization.json.*
  * An explicit default removes the selected ID; it never invents a None value. */
 internal fun expertExecutorBinding(backendID: String, model: com.nola.data.remote.dto.ExecutionBackendModelDto? = null): JsonObject =
     buildJsonObject {
-        put("backend", if (backendID == "opencode") "open_code" else backendID)
+        put("backend", if (backendID == "open_code") "opencode" else backendID)
         model?.let {
             put("model", it.id)
             if (backendID == "codex") it.providerId?.let { provider -> put("model_provider", provider) }

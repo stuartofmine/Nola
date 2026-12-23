@@ -102,7 +102,7 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
             case "every_30m", "30m": self = .every30m
             case "every_15m", "15m": self = .every15m
             case "every_5m", "5m": self = .every5m
-            case "custom_cron", "cron": self = .customCron
+            case "custom_cron", "cron", "once", "one_shot": self = .customCron
             case "manual", "on_demand", "webhook": self = .manual
             default: self = .daily
             }
@@ -158,6 +158,16 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     var scriptApproved: Bool? = nil
     var authorizationFingerprint: String? = nil
     var authorizedAtMs: Int64? = nil
+    var isCoreBridged: Bool? = nil
+    var scheduleFormat: String? = nil
+    var oneShot: Bool? = nil
+    var runAtMs: Int64? = nil
+    var timezone: String? = nil
+    var lastRunMs: Int64? = nil
+
+    var effectiveIsCoreBridged: Bool {
+        isCoreBridged == true || scheduleFormat == "nola.core.automation.v1"
+    }
 
     private static func canonicalAuthorizationFormat(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -236,7 +246,28 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
 
     var needsAuthorization: Bool {
         if authorizationApproved == false || (effectiveFormat == .script && scriptApproved != true) { return true }
-        if let stored = authorizationFingerprint, !stored.isEmpty, stored != currentAuthorizationFingerprint { return true }
+        if let stored = authorizationFingerprint, !stored.isEmpty {
+            if stored == currentAuthorizationFingerprint { return false }
+            let coreDefaultFP = Self.computeAuthorizationFingerprint(
+                format: effectiveFormat, prompt: prompt, workspaceRoot: workspacePath,
+                approvedCapabilities: approvedCapabilities, permissionProfile: ""
+            )
+            if stored == coreDefaultFP { return false }
+            // Also accept pre-existing Core records whose approvedCapabilities array was serialized in caller order.
+            if let caps = approvedCapabilities, !caps.isEmpty {
+                let rawPayload: [String: Any] = [
+                    "format": "agent", "prompt": prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "script": "", "cwd": "", "url": "",
+                    "workspaceRoot": workspacePath.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "permissionProfile": "", "approvedCapabilities": caps,
+                ]
+                if let data = try? JSONSerialization.data(withJSONObject: rawPayload, options: [.sortedKeys, .withoutEscapingSlashes]),
+                   sha256Hex(data) == stored {
+                    return false
+                }
+            }
+            return true
+        }
         return false
     }
 
@@ -255,6 +286,14 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     }
 
     var scheduleDescription: String {
+        if oneShot == true {
+            let label = Self.localizedOneTimeLabel
+            if let runAtMs {
+                let date = Date(timeIntervalSince1970: Double(runAtMs) / 1_000)
+                return "\(label) · \(date.formatted(date: .abbreviated, time: .shortened))"
+            }
+            return label
+        }
         let time = String(format: "%02d:%02d", hour, minute)
         switch frequency {
         case .hourly: return String(format: String(localized: "Hourly at minute %d"), minute)
@@ -269,11 +308,29 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
         }
     }
 
+    static var localizedOneTimeLabel: String {
+        let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") || lang.hasPrefix("zh-mo") { return "一次性" }
+        if lang.hasPrefix("zh") { return "一次性" }
+        if lang.hasPrefix("ja") { return "1回のみ" }
+        if lang.hasPrefix("ko") { return "일회성" }
+        if lang.hasPrefix("de") { return "Einmalig" }
+        if lang.hasPrefix("es") { return "Una vez" }
+        if lang.hasPrefix("fr") { return "Unique" }
+        if lang.hasPrefix("ru") { return "Однократно" }
+        return "One-time"
+    }
+
     var nextRun: Date? {
-        guard frequency != .manual else { return nil }
+        guard isEnabled, frequency != .manual else { return nil }
+        if oneShot == true {
+            return runAtMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) }
+                .flatMap { $0 > .now ? $0 : nil }
+        }
         return AppleAutomationSchedule(
             frequency: frequency.rawValue, time: String(format: "%02d:%02d", hour, minute),
-            weekday: weekday + 1, cron: cron
+            weekday: weekday + 1, cron: cron,
+            timezone: timezone ?? (effectiveIsCoreBridged ? "UTC" : TimeZone.current.identifier)
         ).next(after: .now)
     }
 
@@ -448,6 +505,7 @@ final class MacAutomationStore {
             try load()
             errorMessage = nil
             refreshNextRuns()
+            activityStore.synchronizeAutomationLogs(automations)
         } catch {
             errorMessage = error.localizedDescription
             Logger.shared.log(.error, "MacAutomationStore", "Failed to reload automations", metadata: ["error": error.localizedDescription])
@@ -456,11 +514,82 @@ final class MacAutomationStore {
 
     var persistenceURL: URL { canonicalDatabaseURL }
 
+    private nonisolated static func coreUpdateFields(for automation: MacAutomation) -> [String: MacCanonicalJSONValue] {
+        var fields: [String: MacCanonicalJSONValue] = [
+            "name": .string(automation.name),
+            "prompt": .string(automation.prompt),
+            "userPrompt": .string(automation.prompt),
+            "frequency": .string(automation.frequency.rawValue),
+            "format": .string(automation.effectiveFormat.rawValue),
+            "workspaceRoot": .string(automation.workspacePath),
+            "enabled": .bool(automation.isEnabled),
+        ]
+        if let cron = automation.cron?.trimmingCharacters(in: .whitespacesAndNewlines), !cron.isEmpty {
+            fields["cron"] = .string(cron)
+            fields["schedule"] = .string(cron)
+        }
+        if let notifyChannelId = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !notifyChannelId.isEmpty {
+            fields["notifyChannelId"] = .string(notifyChannelId)
+        }
+        if let approvedCapabilities = automation.approvedCapabilities {
+            fields["approvedCapabilities"] = .array(approvedCapabilities.map { .string($0) })
+        }
+        if let authorizationApproved = automation.authorizationApproved {
+            fields["authorizationApproved"] = .bool(authorizationApproved)
+        }
+        if let oneShot = automation.oneShot {
+            fields["one_shot"] = .bool(oneShot)
+        }
+        if let runAtMs = automation.runAtMs {
+            fields["run_at_ms"] = .signedInteger(runAtMs)
+        }
+        if let timezone = automation.timezone {
+            fields["timezone"] = .string(timezone)
+        }
+        return fields
+    }
+
+    private nonisolated static func mutateCoreAutomation(
+        _ automation: MacAutomation,
+        client: any MacAutomationApplicationClient
+    ) throws {
+        let id = automation.id.uuidString.lowercased()
+        try client.updateCoreAutomation(id: id, fields: coreUpdateFields(for: automation))
+        if automation.authorizationApproved == true {
+            try client.authorizeCoreAutomation(
+                id: id,
+                approvedCapabilities: automation.approvedCapabilities,
+                isScript: automation.effectiveFormat == .script
+            )
+            try client.setCoreAutomationEnabled(id: id, enabled: automation.isEnabled)
+        }
+    }
+
     func upsertWithVerification(_ automation: MacAutomation) throws -> MacAutomationMutationVerification {
         guard isAuthorized(automation) else { throw MacAgentOrchestrationError.unauthorizedWorkspace }
         let submittedSpec = executionSpec(for: automation)
         try Self.validateExecutionSpec(submittedSpec, for: automation)
         let submittedDigest = try Self.executionSpecDigest(submittedSpec)
+        if automation.effectiveIsCoreBridged {
+            try Self.mutateCoreAutomation(automation, client: automationClient)
+            let id = automation.id.uuidString.lowercased()
+            guard let committed = try automationClient.listAutomations().first(where: { $0.id == id }) else {
+                throw MacAgentOrchestrationError.saveFailed("Committed Core automation could not be read back.")
+            }
+            do {
+                let persisted = try Self.decodeDefinition(committed)
+                if let index = automations.firstIndex(where: { $0.id == persisted.id }) { automations[index] = persisted }
+                else { automations.append(persisted) }
+                sortAutomationsByCachedNextRun(&automations)
+                refreshNextRuns()
+                checkWorkspaceAccess(persisted)
+                errorMessage = nil
+                return MacAutomationMutationVerification(committed: committed, verificationError: nil, submittedExecutionSpecDigest: submittedDigest)
+            } catch {
+                errorMessage = error.localizedDescription
+                return MacAutomationMutationVerification(committed: committed, verificationError: error.localizedDescription, submittedExecutionSpecDigest: submittedDigest)
+            }
+        }
         let committed = try automationClient.upsertAutomation(
             try makeCanonicalInput(for: automation, spec: submittedSpec, digest: submittedDigest, now: epochMilliseconds(Date()))
         )
@@ -523,33 +652,109 @@ final class MacAutomationStore {
 
     @discardableResult
     func upsert(_ automation: MacAutomation) -> Bool {
+        if automation.effectiveIsCoreBridged {
+            guard isAuthorized(automation) else {
+                errorMessage = String(localized: "Choose an authorized workspace before saving this automation.")
+                return false
+            }
+            do {
+                try Self.mutateCoreAutomation(automation, client: automationClient)
+                try load()
+                return finishUpsert(automations.first(where: { $0.id == automation.id }) ?? automation)
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
+        }
         guard let candidate = prepareUpsertCandidate(automation), persist(candidate) else { return false }
         return finishUpsert(automation)
     }
 
     func setEnabled(_ enabled: Bool, for automation: MacAutomation) {
         guard let index = automations.firstIndex(where: { $0.id == automation.id }) else { return }
+        if automation.effectiveIsCoreBridged {
+            do {
+                try automationClient.setCoreAutomationEnabled(id: automation.id.uuidString.lowercased(), enabled: enabled)
+                automations[index].isEnabled = enabled
+                if !enabled { nextRunsByID.removeValue(forKey: automation.id) }
+                refreshNextRuns()
+                checkWorkspaceAccess(automations[index])
+                errorMessage = nil
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
         var candidate = automations
         candidate[index].isEnabled = enabled
         guard persist(candidate) else { return }
+        if !enabled { nextRunsByID.removeValue(forKey: automation.id) }
+        refreshNextRuns()
         checkWorkspaceAccess(automations[index])
     }
 
     @discardableResult
     func upsertAsync(_ automation: MacAutomation) async -> Bool {
+        if automation.effectiveIsCoreBridged {
+            guard isAuthorized(automation) else {
+                errorMessage = String(localized: "Choose an authorized workspace before saving this automation.")
+                return false
+            }
+            let client = automationClient
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try Self.mutateCoreAutomation(automation, client: client)
+                }.value
+                try load()
+                return finishUpsert(automations.first(where: { $0.id == automation.id }) ?? automation)
+            } catch {
+                errorMessage = error.localizedDescription
+                return false
+            }
+        }
         guard let candidate = prepareUpsertCandidate(automation), await persistAsync(candidate) else { return false }
         return finishUpsert(automation)
     }
 
     func setEnabledAsync(_ enabled: Bool, for automation: MacAutomation) async {
         guard let index = automations.firstIndex(where: { $0.id == automation.id }) else { return }
+        if automation.effectiveIsCoreBridged {
+            let id = automation.id.uuidString.lowercased()
+            let client = automationClient
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try client.setCoreAutomationEnabled(id: id, enabled: enabled)
+                }.value
+                if let currentIndex = automations.firstIndex(where: { $0.id == automation.id }) {
+                    automations[currentIndex].isEnabled = enabled
+                    if !enabled { nextRunsByID.removeValue(forKey: automation.id) }
+                    refreshNextRuns()
+                    checkWorkspaceAccess(automations[currentIndex])
+                }
+                errorMessage = nil
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
         var candidate = automations
         candidate[index].isEnabled = enabled
         guard await persistAsync(candidate) else { return }
+        if !enabled { nextRunsByID.removeValue(forKey: automation.id) }
+        refreshNextRuns()
         if let updated = automations.first(where: { $0.id == automation.id }) { checkWorkspaceAccess(updated) }
     }
 
     func deleteAsync(_ automation: MacAutomation) async {
+        if automation.effectiveIsCoreBridged {
+            let id = automation.id.uuidString.lowercased()
+            let client = automationClient
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try client.deleteCoreAutomation(id: id)
+                }.value
+                automations.removeAll { $0.id == automation.id }
+                nextRunsByID.removeValue(forKey: automation.id)
+                errorMessage = nil
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
         guard await persistAsync(automations.filter { $0.id != automation.id }) else { return }
         nextRunsByID.removeValue(forKey: automation.id)
     }
@@ -593,6 +798,15 @@ final class MacAutomationStore {
     }
 
     func delete(_ automation: MacAutomation) {
+        if automation.effectiveIsCoreBridged {
+            do {
+                try automationClient.deleteCoreAutomation(id: automation.id.uuidString.lowercased())
+                automations.removeAll { $0.id == automation.id }
+                nextRunsByID.removeValue(forKey: automation.id)
+                errorMessage = nil
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
         guard persist(automations.filter { $0.id != automation.id }) else { return }
         nextRunsByID.removeValue(forKey: automation.id)
     }
@@ -975,7 +1189,9 @@ final class MacAutomationStore {
     }
 
     private func load() throws {
-        let records = try automationClient.listAutomations().filter { $0.scheduleFormat == "nola.mac.automation.v1" }
+        let records = try automationClient.listAutomations().filter {
+            $0.scheduleFormat == "nola.mac.automation.v1" || $0.scheduleFormat == "nola.core.automation.v1"
+        }
         var decoded: [MacAutomation] = []
         var firstDecodeError: Error?
         for record in records {
@@ -1038,11 +1254,15 @@ final class MacAutomationStore {
               var fields = try JSONSerialization.jsonObject(with: Data(record.metadataJSON.utf8)) as? [String: Any] else {
             throw CocoaError(.coderInvalidValue)
         }
-        guard fields["submittedExecutionSpecSHA256"] as? String == (try executionSpecDigest(spec)) else { throw CocoaError(.coderReadCorrupt) }
+        if record.scheduleFormat != "nola.core.automation.v1" {
+            guard fields["submittedExecutionSpecSHA256"] as? String == (try executionSpecDigest(spec)) else { throw CocoaError(.coderReadCorrupt) }
+        }
         guard let definitionID = UUID(uuidString: record.id), definitionID.uuidString.lowercased() == record.id else { throw CocoaError(.coderInvalidValue) }
         fields["id"] = definitionID.uuidString
         fields["name"] = record.name
         fields["isEnabled"] = record.enabled
+        fields["scheduleFormat"] = record.scheduleFormat
+        fields["isCoreBridged"] = record.scheduleFormat == "nola.core.automation.v1"
         fields["createdAt"] = Date(timeIntervalSince1970: Double(record.createdAtMs) / 1_000).timeIntervalSinceReferenceDate
         fields["prompt"] = spec.prompt
         fields["executionSpec"] = try JSONSerialization.jsonObject(with: AppleJSONCodec.encoder.encode(spec))
@@ -1053,12 +1273,18 @@ final class MacAutomationStore {
         for (camel, snake) in [
             ("notifyChannelId", "notify_channel_id"), ("approvedCapabilities", "approved_capabilities"),
             ("authorizationApproved", "authorization_approved"), ("scriptApproved", "script_approved"),
-            ("authorizationFingerprint", "authorization_fingerprint"),
+            ("authorizationFingerprint", "authorization_fingerprint"), ("oneShot", "one_shot"),
         ] where fields[camel] == nil {
             if let value = fields[snake] { fields[camel] = value }
         }
         if fields["authorizedAtMs"] == nil, let snakeAuthorizedAtMs = fields["authorized_at_ms"] as? NSNumber {
             fields["authorizedAtMs"] = snakeAuthorizedAtMs.int64Value
+        }
+        if fields["runAtMs"] == nil, let snakeRunAtMs = fields["run_at_ms"] as? NSNumber {
+            fields["runAtMs"] = snakeRunAtMs.int64Value
+        }
+        if fields["lastRunMs"] == nil, let snakeLastRunMs = fields["last_run_ms"] as? NSNumber {
+            fields["lastRunMs"] = snakeLastRunMs.int64Value
         }
         let automation = try AppleJSONCodec.decoder.decode(MacAutomation.self, from: JSONSerialization.data(withJSONObject: fields))
         try validateExecutionSpec(spec, for: automation)
@@ -1100,9 +1326,13 @@ final class MacAutomationStore {
     }
 
     private func publishPersistedDefinitions(_ definitions: [MacCanonicalAutomationInput], for candidate: [MacAutomation]) {
-        automations = zip(candidate, definitions).map { automation, definition in
+        let specsByID: [String: MacAutomationExecutionSpec] = Dictionary(uniqueKeysWithValues: definitions.compactMap { def in
+            guard case .agent(let spec) = def.executionSpec else { return nil }
+            return (def.id, spec)
+        })
+        automations = candidate.map { automation in
             var value = automation
-            if case .agent(let spec) = definition.executionSpec { value.executionSpec = spec }
+            if let spec = specsByID[automation.id.uuidString.lowercased()] { value.executionSpec = spec }
             return value
         }
         errorMessage = nil
@@ -1112,7 +1342,8 @@ final class MacAutomationStore {
     private func persistAsync(_ candidate: [MacAutomation]) async -> Bool {
         do {
             let now = epochMilliseconds(Date())
-            let definitions = try buildCanonicalInputs(for: candidate, now: now)
+            let macNative = candidate.filter { !$0.effectiveIsCoreBridged }
+            let definitions = try buildCanonicalInputs(for: macNative, now: now)
             let supportDir = supportDirectory
             let client = automationClient
             try await Task.detached(priority: .userInitiated) {
@@ -1129,7 +1360,8 @@ final class MacAutomationStore {
         do {
             try fileManager.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
             let now = epochMilliseconds(Date())
-            let definitions = try buildCanonicalInputs(for: candidate, now: now)
+            let macNative = candidate.filter { !$0.effectiveIsCoreBridged }
+            let definitions = try buildCanonicalInputs(for: macNative, now: now)
             _ = try automationClient.reconcileAutomations(.init(inputs: definitions, reconciledAtMs: now))
             publishPersistedDefinitions(definitions, for: candidate)
             return true
@@ -1228,7 +1460,13 @@ final class MacAutomationStore {
     }
 
     private func isAuthorized(_ automation: MacAutomation) -> Bool {
-        let url = URL(fileURLWithPath: automation.workspacePath, isDirectory: true)
+        let url = URL(fileURLWithPath: automation.workspacePath, isDirectory: true).standardizedFileURL
+        let internalWorkspacesRoot = MacAppEnvironment.shared.supportRoot
+            .appendingPathComponent("Workspaces", isDirectory: true)
+            .standardizedFileURL
+        if url.path == internalWorkspacesRoot.path || url.path.hasPrefix(internalWorkspacesRoot.path + "/") {
+            return true
+        }
         return fileManager.fileExists(atPath: url.path) && authorizationResolver(url)
     }
 

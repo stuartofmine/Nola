@@ -737,6 +737,12 @@ pub fn read_symbol_snippet(
     if !path_within_workspace(workspace_root, &abs_path) {
         return Err(format!("path '{rel_file}' escapes workspace root"));
     }
+    nola_tools::file_pipeline::ensure_regular_file(&abs_path)
+        .map_err(|e| format!("refused to read non-regular file '{rel_file}': {e}"))?;
+    let meta = fs::metadata(&abs_path).map_err(|e| format!("failed to stat '{rel_file}': {e}"))?;
+    if meta.len() > MAX_INDEXED_FILE_BYTES {
+        return Err(format!("file '{rel_file}' exceeds size limit ({} bytes)", meta.len()));
+    }
     let content = fs::read_to_string(&abs_path).map_err(|e| format!("failed to read '{rel_file}': {e}"))?;
     let all_lines: Vec<&str> = content.lines().collect();
     if all_lines.is_empty() {

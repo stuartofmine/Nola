@@ -19,7 +19,6 @@ struct SettingsView: View {
     @AppStorage("enableStepReminders") private var enableStepReminders = true
     @AppStorage("aggregateCalendarNotifications") private var aggregateCalendarNotifications = true
     @AppStorage("notificationFrequency") private var notificationFrequency = "daily"
-    @AppStorage(IOSConversationOrganizationStore.groupByWorkspaceKey) private var groupConversationsByWorkspace = true
     @AppStorage(IOSConversationOrganizationStore.autoArchiveDaysKey) private var conversationAutoArchiveDays = 7
 
     var body: some View {
@@ -38,13 +37,8 @@ struct SettingsView: View {
         .task {
             let runtime = container.applicationRuntime
             let synced = await Task.detached { IOSConversationOrganizationStore.syncFromCore(runtime: runtime) }.value
-            if let coreGroup = synced.groupByWorkspace, groupConversationsByWorkspace != coreGroup { groupConversationsByWorkspace = coreGroup }
             if let coreDays = synced.autoArchiveDays, conversationAutoArchiveDays != coreDays { conversationAutoArchiveDays = coreDays }
             await refreshNotificationAuthorization()
-        }
-        .onChange(of: groupConversationsByWorkspace) { _, enabled in
-            let runtime = container.applicationRuntime
-            Task.detached { IOSConversationOrganizationStore.persistGroupByWorkspace(enabled, runtime: runtime) }
         }
         .onChange(of: conversationAutoArchiveDays) { _, days in
             let runtime = container.applicationRuntime
@@ -270,9 +264,6 @@ struct SettingsView: View {
             NolaDivider()
             Text(AppleRemoteHostTimeoutPreference.pickerTitle).font(.body.weight(.medium))
             AppleRemoteHostTimeoutPicker().labelsHidden().pickerStyle(.segmented)
-            NolaDivider()
-            Toggle(NSLocalizedString("settings.conversations.group_by_workspace", value: "Group conversations by workspace", comment: "Toggle workspace grouping in conversation list"), isOn: $groupConversationsByWorkspace)
-                .font(.body.weight(.medium))
             NolaDivider()
             VStack(alignment: .leading, spacing: 6) {
                 Text(NSLocalizedString("settings.conversations.auto_archive", value: "Auto-archive inactive conversations", comment: "Auto-archive inactive conversations setting"))

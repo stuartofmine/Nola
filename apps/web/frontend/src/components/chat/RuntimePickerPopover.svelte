@@ -12,14 +12,17 @@
     let {
         executionBackend = 'nola', externalModelId = '', selectedNolaModelId = '',
         reasoningEffort = 'automatic', nolaModels = [], externalBackends = [], disabled = false,
-        onSelectExecutionBackend, onSelectNolaModel, onSelectExternalModel, onSelectReasoningEffort, onConfigureModels,
+        enabledExternalModelIds = {},
+        onSelectExecutionBackend, onSelectNolaModel, onSelectExternalModel, onSelectExternalBackendAndModel, onSelectReasoningEffort, onConfigureModels,
     }: {
         executionBackend?: string; externalModelId?: string; selectedNolaModelId?: string;
         reasoningEffort?: V2ReasoningEffort; nolaModels?: V2ModelChoice[];
         externalBackends?: V2ExecutionBackendUsageItem[]; disabled?: boolean;
+        enabledExternalModelIds?: Record<string, string[]>;
         onSelectExecutionBackend: (backendId: string) => void;
         onSelectNolaModel: (modelId: string) => void;
         onSelectExternalModel: (modelId: string) => void;
+        onSelectExternalBackendAndModel?: (backendId: string, modelId: string) => void;
         onSelectReasoningEffort: (effort: V2ReasoningEffort) => void;
         onConfigureModels?: () => void;
     } = $props();
@@ -60,6 +63,37 @@
         return q ? list.filter(m => m.id.toLowerCase().includes(q) || m.display_name.toLowerCase().includes(q)) : list;
     });
     const visibleExternalModels = $derived(filteredExternalModels.slice(0, MAX_VISIBLE_EXTERNAL_MODELS));
+
+    const quickExternalModels = $derived.by(() => {
+        const items: Array<{ backend: V2ExecutionBackendUsageItem; modelId: string; displayName: string; contextWindow?: number | null }> = [];
+        for (const backend of externalBackends) {
+            if (!backend.available) continue;
+            const enabledIds = enabledExternalModelIds[backend.id] ?? [];
+            const models = backend.models ?? [];
+            if (enabledIds.length > 0) {
+                let matchedAny = false;
+                for (const id of enabledIds) {
+                    const matched = models.find(m => m.id === id);
+                    if (matched) {
+                        matchedAny = true;
+                        items.push({ backend, modelId: matched.id, displayName: matched.display_name, contextWindow: matched.context_window });
+                    }
+                }
+                if (!matchedAny) {
+                    const fallback = models.find(m => m.id === backend.default_model_id) ?? models[0];
+                    if (fallback) {
+                        items.push({ backend, modelId: fallback.id, displayName: fallback.display_name, contextWindow: fallback.context_window });
+                    }
+                }
+            } else {
+                const fallback = models.find(m => m.id === backend.default_model_id) ?? models[0];
+                if (fallback) {
+                    items.push({ backend, modelId: fallback.id, displayName: fallback.display_name, contextWindow: fallback.context_window });
+                }
+            }
+        }
+        return items;
+    });
 
     const activeModelLabel = $derived.by(() => {
         if (isExternal) {
@@ -172,11 +206,28 @@
                         {#if filteredExternalModels.length > MAX_VISIBLE_EXTERNAL_MODELS}
                             <div class="runtime-model-count tabular">{t($locale, 'models.searchShowing', { shown: visibleExternalModels.length, total: filteredExternalModels.length })}</div>
                         {/if}
-                    {:else if nolaModels.length}
-                        <button type="button" class="runtime-model-option" data-selected={!selectedNolaModelId || undefined} onclick={() => { onSelectNolaModel(''); open = false; }}><span>{t($locale, 'chatSession.autoModel')}</span></button>
-                        {#each nolaModels as choice (choice.id)}
-                            <button type="button" class="runtime-model-option" data-selected={selectedNolaModelId === choice.id || undefined} onclick={() => { onSelectNolaModel(choice.id); open = false; }}><span>{choice.displayName}</span></button>
-                        {/each}
+                    {:else if nolaModels.length || quickExternalModels.length}
+                        {#if nolaModels.length}
+                            <button type="button" class="runtime-model-option" data-selected={!selectedNolaModelId || undefined} onclick={() => { onSelectNolaModel(''); open = false; }}><span>{t($locale, 'chatSession.autoModel')}</span></button>
+                            {#each nolaModels as choice (choice.id)}
+                                <button type="button" class="runtime-model-option" data-selected={selectedNolaModelId === choice.id || undefined} onclick={() => { onSelectNolaModel(choice.id); open = false; }}><span>{choice.displayName}</span></button>
+                            {/each}
+                        {:else if onConfigureModels}
+                            <button type="button" class="runtime-model-option" onclick={() => { open = false; onConfigureModels?.(); }}><span>{t($locale, 'chatSession.configureModel')}</span></button>
+                        {/if}
+                        {#if quickExternalModels.length}
+                            <div class="runtime-group-divider">{t($locale, 'chatInspector.attributionExternalAgent')}</div>
+                            {#each quickExternalModels as item (`${item.backend.id}:${item.modelId}`)}
+                                <button type="button" class="runtime-model-option" onclick={() => {
+                                    if (onSelectExternalBackendAndModel) onSelectExternalBackendAndModel(item.backend.id, item.modelId);
+                                    else { onSelectExecutionBackend(item.backend.id); onSelectExternalModel(item.modelId); }
+                                    open = false;
+                                }}>
+                                    <span class="ext-quick-label"><span class="chip-dot" aria-hidden="true"></span><span>{item.backend.display_name} · {item.displayName}</span></span>
+                                    {#if formatContextK(item.contextWindow)}<span class="opt-meta tabular">{formatContextK(item.contextWindow)}</span>{/if}
+                                </button>
+                            {/each}
+                        {/if}
                     {:else if onConfigureModels}
                         <button type="button" class="runtime-model-option" onclick={() => { open = false; onConfigureModels?.(); }}><span>{t($locale, 'chatSession.configureModel')}</span></button>
                     {/if}
@@ -215,15 +266,15 @@
         :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='opencode'], :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='opencode'] { --runtime-tone: #a5b4fc; }
     }
     @media (max-width: 600px) { .runtime-picker-wrap { flex: 1 1 84px; min-width: 0; } }
-    .runtime-pill-trigger { display: inline-flex; align-items: center; gap: 5px; height: 30px; min-height: 30px; max-width: 184px; overflow: hidden; padding: 0 11px; border-radius: 999px; border: 1px solid transparent; background: var(--composer-pill-bg); color: var(--content); font-size: 12px; font-weight: 500; cursor: pointer; transition: border-color 160ms ease, background-color 160ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .runtime-pill-trigger { display: inline-flex; align-items: center; gap: 5px; height: 30px; min-height: 30px; max-width: min(280px, 48vw); overflow: hidden; padding: 0 11px; border-radius: 999px; border: 1px solid transparent; background: var(--composer-pill-bg); color: var(--content); font-size: 12px; font-weight: 500; cursor: pointer; transition: border-color 160ms ease, background-color 160ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1); }
     @media (pointer: coarse) { .runtime-pill-trigger { min-width: 44px; min-height: 44px; } }
     .runtime-pill-trigger:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: var(--glass-rim); }
     .runtime-pill-trigger[data-external] { border-color: color-mix(in srgb, var(--runtime-tone, #0d9488) 34%, var(--glass-rim)); background: color-mix(in srgb, var(--runtime-tone, #0d9488) 9%, var(--surface)); }
     .runtime-live-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--runtime-tone, #0d9488); flex: none; animation: runtimePulse 2.4s ease-in-out infinite; }
     .runtime-engine-name, .runtime-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .runtime-engine-name { font-weight: 600; color: var(--runtime-tone, #0d9488); max-width: 84px; }
+    .runtime-engine-name { font-weight: 600; color: var(--runtime-tone, #0d9488); max-width: 96px; }
     .runtime-sep { color: var(--muted); flex: none; }
-    .runtime-model-name { max-width: 108px; }
+    .runtime-model-name { max-width: 188px; }
     .runtime-effort-badge { font-size: .7rem; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--runtime-tone, var(--accent)) 14%, transparent); color: var(--runtime-tone, var(--accent)); font-weight: 600; white-space: nowrap; }
     .runtime-caret { flex: none; color: var(--muted); transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }
     .runtime-caret[data-open] { transform: rotate(180deg); }
@@ -244,6 +295,8 @@
     .runtime-model-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: var(--content); font-size: .8125rem; text-align: left; cursor: pointer; transition: background-color 140ms ease, border-color 140ms ease; }
     .runtime-model-option:hover { background: color-mix(in srgb, var(--border) 32%, transparent); }
     .runtime-model-option[data-selected] { border-color: color-mix(in srgb, var(--runtime-tone, var(--accent)) 35%, transparent); background: color-mix(in srgb, var(--runtime-tone, var(--accent)) 10%, transparent); font-weight: 600; }
+    .runtime-group-divider { margin-top: 6px; padding: 6px 8px 2px; border-top: 1px solid var(--border); font-size: .7rem; font-weight: 600; color: var(--muted); }
+    .ext-quick-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .opt-meta { font-size: .72rem; color: var(--muted); font-family: var(--font-mono, ui-monospace, monospace); }
     .tabular { font-variant-numeric: tabular-nums; }
     @keyframes runtimePopoverIn { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: translateY(0) scale(1); } }

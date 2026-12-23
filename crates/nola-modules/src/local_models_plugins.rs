@@ -1347,17 +1347,177 @@ impl ModelDownloadManager {
                     let (mut current_url, mut current_is_loopback, mut current_remote, mut resp_opt) =
                         (parsed, is_loopback, resolved_remote, None);
 
-                    for hop in 0..=MAX_REDIRECTS {
+                    let max_download_bytes = effective_model_download_cap(plan.expected_bytes);
+                    const PARALLEL_CHUNKS: usize = 4;
+                    const PARALLEL_MIN_BYTES: u64 = 8 * 1024 * 1024;
+
+                    let build_pinned_client = |is_lb: bool, remote: &Option<(reqwest::Url, String, Vec<std::net::SocketAddr>)>| -> Result<reqwest::blocking::Client, String> {
                         let mut builder = reqwest::blocking::Client::builder()
                             .connect_timeout(Duration::from_secs(30))
                             .redirect(reqwest::redirect::Policy::none())
                             .user_agent("Nola/2.0");
-                        if current_is_loopback {
+                        if is_lb {
                             builder = builder.no_proxy();
-                        } else if let Some((_, ref host, ref addrs)) = current_remote {
+                        } else if let Some((_, ref host, ref addrs)) = remote {
                             builder = builder.resolve_to_addrs(host, addrs);
                         }
-                        let client = builder.build().map_err(|e| e.to_string())?;
+                        builder.build().map_err(|e| e.to_string())
+                    };
+
+                    // First resolve redirects on a lightweight HEAD when starting fresh so we can
+                    // use 4-way parallel HTTP Range downloads on servers that support byte ranges.
+                    let mut parallel_done = false;
+                    if existing_bytes == 0 {
+                        let (mut head_url, mut head_lb, mut head_remote) = (current_url.clone(), current_is_loopback, current_remote.clone());
+                        let mut head_ok: Option<u64> = None;
+                        for hop in 0..=MAX_REDIRECTS {
+                            let Ok(hc) = build_pinned_client(head_lb, &head_remote) else { break };
+                            let Ok(hr) = hc.head(head_url.clone()).send() else { break };
+                            let st = hr.status().as_u16();
+                            if matches!(st, 301 | 302 | 303 | 307 | 308) {
+                                if hop == MAX_REDIRECTS { break; }
+                                let Some(loc) = hr.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else { break };
+                                let Ok((nu, nh, na)) = validate_download_redirect_target(&head_url, loc) else { break };
+                                head_url = nu.clone();
+                                head_lb = false;
+                                head_remote = Some((nu, nh, na));
+                                continue;
+                            }
+                            if hr.status().is_success() {
+                                let accepts = hr.headers().get(reqwest::header::ACCEPT_RANGES)
+                                    .and_then(|v| v.to_str().ok())
+                                    .is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
+                                if accepts {
+                                    let head_len = hr.headers().get(reqwest::header::CONTENT_LENGTH)
+                                        .and_then(|v| v.to_str().ok())
+                                        .and_then(|s| s.trim().parse::<u64>().ok())
+                                        .filter(|&n| n > 0)
+                                        .or(plan.expected_bytes);
+                                    if let Some(len) = head_len {
+                                        if len >= PARALLEL_MIN_BYTES && len <= max_download_bytes {
+                                            head_ok = Some(len);
+                                        }
+                                    }
+                                }
+                            }
+                            break;
+                        }
+
+                        if let Some(total) = head_ok {
+                            let parallel_part_path = PathBuf::from(format!("{dest_key_bg}.parallel.part"));
+                            {
+                                let f = OpenOptions::new().create(true).write(true).truncate(true).open(&parallel_part_path)
+                                    .map_err(|e| format!("failed to create .parallel.part file: {e}"))?;
+                                if let Err(e) = f.set_len(total) {
+                                    let _ = fs::remove_file(&parallel_part_path);
+                                    return Err(format!("failed to preallocate .parallel.part file: {e}"));
+                                }
+                            }
+                            state_bg.downloaded_bytes = 0;
+                            state_bg.total_bytes = Some(total);
+                            state_bg.percent = 0.0;
+                            state_bg.updated_at_ms = now_ms();
+                            persist_download_state(&self.tasks, &store_bg, &state_bg);
+
+                            let chunk_size = total.div_ceil(PARALLEL_CHUNKS as u64);
+                            let dl_atomic = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                            let workers_done = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                            let chunk_abort = Arc::new(AtomicBool::new(false));
+                            let chunk_err = Arc::new(Mutex::new(None::<String>));
+                            let transfer_start = Instant::now();
+                            let num_workers = (0..PARALLEL_CHUNKS).take_while(|i| (*i as u64) * chunk_size < total).count() as u64;
+
+                            std::thread::scope(|scope| {
+                                for idx in 0..num_workers as usize {
+                                    let start = idx as u64 * chunk_size;
+                                    let end = ((idx as u64 + 1) * chunk_size - 1).min(total - 1);
+                                    let (u, lb, rem, pp) = (head_url.clone(), head_lb, head_remote.clone(), parallel_part_path.clone());
+                                    let (cf, ca, ce, da, wd) = (
+                                        Arc::clone(&cancel_flag), Arc::clone(&chunk_abort), Arc::clone(&chunk_err),
+                                        Arc::clone(&dl_atomic), Arc::clone(&workers_done),
+                                    );
+                                    scope.spawn(move || {
+                                        let r: Result<(), String> = (|| {
+                                            let client = build_pinned_client(lb, &rem)?;
+                                            let mut resp = client.get(u)
+                                                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                                                .send()
+                                                .map_err(|e| format!("parallel chunk request failed: {e}"))?;
+                                            if resp.status().as_u16() != 206 {
+                                                return Err(format!("parallel chunk returned HTTP {} (expected 206)", resp.status()));
+                                            }
+                                            let mut f = OpenOptions::new().write(true).open(&pp)
+                                                .map_err(|e| format!("failed to open .parallel.part for chunk write: {e}"))?;
+                                            std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(start))
+                                                .map_err(|e| format!("chunk seek error: {e}"))?;
+                                            let mut buf = [0u8; 65_536];
+                                            let mut written = 0u64;
+                                            let expected = end - start + 1;
+                                            loop {
+                                                if cf.load(Ordering::Relaxed) || ca.load(Ordering::Relaxed) {
+                                                    return Ok(());
+                                                }
+                                                let n = resp.read(&mut buf).map_err(|e| format!("download stream error: {e}"))?;
+                                                if n == 0 { break; }
+                                                f.write_all(&buf[..n]).map_err(|e| format!("disk write error: {e}"))?;
+                                                written = written.saturating_add(n as u64);
+                                                da.fetch_add(n as u64, Ordering::Relaxed);
+                                            }
+                                            f.flush().map_err(|e| format!("disk flush error: {e}"))?;
+                                            if !cf.load(Ordering::Relaxed) && !ca.load(Ordering::Relaxed) && written != expected {
+                                                return Err(format!("chunk truncated ({written}/{expected} bytes)"));
+                                            }
+                                            Ok(())
+                                        })();
+                                        if let Err(e) = r {
+                                            ca.store(true, Ordering::Relaxed);
+                                            if let Ok(mut g) = ce.lock() { if g.is_none() { *g = Some(e); } }
+                                        }
+                                        wd.fetch_add(1, Ordering::Release);
+                                    });
+                                }
+
+                                // Progress reporter loop while parallel chunk workers run.
+                                while workers_done.load(Ordering::Acquire) < num_workers {
+                                    std::thread::sleep(Duration::from_millis(150));
+                                    let done = dl_atomic.load(Ordering::Relaxed);
+                                    if done != state_bg.downloaded_bytes {
+                                        state_bg.downloaded_bytes = done;
+                                        state_bg.percent = compute_percent(done, Some(total));
+                                        let elapsed = transfer_start.elapsed().as_secs_f64();
+                                        if elapsed > 0.05 {
+                                            state_bg.speed_bytes_per_sec = Some((done as f64 / elapsed) as u64);
+                                        }
+                                        state_bg.updated_at_ms = now_ms();
+                                        persist_download_state(&self.tasks, &store_bg, &state_bg);
+                                    }
+                                }
+                            });
+
+                            if cancel_flag.load(Ordering::Relaxed) {
+                                let _ = fs::remove_file(&parallel_part_path);
+                                self.persist_status(&store_bg, &mut state_bg, "cancelled");
+                                return Ok(());
+                            }
+                            if let Some(err) = chunk_err.lock().ok().and_then(|mut g| g.take()) {
+                                let _ = fs::remove_file(&parallel_part_path);
+                                return Err(err);
+                            }
+                            fs::rename(&parallel_part_path, &part_path).map_err(|e| {
+                                let _ = fs::remove_file(&parallel_part_path);
+                                format!("failed to commit parallel .part file: {e}")
+                            })?;
+                            state_bg.downloaded_bytes = dl_atomic.load(Ordering::Relaxed);
+                            state_bg.percent = compute_percent(state_bg.downloaded_bytes, Some(total));
+                            state_bg.updated_at_ms = now_ms();
+                            persist_download_state(&self.tasks, &store_bg, &state_bg);
+                            parallel_done = true;
+                        }
+                    }
+
+                    if !parallel_done {
+                    for hop in 0..=MAX_REDIRECTS {
+                        let client = build_pinned_client(current_is_loopback, &current_remote)?;
                         let mut req = client.get(current_url.clone());
                         if existing_bytes > 0 {
                             req = req.header(reqwest::header::RANGE, format!("bytes={existing_bytes}-"));
@@ -1382,7 +1542,6 @@ impl ModelDownloadManager {
 
                     let mut resp = resp_opt.ok_or_else(|| "download failed without final HTTP response".to_string())?;
                     let status_code = resp.status();
-                    let max_download_bytes = effective_model_download_cap(plan.expected_bytes);
 
                     if status_code.as_u16() == 416 && existing_bytes > 0 {
                         if existing_bytes > max_download_bytes {
@@ -1450,6 +1609,7 @@ impl ModelDownloadManager {
                         file.flush().map_err(|e| format!("disk flush error: {e}"))?;
                     } else {
                         return Err(format!("download server returned HTTP {status_code}"));
+                    }
                     }
 
                     if cancel_flag.load(Ordering::Relaxed) {
@@ -1947,43 +2107,160 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
 
     let staged_res: Result<(), String> = (|| {
         const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
+        const PARALLEL_CHUNKS: usize = 4;
+        const PARALLEL_MIN_BYTES: u64 = 8 * 1024 * 1024;
         let (mut staged_archives, mut cumulative_downloaded, mut cumulative_total, download_started) =
             (Vec::new(), 0u64, None::<u64>, Instant::now());
         for (idx, asset) in variant.assets.iter().enumerate() {
             if is_cancelled() { return Err("cancelled".into()); }
             let url = format!("{}/{}/{}", base.trim_end_matches('/'), tag, asset);
             let parsed = Url::parse(&url).map_err(|e| format!("invalid release url: {e}"))?;
-            let resp = client.get(parsed).send().map_err(|e| format!("failed to download llama.cpp release ({url}): {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("llama.cpp release HTTP {} for {url}", resp.status().as_u16()));
-            }
-            if let Some(cl) = resp.content_length() {
-                cumulative_total = Some(cumulative_total.unwrap_or(0).saturating_add(cl));
-            }
-            let dl_msg = format!("Downloading {asset}");
-            report("downloading", cumulative_downloaded, cumulative_total, 0, Some(&dl_msg));
             let is_zip = asset.ends_with(".zip");
             let archive_path = staging_dir.join(if is_zip { format!("llama-release-{idx}.zip") } else { format!("llama-release-{idx}.tar.gz") });
-            {
-                let mut out = fs::File::create(&archive_path).map_err(|e| format!("failed to write archive: {e}"))?;
-                let mut limited = resp.take(MAX_ASSET_BYTES);
-                let (mut buf, mut since_report_bytes, mut last_report) = ([0u8; 65_536], 0u64, Instant::now());
-                loop {
-                    if is_cancelled() { return Err("cancelled".into()); }
-                    let n = limited.read(&mut buf).map_err(|e| format!("failed to read archive stream: {e}"))?;
-                    if n == 0 { break; }
-                    out.write_all(&buf[..n]).map_err(|e| format!("failed to save archive: {e}"))?;
-                    cumulative_downloaded = cumulative_downloaded.saturating_add(n as u64);
-                    since_report_bytes = since_report_bytes.saturating_add(n as u64);
-                    if since_report_bytes >= 131_072 || last_report.elapsed() >= Duration::from_millis(150) {
-                        let elapsed = download_started.elapsed().as_secs_f64();
-                        let speed = if elapsed > 0.05 { (cumulative_downloaded as f64 / elapsed) as u64 } else { 0 };
-                        report("downloading", cumulative_downloaded, cumulative_total, speed, Some(&dl_msg));
-                        since_report_bytes = 0;
-                        last_report = Instant::now();
+            let dl_msg = format!("Downloading {asset}");
+
+            let parallel_probe = client.head(parsed.clone()).send().ok().and_then(|hr| {
+                if !hr.status().is_success() { return None; }
+                let accepts = hr.headers().get(reqwest::header::ACCEPT_RANGES)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
+                if !accepts { return None; }
+                let total = hr.headers().get(reqwest::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&n| n >= PARALLEL_MIN_BYTES && n <= MAX_ASSET_BYTES)?;
+                Some((hr.url().clone(), total))
+            });
+
+            if let Some((final_url, total)) = parallel_probe {
+                cumulative_total = Some(cumulative_total.unwrap_or(0).saturating_add(total));
+                report("downloading", cumulative_downloaded, cumulative_total, 0, Some(&dl_msg));
+                let parallel_part = archive_path.with_extension("parallel.part");
+                {
+                    let f = OpenOptions::new().create(true).write(true).truncate(true).open(&parallel_part)
+                        .map_err(|e| format!("failed to create archive temp file: {e}"))?;
+                    if let Err(e) = f.set_len(total) {
+                        let _ = fs::remove_file(&parallel_part);
+                        return Err(format!("failed to preallocate archive temp file: {e}"));
                     }
                 }
-                out.flush().map_err(|e| format!("failed to flush archive: {e}"))?;
+                let chunk_size = total.div_ceil(PARALLEL_CHUNKS as u64);
+                let base_downloaded = cumulative_downloaded;
+                let dl_atomic = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let workers_done = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let chunk_abort = Arc::new(AtomicBool::new(false));
+                let chunk_err = Arc::new(Mutex::new(None::<String>));
+                let num_workers = (0..PARALLEL_CHUNKS).take_while(|i| (*i as u64) * chunk_size < total).count() as u64;
+
+                std::thread::scope(|scope| {
+                    for w_idx in 0..num_workers as usize {
+                        let start = w_idx as u64 * chunk_size;
+                        let end = ((w_idx as u64 + 1) * chunk_size - 1).min(total - 1);
+                        let (c, u, pp, cf) = (client.clone(), final_url.clone(), parallel_part.clone(), cancel_flag);
+                        let (ca, ce, da, wd) = (
+                            Arc::clone(&chunk_abort), Arc::clone(&chunk_err),
+                            Arc::clone(&dl_atomic), Arc::clone(&workers_done),
+                        );
+                        scope.spawn(move || {
+                            let r: Result<(), String> = (|| {
+                                let mut resp = c.get(u)
+                                    .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                                    .send()
+                                    .map_err(|e| format!("parallel archive chunk request failed: {e}"))?;
+                                if resp.status().as_u16() != 206 {
+                                    return Err(format!("parallel archive chunk returned HTTP {} (expected 206)", resp.status()));
+                                }
+                                let mut f = OpenOptions::new().write(true).open(&pp)
+                                    .map_err(|e| format!("failed to open archive temp file for chunk write: {e}"))?;
+                                std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(start))
+                                    .map_err(|e| format!("archive chunk seek error: {e}"))?;
+                                let mut buf = [0u8; 65_536];
+                                let mut written = 0u64;
+                                let expected = end - start + 1;
+                                loop {
+                                    if cf.is_some_and(|flag| flag.load(Ordering::Relaxed)) || ca.load(Ordering::Relaxed) {
+                                        return Ok(());
+                                    }
+                                    let n = resp.read(&mut buf).map_err(|e| format!("failed to read archive stream: {e}"))?;
+                                    if n == 0 { break; }
+                                    f.write_all(&buf[..n]).map_err(|e| format!("failed to save archive: {e}"))?;
+                                    written = written.saturating_add(n as u64);
+                                    da.fetch_add(n as u64, Ordering::Relaxed);
+                                }
+                                f.flush().map_err(|e| format!("failed to flush archive: {e}"))?;
+                                if !cf.is_some_and(|flag| flag.load(Ordering::Relaxed)) && !ca.load(Ordering::Relaxed) && written != expected {
+                                    return Err(format!("archive chunk truncated ({written}/{expected} bytes)"));
+                                }
+                                Ok(())
+                            })();
+                            if let Err(e) = r {
+                                ca.store(true, Ordering::Relaxed);
+                                if let Ok(mut g) = ce.lock() { if g.is_none() { *g = Some(e); } }
+                            }
+                            wd.fetch_add(1, Ordering::Release);
+                        });
+                    }
+
+                    let mut last_reported = 0u64;
+                    while workers_done.load(Ordering::Acquire) < num_workers {
+                        std::thread::sleep(Duration::from_millis(150));
+                        let done = dl_atomic.load(Ordering::Relaxed);
+                        if done != last_reported {
+                            last_reported = done;
+                            let total_dl = base_downloaded.saturating_add(done);
+                            let elapsed = download_started.elapsed().as_secs_f64();
+                            let speed = if elapsed > 0.05 { (total_dl as f64 / elapsed) as u64 } else { 0 };
+                            report("downloading", total_dl, cumulative_total, speed, Some(&dl_msg));
+                        }
+                    }
+                });
+
+                if is_cancelled() {
+                    let _ = fs::remove_file(&parallel_part);
+                    return Err("cancelled".into());
+                }
+                if let Some(err) = chunk_err.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = fs::remove_file(&parallel_part);
+                    return Err(err);
+                }
+                fs::rename(&parallel_part, &archive_path).map_err(|e| {
+                    let _ = fs::remove_file(&parallel_part);
+                    format!("failed to commit archive temp file: {e}")
+                })?;
+                cumulative_downloaded = base_downloaded.saturating_add(dl_atomic.load(Ordering::Relaxed));
+                let elapsed = download_started.elapsed().as_secs_f64();
+                let speed = if elapsed > 0.05 { (cumulative_downloaded as f64 / elapsed) as u64 } else { 0 };
+                report("downloading", cumulative_downloaded, cumulative_total, speed, Some(&dl_msg));
+            } else {
+                let resp = client.get(parsed).send().map_err(|e| format!("failed to download llama.cpp release ({url}): {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!("llama.cpp release HTTP {} for {url}", resp.status().as_u16()));
+                }
+                if let Some(cl) = resp.content_length() {
+                    cumulative_total = Some(cumulative_total.unwrap_or(0).saturating_add(cl));
+                }
+                report("downloading", cumulative_downloaded, cumulative_total, 0, Some(&dl_msg));
+                {
+                    let mut out = fs::File::create(&archive_path).map_err(|e| format!("failed to write archive: {e}"))?;
+                    let mut limited = resp.take(MAX_ASSET_BYTES);
+                    let (mut buf, mut since_report_bytes, mut last_report) = ([0u8; 65_536], 0u64, Instant::now());
+                    loop {
+                        if is_cancelled() { return Err("cancelled".into()); }
+                        let n = limited.read(&mut buf).map_err(|e| format!("failed to read archive stream: {e}"))?;
+                        if n == 0 { break; }
+                        out.write_all(&buf[..n]).map_err(|e| format!("failed to save archive: {e}"))?;
+                        cumulative_downloaded = cumulative_downloaded.saturating_add(n as u64);
+                        since_report_bytes = since_report_bytes.saturating_add(n as u64);
+                        if since_report_bytes >= 131_072 || last_report.elapsed() >= Duration::from_millis(150) {
+                            let elapsed = download_started.elapsed().as_secs_f64();
+                            let speed = if elapsed > 0.05 { (cumulative_downloaded as f64 / elapsed) as u64 } else { 0 };
+                            report("downloading", cumulative_downloaded, cumulative_total, speed, Some(&dl_msg));
+                            since_report_bytes = 0;
+                            last_report = Instant::now();
+                        }
+                    }
+                    out.flush().map_err(|e| format!("failed to flush archive: {e}"))?;
+                }
             }
             staged_archives.push((archive_path, is_zip));
         }
@@ -3984,25 +4261,50 @@ impl ToolHandler for PluginManageTool {
         )
     }
 
-    fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let a = Args(&args);
         match a.action() {
             "register" => {
+                let entry_path = a.str_or("entry_path", "").trim().to_string();
+                if !entry_path.is_empty() {
+                    let p = Path::new(&entry_path);
+                    let resolved = if p.is_absolute() { p.to_path_buf() } else { self.suite.workspace_root.join(p) };
+                    if !nola_tools::path_within_workspace(&self.suite.workspace_root, &resolved)
+                        || crate::data_sources::is_sensitive_local_path(&resolved)
+                    {
+                        return err_tool("workspace_boundary_denied", format!("plugin entry_path escapes workspace or targets a sensitive path: {entry_path}"));
+                    }
+                }
                 let rec = PluginRecord {
                     id: a.str("id").map(str::to_string).unwrap_or_else(new_id),
                     name: a.str_or("name", "plugin").to_string(),
                     version: a.str_or("version", "0.1.0").to_string(),
-                    entry_path: a.str_or("entry_path", "").to_string(),
+                    entry_path,
                     enabled: true, capabilities: Vec::new(),
                 };
                 upsert_record_res(&self.suite, KIND_PLUGIN, &rec.id, &rec, format!("Registered plugin '{}'", rec.name), "plugin_error")
             }
             "install" => match a.req_str("source") {
                 Err(e) => e,
-                Ok(source) => match install_plugin_package(&self.suite.store, &self.suite.workspace_root, a.str_or("runtime", "dsh"), a.str_or("profile", "web"), source) {
-                    Ok(rec) => ok_val(&rec, format!("Installed plugin '{}'", rec.name)),
-                    Err(e) => err_tool("plugin_install_error", e),
-                },
+                Ok(source) => {
+                    let src = source.trim();
+                    let is_remote = src.starts_with("http://") || src.starts_with("https://")
+                        || src.starts_with("gh:") || src.starts_with("npm:");
+                    if is_remote && !ctx.network_allowed {
+                        return err_tool("network_denied", "Network access is disabled; cannot install remote plugin.");
+                    }
+                    if !is_remote {
+                        let p = Path::new(src);
+                        let resolved = if p.is_absolute() { p.to_path_buf() } else { self.suite.workspace_root.join(p) };
+                        if crate::data_sources::is_sensitive_local_path(&resolved) {
+                            return err_tool("sensitive_path_denied", format!("local plugin source targets a sensitive path: {src}"));
+                        }
+                    }
+                    match install_plugin_package(&self.suite.store, &self.suite.workspace_root, a.str_or("runtime", "dsh"), a.str_or("profile", "web"), source) {
+                        Ok(rec) => ok_val(&rec, format!("Installed plugin '{}'", rec.name)),
+                        Err(e) => err_tool("plugin_install_error", e),
+                    }
+                }
             },
             "test" => match a.req_str("id") {
                 Err(e) => e,

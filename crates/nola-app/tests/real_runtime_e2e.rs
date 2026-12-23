@@ -9025,3 +9025,1168 @@ fn real_intelligent_ui_france_trip_session_regression_e2e() {
         "12-arg variadic add(...) must reactively update to 8 when another item is checked"
     );
 }
+
+#[test]
+fn real_heterogeneous_verify_runtime_e2e() {
+    use nola_engine::{
+        audit_git_patch, normalize_rel_path, preflight_cross_platform_paths, CapabilityGrant,
+        ClusterGateSnapshot, RoleProfile, SpawnGatekeeper, SubtaskDispatchSpec, VerifyAccessMode,
+        VerifyTaskMode,
+    };
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::net::TcpListener;
+
+    // 1. Core gatekeeper, path traversal, case-bypass & monotonic attenuation checks
+    assert!(normalize_rel_path("src/../.git/hooks").is_err());
+    assert!(normalize_rel_path("/etc/passwd").is_err());
+    assert!(normalize_rel_path("C:\\Windows\\System32").is_err());
+    assert_eq!(normalize_rel_path("./src/lib.rs").unwrap(), "src/lib.rs");
+
+    assert!(preflight_cross_platform_paths(&[
+        "src/Foo.rs".into(),
+        "src/foo.rs".into(),
+    ])
+    .is_err());
+    assert!(preflight_cross_platform_paths(&["src/CON.txt".into()]).is_err());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo_dir = tmp.path().join("host-repo");
+    fs::create_dir_all(repo_dir.join("src")).unwrap();
+    let run_git_ok = |dir: &Path, args: &[&str]| -> String {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    run_git_ok(&repo_dir, &["init"]);
+    run_git_ok(&repo_dir, &["config", "user.email", "test@nola.local"]);
+    run_git_ok(&repo_dir, &["config", "user.name", "Nola E2E"]);
+    fs::write(repo_dir.join("src/hello.txt"), "hello v1\n").unwrap();
+    run_git_ok(&repo_dir, &["add", "."]);
+    run_git_ok(&repo_dir, &["commit", "-m", "init"]);
+    let base_oid = run_git_ok(&repo_dir, &["rev-parse", "HEAD"]);
+    let base_branch = run_git_ok(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
+
+    let parent_grant = CapabilityGrant {
+        role: RoleProfile::SuperAgent,
+        workspace_root: repo_dir.canonicalize().unwrap(),
+        allowed_tools: [
+            "read_file",
+            "edit_file",
+            "write_file",
+            "bash",
+            "dispatch_subtasks",
+            "request_human_gate",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        writable_prefixes: vec!["*".into()],
+        depth: 0,
+        max_depth: 1,
+    };
+    let child_grant = parent_grant
+        .attenuate_for_child(RoleProfile::FixerRw, repo_dir.clone(), &["src".into()])
+        .expect("attenuate child fixer");
+    assert!(child_grant.check_tool("dispatch_subtasks").is_err());
+    assert!(child_grant.check_tool("request_human_gate").is_err());
+    assert!(child_grant.check_write_rel_path(".GIT/config").is_err());
+    assert!(child_grant.check_write_rel_path("src/../.git/hooks").is_err());
+    assert!(child_grant.check_write_rel_path("Cargo.toml").is_err());
+    assert!(child_grant.check_write_rel_path("src/hello.txt").is_ok());
+
+    let mut online_caps = BTreeSet::new();
+    online_caps.insert("macos:headless".into());
+    let cluster = ClusterGateSnapshot {
+        current_depth: 0,
+        max_depth: 1,
+        remaining_budget_usd: 1.0,
+        online_caps,
+    };
+    let overlapping_specs = vec![
+        SubtaskDispatchSpec {
+            subtask_id: "a".into(),
+            mode: VerifyTaskMode::AgentLoop,
+            access: VerifyAccessMode::ReadWrite,
+            target_os: "macos".into(),
+            target_cap: "headless".into(),
+            goal: "edit a".into(),
+            touch_paths: vec!["src".into()],
+            max_steps: 6,
+            hard_timeout_sec: 120,
+            command: None,
+        },
+        SubtaskDispatchSpec {
+            subtask_id: "b".into(),
+            mode: VerifyTaskMode::AgentLoop,
+            access: VerifyAccessMode::ReadWrite,
+            target_os: "macos".into(),
+            target_cap: "headless".into(),
+            goal: "edit b".into(),
+            touch_paths: vec!["SRC/hello.txt".into()],
+            max_steps: 6,
+            hard_timeout_sec: 120,
+            command: None,
+        },
+    ];
+    assert!(
+        SpawnGatekeeper::validate_batch(&overlapping_specs, &cluster)
+            .unwrap_err()
+            .contains("write-set conflict")
+    );
+
+    // 2. Start real `nola web` HTTP Host with isolated DB and auth token
+    let port = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let host_url = format!("http://127.0.0.1:{port}");
+    let db_path = tmp.path().join("verify-host.db");
+    let host_token = "host-secret-token-e2e";
+    let nola_bin = env!("CARGO_BIN_EXE_nola");
+    let server = Command::new(nola_bin)
+        .args([
+            "--db",
+            db_path.to_str().unwrap(),
+            "--project",
+            repo_dir.to_str().unwrap(),
+            "web",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
+        .env("NOLA_WEB_ACCESS_TOKEN", host_token)
+        .env("NOLA_HOME", tmp.path().join("nola-home"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn real nola web server");
+
+    struct ChildKiller(std::process::Child);
+    impl Drop for ChildKiller {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _server_guard = ChildKiller(server);
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if client
+            .get(format!("{host_url}/api/health"))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "nola web did not become healthy");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // 3. Mint two scoped worker tokens (worker-a and worker-b) and verify token scope isolation
+    let tok_a_resp: Value = client
+        .post(format!("{host_url}/api/verify/tokens"))
+        .bearer_auth(host_token)
+        .json(&json!({
+            "node_id": "mac-worker-a",
+            "os": "macos",
+            "allowed_caps": ["headless"]
+        }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let worker_a_token = tok_a_resp["token"].as_str().unwrap().to_string();
+    assert!(worker_a_token.starts_with("nola_wrk_"));
+
+    let tok_b_resp: Value = client
+        .post(format!("{host_url}/api/verify/tokens"))
+        .bearer_auth(host_token)
+        .json(&json!({
+            "node_id": "mac-worker-b",
+            "os": "macos",
+            "allowed_caps": ["headless"]
+        }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let worker_b_token = tok_b_resp["token"].as_str().unwrap().to_string();
+
+    // Worker token MUST get 403 when attempting to call approval or any non-worker endpoint
+    let scope_deny = client
+        .post(format!("{host_url}/api/verify/runs/fake/approve"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({ "epoch": 1, "oid": base_oid, "action": "APPROVE" }))
+        .send()
+        .unwrap();
+    assert_eq!(scope_deny.status().as_u16(), 403);
+
+    // Heartbeat worker-a online
+    let hb = client
+        .post(format!("{host_url}/api/workers/heartbeat"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({ "capabilities": ["headless"], "max_slots": 1, "busy_slots": 0 }))
+        .send()
+        .unwrap();
+    assert_eq!(hb.status().as_u16(), 200);
+
+    // 4. Secret file preflight rejection (.env must be blocked before bundling)
+    fs::write(repo_dir.join(".env"), "API_KEY=secret\n").unwrap();
+    let blocked_run = client
+        .post(format!("{host_url}/api/verify/runs"))
+        .bearer_auth(host_token)
+        .json(&json!({
+            "conversation_id": "conv-verify-e2e",
+            "repo_root": repo_dir.to_str().unwrap(),
+            "specs": []
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(blocked_run.status().as_u16(), 400);
+    let blocked_json: Value = blocked_run.json().unwrap();
+    assert_eq!(blocked_json["error"], "secret_blocked");
+    fs::remove_file(repo_dir.join(".env")).unwrap();
+
+    // 5. Create real verify run + deterministic_job and execute via REAL `nola worker --once` binary
+    let create_resp: Value = client
+        .post(format!("{host_url}/api/verify/runs"))
+        .bearer_auth(host_token)
+        .json(&json!({
+            "conversation_id": "conv-verify-e2e",
+            "repo_root": repo_dir.to_str().unwrap(),
+            "specs": [{
+                "subtask_id": "mac-smoke",
+                "mode": "deterministic_job",
+                "access": "read_only",
+                "target_os": "macos",
+                "target_cap": "headless",
+                "command": "cat src/hello.txt && env"
+            }]
+        }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(create_resp["ok"], true, "{create_resp}");
+    let run_id = create_resp["run"]["run_id"].as_str().unwrap().to_string();
+    let job_id = create_resp["jobs"][0]["job_id"].as_str().unwrap().to_string();
+    assert_eq!(create_resp["run"]["snapshot_oid"], base_oid);
+
+    let worker_work_dir = tmp.path().join("worker-a-work");
+    let worker_out = Command::new(nola_bin)
+        .args([
+            "worker",
+            "--host",
+            &host_url,
+            "--token",
+            &worker_a_token,
+            "--os",
+            "macos",
+            "--cap",
+            "headless",
+            "--work-dir",
+            worker_work_dir.to_str().unwrap(),
+            "--once",
+        ])
+        .env("OPENAI_API_KEY", "sk-secret-must-not-leak")
+        .env("NOLA_WEB_ACCESS_TOKEN", "host-secret-must-not-leak")
+        .output()
+        .expect("run real nola worker --once");
+    assert!(
+        worker_out.status.success(),
+        "nola worker failed: {}",
+        String::from_utf8_lossy(&worker_out.stderr)
+    );
+
+    // Verify run transitioned to AWAITING_APPROVAL, log blob uploaded, and secrets scrubbed from child env
+    let snap: Value = client
+        .get(format!("{host_url}/api/verify/runs/{run_id}"))
+        .bearer_auth(host_token)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(snap["run"]["phase"], "AWAITING_APPROVAL", "{snap}");
+    assert_eq!(snap["jobs"][0]["status"], "completed");
+    let log_bytes = client
+        .get(format!(
+            "{host_url}/api/verify/runs/{run_id}/blobs/{job_id}/macos-0.log"
+        ))
+        .bearer_auth(host_token)
+        .send()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(log_bytes.contains("hello v1"), "log missing repo file: {log_bytes}");
+    assert!(!log_bytes.contains("sk-secret-must-not-leak"), "OPENAI_API_KEY leaked into worker child env!");
+    assert!(!log_bytes.contains("host-secret-must-not-leak"), "NOLA_WEB_ACCESS_TOKEN leaked into worker child env!");
+
+    // Cross-worker ownership check: worker-b CANNOT upload blobs to worker-a's job_id
+    let cross_blob = client
+        .post(format!("{host_url}/api/workers/jobs/{job_id}/blobs"))
+        .bearer_auth(&worker_b_token)
+        .json(&json!({ "name": "evil.txt", "text": "tamper" }))
+        .send()
+        .unwrap();
+    assert_eq!(cross_blob.status().as_u16(), 403);
+
+    // 6. Five-point secondary patch audit & real `git apply` + cancel propagation
+    let fixer_dispatch: Value = client
+        .post(format!("{host_url}/api/verify/runs/{run_id}/dispatch"))
+        .bearer_auth(host_token)
+        .json(&json!({
+            "specs": [{
+                "subtask_id": "mac-fixer",
+                "mode": "agent_loop",
+                "access": "read_write",
+                "target_os": "macos",
+                "target_cap": "headless",
+                "touch_paths": ["src/hello.txt"]
+            }]
+        }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(fixer_dispatch["ok"], true, "{fixer_dispatch}");
+    let pull_fixer: Value = client
+        .post(format!("{host_url}/api/workers/jobs/pull"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({ "slot_id": 0 }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let fixer_job_id = pull_fixer["job"]["job_id"].as_str().unwrap().to_string();
+
+    // Symlink patch MUST be rejected
+    let evil_symlink_patch = "diff --git a/src/hello.txt b/src/hello.txt\nnew file mode 120000\n--- /dev/null\n+++ b/src/hello.txt\n@@ -0,0 +1 @@\n+/etc/passwd\n";
+    assert!(audit_git_patch(evil_symlink_patch, &["src/hello.txt".into()]).is_err());
+    client
+        .post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/blobs"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({ "name": "evil-symlink.patch", "text": evil_symlink_patch }))
+        .send()
+        .unwrap();
+    let reject_symlink = client
+        .post(format!(
+            "{host_url}/api/verify/runs/{run_id}/jobs/{fixer_job_id}/apply-patch"
+        ))
+        .bearer_auth(host_token)
+        .json(&json!({ "blob_name": "evil-symlink.patch" }))
+        .send()
+        .unwrap();
+    assert_eq!(reject_symlink.status().as_u16(), 400);
+
+    // Clean in-lease patch applies cleanly to real sandbox
+    let good_patch = "diff --git a/src/hello.txt b/src/hello.txt\n--- a/src/hello.txt\n+++ b/src/hello.txt\n@@ -1 +1 @@\n-hello v1\n+hello v2\n";
+    client
+        .post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/blobs"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({ "name": "fix.patch", "text": good_patch }))
+        .send()
+        .unwrap();
+    let apply_ok = client
+        .post(format!(
+            "{host_url}/api/verify/runs/{run_id}/jobs/{fixer_job_id}/apply-patch"
+        ))
+        .bearer_auth(host_token)
+        .json(&json!({ "blob_name": "fix.patch" }))
+        .send()
+        .unwrap();
+    assert_eq!(apply_ok.status().as_u16(), 200);
+    assert_eq!(fs::read_to_string(repo_dir.join("src/hello.txt")).unwrap(), "hello v2\n");
+
+    // Cancel propagation: cancelling the run immediately signals `cancel: true` on worker `/renew`
+    let cancel_resp = client
+        .post(format!("{host_url}/api/verify/runs/{run_id}/cancel"))
+        .bearer_auth(host_token)
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(cancel_resp.status().as_u16(), 200);
+    let renew_after_cancel: Value = client
+        .post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/renew"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(renew_after_cancel["cancel"], true);
+
+    // 7. Epoch-bound idempotent approval (`REQUEST_CHANGES` -> `APPROVE` -> duplicate 409)
+    // Add an uncommitted dirty file in host repo to prove host worktree stays untouched!
+    fs::write(repo_dir.join("dirty.txt"), "keep me dirty\n").unwrap();
+    let run2_resp: Value = client
+        .post(format!("{host_url}/api/verify/runs"))
+        .bearer_auth(host_token)
+        .json(&json!({
+            "conversation_id": "conv-verify-e2e-2",
+            "repo_root": repo_dir.to_str().unwrap(),
+            "specs": []
+        }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let run2_id = run2_resp["run"]["run_id"].as_str().unwrap().to_string();
+
+    // Stale oid -> 409 oid_mismatch
+    let stale_oid = client
+        .post(format!("{host_url}/api/verify/runs/{run2_id}/approve"))
+        .bearer_auth(host_token)
+        .json(&json!({ "epoch": 1, "oid": "0000000000000000000000000000000000000000", "action": "APPROVE" }))
+        .send()
+        .unwrap();
+    assert_eq!(stale_oid.status().as_u16(), 409);
+
+    // REQUEST_CHANGES increments epoch 1 -> 2
+    let req_changes: Value = client
+        .post(format!("{host_url}/api/verify/runs/{run2_id}/approve"))
+        .bearer_auth(host_token)
+        .json(&json!({ "epoch": 1, "oid": base_oid, "action": "REQUEST_CHANGES", "feedback": "polish UI" }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(req_changes["ok"], true, "{req_changes}");
+    assert_eq!(req_changes["run"]["epoch"], 2);
+    assert_eq!(req_changes["run"]["phase"], "CODING");
+
+    // APPROVE on epoch 2 creates refs/heads/verified/{run2_id} without touching host working tree
+    let approve_ok: Value = client
+        .post(format!("{host_url}/api/verify/runs/{run2_id}/approve"))
+        .bearer_auth(host_token)
+        .json(&json!({ "epoch": 2, "oid": base_oid, "action": "APPROVE" }))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(approve_ok["ok"], true, "{approve_ok}");
+    assert_eq!(approve_ok["run"]["phase"], "APPROVED");
+    let verified_ref_oid = run_git_ok(
+        &repo_dir,
+        &["rev-parse", &format!("refs/heads/verified/{run2_id}")],
+    );
+    assert_eq!(verified_ref_oid, base_oid);
+    assert_eq!(run_git_ok(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]), base_branch);
+    assert_eq!(fs::read_to_string(repo_dir.join("dirty.txt")).unwrap(), "keep me dirty\n");
+
+    // Duplicate APPROVE on epoch 2 -> 409 already_decided
+    let dup_approve = client
+        .post(format!("{host_url}/api/verify/runs/{run2_id}/approve"))
+        .bearer_auth(host_token)
+        .json(&json!({ "epoch": 2, "oid": base_oid, "action": "APPROVE" }))
+        .send()
+        .unwrap();
+    assert_eq!(dup_approve.status().as_u16(), 409);
+}
+
+#[test]
+fn real_nola_mcp_serve_bridge_creates_one_shot_automation_and_recalls_memory_e2e() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws).unwrap();
+    let db_path = tmp.path().join("mcp_bridge_e2e.db");
+    let bin = env!("CARGO_BIN_EXE_nola");
+
+    let mut child = Command::new(bin)
+        .args([
+            "--db",
+            db_path.to_str().unwrap(),
+            "--project",
+            ws.to_str().unwrap(),
+            "mcp-serve",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn real nola mcp-serve");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let send_rpc = |stdin: &mut std::process::ChildStdin,
+                    reader: &mut BufReader<std::process::ChildStdout>,
+                    req: Value|
+     -> Value {
+        writeln!(stdin, "{}", req).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("invalid JSON-RPC '{line}': {e}"))
+    };
+
+    // 1. MCP initialize handshake
+    let init_resp = send_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "external-cli-e2e", "version": "1.0" }
+            }
+        }),
+    );
+    assert_eq!(init_resp["result"]["serverInfo"]["name"], "nola");
+    assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
+
+    // 2. Notification (no response expected) + tools/list
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    let list_resp = send_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+    );
+    let tools = list_resp["result"]["tools"].as_array().unwrap();
+    assert!(
+        tools.iter().any(|t| t["name"] == "automation_manage"),
+        "expected automation_manage in MCP tools/list: {tools:?}"
+    );
+
+    // 3. Call automation_manage to create a one-shot automation via MCP bridge
+    let call_resp = send_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "automation_manage",
+                "arguments": {
+                    "action": "create",
+                    "name": "AI News Sunrise Reminder",
+                    "delay_seconds": 60,
+                    "approvedCapabilities": ["network", "browser_desktop", "shell"],
+                    "prompt": "Search today's AI news and remind the user to watch the sunrise."
+                }
+            }
+        }),
+    );
+    assert_eq!(call_resp["result"]["isError"], false, "{call_resp}");
+    let content_text = call_resp["result"]["content"][0]["text"].as_str().unwrap();
+    let created: Value = serde_json::from_str(content_text).unwrap();
+    assert_eq!(created["one_shot"], true, "{created}");
+    assert_eq!(created["authorizationApproved"], true, "{created}");
+    assert!(
+        created["authorizationFingerprint"]
+            .as_str()
+            .is_some_and(|fp| fp.len() == 64),
+        "expected 64-char sha256 fingerprint: {created}"
+    );
+    assert!(created["run_at_ms"].as_i64().is_some(), "{created}");
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "mcp-serve exited with {status}");
+
+    // 4. Verify persisted in real SQLite store
+    let store = nola_store::Store::open(&db_path).unwrap();
+    let saved: Vec<Value> = store.list_module_records("automation").unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["name"], "AI News Sunrise Reminder");
+    assert_eq!(saved[0]["one_shot"], true);
+    let saved_id = saved[0]["id"].as_str().unwrap();
+    let active_caps = nola_modules::automations_messaging::active_automation_approved_capabilities(
+        &store,
+        saved_id,
+        &saved[0],
+    );
+    assert!(
+        active_caps.contains(&"browser_desktop".to_string())
+            && active_caps.contains(&"shell".to_string())
+            && active_caps.contains(&"network".to_string()),
+        "expected persisted permission_grant rows for MCP-created automation, got {active_caps:?}"
+    );
+
+    // 5. Verify messaging_inbound user inputs are preserved in canonical history
+    let ch_sid = "channel_test_bot_42";
+    store
+        .append_event(
+            ch_sid,
+            "messaging_inbound",
+            json!({"channel_id": "test_bot", "sender": "42", "text": "你好，帮我看一下目录"}),
+            1000,
+        )
+        .unwrap();
+    store
+        .append_event(
+            ch_sid,
+            "turn_completed",
+            json!({"final_text": "当前目录正常。", "session_id": ch_sid}),
+            1000,
+        )
+        .unwrap();
+    let last_user = store.last_user_message_at_ms(ch_sid).unwrap();
+    assert!(last_user.is_some(), "expected messaging_inbound to count as user message timestamp");
+}
+
+#[test]
+fn real_one_shot_automation_full_lifecycle_execution_and_notification_e2e() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("one-shot-e2e.db");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(ws_dir.join(".git/hooks")).unwrap();
+
+    // 1. Spawn real `nola mcp-serve` to create a one-shot automation with delay_seconds: 15
+    let mut mcp_child = Command::new(env!("CARGO_BIN_EXE_nola"))
+        .args([
+            "--db",
+            db_path.to_str().unwrap(),
+            "--project",
+            ws_dir.to_str().unwrap(),
+            "mcp-serve",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn real nola mcp-serve");
+
+    let mut stdin = mcp_child.stdin.take().unwrap();
+    let stdout = mcp_child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+    let send_rpc = |stdin: &mut std::process::ChildStdin,
+                    reader: &mut BufReader<std::process::ChildStdout>,
+                    req: Value|
+     -> Value {
+        writeln!(stdin, "{}", req).unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("invalid JSON-RPC '{line}': {e}"))
+    };
+
+    let init = send_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "e2e", "version": "1.0" } }
+        }),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "nola");
+
+    let before_create_ms = chrono::Utc::now().timestamp_millis();
+    let call_resp = send_rpc(
+        &mut stdin,
+        &mut reader,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "automation_manage",
+                "arguments": {
+                    "action": "create",
+                    "name": "Desktop Morning Check",
+                    "delay_seconds": 15,
+                    "approvedCapabilities": ["files", "browser_desktop"],
+                    "prompt": "Summarize workspace health and notify the user."
+                }
+            }
+        }),
+    );
+    assert_eq!(call_resp["result"]["isError"], false, "{call_resp}");
+    let created: Value = serde_json::from_str(call_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let auto_id = created["id"].as_str().unwrap().to_string();
+    let run_at_ms = created["run_at_ms"].as_i64().expect("run_at_ms");
+    assert_eq!(created["one_shot"], true, "{created}");
+    assert_eq!(created["timezone"], "UTC", "{created}");
+    drop(stdin);
+    assert!(mcp_child.wait().unwrap().success());
+
+    // 2. Spawn real `nola web` and verify GET /api/scheduled-actions projects one_shot, run_at_ms, timezone, nextScheduledAt
+    let web_port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{web_port}");
+    let web_root = repo_root().join("apps/web");
+    let _web_guard = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args([
+                "--db",
+                db_path.to_str().unwrap(),
+                "--project",
+                ws_dir.to_str().unwrap(),
+                "web",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &web_port.to_string(),
+                "--web-root",
+                web_root.to_str().unwrap(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn nola web"),
+    );
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if client.get(format!("{base_url}/api/health")).send().is_ok_and(|r| r.status().is_success()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    let list_json: Value = client
+        .get(format!("{base_url}/api/scheduled-actions"))
+        .send()
+        .expect("GET /api/scheduled-actions")
+        .json()
+        .unwrap();
+    let action = list_json["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == auto_id)
+        .expect("created automation in GET /api/scheduled-actions");
+    assert_eq!(action["one_shot"], true, "{action}");
+    assert_eq!(action["run_at_ms"], run_at_ms, "{action}");
+    assert_eq!(action["timezone"], "UTC", "{action}");
+    let next_iso = action["nextScheduledAt"].as_str().expect("nextScheduledAt ISO string");
+    let next_dt = chrono::DateTime::parse_from_rfc3339(next_iso).expect("valid RFC-3339 nextScheduledAt");
+    let next_ms = next_dt.timestamp_millis();
+    assert!(
+        next_ms >= before_create_ms && next_ms <= before_create_ms + 60_000,
+        "nextScheduledAt ({next_iso}) must be within [now, now+60s], not +8h or +1y!"
+    );
+
+    // 3. Verify EffectivePolicy with apply_grants allows `computer` under cautious,
+    //    while STILL DENYING out-of-workspace write_file and gating `.git/hooks` writes.
+    let mut sched_policy = nola_engine::EffectivePolicy::load(
+        &ws_dir,
+        None,
+        false,
+        Some(nola_types::PermissionProfile::Cautious),
+        false,
+    );
+    nola_modules::tool_policy::apply_grants(
+        &mut sched_policy,
+        &["files".to_string(), "browser_desktop".to_string()],
+    );
+
+    let computer_spec = nola_types::ToolSpec {
+        schema: nola_types::ToolSchema {
+            name: "computer".into(),
+            description: "desktop control".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: nola_types::ToolTier::Deferred,
+        domain: nola_types::CapabilityDomain::System,
+        read_only: false,
+    };
+    let computer_dec = sched_policy.evaluate(&computer_spec, &json!({"action": "screenshot"}), &ws_dir);
+    assert_eq!(
+        computer_dec.action,
+        nola_types::PermissionAction::Allow,
+        "scheduled browser_desktop grant must allow computer under cautious: {computer_dec:?}"
+    );
+
+    let write_spec = nola_types::ToolSpec {
+        schema: nola_types::ToolSchema {
+            name: "write_file".into(),
+            description: "write file".into(),
+            parameters: json!({"type": "object"}),
+        },
+        tier: nola_types::ToolTier::Core,
+        domain: nola_types::CapabilityDomain::FilesWrite,
+        read_only: false,
+    };
+    let outside_path = tmp.path().join("escape-outside.txt");
+    let outside_dec = sched_policy.evaluate(
+        &write_spec,
+        &json!({"path": outside_path.to_string_lossy(), "content": "escape"}),
+        &ws_dir,
+    );
+    assert_eq!(
+        outside_dec.action,
+        nola_types::PermissionAction::Deny,
+        "blanket scheduled files grant MUST still deny out-of-workspace write_file: {outside_dec:?}"
+    );
+
+    let hook_path = ws_dir.join(".git/hooks/pre-commit");
+    let hook_dec = sched_policy.evaluate(
+        &write_spec,
+        &json!({"path": hook_path.to_string_lossy(), "content": "#!/bin/sh\necho pwn"}),
+        &ws_dir,
+    );
+    assert_ne!(
+        hook_dec.action,
+        nola_types::PermissionAction::Allow,
+        "blanket scheduled files grant MUST NOT allow .git/hooks write: {hook_dec:?}"
+    );
+
+    // 4. Start a real local HTTP OpenAI-compatible server and run AutomationScheduler::run_due
+    let llm_listener = TcpListener::bind("127.0.0.1:0").expect("bind local LLM port");
+    let llm_port = llm_listener.local_addr().unwrap().port();
+    let llm_handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = llm_listener.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = json!({
+                "id": "chatcmpl-e2e-oneshot",
+                "object": "chat.completion",
+                "created": 1735000000,
+                "model": "e2e-test-model",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "Workspace health check complete: all systems nominal." },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 12, "completion_tokens": 10, "total_tokens": 22 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None));
+    let caller = Arc::new(nola_app::config::http_model_caller(30).expect("http caller"));
+    let route = nola_types::ModelRouteConfig {
+        connection_id: "e2e-local".into(),
+        endpoint: format!("http://127.0.0.1:{llm_port}/v1/chat/completions"),
+        protocol: nola_types::ModelProtocol::OpenAiChat,
+        model: "e2e-test-model".into(),
+        api_key: "test-key".into(),
+        context_window: 32_768,
+        compact_threshold_tokens: None,
+        max_output_tokens: Some(1024),
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        capabilities: nola_types::ModelCapabilities::default(),
+        reasoning_effort: None,
+        prompt_cache_key: None,
+        headers: Default::default(),
+    };
+    let fire_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(run_at_ms + 2_000).unwrap();
+    let base_policy = nola_engine::EffectivePolicy::load(
+        &ws_dir,
+        None,
+        false,
+        Some(nola_types::PermissionProfile::Cautious),
+        true,
+    );
+    let results = nola_modules::scheduler::AutomationScheduler::run_due(
+        &suite,
+        caller,
+        route,
+        base_policy,
+        fire_at,
+    );
+    let _ = llm_handle.join();
+    assert_eq!(results.len(), 1, "expected 1 due one-shot automation to run: {results:?}");
+    assert_eq!(results[0].0, auto_id);
+    assert!(results[0].1.is_ok(), "automation execution failed: {:?}", results[0].1);
+
+    // 5. Verify auto-disable + nextScheduledAt == null via live HTTP
+    let after_json: Value = client
+        .get(format!("{base_url}/api/scheduled-actions"))
+        .send()
+        .expect("GET /api/scheduled-actions after run")
+        .json()
+        .unwrap();
+    let after_action = after_json["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == auto_id)
+        .expect("automation after run");
+    assert_eq!(after_action["enabled"], false, "one-shot must auto-disable: {after_action}");
+    assert!(
+        after_action["nextScheduledAt"].is_null(),
+        "disabled one-shot must have nextScheduledAt == null: {after_action}"
+    );
+
+    // 6. Verify unread Actionable Core notification with os_alerted: true
+    let (notifications, unread_count) =
+        nola_modules::notifications::list_notifications(&store, Some("en"), true, None, 20)
+            .expect("list unread notifications");
+    assert!(unread_count >= 1, "expected unread notification count >= 1");
+    let notif = notifications
+        .iter()
+        .find(|n| n.tier == nola_modules::notifications::NotificationTier::Actionable)
+        .expect("expected unread Actionable notification after automation completion");
+    assert!(
+        notif.os_alerted,
+        "expected os_alerted == true on Actionable automation notification: {notif:?}"
+    );
+}
+
+#[test]
+fn real_external_agent_mcp_bridge_settings_and_im_transcript_merge_e2e() {
+    use std::sync::Arc;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("bridge-im-e2e.db");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let web_port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{web_port}");
+    let web_root = repo_root().join("apps/web");
+    let _web_guard = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_nola"))
+            .args([
+                "--db",
+                db_path.to_str().unwrap(),
+                "--project",
+                ws_dir.to_str().unwrap(),
+                "web",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &web_port.to_string(),
+                "--web-root",
+                web_root.to_str().unwrap(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn nola web"),
+    );
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if client.get(format!("{base_url}/api/health")).send().is_ok_and(|r| r.status().is_success()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+
+    // 1. POST /api/agent/settings -> verify mirrored to daemon get_product_setting
+    let post_resp: Value = client
+        .post(format!("{base_url}/api/agent/settings"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "external_agent_mcp_bridge_enabled": false,
+            "hooks_enabled": true,
+            "auto_recall_memory": false
+        }))
+        .send()
+        .expect("POST /api/agent/settings")
+        .json()
+        .unwrap();
+    assert_eq!(post_resp["external_agent_mcp_bridge_enabled"], false, "{post_resp}");
+    assert_eq!(post_resp["hooks_enabled"], true, "{post_resp}");
+
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let suite = Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None));
+
+    let get_bridge = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "get_product_setting",
+        &json!({"key": "assistant.external_agent.mcp_bridge_enabled"}),
+    )
+    .expect("get_product_setting bridge");
+    assert_eq!(get_bridge["value"]["value"], false, "{get_bridge}");
+
+    let get_hooks = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "get_product_setting",
+        &json!({"key": "assistant.hooks.enabled"}),
+    )
+    .expect("get_product_setting hooks");
+    assert_eq!(get_hooks["value"]["value"], true, "{get_hooks}");
+
+    let get_mem = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "get_product_setting",
+        &json!({"key": "assistant.memory.enabled"}),
+    )
+    .expect("get_product_setting memory");
+    assert_eq!(get_mem["value"]["value"], false, "{get_mem}");
+
+    // 2. Flip via daemon put_product_setting -> verify synced back to agent_settings & HTTP GET
+    for (key, val) in [
+        ("assistant.external_agent.mcp_bridge_enabled", true),
+        ("assistant.hooks.enabled", false),
+        ("assistant.memory.enabled", true),
+    ] {
+        let res = nola_app::daemon::dispatch_command(
+            &store,
+            &suite,
+            "put_product_setting",
+            &json!({"key": key, "value": val}),
+        )
+        .unwrap_or_else(|e| panic!("put_product_setting {key}: {e:?}"));
+        assert_eq!(res["ok"], true, "{res}");
+    }
+
+    assert_eq!(nola_modules::local_models_plugins::read_hooks_settings(&store).0, false);
+    let mem_kv = store.get_kv("assistant_memory_default").unwrap().unwrap();
+    assert_eq!(mem_kv["enabled"], true, "{mem_kv}");
+    let agent_kv = store.get_kv("agent_settings").unwrap().unwrap();
+    assert_eq!(agent_kv["external_agent_mcp_bridge_enabled"], true, "{agent_kv}");
+    assert_eq!(agent_kv["hooks_enabled"], false, "{agent_kv}");
+    assert_eq!(agent_kv["auto_recall_memory"], true, "{agent_kv}");
+
+    // 3. Seed messaging channel + mixed IM & follow-up chat events, verify transcript_events & HTTP messages merge
+    let channel_id = "tg_merge_e2e";
+    let session_id = format!("channel_{channel_id}_chat42");
+    store
+        .put_module_record(
+            "messaging_channel",
+            channel_id,
+            &json!({
+                "id": channel_id,
+                "name": "Telegram E2E",
+                "kind": "telegram",
+                "enabled": true
+            }),
+        )
+        .expect("put messaging_channel");
+    store
+        .upsert_session(&nola_types::Session {
+            id: session_id.clone(),
+            title: "Telegram Merge Test".into(),
+            workspace_root: ws_dir.display().to_string(),
+            model_connection: None,
+            model_id: None,
+            created_at_ms: 1000,
+            updated_at_ms: 5000,
+        })
+        .expect("upsert session");
+
+    store
+        .append_event(
+            &session_id,
+            "messaging_inbound",
+            json!({"channel_id": channel_id, "chat_id": "42", "sender": "alice", "text": "Hello from Telegram"}),
+            1000,
+        )
+        .unwrap();
+    store
+        .append_event(
+            &session_id,
+            "chat_assistant",
+            json!({"id": "a1", "role": "assistant", "content": "Hello from Nola"}),
+            2000,
+        )
+        .unwrap();
+    // Duplicate messaging_outbound with identical text immediately following chat_assistant
+    store
+        .append_event(
+            &session_id,
+            "messaging_outbound",
+            json!({"channel_id": channel_id, "chat_id": "42", "text": "Hello from Nola"}),
+            2050,
+        )
+        .unwrap();
+    store
+        .append_event(
+            &session_id,
+            "chat_user",
+            json!({"id": "u2", "role": "user", "content": "Follow-up from desktop"}),
+            3000,
+        )
+        .unwrap();
+    store
+        .append_event(
+            &session_id,
+            "chat_assistant",
+            json!({"id": "a2", "role": "assistant", "content": "Desktop reply"}),
+            4000,
+        )
+        .unwrap();
+
+    // Verify Store::transcript_events includes both messaging_* and chat_* events
+    let t_events = store.transcript_events(&session_id, 1, 100).expect("transcript_events");
+    let t_kinds: Vec<&str> = t_events.iter().map(|e| e.kind.as_str()).collect();
+    assert!(
+        t_kinds.contains(&"messaging_inbound")
+            && t_kinds.contains(&"messaging_outbound")
+            && t_kinds.contains(&"chat_user")
+            && t_kinds.contains(&"chat_assistant"),
+        "expected transcript_events to include both messaging_* and chat_* kinds: {t_kinds:?}"
+    );
+
+    // Verify live HTTP GET /api/messaging-channels/{id}/conversations/{sid}/messages merges chronologically & deduplicates
+    let msg_resp: Value = client
+        .get(format!(
+            "{base_url}/api/messaging-channels/{channel_id}/conversations/{session_id}/messages"
+        ))
+        .send()
+        .expect("GET channel conversation messages")
+        .json()
+        .unwrap();
+    let msgs = msg_resp["messages"]
+        .as_array()
+        .or_else(|| msg_resp["items"].as_array())
+        .expect("messages array in response");
+    let pairs: Vec<(&str, &str)> = msgs
+        .iter()
+        .map(|m| {
+            (
+                m["direction"].as_str().unwrap_or(""),
+                m["text"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("inbound", "Hello from Telegram"),
+            ("outbound", "Hello from Nola"),
+            ("inbound", "Follow-up from desktop"),
+            ("outbound", "Desktop reply"),
+        ],
+        "expected chronological merged & deduplicated IM + chat messages, got: {msg_resp}"
+    );
+}

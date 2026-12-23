@@ -462,7 +462,10 @@ internal fun ExpertManagementPanel(
                                 if (item?.readOnlyOnly == true) " · ${stringResource(R.string.custom_tools_badge_read_only)}" else "")
                         }
                     }
-                    Text(stringResource(R.string.toolset_ui_strict), style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        stringResource(if (selectedSets.isNotEmpty()) R.string.toolset_ui_strict else R.string.toolset_ui_inherit),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 var showTools by rememberSaveable(editingID) { mutableStateOf(false) }
                 TextButton({ showTools = !showTools }) { Text("${stringResource(R.string.toolset_ui_advanced)} · ${stringResource(R.string.expert_role_tools)} (${selectedTools.size})") }

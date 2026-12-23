@@ -59,6 +59,8 @@ struct LogViewerView: View {
                 Picker(selection: Binding(get: { effectiveLevel }, set: { level in
                     Logger.diagnostics.select(level)
                     effectiveLevel = Logger.diagnostics.effectiveLevel()
+                    Logger.shared.log(.info, "Diagnostics", "Log level switched to \(level.description)", metadata: ["level": level.description])
+                    Task { await reload(showSpinner: false) }
                 })) {
                     Text("settings.logs.level.error").tag(Logger.Level.error)
                     Text("settings.logs.level.warn").tag(Logger.Level.warn)
@@ -139,7 +141,7 @@ struct LogViewerView: View {
             HStack {
                 Text("logs.range".localized(
                     String(displayedLogText.split(whereSeparator: \Character.isNewline).count),
-                    String(logText.split(whereSeparator: \Character.isNewline).count), "100", "250 000"))
+                    String(logText.split(whereSeparator: \Character.isNewline).count), "1000", "500 000"))
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
@@ -208,7 +210,7 @@ struct LogViewerView: View {
         let store = LogFileStore.shared
         do {
             let snapshot = try await Task.detached(priority: .utility) {
-                try store.snapshot(at: store.logFileURL(), maxLines: 100, maxBytes: 250_000)
+                try store.snapshot(at: store.logFileURL(), maxLines: 1000, maxBytes: 500_000)
             }.value
             let formatted = snapshot.text.split(whereSeparator: \Character.isNewline).map { line in
                 guard line.first == "[", let end = line.firstIndex(of: "]") else { return String(line) }

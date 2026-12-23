@@ -103,11 +103,18 @@
             const defaults = { ...editingExpert?.defaults };
             if (form.effort) defaults.expertReasoningEffort = form.effort; else delete defaults.expertReasoningEffort;
             defaults.toolsetIds = form.setIds;
+            const cleanBackend = form.executionBackend.trim();
+            if (cleanBackend && cleanBackend !== 'nola') {
+                defaults.expertExecutor = { ...(typeof defaults.expertExecutor === 'object' && defaults.expertExecutor ? defaults.expertExecutor : {}), backend: cleanBackend };
+            } else {
+                delete defaults.expertExecutor;
+            }
             if (form.prompt !== (editingExpert?.systemPrompt || '')) delete defaults.selectedPromptTemplateID;
             const dir = await upsertV2Expert({
                 id: editingExpertId ?? randomId(), defaults, expectedRevision: editingExpert ? editingExpert.revision ?? 1 : 0,
                 name: form.name, role: form.role, description: form.description, systemPrompt: form.prompt,
-                modelOverride: form.model.trim() || null, executionBackend: form.executionBackend.trim() || null,
+                modelOverride: cleanBackend && cleanBackend !== 'nola' ? null : (form.model.trim() || null),
+                executionBackend: cleanBackend || null,
                 defaultWorkspaceMode: form.workspaceMode || null, defaultVerifyCmd: form.verifyCmd.trim() || null,
                 allowedTools: form.tools, subagentCallable: form.subagentCallable, ...(editingExpert?.color ? { color: editingExpert.color } : {}),
             });
@@ -146,6 +153,13 @@
             {#if !standalone && onclose}<button type="button" class="icon-close-btn" aria-label={t($locale, 'rooms.close')} onclick={() => void requestClose()}><PrototypeIcon name="close" size={16} /></button>{/if}
         </div>
     </header>
+    {#if !editorOpen}
+        <p class="mgr-guide" role="note">
+            {$locale.startsWith('zh')
+                ? '专家是可复用的角色配置（提示词 + 模型或外部代理引擎 + 工具范围）。在任意对话中输入 @专家名 即可召唤协作。'
+                : 'Experts are reusable personas with their own prompt, model or external engine, and tool scope. Type @Name in any chat to bring them in.'}
+        </p>
+    {/if}
     {#if notice}<p class="mgr-notice" role="status">{notice}</p>{/if}
     {#if error}<p class="mgr-error" role="alert">{error}</p>{/if}
     {#if !editorOpen && roleTemplates.length}
@@ -182,6 +196,9 @@
                                 {#if exp.allowedTools?.length}{#each exp.allowedTools as toolId (toolId)}<span class="member-chip" title={toolId}>{localizedToolName($locale, toolId)}</span>{/each}{/if}
                             </div>
                             <div class="entity-actions">
+                                {#if exp.enabled !== false && standalone}
+                                    <a class="primary compact-btn" href={`/chat?expert=${encodeURIComponent(exp.id)}`}>@{exp.name}</a>
+                                {/if}
                                 <button type="button" class="compact-btn" onclick={() => void editExpert(exp)}>{t($locale, 'chatInspector.edit')}</button>
                                 <button type="button" class="compact-btn danger" disabled={saving} onclick={() => void removeExpert(exp)}>{t($locale, 'chatInspector.deleteExpert')}</button>
                             </div>
@@ -196,6 +213,13 @@
             <label class="field"><span>{t($locale, 'customTools.name')}</span><input type="text" bind:value={form.name} required maxlength="80" disabled={saving} /></label>
             <label class="field"><span>{t($locale, 'customTools.responsibility')}</span><input type="text" bind:value={form.description} maxlength="240" disabled={saving} /></label>
             <label class="field"><span>{t($locale, 'rooms.rolePrompt')}</span><textarea rows="5" bind:value={form.prompt} disabled={saving}></textarea></label>
+            <label class="field"><span>{t($locale, 'rooms.executionBackend')}</span><select bind:value={form.executionBackend} disabled={saving}><option value="">{t($locale, 'rooms.executionBackendNola')}</option>{#each executionBackends.filter(b => b.id !== 'nola') as backend (backend.id)}<option value={backend.id}>{backend.displayName}</option>{/each}</select></label>
+            {#if !form.executionBackend || form.executionBackend === 'nola'}
+                <label class="field"><span>{t($locale, 'rooms.model')}</span><select bind:value={form.model} disabled={saving} onchange={() => (form.effort = '')}>{#if form.model && !models.some(m => m.id === form.model)}<option value={form.model}>{form.model}</option>{/if}<option value="">{t($locale, 'rooms.useConversationModel')}</option>{#each models as m (m.id)}<option value={m.id}>{m.displayName}</option>{/each}</select></label>
+                {#if effortOptions.length || form.effort || editingExpert?.defaults?.expertReasoningEffort}
+                    <label class="field"><span>{t($locale, 'chatSession.reasoning')}</span><select bind:value={form.effort} disabled={saving}><option value="">{t($locale, 'chatSession.inherit')}</option>{#each [...new Set([...effortOptions, ...(form.effort ? [form.effort] : [])])] as effort (effort)}<option value={effort}>{['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? t($locale, `chatSession.${effort}`) : effort}</option>{/each}</select></label>
+                {/if}
+            {/if}
             <div class="field">
                 <span>{t($locale, 'customTools.sets')}</span>
                 <div class="tool-suite-grid">
@@ -210,11 +234,6 @@
             </div>
             <details class="advanced">
                 <summary>{t($locale, 'customTools.advanced')}{form.tools.length ? ' · ' + t($locale, 'rooms.toolSuiteCount', { count: form.tools.length }) : ''}</summary>
-                <label class="field"><span>{t($locale, 'rooms.model')}</span><select bind:value={form.model} disabled={saving} onchange={() => (form.effort = '')}>{#if form.model && !models.some(m => m.id === form.model)}<option value={form.model}>{form.model}</option>{/if}<option value="">{t($locale, 'rooms.useConversationModel')}</option>{#each models as m (m.id)}<option value={m.id}>{m.displayName}</option>{/each}</select></label>
-                {#if effortOptions.length || form.effort || editingExpert?.defaults?.expertReasoningEffort}
-                    <label class="field"><span>{t($locale, 'chatSession.reasoning')}</span><select bind:value={form.effort} disabled={saving}><option value="">{t($locale, 'chatSession.inherit')}</option>{#each [...new Set([...effortOptions, ...(form.effort ? [form.effort] : [])])] as effort (effort)}<option value={effort}>{['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? t($locale, `chatSession.${effort}`) : effort}</option>{/each}</select></label>
-                {/if}
-                <label class="field"><span>{t($locale, 'rooms.executionBackend')}</span><select bind:value={form.executionBackend} disabled={saving}><option value="">{t($locale, 'rooms.executionBackendNola')}</option>{#each executionBackends.filter(b => b.id !== 'nola') as backend (backend.id)}<option value={backend.id}>{backend.displayName}</option>{/each}</select></label>
                 <label class="field"><span>{t($locale, 'rooms.workspaceMode')}</span><select bind:value={form.workspaceMode} disabled={saving}><option value="">{t($locale, 'rooms.workspaceModeInherit')}</option><option value="worktree">{t($locale, 'rooms.workspaceModeWorktree')}</option></select></label>
                 <label class="field"><span>{t($locale, 'rooms.verifyCmd')}</span><input type="text" bind:value={form.verifyCmd} placeholder={t($locale, 'rooms.verifyCmdPlaceholder')} maxlength="240" disabled={saving} /></label>
                 <div class="field">
@@ -228,7 +247,7 @@
                         {/each}
                     </div>
                 </div>
-                <label class="subagent-toggle"><input type="checkbox" bind:checked={form.subagentCallable} disabled={saving} /><span>{t($locale, 'rooms.subagentCallable')} (<code>delegate_expert</code> / <code>spawn_agent</code>)</span></label>
+                <label class="subagent-toggle"><input type="checkbox" bind:checked={form.subagentCallable} disabled={saving} /><span>{t($locale, 'rooms.subagentCallable')}</span></label>
             </details>
             {#if expertSaveError}<p class="mgr-error" role="alert">{expertSaveError}</p>{/if}
             <div class="form-actions">
@@ -276,6 +295,8 @@
     .attached-pill { background: var(--accent-subtle); color: var(--content); font-weight: 600; }
     .compact-btn { min-height: 30px; min-width: 0; padding: 4px 12px; font-size: 12px; border-radius: 999px; }
     .mgr-notice, .mgr-error { margin: 0; padding: 10px 12px; border-radius: 14px; font-size: 12px; }
+    .mgr-guide { margin: 0 0 12px; padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.5; color: var(--muted); background: var(--accent-subtle); border: 1px solid var(--glass-rim); }
+    .entity-actions a.compact-btn { display: inline-flex; align-items: center; text-decoration: none; }
     .mgr-notice { border: 1px solid var(--glass-rim); background: var(--canvas); } .mgr-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
     .starter-rail { max-width: 100%; scroll-snap-type: x proximity; display: flex; flex-shrink: 0; gap: 8px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 10px; }
     .starter-card { flex: 0 0 min(210px, 84%); scroll-snap-align: start; display: flex; align-items: flex-start; gap: 8px; text-align: left; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); color: var(--content); cursor: pointer; }

@@ -361,7 +361,7 @@ struct MacLocalModelManagerView: View {
                 ProgressView(value: task.fraction)
                 HStack(spacing: 8) {
                     Text(verbatim: "\(bytes(task.receivedBytes)) / \(bytes(task.totalBytes))")
-                    if task.speedBytesPerSecond > 0 { Text("·"); Text(verbatim: "\(bytes(Int64(task.speedBytesPerSecond)))/s") }
+                    if task.speedBytesPerSecond > 0 { Text("·"); Text(verbatim: MacLocalModelAcquisition.formatSpeed(task.speedBytesPerSecond)) }
                     if let eta = MacLocalModelAcquisition.formatETA(task.estimatedRemainingSeconds) {
                         Text("·"); Text(String(localized: "local.acquire.remaining") + " " + eta)
                     }
@@ -421,7 +421,7 @@ struct MacLocalModelManagerView: View {
                     HStack {
                         Text("\(Int(progress * 100))%"); Spacer()
                         Text("\(bytes(downloader.downloadedBytes)) / \(bytes(downloader.totalBytes))")
-                        if downloader.downloadSpeed > 0 { Text("· \(bytes(Int64(downloader.downloadSpeed)))/s") }
+                        if downloader.downloadSpeed > 0 { Text("· \(MacLocalModelAcquisition.formatSpeed(downloader.downloadSpeed))") }
                     }
                     .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -680,15 +680,13 @@ struct MacLocalModelManagerView: View {
 
     private func download(_ model: ModelDownloader.ModelType) {
         errorMessage = nil
-        if !acquisition.downloading {
-            let repository = hubSource == "modelscope"
-                ? URL(string: model.modelscopeURL)?.pathComponents.suffix(2).joined(separator: "/") ?? model.huggingfaceRepo
-                : model.huggingfaceRepo
-            if let installed = installedProfiles.first(where: { $0.engine == .mlx && $0.repository == repository }) {
-                inspectedModelID = installed.id; showsCompactDetail = true; return
-            }
-            hubEngine = .mlx; acquisition.query = repository; acquisition.updateInputs(engine: .mlx, source: hubSource)
+        let repository = hubSource == "modelscope"
+            ? URL(string: model.modelscopeURL)?.pathComponents.suffix(2).joined(separator: "/") ?? model.huggingfaceRepo
+            : model.huggingfaceRepo
+        if let installed = installedProfiles.first(where: { $0.engine == .mlx && $0.repository == repository }) {
+            inspectedModelID = installed.id; showsCompactDetail = true; return
         }
+        hubEngine = .mlx; acquisition.query = repository; acquisition.updateInputs(engine: .mlx, source: hubSource)
         showsAcquisition = true
     }
 

@@ -2720,9 +2720,9 @@ impl EffectivePolicy {
             }
             if matched.is_none_or(|prev| rule_beats(rule, prev)) { matched = Some(rule); }
         }
-        let mut multi_resource_allow: Option<(RuleScope, &str)> = None;
+        let mut multi_resource_allow: Option<(RuleScope, &str, bool)> = None;
         if resources.len() > 1 {
-            let (mut min_scope, mut sample_pat) = (None::<RuleScope>, tool_name);
+            let (mut min_scope, mut sample_pat, mut all_scoped_resource) = (None::<RuleScope>, tool_name, true);
             let covered_all = resources.iter().all(|res| {
                 let Some(r) = self.rules.iter().filter(|r| {
                     r.action == PermissionAction::Allow
@@ -2730,6 +2730,7 @@ impl EffectivePolicy {
                         && r.resource_pattern.as_deref().is_none_or(|rp| rule_matches_resource(r, rp, res))
                 }).max_by_key(|r| r.scope) else { return false };
                 sample_pat = r.tool_pattern.as_str();
+                all_scoped_resource &= r.resource_pattern.is_some();
                 min_scope = Some(min_scope.map_or(r.scope, |prev| prev.min(r.scope)));
                 true
             });
@@ -2738,7 +2739,7 @@ impl EffectivePolicy {
                     let dominated = matched.is_some_and(|prev| {
                         prev.scope > scope || (prev.scope == scope && action_strictness(prev.action) >= action_strictness(PermissionAction::Allow))
                     });
-                    if !dominated { multi_resource_allow = Some((scope, sample_pat)); }
+                    if !dominated { multi_resource_allow = Some((scope, sample_pat, all_scoped_resource)); }
                 }
             }
         }
@@ -2748,8 +2749,13 @@ impl EffectivePolicy {
                 return decide(PermissionAction::Deny, format!("unable to determine target path(s) for write tool '{tool_name}'"));
             }
             if !matched.is_some_and(|r| r.action == PermissionAction::Deny) {
-                let explicit_user_override = matched.is_some_and(|r| r.action == PermissionAction::Allow && matches!(r.scope, RuleScope::User | RuleScope::CliOverride))
-                    || multi_resource_allow.is_some_and(|(s, _)| matches!(s, RuleScope::User | RuleScope::CliOverride));
+                let explicit_user_override = matched.is_some_and(|r| {
+                    r.action == PermissionAction::Allow
+                        && matches!(r.scope, RuleScope::User | RuleScope::CliOverride)
+                        && r.resource_pattern.is_some()
+                }) || multi_resource_allow.is_some_and(|(s, _, has_res_pat)| {
+                    matches!(s, RuleScope::User | RuleScope::CliOverride) && has_res_pat
+                });
                 if !explicit_user_override && self.profile != PermissionProfile::AllowAll {
                     if let Some(target) = write_paths.iter().find(|t| {
                         !path_within_workspace(workspace_root, t)
@@ -2763,14 +2769,21 @@ impl EffectivePolicy {
 
         let has_high_risk_guard = sensitive_reason.is_some() || protected_meta_reason.is_some()
             || dangerous_shell_reason.is_some() || require_escalated || external_send;
-        let is_project_allow_blocked = |scope: RuleScope, action: PermissionAction| {
-            action == PermissionAction::Allow && !matches!(scope, RuleScope::User | RuleScope::CliOverride)
-                && self.profile != PermissionProfile::AllowAll && has_high_risk_guard
+        let has_strict_high_risk_guard = sensitive_reason.is_some() || protected_meta_reason.is_some()
+            || dangerous_shell_reason.is_some() || require_escalated;
+        let is_allow_blocked_by_guard = |scope: RuleScope, action: PermissionAction, has_resource_pattern: bool| {
+            if action != PermissionAction::Allow || self.profile == PermissionProfile::AllowAll || !has_high_risk_guard {
+                return false;
+            }
+            if !matches!(scope, RuleScope::User | RuleScope::CliOverride) {
+                return true;
+            }
+            !has_resource_pattern && has_strict_high_risk_guard
         };
-        if let Some((scope, pat)) = multi_resource_allow.filter(|(s, _)| !is_project_allow_blocked(*s, PermissionAction::Allow)) {
+        if let Some((scope, pat, _)) = multi_resource_allow.filter(|(s, _, has_rp)| !is_allow_blocked_by_guard(*s, PermissionAction::Allow, *has_rp)) {
             return decide(PermissionAction::Allow, format!("matched {:?} rule for '{}'", scope, pat));
         }
-        if let Some(rule) = matched.filter(|r| !is_project_allow_blocked(r.scope, r.action)) {
+        if let Some(rule) = matched.filter(|r| !is_allow_blocked_by_guard(r.scope, r.action, r.resource_pattern.is_some())) {
             return decide(rule.action, format!("matched {:?} rule for '{}'", rule.scope, rule.tool_pattern));
         }
 

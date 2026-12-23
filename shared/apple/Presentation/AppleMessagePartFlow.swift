@@ -61,7 +61,8 @@ private struct ReasoningRevealLayout: Layout {
 }
 
 enum ReasoningMotion {
-    static let reveal = Animation.timingCurve(0.25, 0.1, 0.25, 1, duration: 0.22)
+    static let reveal = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.28)
+    static let surface = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.24)
 }
 
 struct ReasoningReveal<Content: View>: View {
@@ -82,13 +83,15 @@ struct ReasoningReveal<Content: View>: View {
         ReasoningRevealLayout(fraction: fraction) {
             if expanded || retained {
                 VStack(alignment: .leading, spacing: 0) { content() }
-                    // Animate the clipping boundary only. Descendant labels
-                    // and nested scroll positions must not crossfade or move.
+                    // Animate the clipping boundary and gentle glide/fade only.
+                    // Descendant labels and nested scroll positions must not crossfade or jump.
                     .transaction { $0.animation = nil }
                     .transition(.identity)
             }
         }
         .clipped()
+        .opacity(reduceMotion ? (expanded ? 1 : 0) : Double(min(1, max(0, fraction * 1.18))))
+        .offset(y: reduceMotion ? 0 : (1 - fraction) * -4)
         .allowsHitTesting(expanded)
         .accessibilityHidden(!expanded)
         .onChange(of: expanded) { _, open in

@@ -1669,4 +1669,24 @@
     <string name="models_subagent_routing_load_failed">Не удалось загрузить настройки маршрутизации субагентов.</string>
     <string name="models_subagent_routing_save_failed">Не удалось сохранить настройки маршрутизации субагентов.</string>
     <string name="models_subagent_routing_custom">%1$s (Пользовательская)</string>
+    <string name="information_search_placeholder">Поиск по памяти, знаниям и источникам</string>
+    <string name="information_sources_and_connections">Источники данных и подключения</string>
+    <string name="information_connected_count">Подключено: %1$d</string>
+    <string name="information_host_unpaired">Хост не подключён</string>
+    <string name="information_host_connect_hint">Подключить</string>
+    <string name="information_host_connected">Подключён</string>
+    <string name="information_source_synced">Синхронизирован</string>
+    <string name="information_source_needs_attention">Требует внимания</string>
+    <string name="information_recent_highlights">Недавние заметки</string>
+    <string name="information_tag_memory">Память</string>
+    <string name="information_tag_knowledge">Знания</string>
+    <string name="information_tag_source">Источник</string>
+    <string name="information_search_empty">Подходящие записи не найдены</string>
+    <string name="activity_tab_running">Выполняется</string>
+    <string name="activity_tab_automation">Автоматизация</string>
+    <string name="activity_section_briefings">Регулярные сводки</string>
+    <string name="activity_manage_rules">Правила</string>
+    <string name="activity_tag_briefing">Сводка</string>
+    <string name="activity_tag_automation">Авто</string>
+    <string name="activity_tag_highlight">Важное</string>
 </resources>

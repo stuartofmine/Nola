@@ -7,6 +7,7 @@ nonisolated struct AppleAutomationSchedule {
     var time: String? = nil
     var weekday: Int? = nil // Foundation and the planner both use Sunday = 1.
     var cron: String? = nil
+    var timezone: String? = nil
 
     static func validCron(_ expression: String) -> Bool {
         Self(frequency: "custom_cron", cron: expression).next(after: .now) != nil
@@ -19,7 +20,7 @@ nonisolated struct AppleAutomationSchedule {
     private func runs(after: Date, count: Int) -> [Date] {
         var request: [String: Any] = [
             "frequency": frequency, "now_ms": Int64((after.timeIntervalSince1970 * 1000).rounded(.down)),
-            "timezone": TimeZone.current.identifier, "count": count
+            "timezone": timezone ?? TimeZone.current.identifier, "count": count
         ]
         if let time { request["time"] = time }
         if let weekday { request["weekday"] = weekday }

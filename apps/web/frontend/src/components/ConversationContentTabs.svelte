@@ -1,8 +1,10 @@
 <script lang="ts">
     import { tick, untrack, type Snippet } from 'svelte';
     import { locale, t } from '../lib/i18n';
+    import { isImeComposingKeyEvent } from '../lib/ime';
     import { conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
     import PrototypeIcon from './PrototypeIcon.svelte';
+    import VerifyNodesStatusIndicator from './VerifyNodesStatusIndicator.svelte';
 
     type PrimarySectionMeta = {
         icon: 'models' | 'puzzle' | 'automation' | 'brain' | 'settings';
@@ -63,6 +65,7 @@
     let draftTitle = $state('');
     let renaming = $state(false);
     let renameInput = $state<HTMLInputElement>();
+    let renameCompositionEndMs = 0;
 
     const isConversationSelected = $derived(tabsState.selected === conversationTabKey);
     const activeItem = $derived(tabsState.items.find(item => item.key === tabsState.selected));
@@ -147,7 +150,12 @@
                         else renameTarget = null;
                     }
                 }}
+                oncompositionend={() => { renameCompositionEndMs = Date.now(); }}
                 onkeydown={event => {
+                    if (isImeComposingKeyEvent(event, renameCompositionEndMs)) {
+                        if (event.key === 'Enter') event.preventDefault();
+                        return;
+                    }
                     if (event.key === 'Escape') {
                         event.preventDefault();
                         renameTarget = null;
@@ -248,6 +256,9 @@
             {/if}
         </div>
     {/if}
+    <div class="topbar-nodes-trailing">
+        <VerifyNodesStatusIndicator {conversationId} />
+    </div>
 </div>
 
 <style>
@@ -258,6 +269,12 @@
         flex: 1;
         min-width: 0;
         padding-inline: 4px;
+    }
+    .topbar-nodes-trailing {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        flex: none;
     }
     .section-header-title {
         display: inline-flex;

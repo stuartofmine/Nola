@@ -295,7 +295,8 @@ enum ChatMessageDraftReducer {
                 taskProjection: scoped,
                 canonicalParts: current.canonicalParts, canonicalJournalCursor: current.canonicalJournalCursor,
                 sourceReferences: current.sourceReferences, canonicalEventSequence: current.canonicalEventSequence,
-                canonicalMessageRevision: current.canonicalMessageRevision, metadata: current.metadata)
+                canonicalMessageRevision: current.canonicalMessageRevision, metadata: current.metadata,
+                replyAttribution: current.replyAttribution)
         }
     }
 
@@ -332,7 +333,8 @@ enum ChatMessageDraftReducer {
             canonicalParts: content.parts, canonicalJournalCursor: cursor,
             sourceReferences: IOSConversationProjectionPresenter.sourceReferences(from: content.parts),
             canonicalEventSequence: current.canonicalEventSequence,
-            canonicalMessageRevision: current.canonicalMessageRevision, metadata: current.metadata)
+            canonicalMessageRevision: current.canonicalMessageRevision, metadata: current.metadata,
+            replyAttribution: current.replyAttribution)
         return true
     }
 
@@ -369,7 +371,8 @@ enum ChatMessageDraftReducer {
                 canonicalJournalCursor: journal?.canonicalJournalCursor,
                 sourceReferences: journal?.sourceReferences ?? rendered.sourceReferences,
                 canonicalEventSequence: update.eventSequence, canonicalMessageRevision: projected.revision,
-                metadata: metadata)
+                metadata: metadata,
+                replyAttribution: rendered.replyAttribution ?? old?.replyAttribution)
             if let index { messages[index] = next } else { messages.append(next) }
         }
     }
@@ -408,7 +411,8 @@ enum ChatMessageDraftReducer {
             canonicalJournalCursor: current.canonicalJournalCursor,
             sourceReferences: current.canonicalJournalCursor == nil ? rendered.sourceReferences : current.sourceReferences,
             canonicalEventSequence: snapshot.eventSequence,
-            canonicalMessageRevision: snapshot.message.revision, metadata: metadata
+            canonicalMessageRevision: snapshot.message.revision, metadata: metadata,
+            replyAttribution: rendered.replyAttribution ?? current.replyAttribution
         )
         return true
     }
@@ -453,7 +457,8 @@ enum ChatMessageDraftReducer {
                 sourceReferences: current.sourceReferences,
                 canonicalEventSequence: current.canonicalEventSequence,
                 canonicalMessageRevision: current.canonicalMessageRevision,
-                metadata: resolvedMetadata
+                metadata: resolvedMetadata,
+                replyAttribution: current.replyAttribution
             )
             return
         }

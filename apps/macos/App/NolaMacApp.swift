@@ -133,6 +133,9 @@ final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if !MacProcessRuntimePolicy.isRunningTests {
+            Task { await MacRunNotificationService.shared.startCoreNotificationPoller() }
+        }
         guard shouldManageBackgroundDockPolicy else { return }
         installWindowLifecycleObservers()
     }
@@ -689,6 +692,7 @@ struct MacSettingsView: View {
     @State private var autoCompactTriggerPercent = MacAssistantPreferences.autoCompactTriggerPercent
     @State private var hooksEnabled = MacAssistantPreferences.hooksEnabled
     @State private var pluginHooksEnabled = MacAssistantPreferences.pluginHooksEnabled
+    @State private var externalAgentMcpBridgeEnabled = MacAssistantPreferences.externalAgentMcpBridgeEnabled
     @State private var userHooks: [MacCommandHook] = MacHooksStore.loadUserHooks()
     @State private var newHookEvent = "PreToolUse"
     @State private var newHookMatcher = "*"
@@ -754,7 +758,7 @@ struct MacSettingsView: View {
     @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     @State private var notificationFeedback: String?
     @State private var userPreferences = MacAssistantPreferences.userPreferences
-    @AppStorage(MacRunNotificationPreferenceKeys.agentCompletion) private var agentCompletionNotifications = false
+    @AppStorage(MacRunNotificationPreferenceKeys.agentCompletion) private var agentCompletionNotifications = true
     @AppStorage(MacRunNotificationPreferenceKeys.notificationsEnabled) private var notificationsEnabled = true
     private let skipsAutomaticHostVerification: Bool
     private let initialCategory: String?
@@ -2581,6 +2585,32 @@ struct MacSettingsView: View {
                     Text(verbatim: "OpenCode").tag("opencode")
                     Text(verbatim: "DeepSeek Harness").tag("dsh")
                 }
+                Toggle(isOn: persistedBinding($externalAgentMcpBridgeEnabled) { MacAssistantPreferences.setExternalAgentMcpBridgeEnabled($0) }) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(macL9([
+                            "允许外部代理调用 Nola 工具",
+                            "允許外部代理呼叫 Nola 工具",
+                            "Allow external agents to use Nola tools",
+                            "外部エージェントに Nola ツールを許可",
+                            "외부 에이전트의 Nola 도구 사용 허용",
+                            "Externen Agenten Nola-Tools erlauben",
+                            "Permitir que agentes externos usen herramientas de Nola",
+                            "Autoriser les agents externes à utiliser les outils Nola",
+                            "Разрешить внешним агентам инструменты Nola",
+                        ]))
+                        Text(macL9([
+                            "开启后，Claude Code、Codex、OpenCode 将自动挂载本地 Nola MCP 桥接，可调用自动化定时提醒、长期记忆与数据源。",
+                            "開啟後，Claude Code、Codex、OpenCode 將自動掛載本地 Nola MCP 橋接，可呼叫自動化定時提醒、長期記憶與資料來源。",
+                            "When enabled, Claude Code, Codex, and OpenCode automatically connect to the local Nola MCP bridge for automations, reminders, memory, and data sources.",
+                            "有効にすると、Claude Code・Codex・OpenCode がローカルの Nola MCP ブリッジに自動接続し、自動化・記憶・データソースを利用できます。",
+                            "활성화하면 Claude Code, Codex, OpenCode가 로컬 Nola MCP 브리지에 자동 연결되어 자동화, 장기 기억 및 데이터 소스를 사용할 수 있습니다.",
+                            "Wenn aktiviert, verbinden sich Claude Code, Codex und OpenCode automatisch mit der lokalen Nola-MCP-Brücke für Automationen, Erinnerungen, Speicher und Datenquellen.",
+                            "Al activarse, Claude Code, Codex y OpenCode se conectan automáticamente al puente MCP local de Nola para automatizaciones, recordatorios, memoria y fuentes de datos.",
+                            "Si activé, Claude Code, Codex et OpenCode se connectent automatiquement au pont MCP local de Nola pour les automatisations, rappels, mémoire et sources de données.",
+                            "При включении Claude Code, Codex и OpenCode автоматически подключаются к локальному MCP-мосту Nola для автоматизаций, напоминаний, памяти и источников данных.",
+                        ])).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.toggleStyle(.macSwitch).accessibilityIdentifier("settings.agent.external_agent_mcp_bridge_enabled")
                 LabeledContent(macSettingsText("mac.settings.agent.default_permission", "Default permission mode")) {
                     Button(macSettingsText("mac.settings.agent.manage_permissions_button", "Manage in Permissions & Data →")) {
                         withAnimation(MacDesignTokens.Motion.responsive) { selectedCategory = .permissions }
@@ -2877,6 +2907,18 @@ struct MacSettingsView: View {
                     isUpdatingNotificationSettings = false
                 }
             }
+            Button(macSettingsText("mac.settings.notifications.test", "Send Test Notification")) {
+                Task {
+                    let sent = await MacRunNotificationService.shared.sendTestNotification(
+                        title: "Nola",
+                        body: macSettingsText("mac.settings.notifications.test_body", "Notifications are working properly.")
+                    )
+                    await refreshNotificationAuthorization()
+                    if sent { notificationFeedback = nil } else { notificationFeedback = notificationPermissionFailureMessage }
+                }
+            }
+            .buttonStyle(MacActionButtonStyle())
+            .disabled(!notificationsEnabled || isUpdatingNotificationSettings)
         }
         Section(macSettingsText("mac.settings.section.events", "Events")) {
             Toggle(macSettingsText("mac.settings.notifications.agent_completion", "Agent completion notifications"), isOn: $agentCompletionNotifications)
@@ -3787,8 +3829,16 @@ private struct MacMessagingChannelsSettingsPage: View {
 
     private func openSessionInMainChat(_ sessionId: String) {
         MacMainChatNavigationHandoff.pendingSessionID = sessionId
-        openWindow(id: "chat"); NSApp.activate(ignoringOtherApps: true)
-        NotificationCenter.default.post(name: Notification.Name("NolaMacOpenConversationInMainChat"), object: nil, userInfo: ["sessionId": sessionId])
+        if let mainChatWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "nola.main.chat" }) {
+            if mainChatWindow.isMiniaturized { mainChatWindow.deminiaturize(nil) }
+            mainChatWindow.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: Notification.Name("NolaMacOpenConversationInMainChat"), object: nil, userInfo: ["sessionId": sessionId])
+        } else {
+            openWindow(id: "chat")
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: Notification.Name("NolaMacOpenConversationInMainChat"), object: nil, userInfo: ["sessionId": sessionId])
+        }
     }
 
     private var openInChatLabel: String {

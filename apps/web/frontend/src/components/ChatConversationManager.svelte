@@ -23,7 +23,7 @@
     interface Change { type: 'created' | 'renamed' | 'deleted' | 'branched' | 'truncated' | 'refreshed'; conversationId: string; conversation?: ChatConversation }
     interface Props { activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation) => void; onchange?: (event: Change) => void }
 
-    const acceptsWorkspaceUnload = workspaceUnloadScope(), COLLAPSED_WS_KEY = 'nola.web.collapsedWorkspaces.v1';
+    const acceptsWorkspaceUnload = workspaceUnloadScope(), COLLAPSED_WS_KEY = 'nola.web.collapsedWorkspaces.v1', WS_ORDER_KEY = 'nola.web.workspaceOrder.v1';
     let { activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
 
     let createButton: HTMLButtonElement, listElement: HTMLDivElement;
@@ -38,15 +38,21 @@
         try { const arr = JSON.parse(localStorage.getItem(COLLAPSED_WS_KEY) || 'null'); return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set(); }
         catch { return new Set(); }
     }
+    function loadWorkspaceOrder(): string[] {
+        try { const arr = JSON.parse(localStorage.getItem(WS_ORDER_KEY) || 'null'); return Array.isArray(arr) ? arr.filter((v): v is string => typeof v === 'string') : []; }
+        catch { return []; }
+    }
     const initialPrefs = readWebPreferences();
     let autoArchiveDays = $state(initialPrefs.conversationAutoArchiveDays), groupByWorkspace = $state(initialPrefs.groupConversationsByWorkspace);
-    let collapsedWorkspaces = $state<Set<string>>(loadCollapsedWorkspaces()), archivedExpanded = $state(false);
+    let collapsedWorkspaces = $state<Set<string>>(loadCollapsedWorkspaces()), workspaceOrder = $state<string[]>(loadWorkspaceOrder()), archivedExpanded = $state(false);
+    let draggingWorkspaceKey = $state<string | null>(null), dropTargetWorkspaceKey = $state<string | null>(null);
     let disposed = false, mounted = false, loadVersion = $state(0), loadController: AbortController | undefined;
 
     const locked = $derived(navigationDisabled || busy || writing);
+    const metadataLocked = $derived(navigationDisabled || writing);
     const branchLocked = $derived(navigationDisabled || writing || (busy && !canBranchDuringMaintenance));
     const rowLocked = (target?: ChatConversation) => navigationDisabled || writing || (busy && (!target || target.conversationId === activeId));
-    const menuLocked = (target: ChatConversation) => rowLocked(target) && !(target.conversationId === activeId && showHistoryActions && !branchLocked && hasMessages);
+    const menuLocked = (_target: ChatConversation) => metadataLocked;
     const renameDirty = $derived(editingTarget !== null && title !== editingTarget.baseline);
     const active = $derived(conversations.find(i => i.conversationId === activeId));
     const labelFor = (c: ChatConversation) => displayConversationTitle(c.title, t($locale, 'shell.conversations.new'));
@@ -67,13 +73,21 @@
         }
         const workspaceGroups: Array<{ key: string; label: string; fullPath: string; items: ChatConversation[] }> = [];
         if (groupByWorkspace) {
-            const byKey = new Map<string, { key: string; label: string; fullPath: string; items: ChatConversation[]; latestMs: number }>(), defaultLabel = t($locale, 'chatConversations.defaultWorkspace');
+            const byKey = new Map<string, { key: string; label: string; fullPath: string; items: ChatConversation[] }>(), defaultLabel = t($locale, 'chatConversations.defaultWorkspace');
             for (const conv of activeList) {
-                const key = (conv.workspaceRoot ?? '').trim(), updatedMs = Date.parse(conv.updatedAt) || 0, existing = byKey.get(key);
-                if (existing) { existing.items.push(conv); if (updatedMs > existing.latestMs) existing.latestMs = updatedMs; }
-                else byKey.set(key, { key, label: workspaceDisplayName(key, defaultLabel), fullPath: key || defaultLabel, items: [conv], latestMs: updatedMs });
+                const key = (conv.workspaceRoot ?? '').trim(), existing = byKey.get(key);
+                if (existing) existing.items.push(conv);
+                else byKey.set(key, { key, label: workspaceDisplayName(key, defaultLabel), fullPath: key || defaultLabel, items: [conv] });
             }
-            for (const g of [...byKey.values()].sort((a, b) => b.latestMs - a.latestMs)) workspaceGroups.push({ key: g.key, label: g.label, fullPath: g.fullPath, items: g.items });
+            const savedIndex = new Map(workspaceOrder.map((k, i) => [k, i]));
+            for (const g of [...byKey.values()].sort((a, b) => {
+                const ai = savedIndex.get(a.key), bi = savedIndex.get(b.key);
+                if (ai !== undefined && bi !== undefined) return ai - bi;
+                if (ai !== undefined) return -1;
+                if (bi !== undefined) return 1;
+                if ((a.key === '') !== (b.key === '')) return a.key === '' ? -1 : 1;
+                return a.label.localeCompare(b.label, $locale) || a.key.localeCompare(b.key);
+            })) workspaceGroups.push(g);
         }
         return { pinned, activeList, archived, workspaceGroups };
     });
@@ -110,6 +124,19 @@
         collapsedWorkspaces = next;
         try { localStorage.setItem(COLLAPSED_WS_KEY, JSON.stringify([...next])); } catch {}
     }
+    function reorderWorkspaceGroups(sourceKey: string, targetKey: string) {
+        if (sourceKey === targetKey) return;
+        const currentKeys = partitioned.workspaceGroups.map(g => g.key);
+        if (!currentKeys.includes(sourceKey) || !currentKeys.includes(targetKey)) return;
+        const merged = [...workspaceOrder];
+        for (const k of currentKeys) if (!merged.includes(k)) merged.push(k);
+        const fromIdx = merged.indexOf(sourceKey), toIdx = merged.indexOf(targetKey);
+        if (fromIdx < 0 || toIdx < 0) return;
+        const [moved] = merged.splice(fromIdx, 1);
+        merged.splice(toIdx, 0, moved);
+        workspaceOrder = merged;
+        try { localStorage.setItem(WS_ORDER_KEY, JSON.stringify(merged)); } catch {}
+    }
     function openRowContextMenu(event: MouseEvent, conversation: ChatConversation) {
         if (editing === conversation.conversationId || menuLocked(conversation)) return;
         event.preventDefault();
@@ -119,7 +146,7 @@
         menu.open = true; menu.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true });
     }
     async function rename(conversation: ChatConversation, opener?: HTMLElement) {
-        if (rowLocked(conversation)) return;
+        if (metadataLocked) return;
         const captured = owner();
         if (editing === conversation.conversationId) { renameInput?.focus(); return; }
         if (!await discardRename() || !current(captured)) return;
@@ -147,7 +174,7 @@
     }
     async function selectConversation(conversation: ChatConversation) { const captured = owner(); if (!navigationDisabled && !writing && current(captured)) onselect(conversation); }
     async function pin(target: ChatConversation, opener: HTMLButtonElement) {
-        if (rowLocked(target) || !conversations.some(i => i.conversationId === target.conversationId)) return;
+        if (metadataLocked || !conversations.some(i => i.conversationId === target.conversationId)) return;
         const menu = opener.closest('details'); if (menu) menu.open = false;
         const focusTarget = menu?.querySelector('summary') ?? opener, captured = owner();
         writing = true; error = '';
@@ -196,11 +223,11 @@
     export async function duplicateConversation() { return await mutate('branch', null); }
     export async function renameConversationById(id: string, nextTitle: string, expectedRevision?: number): Promise<string | undefined> {
         const target = conversations.find(i => i.conversationId === id) ?? (active?.conversationId === id ? active : undefined);
-        return !target || rowLocked(target) ? 'chatConversations.writeFailed' : await mutate('rename', undefined, target, nextTitle, expectedRevision ?? target.revision);
+        return !target || metadataLocked ? 'chatConversations.writeFailed' : await mutate('rename', undefined, target, nextTitle, expectedRevision ?? target.revision);
     }
     async function mutate(operation: 'create' | 'rename' | 'delete' | 'branch' | 'truncate', explicitMessageId?: string | null, rowTarget?: ChatConversation, explicitTitle?: string, explicitRevision?: number) {
         const target = rowTarget ?? active;
-        const blockedByRun = () => busy && operation !== 'create' && (!target || target.conversationId === activeId) && !(operation === 'branch' && canBranchDuringMaintenance);
+        const blockedByRun = () => busy && operation !== 'create' && operation !== 'rename' && (!target || target.conversationId === activeId) && !(operation === 'branch' && canBranchDuringMaintenance);
         if (navigationDisabled || writing || blockedByRun()) return;
         const captured = owner();
         if (operation !== 'rename' && (!await discardRename() || !current(captured))) return;
@@ -238,7 +265,7 @@
         finally { if (!disposed) writing = false; }
     }
     async function download(format: 'markdown' | 'json', target = active) {
-        if (rowLocked(target) || !target || !conversations.some(i => i.conversationId === target.conversationId)) return;
+        if (metadataLocked || !target || !conversations.some(i => i.conversationId === target.conversationId)) return;
         const captured = owner(); writing = true; error = '';
         try {
             const result = parseConversationExport(await api(`${conversationUrl(target.conversationId)}/export?format=${format}`));
@@ -265,9 +292,9 @@
         <div class="conversation-row" class:is-editing={editing === conversation.conversationId} role="group" data-conversation-id={conversation.conversationId} oncontextmenu={e => openRowContextMenu(e, conversation)}>
             {#if editing === conversation.conversationId}
                 <form class="rename-form" onsubmit={e => { e.preventDefault(); void mutate('rename', undefined, conversation); }}>
-                    <input bind:this={renameInput} bind:value={title} aria-label={t($locale, 'chatConversations.titleField')} disabled={rowLocked(conversation)} required oninput={() => { if (renameError) renameError = ''; }} oncompositionend={() => (renameCompositionEndMs = Date.now())} onkeydown={e => { if (isImeComposingKeyEvent(e, renameCompositionEndMs)) { if (e.key === 'Enter') e.preventDefault(); return; } if (e.key === 'Escape' && !rowLocked(conversation)) { e.preventDefault(); void closeRename(); } }} />
-                    <button type="submit" class="rename-icon-btn primary" aria-label={t($locale, writing ? 'models.saving' : 'chatConversations.save')} title={t($locale, writing ? 'models.saving' : 'chatConversations.save')} disabled={rowLocked(conversation)}><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.2 8.4 6.5 11.6 12.8 4.6" /></svg></button>
-                    <button type="button" class="rename-icon-btn cancel" aria-label={t($locale, 'chatConversations.cancel')} title={t($locale, 'chatConversations.cancel')} disabled={rowLocked(conversation)} onclick={closeRename}><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" /></svg></button>
+                    <input bind:this={renameInput} bind:value={title} aria-label={t($locale, 'chatConversations.titleField')} disabled={metadataLocked} required oninput={() => { if (renameError) renameError = ''; }} oncompositionend={() => (renameCompositionEndMs = Date.now())} onblur={e => { if (e.relatedTarget instanceof Node && e.currentTarget.closest('.rename-form')?.contains(e.relatedTarget)) return; if (metadataLocked || editing !== conversation.conversationId) return; if (renameDirty && title.trim()) void mutate('rename', undefined, conversation); else void closeRename(); }} onkeydown={e => { if (isImeComposingKeyEvent(e, renameCompositionEndMs)) { if (e.key === 'Enter') e.preventDefault(); return; } if (e.key === 'Escape' && !metadataLocked) { e.preventDefault(); void closeRename(); } }} />
+                    <button type="submit" class="rename-icon-btn primary" aria-label={t($locale, writing ? 'models.saving' : 'chatConversations.save')} title={t($locale, writing ? 'models.saving' : 'chatConversations.save')} disabled={metadataLocked}><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3.2 8.4 6.5 11.6 12.8 4.6" /></svg></button>
+                    <button type="button" class="rename-icon-btn cancel" aria-label={t($locale, 'chatConversations.cancel')} title={t($locale, 'chatConversations.cancel')} disabled={metadataLocked} onclick={closeRename}><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8" /></svg></button>
                 </form>
                 {#if renameError}<p class="error rename-error" role="alert">{t($locale, renameError)}</p>{/if}
             {:else}
@@ -284,10 +311,10 @@
             <details class="row-actions" hidden={editing === conversation.conversationId} use:dismissibleDisclosure ontoggle={e => { if (e.currentTarget.open) e.currentTarget.closest('.conversation-row')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}>
                 <summary aria-label={t($locale, 'chatConversations.actionsFor', { name: labelFor(conversation) })} title={t($locale, 'chatConversations.actionsFor', { name: labelFor(conversation) })} aria-disabled={menuLocked(conversation)} onclick={e => { if (menuLocked(conversation)) e.preventDefault(); }}><PrototypeIcon name="more" size={16} /></summary>
                 <div class="row-action-buttons">
-                    <button type="button" disabled={rowLocked(conversation)} onclick={e => pin(conversation, e.currentTarget)}>{t($locale, conversation.isPinned ? 'chatConversations.unpin' : 'chatConversations.pin')}</button>
-                    <button type="button" disabled={rowLocked(conversation)} onclick={e => rename(conversation, e.currentTarget)}>{t($locale, 'chatConversations.rename')}</button>
-                    <button type="button" disabled={rowLocked(conversation)} onclick={e => { const m = e.currentTarget.closest('details'); if (m) m.open = false; void download('markdown', conversation); }}>{t($locale, 'chatConversations.exportMarkdown')}</button>
-                    <button type="button" disabled={rowLocked(conversation)} onclick={e => { const m = e.currentTarget.closest('details'); if (m) m.open = false; void download('json', conversation); }}>{t($locale, 'chatConversations.exportJson')}</button>
+                    <button type="button" disabled={metadataLocked} onclick={e => pin(conversation, e.currentTarget)}>{t($locale, conversation.isPinned ? 'chatConversations.unpin' : 'chatConversations.pin')}</button>
+                    <button type="button" disabled={metadataLocked} onclick={e => rename(conversation, e.currentTarget)}>{t($locale, 'chatConversations.rename')}</button>
+                    <button type="button" disabled={metadataLocked} onclick={e => { const m = e.currentTarget.closest('details'); if (m) m.open = false; void download('markdown', conversation); }}>{t($locale, 'chatConversations.exportMarkdown')}</button>
+                    <button type="button" disabled={metadataLocked} onclick={e => { const m = e.currentTarget.closest('details'); if (m) m.open = false; void download('json', conversation); }}>{t($locale, 'chatConversations.exportJson')}</button>
                     {#if activeId === conversation.conversationId && showHistoryActions}
                         <div class="history-actions">
                             <button type="button" disabled={branchLocked || !hasMessages} onclick={() => mutate('branch')}>{t($locale, selectedMessageId ? 'chatConversations.branch' : 'chatConversations.branchWhole')}</button>
@@ -301,8 +328,23 @@
             </details>
         </div>
     {/snippet}
-    {#snippet collapsibleSection(icon: 'folder' | 'clock', label: string, count: number, expanded: boolean, extraClass: string, titleText: string | undefined, onclick: () => void, items: ChatConversation[])}
-        <button type="button" class="workspace-group-header {extraClass}" class:collapsed={!expanded} aria-expanded={expanded} title={titleText} {onclick}>
+    {#snippet collapsibleSection(icon: 'folder' | 'clock', label: string, count: number, expanded: boolean, extraClass: string, titleText: string | undefined, onclick: () => void, items: ChatConversation[], dragKey?: string)}
+        <button
+            type="button"
+            class="workspace-group-header {extraClass}"
+            class:collapsed={!expanded}
+            class:dragging={dragKey !== undefined && draggingWorkspaceKey === dragKey}
+            class:drag-over={dragKey !== undefined && dropTargetWorkspaceKey === dragKey && draggingWorkspaceKey !== dragKey}
+            aria-expanded={expanded}
+            title={titleText}
+            draggable={dragKey !== undefined}
+            ondragstart={dragKey !== undefined ? e => { draggingWorkspaceKey = dragKey; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragKey); } } : undefined}
+            ondragover={dragKey !== undefined ? e => { if (draggingWorkspaceKey === null) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; dropTargetWorkspaceKey = dragKey; } : undefined}
+            ondragleave={dragKey !== undefined ? () => { if (dropTargetWorkspaceKey === dragKey) dropTargetWorkspaceKey = null; } : undefined}
+            ondrop={dragKey !== undefined ? e => { e.preventDefault(); const src = draggingWorkspaceKey ?? e.dataTransfer?.getData('text/plain') ?? null; if (src !== null) reorderWorkspaceGroups(src, dragKey); draggingWorkspaceKey = null; dropTargetWorkspaceKey = null; } : undefined}
+            ondragend={dragKey !== undefined ? () => { draggingWorkspaceKey = null; dropTargetWorkspaceKey = null; } : undefined}
+            {onclick}
+        >
             <span class="group-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={12} /></span>
             <span class="group-icon" aria-hidden="true"><PrototypeIcon name={icon} size={13} /></span>
             <span class="group-name">{label}</span><span class="group-count">{count}</span>
@@ -315,7 +357,7 @@
         {:else}
             {#if partitioned.pinned.length > 0}<h3 class="group-title">{t($locale, 'chatConversations.pinned')}</h3>{#each partitioned.pinned as conversation (conversation.conversationId)}{@render conversationRow(conversation)}{/each}{/if}
             {#if groupByWorkspace}
-                {#each partitioned.workspaceGroups as group (group.key)}{@render collapsibleSection('folder', group.label, group.items.length, !collapsedWorkspaces.has(group.key), '', group.fullPath, () => toggleWorkspaceSection(group.key), group.items)}{/each}
+                {#each partitioned.workspaceGroups as group (group.key)}{@render collapsibleSection('folder', group.label, group.items.length, !collapsedWorkspaces.has(group.key), '', group.fullPath, () => toggleWorkspaceSection(group.key), group.items, group.key)}{/each}
             {:else}
                 {#each partitioned.activeList as conversation, index (conversation.conversationId)}
                     {#if (layout !== 'sidebar' || partitioned.pinned.length > 0) && (index === 0 || conversationGroup(conversation) !== conversationGroup(partitioned.activeList[index - 1]))}<h3 class="group-title">{conversationGroup(conversation)}</h3>{/if}
@@ -354,6 +396,8 @@
     .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
     .workspace-group-header { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; margin-top: 8px; padding: 3px 8px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--muted); font-size: 11.5px; font-weight: 600; text-align: left; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
     .workspace-group-header:first-child { margin-top: 2px; } .workspace-group-header:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
+    .workspace-group-header.dragging { opacity: 0.45; }
+    .workspace-group-header.drag-over { box-shadow: inset 0 2px 0 var(--brand, var(--content)); background: var(--composer-pill-hover-bg); }
     .workspace-group-header .group-chevron { display: inline-flex; align-items: center; transition: transform 160ms ease; transform: rotate(90deg); opacity: 0.72; }
     .workspace-group-header.collapsed .group-chevron { transform: rotate(0deg); }
     .workspace-group-header .group-icon { display: inline-flex; align-items: center; opacity: 0.85; flex: none; }

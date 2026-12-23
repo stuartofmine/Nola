@@ -582,7 +582,7 @@ struct MacExpertDirectoryManagementView: View {
                                 AppleExpertSubagentToggle(
                                     isOn: $configuration.subagentCallable,
                                     title: String(localized: "Callable as Subagent"),
-                                    caption: String(localized: "Allow the main assistant to directly invoke this expert with its prompt and tool suite via delegate_expert / spawn_agent."),
+                                    caption: String(localized: "Allow Nola to automatically delegate tasks to this expert (does not affect manual @ mentions)."),
                                     accessibilityIdentifier: "mac-expert-subagent-callable"
                                 )
                                 .toggleStyle(.macSwitch)
@@ -736,6 +736,7 @@ struct MacExpertDirectoryManagementView: View {
             fallbackTitle: String(localized: "New expert"),
             fallbackDescription: String(localized: "Responsibilities and strengths"),
             bubbleColor: $draftBubbleColor,
+            showsColorPicker: true,
             showsCardChrome: false
         )
     }

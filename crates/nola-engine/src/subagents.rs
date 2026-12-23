@@ -418,7 +418,17 @@ impl SubagentManager {
             for meta_key in [format!("conv_meta:{parent_sid_trimmed}"), format!("session_meta:{parent_sid_trimmed}")] {
                 if let Ok(Some(meta)) = self.store.get_kv(&meta_key) {
                     if let Some(raw_prof) = meta.get("permissionProfile").or_else(|| meta.get("permission_profile")).and_then(Value::as_str) {
-                        if let Ok(p) = nola_types::PermissionProfile::parse_strict(raw_prof) { policy.profile = p; }
+                        if let Ok(p) = nola_types::PermissionProfile::parse_strict(raw_prof) {
+                            // Only attenuate (never escalate) relative to the parent's active runtime profile.
+                            let rank = |prof: nola_types::PermissionProfile| match prof {
+                                nola_types::PermissionProfile::Cautious => 0u8,
+                                nola_types::PermissionProfile::WorkspaceAuto => 1u8,
+                                nola_types::PermissionProfile::AllowAll => 2u8,
+                            };
+                            if rank(p) < rank(policy.profile) {
+                                policy.profile = p;
+                            }
+                        }
                         break;
                     }
                 }

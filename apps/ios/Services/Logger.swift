@@ -233,6 +233,12 @@ nonisolated public final class Logger: ObservableObject, @unchecked Sendable {
             } else if ["count", "bytes", "total", "items", "durationms", "statuscode", "errorcode"].contains(name),
                       Int64(item.value) != nil {
                 result[key] = item.value
+            } else if [
+                "error", "errordomain", "stage", "model", "provider", "protocol",
+                "status", "kind", "tool", "category", "phase", "reason",
+                "elapsedseconds", "level", "action", "backend", "source"
+            ].contains(name) {
+                result[key] = DiagnosticText.redactSecretsOnly(String(item.value.prefix(240)))
             } else {
                 result[key] = "<redacted>"
             }
@@ -276,8 +282,16 @@ nonisolated enum DiagnosticText {
     private static let secrets = try! NSRegularExpression(
         pattern: #"(?i)\b(?:bearer|basic)\s+\S+|https?://\S+|/(?:Users|private|var|tmp|Volumes|Applications|opt|usr|home)/.*|\brequest[ _-]?id\s+[^\s,}]+"#)
 
+    static func redactSecretsOnly(_ input: String) -> String {
+        secrets.stringByReplacingMatches(
+            in: input,
+            range: NSRange(input.startIndex..., in: input),
+            withTemplate: "<redacted>"
+        )
+    }
+
     // Untrusted free-form values may include nested JSON, quotes or commas.
-    // Stop at the first unsafe value instead of trying to guess its delimiter.
+    // Stop at the first sensitive secret field while keeping safe diagnostic fields (error/reason/stage/model).
     static func clean(_ input: String) -> String {
         var hideContinuation = false
         return input.split(whereSeparator: \Character.isNewline).map { part -> String in
@@ -289,7 +303,7 @@ nonisolated enum DiagnosticText {
                 guard let key = Range(match.range(at: 1), in: line),
                       let field = Range(match.range, in: line) else { continue }
                 let name = normalize(String(line[key]))
-                guard isSensitive(name) || ["error", "detail", "requestid", "conversationid", "reason", "path", "file"].contains(name) else { continue }
+                guard isSensitive(name) || ["requestid", "conversationid", "path", "file"].contains(name) else { continue }
                 let tail = line[field.upperBound...]
                 if tail == "<redacted>" || tail.hasPrefix("<redacted>, ") || tail.hasPrefix("<redacted>}") { continue }
                 let number = tail.prefix { $0.isASCII && $0.isNumber }

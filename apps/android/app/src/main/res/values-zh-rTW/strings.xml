@@ -1660,4 +1660,24 @@
     <string name="models_subagent_routing_load_failed">無法載入子代理路由設定。</string>
     <string name="models_subagent_routing_save_failed">無法儲存子代理路由設定。</string>
     <string name="models_subagent_routing_custom">%1$s（自訂）</string>
+    <string name="information_search_placeholder">搜尋記憶、知識點或資料來源</string>
+    <string name="information_sources_and_connections">資料來源與連線</string>
+    <string name="information_connected_count">%1$d 個已連線</string>
+    <string name="information_host_unpaired">未連線主機</string>
+    <string name="information_host_connect_hint">前往連線</string>
+    <string name="information_host_connected">已連線</string>
+    <string name="information_source_synced">同步正常</string>
+    <string name="information_source_needs_attention">需重新授權</string>
+    <string name="information_recent_highlights">近期沉澱</string>
+    <string name="information_tag_memory">記憶</string>
+    <string name="information_tag_knowledge">知識</string>
+    <string name="information_tag_source">資料</string>
+    <string name="information_search_empty">找不到符合的記憶、知識點或資料來源</string>
+    <string name="activity_tab_running">執行中</string>
+    <string name="activity_tab_automation">自動化</string>
+    <string name="activity_section_briefings">例行彙報</string>
+    <string name="activity_manage_rules">管理規則</string>
+    <string name="activity_tag_briefing">彙報</string>
+    <string name="activity_tag_automation">自動化</string>
+    <string name="activity_tag_highlight">關注</string>
 </resources>

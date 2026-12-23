@@ -1669,4 +1669,24 @@
     <string name="models_subagent_routing_load_failed">No se pudo cargar la configuración de enrutamiento de subagentes.</string>
     <string name="models_subagent_routing_save_failed">No se pudo guardar la configuración de enrutamiento de subagentes.</string>
     <string name="models_subagent_routing_custom">%1$s (Personalizado)</string>
+    <string name="information_search_placeholder">Buscar recuerdos, conocimiento o fuentes</string>
+    <string name="information_sources_and_connections">Fuentes de datos y conexiones</string>
+    <string name="information_connected_count">%1$d conectadas</string>
+    <string name="information_host_unpaired">Host no conectado</string>
+    <string name="information_host_connect_hint">Conectar</string>
+    <string name="information_host_connected">Conectado</string>
+    <string name="information_source_synced">Sincronizado</string>
+    <string name="information_source_needs_attention">Requiere atención</string>
+    <string name="information_recent_highlights">Destacados recientes</string>
+    <string name="information_tag_memory">Memoria</string>
+    <string name="information_tag_knowledge">Conocimiento</string>
+    <string name="information_tag_source">Fuente</string>
+    <string name="information_search_empty">No se encontraron recuerdos, conocimiento ni fuentes</string>
+    <string name="activity_tab_running">En curso</string>
+    <string name="activity_tab_automation">Automatización</string>
+    <string name="activity_section_briefings">Informes periódicos</string>
+    <string name="activity_manage_rules">Gestionar reglas</string>
+    <string name="activity_tag_briefing">Informe</string>
+    <string name="activity_tag_automation">Auto</string>
+    <string name="activity_tag_highlight">Foco</string>
 </resources>

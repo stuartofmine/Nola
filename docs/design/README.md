@@ -24,6 +24,8 @@
 
 | 主题 | 桌面端原型 | 移动端原型 | 对应规范 |
 | --- | --- | --- | --- |
+| **移动端「资料」个人知识中心（数据源与连接主卡 + 精简计数 + 单行沉淀）** | — | [浅色](shared/figures/mobile-information-hub-light-prototype.png) · [深色](shared/figures/mobile-information-hub-dark-prototype.png) | [移动端「资料」个人知识中心重设计规范](shared/MOBILE_INFORMATION_HUB.md) |
+| **移动端「活动」中心（待处理就地操作 + 运行态 + 例行汇报）** | — | [浅色](shared/figures/mobile-activity-hub-light-prototype.png) · [深色](shared/figures/mobile-activity-hub-dark-prototype.png) | [移动端「活动」中心重设计规范](shared/MOBILE_ACTIVITY_HUB.md) |
 | **数据源连接器（Gmail/IMAP 安全过滤 + SQLite/Git/RSS）与自动化调度** | [data-sources-automations-desktop-prototype.png](shared/figures/data-sources-automations-desktop-prototype.png) | [data-sources-automations-mobile-prototype.png](shared/figures/data-sources-automations-mobile-prototype.png) | [数据源连接器与自动化调度跨平台设计规范](shared/DATA_SOURCES_AND_AUTOMATIONS.md) |
 | **统一 Agent（专家 × 执行引擎）与多代理编排** | [agent-orchestration-desktop-prototype.png](shared/figures/agent-orchestration-desktop-prototype.png) | [agent-orchestration-mobile-prototype.png](shared/figures/agent-orchestration-mobile-prototype.png) | [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md) |
 | **通知系统重设计（Core 收口 / 9 语言 / 数据+动作一体）** | [notification-redesign-desktop-prototype.png](shared/figures/notification-redesign-desktop-prototype.png) | [notification-redesign-mobile-prototype.png](shared/figures/notification-redesign-mobile-prototype.png) | [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md) |
@@ -43,16 +45,17 @@
 3. [多外部代理编排与工作区调度设计](shared/MULTI_EXTERNAL_AGENT_ORCHESTRATION.md)：二维正交统一 Agent 架构、Rust Core DAG 调度器、Git Worktree 隔离、路径所有权校验、配额门控、合并闸门与 Coordinator 工具契约。
 4. [通知系统重设计](shared/NOTIFICATION_SYSTEM_REDESIGN.md)：Rust Core 统一通知引擎、9 语言本地化渲染、4 级重要性分级与 5 重防骚扰策略。
 5. [数据源连接器与自动化调度跨平台设计规范](shared/DATA_SOURCES_AND_AUTOMATIONS.md)：7 大数据源（含 Gmail/IMAP 只读连接器 + Muse 风格 OTP/重置链接硬过滤、SQLite、Git、RSS、HTTP 全类型 FTS5 索引）、10 种自动化调度频率（含自定义 5 字段 Cron 与仅手动/Webhook 触发）、`data_source`/`webhook` 执行形态与消息通道推送。
-6. [长期记忆 v3 架构设计规范](shared/LONG_TERM_MEMORY_V3.md)：四层记忆模型（L0 Core Profile 常驻画像 + Semantic + Episodic + Procedural）、SQLite `memory_embeddings` + FTS5 混合 RRF 检索、双时间轴 `SUPERSEDE` 冲突消解、凭证硬过滤与 Sleep-Time 后台整理。
-7. [自定义工具与工具集整体架构设计规范](shared/CUSTOM_TOOLS_AND_TOOLSETS.md)：4 种安全驱动（HTTP/REST、Shell 沙箱、QuickJS、SQLite 只读）、跨来源 Toolset 编排、常驻/按需 KV-Cache 保护、统一权限与 Vault 隔离、导入导出与一键试跑。
-8. [独立交互页面插件与桌面侧栏槽位设计规范](shared/PLUGIN_WORKSPACE.md)：桌面左侧边栏原顶部「对话」位替换为插件页面专属槽位（零插件自动折叠、≤4 平铺 / >4 收纳、LRU 保活）、**零改造直接兼容 DeepSeek Harness（`dsh`/Cordis `./client` 与 `ctx.slots`）插件**、`html`/`dsh_cordis`/`a2ui`/`local_service` 四种安全渲染模式、`window.nola` 双向通信桥与 Rust Core 四通道契约。
-9. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、统一桌面 48px 顶栏（含运行中本地模型状态图标与三区检查器）与平台映射。
-10. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：macOS 与 Web/Windows 完全统一的右侧三区（任务/产物/上下文）扁平滚动、统一上下文色板/分段知识/长期记忆开关与按需计算性能约束。
-11. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：默认 `256K` / 最低 `64K` 上下文、多模型并发下载、`llama.cpp` 异步进度与错误透传、桌面顶栏运行态图标一键停止、可退出/一键启测的模型测试页与 UTC+8 默认 ModelScope。
-12. [流式输出与 Web 性能规范](shared/PROMPT_UI_STREAMING_SOP.md)：流式状态机、Markdown 稳定前缀分离、合成层单时钟动画与 Web 对话页零卡顿状态隔离约束。
-13. [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：领域对象目标与执行归属。
-14. [客户端交互与配置架构](../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)：状态所有者、统一 `ConversationSnapshot`、精确参数调用链与源码映射。
-15. [视觉验收](shared/VISUAL_ACCEPTANCE_CONTRACT.md)、[跨端对齐门槛](shared/CROSS_PLATFORM_UI_PARITY.md)：原型、组件、隔离存储、整窗与真实模型证据。
+6. [移动端「资料」个人知识中心重设计规范](shared/MOBILE_INFORMATION_HUB.md)：统一搜索胶囊 + Bento 液态玻璃概览（长期记忆 / 对话知识点 / 数据源健康态）+ 近期沉淀混合信息流与三端契约。
+7. [长期记忆 v3 架构设计规范](shared/LONG_TERM_MEMORY_V3.md)：四层记忆模型（L0 Core Profile 常驻画像 + Semantic + Episodic + Procedural）、SQLite `memory_embeddings` + FTS5 混合 RRF 检索、双时间轴 `SUPERSEDE` 冲突消解、凭证硬过滤与 Sleep-Time 后台整理。
+8. [自定义工具与工具集整体架构设计规范](shared/CUSTOM_TOOLS_AND_TOOLSETS.md)：4 种安全驱动（HTTP/REST、Shell 沙箱、QuickJS、SQLite 只读）、跨来源 Toolset 编排、常驻/按需 KV-Cache 保护、统一权限与 Vault 隔离、导入导出与一键试跑。
+9. [独立交互页面插件与桌面侧栏槽位设计规范](shared/PLUGIN_WORKSPACE.md)：桌面左侧边栏原顶部「对话」位替换为插件页面专属槽位（零插件自动折叠、≤4 平铺 / >4 收纳、LRU 保活）、**零改造直接兼容 DeepSeek Harness（`dsh`/Cordis `./client` 与 `ctx.slots`）插件**、`html`/`dsh_cordis`/`a2ui`/`local_service` 四种安全渲染模式、`window.nola` 双向通信桥与 Rust Core 四通道契约。
+10. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、统一桌面 48px 顶栏（含运行中本地模型状态图标与三区检查器）与平台映射。
+11. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：macOS 与 Web/Windows 完全统一的右侧三区（任务/产物/上下文）扁平滚动、统一上下文色板/分段知识/长期记忆开关与按需计算性能约束。
+12. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：默认 `256K` / 最低 `64K` 上下文、多模型并发下载、`llama.cpp` 异步进度与错误透传、桌面顶栏运行态图标一键停止、可退出/一键启测的模型测试页与 UTC+8 默认 ModelScope。
+13. [流式输出与 Web 性能规范](shared/PROMPT_UI_STREAMING_SOP.md)：流式状态机、Markdown 稳定前缀分离、合成层单时钟动画与 Web 对话页零卡顿状态隔离约束。
+14. [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：领域对象目标与执行归属。
+15. [客户端交互与配置架构](../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)：状态所有者、统一 `ConversationSnapshot`、精确参数调用链与源码映射。
+16. [视觉验收](shared/VISUAL_ACCEPTANCE_CONTRACT.md)、[跨端对齐门槛](shared/CROSS_PLATFORM_UI_PARITY.md)：原型、组件、隔离存储、整窗与真实模型证据。
 
 手机当前以会话列表进入聊天，主导航为对话、活动、资料、设置；Today 不再是现行默认入口。桌面保留单顶栏、内容标签、独立左栏和可关闭右栏。检查器原地展开，预设提示词归入模型设置，聊天推理选择按模型实际档位显示，不并列固定三档。
 
@@ -86,6 +89,7 @@ python3 -m http.server 8071 --bind 127.0.0.1 --directory docs/design/prototype
 - [跨平台一致性](shared/CROSS_PLATFORM_UI_PARITY.md)
 - [执行展示与构建边界](shared/CROSS_PLATFORM_EXECUTION_PRESENTATION_AND_BUILD.md)
 - [视觉验收](shared/VISUAL_ACCEPTANCE_CONTRACT.md)
+- [字体排印与能力集成验收](shared/TYPOGRAPHY_AND_INTEGRATION_ACCEPTANCE.md)
 
 ## macOS 专项
 
@@ -106,7 +110,7 @@ python3 -m http.server 8071 --bind 127.0.0.1 --directory docs/design/prototype
 - 连接保留名称、地址、启用状态和账户归属；模型测试及高级能力覆盖按需展开。停用连接不删除凭据。
 - 使用现有水墨主题的 `MacDesignColor.canvas`、系统前景色及分组表单，不新增色板。正文使用系统字体，辅助说明使用 callout/caption；不加入页面切换动画。
 - 窄窗口保留相同搜索与添加入口，名称和地址单行截断并保留完整提示。授权、导入、测试各自保留明确的取消和费用提示。
-- 参考 `参考资料/magpie/internal/gui/assets/app.js` 的 `renderProviders`：摘要行与独立 editor/import modal 分离；不照搬其网关功能或品牌色。Nola 使用现有青山品牌色、40pt 图标容器、14pt 行内间距、24pt 页边距、正文/辅助字体层级；仅悬停背景反馈，无列表入场动画。
+- 参考 Magpie（`yetone/magpie`）`internal/gui/assets/app.js` 的 `renderProviders`：摘要行与独立 editor/import modal 分离；不照搬其网关功能或品牌色。Nola 使用现有青山品牌色、40pt 图标容器、14pt 行内间距、24pt 页边距、正文/辅助字体层级；仅悬停背景反馈，无列表入场动画。
 - 常规与紧凑布局均为「搜索 / 刷新 / 添加 → 连接摘要行 → 点击打开详情」；不再使用上一版五分区菜单加大块表单作为主页。
 - 详情中以模型为操作边界：启用开关与模型选项同组，选项内提供测试及能力覆盖；列表支持名称和模型 ID 搜索。没有目录时显示获取列表的下一步说明。保存模型选择为主要操作。
 - 新增连接输入 HTTP(S) 地址，禁止内嵌凭据与片段；保存后直接定位新连接详情。此处仅做输入格式校验，不代表服务连通性已验证。

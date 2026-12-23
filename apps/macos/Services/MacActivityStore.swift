@@ -232,6 +232,28 @@ final class MacActivityStore {
             finishedAt: Self.date(run.finishedAtMs ?? run.updatedAtMs), outputPreview: failureDetail, logPath: nil)
     }
 
+    private func coreAutomationEntry(_ automation: MacAutomation, run: MacCanonicalAutomationRun) -> MacActivityEntry {
+        let status: MacActivityEntry.Status = run.status == "succeeded" ? .actionCompleted : .failed
+        let conversationID = run.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? run.sessionID
+            : "auto_\(run.id)"
+        let outputPreview = (run.errorJSON ?? run.resultJSON ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return MacActivityEntry(
+            id: UUID(),
+            sourceID: nil,
+            automationIdentity: .init(definitionID: automation.id, occurrenceID: run.id, runID: run.id, notificationID: nil),
+            kind: .automation,
+            status: status,
+            title: automation.name,
+            detail: automation.scheduleDescription,
+            conversationID: conversationID,
+            startedAt: Self.date(run.startedAtMs ?? run.createdAtMs),
+            finishedAt: Self.date(run.finishedAtMs ?? run.updatedAtMs),
+            outputPreview: String(outputPreview.prefix(8_000)),
+            logPath: nil
+        )
+    }
+
     func synchronizeAutomationLogs(_ automations: [MacAutomation]) {
         guard let automationClient else { return }
         var seen = Set(entries.compactMap { $0.automationIdentity?.occurrenceID })
@@ -245,6 +267,8 @@ final class MacActivityStore {
                                                           receipt: receipt, logURL: nil))
                     } else if run.status == "launch_failed", let entry = launchFailureEntry(automation, run: run) {
                         newEntries.append(entry)
+                    } else if run.status == "succeeded" || run.status == "failed" {
+                        newEntries.append(coreAutomationEntry(automation, run: run))
                     }
                 }
             } catch { lastError = error.localizedDescription }

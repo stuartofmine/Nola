@@ -200,9 +200,14 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     if let delta = event["delta"] as? String, !delta.isEmpty { await callbacks.onReasoningDelta(delta) }
                 case "stream_reset": await callbacks.onStreamReset()
                 case "tool_started":
-                    await callbacks.onToolStarted(event["call_id"] as? String ?? UUID().uuidString, event["name"] as? String ?? "tool", Self.stringifyCompact(event["arguments"]))
+                    let toolName = event["name"] as? String ?? "tool"
+                    Logger.shared.log(.debug, "CoreTurn", "Tool started: \(toolName)", metadata: ["tool": toolName, "conversationId": conversationID])
+                    await callbacks.onToolStarted(event["call_id"] as? String ?? UUID().uuidString, toolName, Self.stringifyCompact(event["arguments"]))
                 case "tool_finished":
-                    await callbacks.onToolFinished(event["call_id"] as? String ?? "", event["name"] as? String ?? "tool", (event["is_error"] as? Bool) ?? false, event["summary"] as? String ?? "")
+                    let toolName = event["name"] as? String ?? "tool"
+                    let isErr = (event["is_error"] as? Bool) ?? false
+                    Logger.shared.log(isErr ? .warn : .debug, "CoreTurn", "Tool finished: \(toolName) (error=\(isErr))", metadata: ["tool": toolName, "status": isErr ? "error" : "ok", "conversationId": conversationID])
+                    await callbacks.onToolFinished(event["call_id"] as? String ?? "", toolName, isErr, event["summary"] as? String ?? "")
                 case "journal_committed": await callbacks.onJournalCommitted()
                 case "device_tool_request":
                     let reqId = event["request_id"] as? String ?? ""
@@ -248,10 +253,16 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     let answer = await callbacks.onUserQuestion(reqId, event["question"] as? String ?? "", event["options"] as? [String] ?? [])
                     _ = pump.respond(answer.map { ["request_id": reqId, "answer": $0] } ?? ["request_id": reqId, "cancelled": true])
                 case "turn_completed":
-                    return IOSCoreAgentTurnResult(finalText: event["final_text"] as? String ?? "", cancelled: (event["cancelled"] as? Bool) ?? false)
+                    let cancelled = (event["cancelled"] as? Bool) ?? false
+                    let textLen = (event["final_text"] as? String)?.count ?? 0
+                    Logger.shared.log(.info, "CoreTurn", "Turn completed (cancelled=\(cancelled), chars=\(textLen))", metadata: ["status": cancelled ? "cancelled" : "completed", "count": "\(textLen)", "conversationId": conversationID])
+                    return IOSCoreAgentTurnResult(finalText: event["final_text"] as? String ?? "", cancelled: cancelled)
                 case "turn_failed":
-                    if (event["cancelled"] as? Bool) == true { throw CancellationError() }
-                    throw NolaError.llm(.invalidResponse(reason: event["error"] as? String ?? "Agent turn failed"))
+                    let errMsg = event["error"] as? String ?? "Agent turn failed"
+                    let cancelled = (event["cancelled"] as? Bool) == true
+                    Logger.shared.log(cancelled ? .info : .error, "CoreTurn", "Turn failed: \(errMsg)", metadata: ["error": errMsg, "status": cancelled ? "cancelled" : "failed", "conversationId": conversationID])
+                    if cancelled { throw CancellationError() }
+                    throw NolaError.llm(.invalidResponse(reason: errMsg))
                 default: continue
                 }
             }

@@ -359,12 +359,28 @@ pub fn next_scheduled_at_ms(cron_expr: &str, after: DateTime<Utc>) -> Option<i64
 }
 
 /// Compute the next timestamp (in ms) respecting `should_use_local_timezone(&raw)` when a raw
-/// automation record is available.
+/// automation record is available. Returns `None` when disabled, or for one-shot automations
+/// returns `run_at_ms` directly if in the future (never wrapping to the next year).
 pub fn next_scheduled_at_ms_for_raw(
     cron_expr: &str,
     after: DateTime<Utc>,
     raw: Option<&Value>,
 ) -> Option<i64> {
+    if let Some(raw_val) = raw {
+        if raw_val.get("enabled").and_then(Value::as_bool) == Some(false) {
+            return None;
+        }
+        let is_one_shot = raw_val.get("one_shot").and_then(Value::as_bool).unwrap_or(false)
+            || raw_val.get("oneShot").and_then(Value::as_bool).unwrap_or(false);
+        if is_one_shot {
+            let target_ms = raw_val
+                .get("run_at_ms")
+                .or_else(|| raw_val.get("runAtMs"))
+                .and_then(Value::as_i64)?;
+            let after_ms = after.timestamp_millis();
+            return (target_ms > after_ms).then_some(target_ms);
+        }
+    }
     raw.map(ScheduleZone::for_record)
         .unwrap_or(ScheduleZone::Named(chrono_tz::UTC))
         .next(cron_expr, after.timestamp_millis())
@@ -815,6 +831,20 @@ fn pending_occurrences(
     Ok(queued)
 }
 
+fn is_broad_system_root(path: &Path, user_home: Option<&Path>) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    if let Some(home) = user_home {
+        if let (Ok(cp), Ok(ch)) = (std::fs::canonicalize(path), std::fs::canonicalize(home)) {
+            if cp == ch {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn collect_runnable_occurrences(
     suite: &ModulesSuite,
     at: DateTime<Utc>,
@@ -830,7 +860,35 @@ fn collect_runnable_occurrences(
             break;
         }
         let rec = &occurrence.definition;
-        if !path_within_workspace(&suite.workspace_root, Path::new(&rec.workspace_root)) {
+        let rec_ws = Path::new(&rec.workspace_root);
+        let within_active = path_within_workspace(&suite.workspace_root, rec_ws);
+        let authorized_external_ws = !within_active
+            && rec_ws.is_absolute()
+            && !is_broad_system_root(rec_ws, suite.user_home.as_deref())
+            && std::fs::canonicalize(rec_ws).is_ok_and(|p| p.is_dir())
+            && suite
+                .store
+                .get_module_record::<Value>(KIND_AUTOMATION, &rec.id)
+                .ok()
+                .flatten()
+                .is_some_and(|raw| {
+                    let stored_ws = raw
+                        .get("workspaceRoot")
+                        .or_else(|| raw.get("workspace_root"))
+                        .or_else(|| raw.get("workspacePath"))
+                        .or_else(|| raw.get("workspace_path"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    authorized(&raw)
+                        && !stored_ws.is_empty()
+                        && Path::new(stored_ws) == rec_ws
+                        && raw
+                            .get("authorizationFingerprint")
+                            .and_then(Value::as_str)
+                            .is_some_and(|fp| fp.trim().len() >= 16)
+                });
+        if !within_active && !authorized_external_ws {
             let err = format!(
                 "automation workspace '{}' escapes active workspace root",
                 rec.workspace_root
@@ -859,7 +917,16 @@ impl AutomationScheduler {
                     return None;
                 }
                 let rec = parse_automation_value(&raw, &suite.workspace_root)?;
-                (rec.enabled && ScheduleZone::for_record(&raw).matches(&rec.schedule, at)).then_some(rec)
+                if !rec.enabled {
+                    return None;
+                }
+                let is_one_shot = raw.get("one_shot").and_then(Value::as_bool).unwrap_or(false)
+                    || raw.get("oneShot").and_then(Value::as_bool).unwrap_or(false);
+                if is_one_shot {
+                    let target_ms = raw.get("run_at_ms").or_else(|| raw.get("runAtMs")).and_then(Value::as_i64)?;
+                    return (rec.last_run_ms.is_none_or(|last| last < target_ms) && now >= target_ms).then_some(rec);
+                }
+                ScheduleZone::for_record(&raw).matches(&rec.schedule, at).then_some(rec)
             })
             .filter(|rec| {
                 // Both the definition and persisted run stats guard against duplicate dispatch.
@@ -1137,7 +1204,7 @@ fn execute_automation_turn(
             approval_needed.store(true, Ordering::Relaxed);
             Err("shell capability revoked or not authorized for this automation".into())
         } else {
-            execute_script(raw_def.as_ref().unwrap(), &suite.workspace_root, rec_ws, effective_policy.profile,
+            execute_script(raw_def.as_ref().unwrap(), rec_ws, rec_ws, effective_policy.profile,
                 network_allowed, Arc::clone(&cancel), 120)
         }
     } else if format == "webhook" {
@@ -1149,6 +1216,7 @@ fn execute_automation_turn(
         }))
     } else if let Some((caller, route)) = llm_route {
         let mut effective_prompt = rec.prompt.clone();
+        let auto_session_id = format!("auto_{occurrence_id}");
         if format == "data_source" {
             let ds_id = raw_def
                 .as_ref()
@@ -1156,16 +1224,36 @@ fn execute_automation_turn(
                 .map(str::trim)
                 .unwrap_or("");
             if !ds_id.is_empty() {
-                match crate::data_sources::index_data_source(&suite.store, ds_id) {
-                    Ok(chunks) => {
-                        effective_prompt.push_str(&format!(
-                            "\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]"
-                        ));
-                    }
-                    Err(e) => {
-                        effective_prompt.push_str(&format!(
-                            "\n\n[DataSource '{ds_id}' refresh note: {e}]"
-                        ));
+                let ds_kind = suite
+                    .store
+                    .get_module_record::<Value>(crate::data_sources::KIND_DATA_SOURCE, ds_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r["kind"].as_str().map(|s| s.to_ascii_lowercase()))
+                    .unwrap_or_default();
+                let is_remote_ds = matches!(ds_kind.as_str(), "http" | "rss" | "imap" | "url");
+                if is_remote_ds && !network_allowed {
+                    effective_prompt.push_str(&format!(
+                        "\n\n[DataSource '{ds_id}' refresh skipped: network access is disabled for this automation.]"
+                    ));
+                } else {
+                    let _ = crate::source_access::set_conversation_override(
+                        &suite.store,
+                        &auto_session_id,
+                        ds_id,
+                        &serde_json::json!("enabled"),
+                    );
+                    match crate::data_sources::index_data_source(&suite.store, ds_id) {
+                        Ok(chunks) => {
+                            effective_prompt.push_str(&format!(
+                                "\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]"
+                            ));
+                        }
+                        Err(e) => {
+                            effective_prompt.push_str(&format!(
+                                "\n\n[DataSource '{ds_id}' refresh note: {e}]"
+                            ));
+                        }
                     }
                 }
             }
@@ -1239,9 +1327,11 @@ fn execute_automation_turn(
     };
 
     let mut notify_channel_id: Option<String> = None;
+    let mut finalized = false;
     suite.store.with_write_tx(|tx| {
         let Some(mut run) = tx.get_module_record::<Value>("automation_run", &occurrence_id)? else { return Ok(()); };
         if run["status"] != "running" { return Ok(()); }
+        finalized = true;
         let finished = Utc::now();
         let finished_iso = finished.to_rfc3339();
         let (status, summary) = match &outcome {
@@ -1253,7 +1343,16 @@ fn execute_automation_turn(
         run["updated_at_ms"] = run["finished_at_ms"].clone();
         tx.put_module_record("automation_run", &occurrence_id, &run)?;
 
-        let definition = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?;
+        let mut definition = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?;
+        if let Some(def) = definition.as_mut() {
+            let is_one_shot = def.get("one_shot").and_then(Value::as_bool).unwrap_or(false)
+                || def.get("oneShot").and_then(Value::as_bool).unwrap_or(false);
+            if is_one_shot && def.get("enabled").and_then(Value::as_bool) != Some(false) {
+                def["enabled"] = Value::from(false);
+                def["updated_at_ms"] = Value::from(finished.timestamp_millis());
+                tx.put_module_record(KIND_AUTOMATION, &rec.id, def)?;
+            }
+        }
         let source = definition.as_ref();
         notify_channel_id = source
             .filter(|v| v["revision"].as_i64() == Some(expected_revision))
@@ -1281,8 +1380,45 @@ fn execute_automation_turn(
         save_automation_result(tx, &rec.id, &result, &rec.schedule, at, outcome.as_ref().err().map(String::as_str))
     }).map_err(|e| e.to_string())?;
 
-    if let Some(ch_id) = notify_channel_id {
-        notify_result(suite, &ch_id, &rec.name, outcome.as_deref().unwrap_or_else(|e| e), outcome.is_err());
+    if finalized {
+        if let Some(ch_id) = notify_channel_id {
+            notify_result(suite, &ch_id, &rec.name, outcome.as_deref().unwrap_or_else(|e| e), outcome.is_err());
+        }
+
+        let mut notif_params = std::collections::BTreeMap::new();
+        notif_params.insert("title".to_string(), rec.name.clone());
+        notif_params.insert(
+            "detail".to_string(),
+            outcome
+                .as_deref()
+                .unwrap_or_else(|e| e.as_str())
+                .chars()
+                .take(240)
+                .collect::<String>(),
+        );
+        let _ = crate::notifications::dispatch_notification(
+            &suite.store,
+            crate::notifications::NotificationCandidate {
+                kind: if outcome.is_ok() {
+                    crate::notifications::NotificationKind::AutomationCompleted
+                } else {
+                    crate::notifications::NotificationKind::AutomationFailed
+                },
+                dedupe_key: format!(
+                    "automation:{}:{}:{}",
+                    rec.id,
+                    occurrence_id,
+                    if outcome.is_ok() { "ok" } else { "err" }
+                ),
+                collapse_key: format!("automation:{}", rec.id),
+                conversation_id: Some(format!("auto_{occurrence_id}")),
+                run_id: Some(occurrence_id.clone()),
+                params: notif_params,
+                duration_secs: None,
+                source_tag: None,
+            },
+            None,
+        );
     }
 
     outcome

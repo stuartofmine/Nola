@@ -628,10 +628,18 @@ fn strip_basic_html(raw: &str) -> String {
         Regex::new(r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>")
             .map(|re| re.replace_all(raw, " ").into_owned())
             .unwrap_or_else(|_| raw.to_string());
+    // Strip inline formatting tags with empty string so split words (`<b>ver</b><b>ification</b>`)
+    // cannot evade security keyword matching; replace block/other tags with space.
+    let no_inline =
+        Regex::new(r"(?is)</?(?:b|strong|i|em|u|span|font|mark|small|sub|sup)\b[^>]*>")
+            .map(|re| re.replace_all(&no_script, "").into_owned())
+            .unwrap_or(no_script);
     let no_tags = Regex::new(r"(?s)<[^>]+>")
-        .map(|re| re.replace_all(&no_script, " ").into_owned())
-        .unwrap_or(no_script);
-    no_tags
+        .map(|re| re.replace_all(&no_inline, " ").into_owned())
+        .unwrap_or(no_inline);
+    // Decode quoted-printable soft line breaks and hex escapes before entity decoding.
+    let qp_decoded = decode_quoted_printable_best_effort(&no_tags);
+    qp_decoded
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -641,6 +649,37 @@ fn strip_basic_html(raw: &str) -> String {
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn decode_quoted_printable_best_effort(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'\n' {
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'\r' && i + 2 < bytes.len() && bytes[i + 2] == b'\n' {
+                i += 3;
+                continue;
+            }
+            if i + 2 < bytes.len() {
+                if let (Some(hi), Some(lo)) = (
+                    (bytes[i + 1] as char).to_digit(16),
+                    (bytes[i + 2] as char).to_digit(16),
+                ) {
+                    out.push(((hi << 4) | lo) as u8);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
 /// Real bounded read-only IMAP probe (`LOGIN` + `EXAMINE` + `LOGOUT`).
@@ -697,12 +736,15 @@ pub fn fetch_recent_imap_messages(spec: &ImapConnectionSpec) -> Result<ImapFetch
                 .join("\n");
             let clean_body = strip_basic_html(&raw_body);
             let sanitized = sanitize_email_for_ai(&subject, &from, &clean_body);
-            if sanitized.redacted {
+            let safe_subject = if sanitized.redacted {
                 redacted_security_emails += 1;
-            }
+                "[Redacted security email]".to_string()
+            } else {
+                subject
+            };
             messages.push(ImapEmailMessage {
                 seq,
-                subject,
+                subject: safe_subject,
                 from,
                 to,
                 date,

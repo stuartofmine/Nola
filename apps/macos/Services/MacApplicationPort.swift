@@ -1617,6 +1617,40 @@ nonisolated final class MacApplicationPort:
         ]))))
     }
 
+    func updateCoreAutomation(id: String, fields: [String: MacCanonicalJSONValue]) throws {
+        var params: [String: (any Encodable)?] = ["id": id]
+        for (key, value) in fields {
+            params[key] = value
+        }
+        let _: MacCanonicalJSONValue = try execute(
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: rpc("update", params)))
+        )
+    }
+
+    func authorizeCoreAutomation(id: String, approvedCapabilities: [String]?, isScript: Bool) throws {
+        var params: [String: (any Encodable)?] = ["id": id, "confirm_safety": true]
+        if let approvedCapabilities {
+            params["approved_capabilities"] = approvedCapabilities
+        }
+        let op = isScript ? "approve_script" : "authorize"
+        let _: MacCanonicalJSONValue = try execute(
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: rpc(op, params)))
+        )
+    }
+
+    func setCoreAutomationEnabled(id: String, enabled: Bool) throws {
+        let op = enabled ? "resume" : "pause"
+        let _: MacCanonicalJSONValue = try execute(
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: rpc(op, ["id": id])))
+        )
+    }
+
+    func deleteCoreAutomation(id: String) throws {
+        _ = try executeBool(
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: rpc("delete", ["id": id])))
+        )
+    }
+
     // Core also returns Web/CLI tasks, which have no Mac execution spec.
     private struct AutomationRow: Decodable {
         let definition: MacCanonicalAutomation?
@@ -1624,10 +1658,113 @@ nonisolated final class MacApplicationPort:
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Keys.self)
             let format = try fields.decodeIfPresent(String.self, forKey: .format)
-            definition = format == "nola.mac.automation.v1" ? try MacCanonicalAutomation(from: decoder) : nil
+            if format == "nola.mac.automation.v1" {
+                definition = try MacCanonicalAutomation(from: decoder)
+                return
+            }
+            // Bridge Rust Core / MCP / Web / CLI automations so they appear in macOS Automation Center.
+            guard let id = try fields.decodeIfPresent(String.self, forKey: .id),
+                  !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                definition = nil
+                return
+            }
+            let name = try fields.decodeIfPresent(String.self, forKey: .name) ?? id
+            let prompt = (try fields.decodeIfPresent(String.self, forKey: .prompt)
+                ?? fields.decodeIfPresent(String.self, forKey: .userPrompt)
+                ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty else {
+                definition = nil
+                return
+            }
+            let enabled = try fields.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+            let revision = try fields.decodeIfPresent(Int64.self, forKey: .revision) ?? 1
+            let schedule = try fields.decodeIfPresent(String.self, forKey: .schedule)
+                ?? fields.decodeIfPresent(String.self, forKey: .cron)
+                ?? ""
+            let workspaceRoot = (try fields.decodeIfPresent(String.self, forKey: .workspaceRoot)
+                ?? fields.decodeIfPresent(String.self, forKey: .workspace_root)
+                ?? MacAppEnvironment.shared.supportRoot.appendingPathComponent("Workspaces/Default", isDirectory: true).path)
+            let updatedAtMs = try fields.decodeIfPresent(Int64.self, forKey: .updated_at_ms)
+                ?? Int64(Date().timeIntervalSince1970 * 1_000)
+            let createdAtMs = try fields.decodeIfPresent(Int64.self, forKey: .created_at_ms)
+                ?? (try fields.decodeIfPresent(Int64.self, forKey: .authorizedAtMs))
+                ?? (try fields.decodeIfPresent(Int64.self, forKey: .authorized_at_ms))
+                ?? updatedAtMs
+            let frequency = try fields.decodeIfPresent(String.self, forKey: .frequency) ?? "custom_cron"
+            let notifyChannelId = try fields.decodeIfPresent(String.self, forKey: .notifyChannelId)
+                ?? fields.decodeIfPresent(String.self, forKey: .notify_channel_id)
+            let approvedCapabilities = try fields.decodeIfPresent([String].self, forKey: .approvedCapabilities)
+                ?? fields.decodeIfPresent([String].self, forKey: .approved_capabilities)
+            let authorizationApproved = try fields.decodeIfPresent(Bool.self, forKey: .authorizationApproved)
+                ?? fields.decodeIfPresent(Bool.self, forKey: .authorization_approved)
+            let authorizationFingerprint = try fields.decodeIfPresent(String.self, forKey: .authorizationFingerprint)
+                ?? fields.decodeIfPresent(String.self, forKey: .authorization_fingerprint)
+            let authorizedAtMs = try fields.decodeIfPresent(Int64.self, forKey: .authorizedAtMs)
+                ?? fields.decodeIfPresent(Int64.self, forKey: .authorized_at_ms)
+            let oneShot = try fields.decodeIfPresent(Bool.self, forKey: .oneShot)
+                ?? fields.decodeIfPresent(Bool.self, forKey: .one_shot)
+            let runAtMs = try fields.decodeIfPresent(Int64.self, forKey: .runAtMs)
+                ?? fields.decodeIfPresent(Int64.self, forKey: .run_at_ms)
+            let timezone = try fields.decodeIfPresent(String.self, forKey: .timezone)
+            let lastRunMs = try fields.decodeIfPresent(Int64.self, forKey: .lastRunMs)
+                ?? fields.decodeIfPresent(Int64.self, forKey: .last_run_ms)
+
+            let spec = MacAutomationExecutionSpec(
+                prompt: prompt,
+                executionScope: .localWorkspace(root: workspaceRoot),
+                permissionProfile: "workspace_auto",
+                modelSelection: "use_current_default_at_admission",
+                contextRefs: [],
+                skillRefs: [],
+                format: "agent",
+                cron: schedule.isEmpty ? nil : schedule,
+                notifyChannelId: notifyChannelId
+            )
+            var meta: [String: Any] = [
+                "frequency": frequency,
+                "weekday": 2,
+                "hour": 9,
+                "minute": 0,
+                "format": "agent",
+                "isCoreBridged": true,
+                "scheduleFormat": "nola.core.automation.v1",
+            ]
+            if !schedule.isEmpty { meta["cron"] = schedule }
+            if let notifyChannelId { meta["notifyChannelId"] = notifyChannelId }
+            if let approvedCapabilities { meta["approvedCapabilities"] = approvedCapabilities }
+            if let authorizationApproved { meta["authorizationApproved"] = authorizationApproved }
+            if let authorizationFingerprint { meta["authorizationFingerprint"] = authorizationFingerprint }
+            if let authorizedAtMs { meta["authorizedAtMs"] = authorizedAtMs }
+            if let oneShot { meta["oneShot"] = oneShot }
+            if let runAtMs { meta["runAtMs"] = runAtMs }
+            if let timezone { meta["timezone"] = timezone }
+            if let lastRunMs { meta["lastRunMs"] = lastRunMs }
+            let metaJSON = (try? String(decoding: JSONSerialization.data(withJSONObject: meta, options: .sortedKeys), as: UTF8.self)) ?? "{}"
+            definition = MacCanonicalAutomation(
+                id: id.lowercased(),
+                name: name,
+                scheduleFormat: "nola.core.automation.v1",
+                enabled: enabled,
+                revision: revision,
+                executionSpec: .agent(spec),
+                metadataJSON: metaJSON,
+                createdAtMs: createdAtMs,
+                updatedAtMs: updatedAtMs,
+                deletedAtMs: nil
+            )
         }
 
-        private enum Keys: String, CodingKey { case format = "schedule_format" }
+        private enum Keys: String, CodingKey {
+            case format = "schedule_format"
+            case id, name, prompt, userPrompt, enabled, revision, schedule, cron, frequency
+            case workspaceRoot, workspace_root, updated_at_ms, created_at_ms
+            case notifyChannelId, notify_channel_id
+            case approvedCapabilities, approved_capabilities
+            case authorizationApproved, authorization_approved
+            case authorizationFingerprint, authorization_fingerprint
+            case authorizedAtMs, authorized_at_ms
+            case oneShot, one_shot, runAtMs, run_at_ms, timezone, lastRunMs, last_run_ms
+        }
     }
 
     func listAutomations() throws -> [MacCanonicalAutomation] {
@@ -1806,6 +1943,30 @@ nonisolated final class MacApplicationPort:
 
     func listPluginPages() throws -> [MacPluginPageSummary] {
         try executeList(AppleTypedCommand(type: "plugin_pages_list"), wrapperKeys: ["pages", "items", "plugin_pages"])
+    }
+
+    func listCoreNotifications(unreadOnly: Bool = true, locale: String? = nil) throws -> [MacCoreNotificationItem] {
+        struct Payload: Encodable {
+            let type = "notifications_list"
+            let unread_only: Bool
+            let locale: String?
+            let limit: Int
+        }
+        struct Envelope: Decodable {
+            let items: [MacCoreNotificationItem]
+        }
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(
+            Payload(unread_only: unreadOnly, locale: locale, limit: 50)
+        ))
+        return try Self.makeDecoder().decode(Envelope.self, from: response).items
+    }
+
+    func markCoreNotificationRead(id: String?) throws {
+        if let id, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let _: MacCanonicalJSONValue = try executeRPC("notifications_mark_read", ["id": id])
+        } else {
+            let _: MacCanonicalJSONValue = try executeRPC("notifications_mark_read", ["all": true])
+        }
     }
 
     func readPluginPageDocument(id: String) throws -> MacPluginPageDocument {

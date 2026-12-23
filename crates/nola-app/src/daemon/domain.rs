@@ -157,6 +157,13 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
             if state.get(field).is_none() { state[field] = Value::Null; }
         }
     }
+    if let Some(meta) = obj.get_mut("metadata").and_then(Value::as_object_mut) {
+        meta.remove("headers");
+        meta.remove("password");
+        meta.remove("secret");
+        meta.remove("apiKey");
+        meta.remove("api_key");
+    }
     rec
 }
 

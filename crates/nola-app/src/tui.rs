@@ -2083,6 +2083,7 @@ impl TuiApp {
         let mut effective_turn_policy = self.base_policy.clone();
         effective_turn_policy.network_allowed = turn_policy.network_allowed;
         crate::turn_context::apply_local_dev_tools_policy(&mut effective_turn_policy, turn_policy.enable_local_dev_tools);
+        crate::turn_context::apply_security_domain_policies(&mut effective_turn_policy, &turn_policy);
 
         let run_cfg = AgentRunConfig {
             session_id: Some(self.session_id.clone()),

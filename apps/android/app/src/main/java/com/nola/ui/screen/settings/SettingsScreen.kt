@@ -461,6 +461,8 @@ private fun DiagnosticLogsDialog(onDismiss: () -> Unit) {
                         DiagnosticLevel.entries.forEach { choice ->
                             DropdownMenuItem({ Text(stringResource(choice.labelResource())) }, {
                                 DiagnosticLog.select(choice); level = DiagnosticLog.effectiveLevel(); levelMenu = false
+                                DiagnosticLog.i("Diagnostics", "Log level switched to ${choice.name}")
+                                refresh++
                             })
                         }
                     }
@@ -623,22 +625,13 @@ private fun SettingsPage(
 @Composable
 private fun ConversationListOrganizationControls(context: Context) {
     val scope = rememberCoroutineScope()
-    var groupByWorkspace by remember { mutableStateOf(AndroidConversationOrganizationPrefs.isGroupByWorkspace(context)) }
     var autoArchiveDays by remember { mutableStateOf(AndroidConversationOrganizationPrefs.autoArchiveDays(context)) }
     LaunchedEffect(context) {
-        val (coreGroup, coreDays) = AndroidConversationOrganizationPrefs.syncFromCore(context)
-        groupByWorkspace = coreGroup; autoArchiveDays = coreDays
+        val (_, coreDays) = AndroidConversationOrganizationPrefs.syncFromCore(context)
+        autoArchiveDays = coreDays
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
-        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(stringResource(R.string.settings_conversations_group_by_workspace), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(end = 12.dp))
-            NolaSwitch(groupByWorkspace, { next ->
-                groupByWorkspace = next
-                AndroidConversationOrganizationPrefs.setGroupByWorkspace(context, next)
-                scope.launch { AndroidConversationOrganizationPrefs.persistGroupByWorkspaceToCore(context, next) }
-            })
-        }
         NolaSectionTitle(title = stringResource(R.string.settings_conversations_auto_archive))
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(0, 3, 7, 14, 30, 90).forEach { days ->

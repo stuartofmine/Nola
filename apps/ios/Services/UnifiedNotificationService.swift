@@ -67,9 +67,14 @@ public final class DefaultUnifiedNotificationService: UnifiedNotificationService
         content.userInfo = ["dedupeKey": event.dedupeKey, "eventId": event.id]
 
         let trigger: UNNotificationTrigger? = {
+            // If the requested fire date is already now or within 1s (e.g. delayed background wake),
+            // deliver immediately. Otherwise use UNTimeIntervalNotificationTrigger to avoid sub-second
+            // DateComponents truncation dropping notifications near the 1s boundary.
             if let d = date {
-                let comps = Calendar.current.dateComponents([.year,.month,.day,.hour,.minute,.second], from: d)
-                return UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                let interval = d.timeIntervalSinceNow
+                if interval > 1.0 {
+                    return UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
+                }
             }
             return nil
         }()
@@ -95,6 +100,7 @@ public final class DefaultUnifiedNotificationService: UnifiedNotificationService
 
     public func cancelNotifications(for dedupeKey: String) {
         center.removePendingNotificationRequests(withIdentifiers: [dedupeKey])
+        center.removeDeliveredNotifications(withIdentifiers: [dedupeKey])
         scheduledKeys.withLock { _ = $0.remove(dedupeKey) }
     }
 }
