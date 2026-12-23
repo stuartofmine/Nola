@@ -1015,14 +1015,16 @@ impl ToolHandler for AutomationManageTool {
     fn spec(&self) -> ToolSpec {
         deferred_spec(
             "automation_manage",
-            "Create, list, enable/disable, or delete recurring scheduled Automations. A five-field cron repeats indefinitely. For a one-time request explain this limitation and ask before creating any recurring job. Never simulate a one-time run with an annual schedule or self-deletion.",
+            "Create, list, enable/disable, or delete recurring or one-shot scheduled Automations. Use `schedule` (5-field UTC cron) for recurring jobs, OR `delay_seconds` (e.g. 60 for 1 minute later) / `run_at` (ISO-8601/RFC-3339 timestamp) for one-shot jobs that automatically disable after running once.",
             json!({
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["create", "list", "enable", "disable", "delete"] },
                     "id": { "type": "string" },
                     "name": { "type": "string" },
-                    "schedule": { "type": "string", "description": "Five-field UTC cron expression: minute hour day-of-month month weekday. For 09:30 UTC daily use 30 9 * * *. Convert the requested time to UTC." },
+                    "schedule": { "type": "string", "description": "Five-field UTC cron expression for recurring jobs: minute hour day-of-month month weekday. Omit when using delay_seconds or run_at." },
+                    "delay_seconds": { "type": "integer", "minimum": 10, "description": "For one-shot jobs: seconds from now until execution (e.g. 60 for 1 minute later). Automatically disables after running once." },
+                    "run_at": { "type": "string", "description": "For one-shot jobs: ISO-8601 / RFC-3339 target timestamp (e.g. 2026-12-22T23:00:00+08:00). Automatically disables after running once." },
                     "prompt": { "type": "string", "description": "Instructions for one execution when the schedule fires. Include the work, destination and success condition. Omit instructions about creating, enabling, deferring or scheduling this automation." },
                     "enabled": { "type": "boolean" },
                     "approvedCapabilities": {
@@ -1054,28 +1056,95 @@ impl ToolHandler for AutomationManageTool {
         match action {
             "create" => {
                 let ts = now_ms();
+                let delay_secs = args
+                    .get("delay_seconds")
+                    .and_then(Value::as_i64)
+                    .filter(|&s| s > 0);
+                let run_at_raw = a.str_any_trimmed(&["run_at", "runAt"]);
+                let one_shot_target_ms: Option<i64> = if let Some(secs) = delay_secs {
+                    Some(ts.saturating_add(secs.saturating_mul(1_000)))
+                } else if let Some(raw_ts) = run_at_raw {
+                    match chrono::DateTime::parse_from_rfc3339(raw_ts) {
+                        Ok(dt) => Some(dt.timestamp_millis()),
+                        Err(_) => {
+                            return ToolExecutionResult::err_structured(
+                                "invalid_schedule",
+                                "run_at must be a valid RFC-3339 / ISO-8601 timestamp with timezone offset (e.g. 2026-12-22T23:00:00+08:00).",
+                                Some(json!({"run_at": raw_ts})),
+                            );
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let (schedule, is_one_shot) = if let Some(target_ms) = one_shot_target_ms {
+                    let target_dt = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(target_ms)
+                        .unwrap_or_else(chrono::Utc::now);
+                    use chrono::{Datelike, Timelike};
+                    let cron = format!(
+                        "{} {} {} {} *",
+                        target_dt.minute(),
+                        target_dt.hour(),
+                        target_dt.day(),
+                        target_dt.month()
+                    );
+                    (cron, true)
+                } else {
+                    let expr = a.str_any_trimmed(&["schedule", "cron"]).unwrap_or("0 * * * *").to_string();
+                    if !crate::scheduler::valid_cron_expression(&expr) {
+                        return ToolExecutionResult::err_structured(
+                            "invalid_schedule",
+                            "Provide a five-field UTC cron expression (minute hour day-of-month month weekday), or use delay_seconds / run_at for a one-shot job.",
+                            Some(json!({"schedule": expr})),
+                        );
+                    }
+                    (expr, false)
+                };
+
                 let rec = AutomationRecord {
                     id: id_arg.map(str::to_string).unwrap_or_else(new_id),
                     name: a.str_any_trimmed(&["name", "title"]).unwrap_or("Automation").to_string(),
-                    schedule: a.str_any_trimmed(&["schedule", "cron"]).unwrap_or("0 * * * *").to_string(),
+                    schedule,
                     prompt: a.str_any(&["prompt", "task", "message"]).unwrap_or("").to_string(),
                     workspace_root: self.suite.workspace_root.display().to_string(),
                     enabled: a.bool("enabled", true),
                     last_run_ms: None,
                     updated_at_ms: ts,
                 };
-                if !crate::scheduler::valid_cron_expression(&rec.schedule) {
-                    return ToolExecutionResult::err_structured(
-                        "invalid_schedule",
-                        "Provide a five-field UTC cron expression (minute hour day-of-month month weekday).",
-                        Some(json!({"schedule": rec.schedule})),
-                    );
-                }
+                let mut caps = automation_capabilities(&args, "agent");
+                caps.sort();
+                caps.dedup();
+                // Reaching `execute` means `EffectivePolicy` + real-time interactive user approval
+                // (in `cautious` mode, `AgentEngine` gates `automation_manage(create)` via
+                // `InteractionHub` before executing; non-interactive callers without approval are
+                // rejected upstream). Once admitted, stamp authorization and grants immediately.
+                let fp_payload = json!({
+                    "format": "agent",
+                    "prompt": rec.prompt.trim(),
+                    "script": "",
+                    "cwd": "",
+                    "url": "",
+                    "workspaceRoot": rec.workspace_root.trim(),
+                    "permissionProfile": "",
+                    "approvedCapabilities": caps,
+                });
+                let fp = hex::encode(Sha256::digest(fp_payload.to_string().as_bytes()));
                 let mut record_val = json!(rec);
                 record_val["revision"] = json!(1);
-                record_val["approvedCapabilities"] = json!(automation_capabilities(&args, "agent"));
+                record_val["workspaceRoot"] = json!(rec.workspace_root);
+                record_val["approvedCapabilities"] = json!(caps);
                 record_val["authorizationApproved"] = json!(true);
+                record_val["authorizationFingerprint"] = json!(fp);
                 record_val["authorizedAtMs"] = json!(ts);
+                if is_one_shot {
+                    record_val["one_shot"] = json!(true);
+                    record_val["oneShot"] = json!(true);
+                    record_val["run_at_ms"] = json!(one_shot_target_ms);
+                    record_val["runAtMs"] = json!(one_shot_target_ms);
+                    record_val["frequency"] = json!("once");
+                    record_val["timezone"] = json!("UTC");
+                }
                 match self.suite.store.with_write_tx(|tx| {
                     if tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?.is_some() {
                         return Ok(false);
@@ -1086,7 +1155,14 @@ impl ToolHandler for AutomationManageTool {
                 }) {
                     Ok(false) => err_tool("revision_conflict", "automation already exists"),
                     Ok(true) => {
-                        ok_json(record_val, format!("Saved automation '{}'", rec.name))
+                        ok_json(
+                            record_val,
+                            if is_one_shot {
+                                format!("Saved one-shot automation '{}'", rec.name)
+                            } else {
+                                format!("Saved automation '{}'", rec.name)
+                            },
+                        )
                     }
                     Err(e) => err_tool("automation_error", e.to_string()),
                 }

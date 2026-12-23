@@ -5,6 +5,7 @@
 import AppKit
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MacSidebarPluginPagesSection: View {
     let pages: [MacPluginPageSummary]
@@ -152,6 +153,25 @@ struct MacSidebarPluginPagesSection: View {
     }
 }
 
+@MainActor
+private final class RenameEditorAnchorRef {
+    weak var view: NSView?
+}
+
+private struct RenameEditorBoundsAnchor: NSViewRepresentable {
+    let ref: RenameEditorAnchorRef
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        ref.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        ref.view = nsView
+    }
+}
+
 struct MacConversationSidebar: View {
     @Bindable var model: MacWorkspaceModel
     @Binding var selectedSection: MacWorkspaceSection
@@ -171,9 +191,15 @@ struct MacConversationSidebar: View {
     @State private var deletionTarget: MacConversation?
     @State private var isCancellingRename = false
     @FocusState private var focusedRenameID: String?
+    @State private var renameClickOutsideMonitor: Any?
+    @State private var renameEditorAnchor = RenameEditorAnchorRef()
     @State private var groupByWorkspace = MacAssistantPreferences.groupConversationsByWorkspace
     @State private var autoArchiveDays = MacAssistantPreferences.conversationAutoArchiveDays
+    private static let workspaceOrderDefaultsKey = "nola.mac.sidebar.workspaceOrder.v1"
     @State private var collapsedWorkspaces: Set<String> = []
+    @State private var workspaceOrder: [String] = UserDefaults.standard.stringArray(forKey: "nola.mac.sidebar.workspaceOrder.v1") ?? []
+    @State private var draggingWorkspaceID: String?
+    @State private var dropTargetWorkspaceID: String?
     @State private var isArchivedExpanded = false
 
     private struct WorkspaceGroup: Identifiable {
@@ -239,29 +265,73 @@ struct MacConversationSidebar: View {
         }
         var workspaceGroups: [WorkspaceGroup] = []
         if groupByWorkspace {
-            var order: [String] = []
-            var buckets: [String: (label: String, fullPath: String, items: [MacConversation], latest: Date)] = [:]
+            var buckets: [String: (label: String, fullPath: String, items: [MacConversation])] = [:]
             for conversation in activeList {
                 let key = normalizedWorkspaceKey(for: conversation.workspaceRoot)
                 if var bucket = buckets[key] {
                     bucket.items.append(conversation)
-                    if conversation.updatedAt > bucket.latest { bucket.latest = conversation.updatedAt }
                     buckets[key] = bucket
                 } else {
                     let info = workspaceDisplayName(for: key)
-                    order.append(key)
-                    buckets[key] = (info.label, info.fullPath, [conversation], conversation.updatedAt)
+                    buckets[key] = (info.label, info.fullPath, [conversation])
                 }
             }
-            workspaceGroups = order
-                .compactMap { key -> (WorkspaceGroup, Date)? in
-                    guard let b = buckets[key] else { return nil }
-                    return (WorkspaceGroup(id: key, label: b.label, fullPath: b.fullPath, conversations: b.items), b.latest)
+            let savedIndex = Dictionary(uniqueKeysWithValues: workspaceOrder.enumerated().map { ($0.element, $0.offset) })
+            workspaceGroups = buckets.keys
+                .sorted { lhs, rhs in
+                    switch (savedIndex[lhs], savedIndex[rhs]) {
+                    case let (l?, r?): return l < r
+                    case (_?, nil): return true
+                    case (nil, _?): return false
+                    case (nil, nil):
+                        if lhs.isEmpty != rhs.isEmpty { return lhs.isEmpty }
+                        let lLabel = buckets[lhs]?.label ?? lhs
+                        let rLabel = buckets[rhs]?.label ?? rhs
+                        let cmp = lLabel.localizedCaseInsensitiveCompare(rLabel)
+                        return cmp == .orderedSame ? lhs < rhs : cmp == .orderedAscending
+                    }
                 }
-                .sorted { $0.1 > $1.1 }
-                .map(\.0)
+                .compactMap { key in
+                    guard let b = buckets[key] else { return nil }
+                    return WorkspaceGroup(id: key, label: b.label, fullPath: b.fullPath, conversations: b.items)
+                }
         }
         return (pinnedList, activeList, workspaceGroups, archivedList)
+    }
+
+    private func reorderWorkspaces(from sourceID: String, to targetID: String, currentIDs: [String]) {
+        guard sourceID != targetID, currentIDs.contains(sourceID), currentIDs.contains(targetID) else { return }
+        var merged = workspaceOrder.filter { currentIDs.contains($0) || !currentIDs.isEmpty }
+        for id in currentIDs where !merged.contains(id) { merged.append(id) }
+        guard let fromIdx = merged.firstIndex(of: sourceID),
+              let toIdx = merged.firstIndex(of: targetID) else { return }
+        let moved = merged.remove(at: fromIdx)
+        merged.insert(moved, at: toIdx)
+        workspaceOrder = merged
+        UserDefaults.standard.set(merged, forKey: Self.workspaceOrderDefaultsKey)
+    }
+
+    private struct WorkspaceGroupDropDelegate: DropDelegate {
+        let targetID: String
+        let currentIDs: [String]
+        @Binding var draggingID: String?
+        @Binding var dropTargetID: String?
+        let onReorder: (String, String, [String]) -> Void
+
+        func dropEntered(info: DropInfo) {
+            guard let source = draggingID, source != targetID else { return }
+            dropTargetID = targetID
+            withAnimation(.easeInOut(duration: 0.16)) {
+                onReorder(source, targetID, currentIDs)
+            }
+        }
+        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+        func dropExited(info: DropInfo) { if dropTargetID == targetID { dropTargetID = nil } }
+        func performDrop(info: DropInfo) -> Bool {
+            draggingID = nil
+            dropTargetID = nil
+            return true
+        }
     }
 
 
@@ -365,6 +435,7 @@ struct MacConversationSidebar: View {
                         }
 
                         if groupByWorkspace {
+                            let orderedGroupIDs = workspaceGroups.map(\.id)
                             ForEach(workspaceGroups) { group in
                                 let isCollapsed = collapsedWorkspaces.contains(group.id)
                                 collapsibleGroupHeader(
@@ -382,6 +453,23 @@ struct MacConversationSidebar: View {
                                         }
                                     }
                                 }
+                                .opacity(draggingWorkspaceID == group.id ? 0.45 : 1)
+                                .overlay(alignment: .top) {
+                                    if dropTargetWorkspaceID == group.id && draggingWorkspaceID != group.id {
+                                        Capsule().fill(MacDesignColor.brand).frame(height: 2).padding(.horizontal, 6)
+                                    }
+                                }
+                                .onDrag {
+                                    draggingWorkspaceID = group.id
+                                    return NSItemProvider(object: group.id as NSString)
+                                }
+                                .onDrop(of: [.plainText], delegate: WorkspaceGroupDropDelegate(
+                                    targetID: group.id,
+                                    currentIDs: orderedGroupIDs,
+                                    draggingID: $draggingWorkspaceID,
+                                    dropTargetID: $dropTargetWorkspaceID,
+                                    onReorder: reorderWorkspaces
+                                ))
                                 if !isCollapsed {
                                     conversationRows(group.conversations)
                                 }
@@ -459,12 +547,16 @@ struct MacConversationSidebar: View {
         .onChange(of: model.renamingConversationID) { _, conversationID in
             if conversationID != nil {
                 isCancellingRename = false
+                installRenameClickOutsideMonitor()
+            } else {
+                removeRenameClickOutsideMonitor()
             }
             Task { @MainActor in
                 await Task.yield()
                 focusedRenameID = conversationID
             }
         }
+        .onDisappear { removeRenameClickOutsideMonitor() }
         .onChange(of: focusedRenameID) { previousID, focusedID in
             guard !isCancellingRename,
                   previousID != nil,
@@ -639,11 +731,36 @@ struct MacConversationSidebar: View {
             Color.accentColor.opacity(0.10),
             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
+        .background(RenameEditorBoundsAnchor(ref: renameEditorAnchor))
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.75)
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private func installRenameClickOutsideMonitor() {
+        removeRenameClickOutsideMonitor()
+        renameClickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            guard !isCancellingRename, model.renamingConversationID != nil else { return event }
+            guard let anchorView = renameEditorAnchor.view,
+                  let hostingWindow = anchorView.window,
+                  event.window === hostingWindow else { return event }
+            let localPoint = anchorView.convert(event.locationInWindow, from: nil)
+            if anchorView.bounds.contains(localPoint) {
+                return event
+            }
+            model.commitRename()
+            hostingWindow.makeFirstResponder(nil)
+            return event
+        }
+    }
+
+    private func removeRenameClickOutsideMonitor() {
+        if let monitor = renameClickOutsideMonitor {
+            NSEvent.removeMonitor(monitor)
+            renameClickOutsideMonitor = nil
+        }
     }
 
     private func cancelRename() {

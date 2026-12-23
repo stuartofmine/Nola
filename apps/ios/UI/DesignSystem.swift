@@ -34,12 +34,12 @@ struct DesignTokens {
     static let elevatedColor = mobileColor(0xFFFFFF, 0x26262A)
     static let rowFillColor = mobileColor(0xEFEFF2, 0x1A1A1E)
     static let choiceFillColor = mobileColor(0xEFEFF2, 0x26262A)
-    static let choiceSelectedFillColor = mobileColor(0x18181B, 0x2C2C2E)
-    static let choiceSelectedForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
-    static let choiceSelectedBorderColor = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.18) : .clear })
-    static let userBubbleColor = mobileColor(0x18181B, 0x2C2C2E)
+    static let choiceSelectedFillColor = mobileColor(0x18181B, 0xF5F5F7)
+    static let choiceSelectedForegroundColor = mobileColor(0xFFFFFF, 0x000000)
+    static let choiceSelectedBorderColor = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.24) : .clear })
+    static let userBubbleColor = mobileColor(0x18181B, 0x2A2A2D)
     static let userBubbleForegroundColor = mobileColor(0xFFFFFF, 0xF5F5F7)
-    static let userBubbleBorderColor = mobileColor(0x18181B, 0x3A3A3D)
+    static let userBubbleBorderColor = mobileColor(0x18181B, 0x323238)
     static let secondaryBackgroundColor = rowFillColor
     static let mutedFillColor = secondaryBackgroundColor
     static let switchTintColor = successColor
@@ -47,12 +47,12 @@ struct DesignTokens {
     static let strongBorderColor = Color("NolaControlOutline")
     static let separatorColor = mobileColor(0xE5E5EA, 0x323238)
 
-    static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.075) }
-    static func glassRimColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.09) }
+    static func hairlineBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color(red: 148/255, green: 179/255, blue: 255/255).opacity(0.14) : Color.black.opacity(0.075) }
+    static func glassRimColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color(red: 148/255, green: 179/255, blue: 255/255).opacity(0.24) : Color.black.opacity(0.09) }
     static func glassTintColor(for colorScheme: ColorScheme, strong: Bool = false) -> Color {
         colorScheme == .dark
-            ? Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255).opacity(strong ? 0.72 : 0.56)
-            : Color.white.opacity(strong ? 0.76 : 0.62)
+            ? Color(red: 16 / 255, green: 22 / 255, blue: 36 / 255).opacity(strong ? 0.80 : 0.64)
+            : Color.white.opacity(strong ? 0.78 : 0.64)
     }
     static func dashedBorderColor(for colorScheme: ColorScheme) -> Color { colorScheme == .dark ? Color.white.opacity(0.17) : Color.black.opacity(0.16) }
     static func floatingShadowColor(for colorScheme: ColorScheme) -> Color { Color.black.opacity(colorScheme == .dark ? 0.52 : 0.08) }

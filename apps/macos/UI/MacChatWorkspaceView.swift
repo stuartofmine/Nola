@@ -7,6 +7,25 @@ import Combine
 import Observation
 import SwiftUI
 
+@MainActor
+private final class TitleEditorAnchorRef {
+    weak var view: NSView?
+}
+
+private struct TitleEditorBoundsAnchor: NSViewRepresentable {
+    let ref: TitleEditorAnchorRef
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        ref.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        ref.view = nsView
+    }
+}
+
 private func macHostText(_ key: String, _ fallback: String) -> String {
     let keyed = Bundle.main.localizedString(forKey: key, value: nil, table: nil)
     guard keyed == key else { return keyed }
@@ -392,6 +411,7 @@ struct MacChatWorkspaceView: View {
     @State private var showsCommandPalette = false
     @State private var remoteHostConnectionState = MacRemoteHostConnectionState.initial
     @State private var executionBackendCatalog = MacExecutionBackendCatalogStore.shared
+    @State private var externalModelPreferencesRevision = 0
     @State private var remoteExecutionBackends: [MacRemoteExecutionBackend] = []
     @State private var remoteHostVerificationRevision = 0
     private struct RemoteWorkspaceBrowserSession: Identifiable {
@@ -412,6 +432,8 @@ struct MacChatWorkspaceView: View {
     @State private var isEditingTitle = false
     @State private var editingTitleConversationID: String?
     @State private var inlineTitleDraft = ""
+    @State private var titleClickOutsideMonitor: Any?
+    @State private var titleEditorAnchor = TitleEditorAnchorRef()
     @State private var isTitleHovered = false
     @State private var isSidebarDividerHovered = false
     @State private var isInspectorDividerHovered = false
@@ -420,6 +442,7 @@ struct MacChatWorkspaceView: View {
     @State private var leadingTrafficLightInset: CGFloat = 76
     @State private var trafficLightCenterY: CGFloat = 16
     @FocusState private var titleFocused: Bool
+    private let isMainChatWindow: Bool
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var colorScheme
@@ -428,6 +451,7 @@ struct MacChatWorkspaceView: View {
         forcesInspectorVisible: Bool = false, canonicalRepository: MacCanonicalConversationRepository,
         localAgentRuntime: any MacLocalAgentRuntime, remoteHost: any MacRemoteAgentRunning,
         inspectorDependencies: MacInspectorDependencies, model injectedModel: MacWorkspaceModel? = nil) {
+        self.isMainChatWindow = initialConversationID == nil
         self.forcesInspectorVisible = forcesInspectorVisible
         _showsInspector = State(initialValue: forcesInspectorVisible)
         self.remoteHost = remoteHost
@@ -464,6 +488,10 @@ struct MacChatWorkspaceView: View {
                 sidebarWidth: columnVisibility == .detailOnly ? 0 : sidebarWidth(availableWidth: geometry.size.width))
 
             ZStack {
+                if isMainChatWindow {
+                    MacMainChatWindowIdentifierTag(identifier: "nola.main.chat")
+                        .frame(width: 0, height: 0)
+                }
                 MacWorkspaceBackground()
                     .ignoresSafeArea()
 
@@ -612,7 +640,7 @@ struct MacChatWorkspaceView: View {
         workspaceCanvas
         .environment(\.expertMentionProfile, mentionProfile)
         .environment(\.macComposerEditorPlaceholder, contextualComposerPlaceholder)
-        .environment(\.macMessageEditAction, MacMessageEditAction(sourceAllowsEditing: canReadLocalConversationFiles, enabled: !model.isRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)) { conversation, message in
+        .environment(\.macMessageEditAction, MacMessageEditAction(sourceAllowsEditing: canReadLocalConversationFiles, enabled: !model.inspectorSelectedConversationIsRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)) { conversation, message in
             Task { @MainActor in
                 do { messageEditSession = .init(draft: try await model.editedResendDraft(conversationID: conversation, message: message)) }
                 catch { messageEditError = error.localizedDescription }
@@ -621,7 +649,7 @@ struct MacChatWorkspaceView: View {
         .environment(\.macMessageRegenerateAction, MacMessageRegenerateAction(
             sourceAllowsRegenerating: canReadLocalConversationFiles,
             latestAssistantMessageID: model.selectedMessages.last(where: { $0.role == .assistant })?.id,
-            enabled: !model.isRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)
+            enabled: !model.inspectorSelectedConversationIsRunning && !roomWorkspace.hasUnsettledExpertWork(conversationID: model.selectedConversationID)
         ) { conversation, assistantMessage in
             Task { @MainActor in
                 let messages = model.selectedMessages
@@ -742,24 +770,27 @@ struct MacChatWorkspaceView: View {
             await model.loadSelectedConversationIfNeeded()
         }
         .task {
-            if let conversationID = MacNotificationRouter.shared.consumePendingConversationID() {
-                openWindow(value: conversationID)
+            if isMainChatWindow {
+                let pendingNotificationID = MacNotificationRouter.shared.consumePendingConversationID()
+                openPendingMainChatSessionIfNeeded(fallback: pendingNotificationID)
             }
-            openPendingMainChatSessionIfNeeded()
             await refreshRemoteHostConnection()
             if !executionBackendCatalog.hasExternalBackends {
                 await executionBackendCatalog.refresh(forceRefresh: false, withUsage: false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacOpenConversation)) { notification in
+            guard isMainChatWindow else { return }
             guard let conversationID = notification.userInfo?["conversation_id"] as? String else { return }
             _ = MacNotificationRouter.shared.consumePendingConversationID()
-            openWindow(value: conversationID)
+            openPendingMainChatSessionIfNeeded(fallback: conversationID)
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NolaMacOpenConversationInMainChat"))) { notification in
+            guard isMainChatWindow else { return }
             openPendingMainChatSessionIfNeeded(fallback: notification.userInfo?["sessionId"] as? String)
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacPersistentDataDidChange)) { _ in
+            MacAssistantPreferences.invalidateCache()
             model.reloadPersistentData()
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
@@ -827,11 +858,11 @@ struct MacChatWorkspaceView: View {
                 await roomWorkspace.restoreConversation(id)
             }
         }
-        .task(id: "\(model.selectedConversationID ?? "")/\(model.isRunning)/\(model.selectedStoredMessageCount)") {
+        .task(id: "\(model.selectedConversationID ?? "")/\(model.inspectorSelectedConversationIsRunning)/\(model.selectedStoredMessageCount)") {
             guard let id = model.selectedConversationID,
                   model.selectedConversation?.isPersisted == true else { return }
             await roomWorkspace.refreshPeerExchanges(for: id)
-            while model.isRunning, !Task.isCancelled {
+            while model.inspectorSelectedConversationIsRunning, !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard !Task.isCancelled else { return }
                 await roomWorkspace.refreshPeerExchanges(for: id)
@@ -856,6 +887,30 @@ struct MacChatWorkspaceView: View {
         }
         .onChange(of: titleFocused) { _, focused in
             if !focused && isEditingTitle { commitInlineTitle() }
+        }
+    }
+
+    private func installTitleClickOutsideMonitor() {
+        removeTitleClickOutsideMonitor()
+        titleClickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            guard isEditingTitle else { return event }
+            guard let anchorView = titleEditorAnchor.view,
+                  let hostingWindow = anchorView.window,
+                  event.window === hostingWindow else { return event }
+            let localPoint = anchorView.convert(event.locationInWindow, from: nil)
+            if anchorView.bounds.contains(localPoint) {
+                return event
+            }
+            commitInlineTitle()
+            hostingWindow.makeFirstResponder(nil)
+            return event
+        }
+    }
+
+    private func removeTitleClickOutsideMonitor() {
+        if let monitor = titleClickOutsideMonitor {
+            NSEvent.removeMonitor(monitor)
+            titleClickOutsideMonitor = nil
         }
     }
 
@@ -1412,10 +1467,11 @@ struct MacChatWorkspaceView: View {
     private func openPendingMainChatSessionIfNeeded(fallback: String? = nil) {
         let sessionId = MacMainChatNavigationHandoff.consumePendingSessionID() ?? fallback
         guard let sessionId, !sessionId.isEmpty else { return }
+        activeOverlay = nil
         navigationActions.navigate(to: .chat)
-        model.selectedConversationID = sessionId
         model.reloadPersistentData()
-        model.selectedConversationID = sessionId
+        model.ensureConversationPresent(id: sessionId)
+        navigationActions.selectConversation(sessionId)
     }
 
     private func sendPluginPromptToChat(_ prompt: String, newConversation: Bool) {
@@ -1506,7 +1562,10 @@ struct MacChatWorkspaceView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .frame(maxWidth: 460, alignment: .leading)
+            .background(TitleEditorBoundsAnchor(ref: titleEditorAnchor))
             .macGlassSurface(in: Capsule(style: .continuous), strong: true, showShadow: false, interactive: false)
+            .onAppear { installTitleClickOutsideMonitor() }
+            .onDisappear { removeTitleClickOutsideMonitor() }
         } else if canRename {
             Button(action: beginInlineTitle) {
                 HStack(spacing: 6) {
@@ -1836,6 +1895,7 @@ struct MacChatWorkspaceView: View {
     }
 
     private var modelSelector: some View {
+        let _ = externalModelPreferencesRevision
         let externalBackends = activeExecutionBackendCatalog.filter { $0.id != "nola" }
         return Menu {
             Button {
@@ -1865,24 +1925,57 @@ struct MacChatWorkspaceView: View {
                     ForEach(externalBackends) { descriptor in
                         let option = MacExecutionBackendOption(id: descriptor.id, displayName: descriptor.displayName)
                         let available = descriptor.isAvailable
-                        Button {
-                            model.selectExecutionBackend(option, available: available)
-                            if model.selectedConversation?.externalExecutionModelIDs?[option.id] == nil {
-                                let preferredID = MacAssistantPreferences.preferredExternalModelID(for: option.id)
-                                if let initial = descriptor.models.first(where: { $0.id == preferredID })
-                                    ?? descriptor.models.first(where: { $0.id == descriptor.defaultModelID })
-                                    ?? descriptor.models.first { model.selectExternalModel(initial, backendID: option.id) }
+                        let enabledIDs = MacAssistantPreferences.enabledExternalModelIDs(for: descriptor.id)
+                        let enabledModels: [MacRemoteExecutionBackend.Model] = {
+                            if !enabledIDs.isEmpty {
+                                let matched = enabledIDs.compactMap { id in descriptor.models.first(where: { $0.id == id }) }
+                                if !matched.isEmpty { return matched }
                             }
-                            if model.conversationModelOverride.reasoningPreference == nil,
-                               let preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: option.id) {
-                                model.selectExternalReasoningEffort(preferredEffort)
+                            let preferredID = MacAssistantPreferences.preferredExternalModelID(for: descriptor.id)
+                            if let fallback = descriptor.models.first(where: { $0.id == preferredID })
+                                ?? descriptor.models.first(where: { $0.id == descriptor.defaultModelID })
+                                ?? descriptor.models.first {
+                                return [fallback]
                             }
-                        } label: {
-                            Label(available ? executionBackendLabel(option, descriptor: descriptor) : "\(option.displayName) · \(executionBackendAvailabilityLabel(descriptor))",
-                                  systemImage: model.executionBackend.id == option.id ? "checkmark" : "terminal")
+                            return []
+                        }()
+                        if available && !enabledModels.isEmpty {
+                            let activeModelID = model.executionBackend.id == option.id
+                                ? model.selectedExternalModel(in: descriptor)?.id
+                                : nil
+                            ForEach(enabledModels) { extModel in
+                                Button {
+                                    model.selectExecutionBackend(option, available: true)
+                                    model.selectExternalModel(extModel, backendID: option.id)
+                                    if model.conversationModelOverride.reasoningPreference == nil,
+                                       let preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: option.id) {
+                                        model.selectExternalReasoningEffort(preferredEffort)
+                                    }
+                                } label: {
+                                    Label("\(option.displayName) · \(extModel.displayName)",
+                                          systemImage: activeModelID == extModel.id ? "checkmark" : "terminal")
+                                }
+                            }
+                        } else {
+                            Button {
+                                model.selectExecutionBackend(option, available: available)
+                                if model.selectedConversation?.externalExecutionModelIDs?[option.id] == nil {
+                                    let preferredID = MacAssistantPreferences.preferredExternalModelID(for: option.id)
+                                    if let initial = descriptor.models.first(where: { $0.id == preferredID })
+                                        ?? descriptor.models.first(where: { $0.id == descriptor.defaultModelID })
+                                        ?? descriptor.models.first { model.selectExternalModel(initial, backendID: option.id) }
+                                }
+                                if model.conversationModelOverride.reasoningPreference == nil,
+                                   let preferredEffort = MacAssistantPreferences.preferredExternalReasoningEffort(for: option.id) {
+                                    model.selectExternalReasoningEffort(preferredEffort)
+                                }
+                            } label: {
+                                Label(available ? executionBackendLabel(option, descriptor: descriptor) : "\(option.displayName) · \(executionBackendAvailabilityLabel(descriptor))",
+                                      systemImage: model.executionBackend.id == option.id ? "checkmark" : "terminal")
+                            }
+                            .disabled(!available)
+                            .help(descriptor.diagnostic ?? executionBackendAvailabilityLabel(descriptor))
                         }
-                        .disabled(!available)
-                        .help(descriptor.diagnostic ?? executionBackendAvailabilityLabel(descriptor))
                     }
                     if model.executionHost == .local {
                         Button { Task { await executionBackendCatalog.refresh(forceRefresh: true, withUsage: true) } } label: {
@@ -1962,7 +2055,10 @@ struct MacChatWorkspaceView: View {
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(model.executionHost == .remote ? hostSelectorColor : .primary)
         }
-        .menuStyle(MacPillMenuStyle(height: 32, maxWidth: 176)).frame(maxWidth: 176).fixedSize(horizontal: true, vertical: false)
+        .menuStyle(MacPillMenuStyle(height: 32, maxWidth: 260)).frame(maxWidth: 260).fixedSize(horizontal: true, vertical: false)
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
+            externalModelPreferencesRevision &+= 1
+        }
         .help(usesNolaModelBackend ? (model.selectedModelCapabilityStatus?.label.map { "\(modelSelectorTitle) · \($0)" } ?? modelSelectorTitle) : modelSelectorTitle)
         .accessibilityIdentifier("chat.modelSelector")
     }
@@ -2291,6 +2387,26 @@ struct MacChatWorkspaceView: View {
         Task {
             guard let workspaceURL = await model.workspaceForReview() else { return }
             openWindow(value: MacWorkspaceReviewRoute(path: workspaceURL.path))
+        }
+    }
+}
+
+private struct MacMainChatWindowIdentifierTag: NSViewRepresentable {
+    let identifier: String
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        DispatchQueue.main.async {
+            view.window?.identifier = NSUserInterfaceItemIdentifier(identifier)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if nsView.window?.identifier?.rawValue != identifier {
+            DispatchQueue.main.async {
+                nsView.window?.identifier = NSUserInterfaceItemIdentifier(identifier)
+            }
         }
     }
 }

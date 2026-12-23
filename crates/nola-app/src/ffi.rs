@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use nola_engine::{
-    AgentEngine, AgentEvent, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner,
+    AgentEngine, AgentEvent, AgentRunConfig, ForceToolSet, HookRunner,
 };
 use nola_llm::PrivacyRedactor;
 use nola_mcp::{McpError, McpManager};
@@ -23,7 +23,7 @@ use nola_tools::ToolContext;
 use nola_types::{
     estimate_continuation_item_tokens, sha256_hex, estimate_text_tokens, new_id, now_ms,
     FrozenSystemBlock, HostCapabilities,
-    PermissionProfile, ToolSpec,
+    ToolSpec,
 };
 use serde_json::{json, Value};
 
@@ -1182,9 +1182,16 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                 });
 
                                 let control_state = crate::runtime_state::load_conversation_control_state(&store, &conv_id);
-                                let perm_profile = PermissionProfile::parse_strict(&control_state.permission_profile).unwrap_or(PermissionProfile::WorkspaceAuto);
-                                let mut child_policy = EffectivePolicy::load(&workspace_root, None, true, Some(perm_profile), true);
-                                crate::web_api::apply_store_user_permission_rules(&store, &mut child_policy);
+                                let turn_policy = crate::turn_context::resolve_turn_policy(&store, &active_cfg, Some(&conv_id), None, None);
+                                let perm_profile = turn_policy.effective_permission_profile;
+                                let child_policy = crate::turn_context::hydrate_effective_policy(
+                                    &store,
+                                    &workspace_root,
+                                    suite.user_home.as_deref(),
+                                    &turn_policy,
+                                    turn_policy.network_allowed,
+                                    control_state.plan_mode,
+                                );
                                 let run_cfg = AgentRunConfig {
                                     session_id: Some(conv_id.clone()), resume: true, route,
                                     frozen_system_blocks: vec![FrozenSystemBlock { id: "child_system".into(), text: sys_prompt.into() }],
@@ -1194,8 +1201,9 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                 };
                                 let mut ctx = ToolContext::new(&workspace_root).with_session_id(conv_id.clone());
                                 ctx.permission_profile = perm_profile;
+                                ctx.network_allowed = turn_policy.network_allowed;
                                 let runtime = crate::shared_conversation_runtime();
-                                if !runtime.try_reserve_turn(&conv_id, Arc::clone(&cancel_w)) {
+                                if !runtime.try_reserve_turn_wait_if_cancelling(&conv_id, Arc::clone(&cancel_w), Duration::from_secs(3)) {
                                     Err("conversation_busy: Conversation already has an active turn".into())
                                 } else {
                                     struct FfiTurnSlotGuard { runtime: Arc<nola_engine::ConversationRuntime>, conversation_id: String, cancel_flag: Arc<AtomicBool> }
@@ -1206,8 +1214,13 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     runtime.set_control_state(&conv_id, control_state);
                                     runtime.begin_turn(&conv_id, run_id.clone(), run_cfg.route.model.clone(), Arc::clone(&cancel_w));
                                     let ev_s = ev_tx_w.clone();
+                                    let mut deferred_completed: Option<Value> = None;
                                     match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
                                         runtime.apply_event(&conv_id, &agent_ev);
+                                        if matches!(&agent_ev, AgentEvent::TurnCompleted { .. }) {
+                                            deferred_completed = serde_json::to_value(&agent_ev).ok();
+                                            return;
+                                        }
                                         let kind = match &agent_ev {
                                             AgentEvent::SessionStarted { .. } => "session_started",
                                             AgentEvent::TextDelta { .. } => "text_delta",
@@ -1216,11 +1229,17 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                             AgentEvent::ToolStarted { .. } => "tool_started",
                                             AgentEvent::ToolFinished { .. } => "tool_finished",
                                             AgentEvent::Compacted { .. } => "compacted",
-                                            AgentEvent::TurnCompleted { .. } => "turn_completed",
+                                            AgentEvent::TurnCompleted { .. } => unreachable!(),
                                         };
                                         let _ = ev_s.send(ChildPumpEvent::ev(kind, serde_json::to_value(&agent_ev).ok()));
                                     }) {
-                                        Ok(res) => { runtime.finish_turn_ok(&conv_id, &res.final_text, res.usage.clone(), cancel_w.load(Ordering::Relaxed)); Ok(()) }
+                                        Ok(res) => {
+                                            runtime.finish_turn_ok(&conv_id, &res.final_text, res.usage.clone(), cancel_w.load(Ordering::Relaxed));
+                                            if let Some(payload) = deferred_completed {
+                                                let _ = ev_tx_w.send(ChildPumpEvent::ev("turn_completed", Some(payload)));
+                                            }
+                                            Ok(())
+                                        }
                                         Err(e) => { let msg = e.user_friendly_message(); runtime.finish_turn_error(&conv_id, msg.clone()); Err(msg) }
                                     }
                                 }

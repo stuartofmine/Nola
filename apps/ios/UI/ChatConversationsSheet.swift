@@ -323,26 +323,8 @@ struct ChatConversationsList: View {
                 archived.append(row)
             } else { regular.append(row) }
         }
-        var workspaceGroups: [IOSWorkspaceGroup] = []
-        if groupByWorkspace && term.isEmpty {
-            var order: [String] = []
-            var buckets: [String: (label: String, items: [IOSConversationDirectoryEntry], latest: Date)] = [:]
-            for row in regular {
-                let key = (row.workspaceRoot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if var bucket = buckets[key] {
-                    bucket.items.append(row)
-                    if row.lastActiveAt > bucket.latest { bucket.latest = row.lastActiveAt }
-                    buckets[key] = bucket
-                } else {
-                    order.append(key)
-                    buckets[key] = (IOSConversationOrganizationStore.workspaceDisplayName(for: key), [row], row.lastActiveAt)
-                }
-            }
-            workspaceGroups = order.compactMap { key -> (IOSWorkspaceGroup, Date)? in
-                guard let b = buckets[key] else { return nil }
-                return (IOSWorkspaceGroup(id: key, label: b.label, entries: b.items), b.latest)
-            }.sorted { $0.1 > $1.1 }.map(\.0)
-        }
+        // Mobile displays a flat conversation list without workspace grouping.
+        let workspaceGroups: [IOSWorkspaceGroup] = []
         return (pinned, regular, workspaceGroups, archived)
     }
 
@@ -397,22 +379,11 @@ struct ChatConversationsList: View {
                     }
                 }
                 if !regularConversations.isEmpty {
-                    if groupByWorkspace && query.isEmpty {
-                        ForEach(workspaceGroups) { group in
-                            let isCollapsed = collapsedWorkspaces.contains(group.id)
-                            Section {
-                                if !isCollapsed { ForEach(group.entries, id: \.id) { conversationRow($0) } }
-                            } header: {
-                                workspaceGroupHeader(group, isCollapsed: isCollapsed)
-                            }
-                        }
-                    } else {
-                        Section {
-                            ForEach(regularConversations, id: \.id) { conversationRow($0) }
-                        } header: {
-                            if !pinnedConversations.isEmpty {
-                                Text("workspace.today.recent").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor).textCase(nil)
-                            }
+                    Section {
+                        ForEach(regularConversations, id: \.id) { conversationRow($0) }
+                    } header: {
+                        if !pinnedConversations.isEmpty {
+                            Text("workspace.today.recent").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor).textCase(nil)
                         }
                     }
                 }
@@ -457,7 +428,6 @@ struct ChatConversationsList: View {
         .task {
             let runtime = container.applicationRuntime
             let synced = await Task.detached { IOSConversationOrganizationStore.syncFromCore(runtime: runtime) }.value
-            if let coreGroup = synced.groupByWorkspace, groupByWorkspace != coreGroup { groupByWorkspace = coreGroup }
             if let coreDays = synced.autoArchiveDays, autoArchiveDays != coreDays { autoArchiveDays = coreDays }
             await refresh(automatic: true)
         }

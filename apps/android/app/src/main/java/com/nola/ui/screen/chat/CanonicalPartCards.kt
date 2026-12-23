@@ -10,6 +10,7 @@ import android.util.Base64
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
@@ -104,7 +105,13 @@ internal fun CanonicalActivityCards(
     val isActivelyThinking = activeThinkingSummary != null
     var thinkingStartMs by remember { mutableStateOf<Long?>(null) }
     var thinkingElapsedSec by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(hasStreamingText) { if (hasStreamingText && expanded) onChoicesChanged(choices.expanded(parts, false)) }
+    var prevHasStartedText by remember(parts.firstOrNull()?.partId) { mutableStateOf(hasStreamingText) }
+    LaunchedEffect(hasStreamingText) {
+        if (hasStreamingText && !prevHasStartedText && expanded) {
+            onChoicesChanged(choices.expanded(parts, false))
+        }
+        prevHasStartedText = hasStreamingText
+    }
     LaunchedEffect(isActivelyThinking) {
         if (isActivelyThinking) {
             val start = thinkingStartMs ?: System.currentTimeMillis().also { thinkingStartMs = it }
@@ -134,9 +141,24 @@ internal fun CanonicalActivityCards(
     }
     val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
     val cardShape = RoundedCornerShape(12.dp)
-    val containerModifier = if (reasoningOnly) Modifier.fillMaxWidth().padding(vertical = 2.dp)
-    else Modifier.fillMaxWidth().clip(cardShape).background(MaterialTheme.colorScheme.surfaceContainer, cardShape)
-        .border(0.75.dp, NolaColors.hairlineBorder, cardShape).padding(horizontal = 12.dp)
+    val surfaceBg by androidx.compose.animation.animateColorAsState(
+        targetValue = when {
+            reasoningOnly && !expanded -> Color.Transparent
+            expanded -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+            else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.72f)
+        },
+        animationSpec = com.nola.ui.components.disclosureTween(hasReasoning),
+        label = "canonicalActivitySurfaceBg",
+    )
+    val surfaceBorder by androidx.compose.animation.animateColorAsState(
+        targetValue = if (reasoningOnly && !expanded) Color.Transparent else NolaColors.hairlineBorder,
+        animationSpec = com.nola.ui.components.disclosureTween(hasReasoning),
+        label = "canonicalActivitySurfaceBorder",
+    )
+    val containerModifier = Modifier.fillMaxWidth().clip(cardShape)
+        .background(surfaceBg, cardShape)
+        .border(0.75.dp, surfaceBorder, cardShape)
+        .padding(horizontal = if (reasoningOnly && !expanded) 2.dp else 12.dp, vertical = if (reasoningOnly && !expanded) 2.dp else 0.dp)
     val shimmerAlpha by rememberInfiniteTransition(label = "thinkingShimmer").animateFloat(
         initialValue = 0.55f, targetValue = 1.0f,
         animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Reverse),
@@ -144,9 +166,15 @@ internal fun CanonicalActivityCards(
     )
     Column(containerModifier) {
         Row(Modifier.fillMaxWidth().height(32.dp).clickable(role = Role.Button) { onChoicesChanged(choices.expanded(parts, !expanded)) }, verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                if (isLive) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
-                else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+            androidx.compose.animation.AnimatedContent(
+                targetState = isLive,
+                transitionSpec = { androidx.compose.animation.fadeIn(tween(180)) togetherWith androidx.compose.animation.fadeOut(tween(150)) },
+                label = "canonicalActivityStatusIcon",
+            ) { live ->
+                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                    if (live) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
+                    else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                }
             }
             Spacer(Modifier.width(8.dp))
             Text(collapsedNarrative, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
@@ -162,10 +190,11 @@ internal fun CanonicalActivityCards(
             NolaDisclosureChevron(expanded, reasoning = hasReasoning)
         }
         AnimatedVisibility(isActivelyThinking && !expanded, enter = nolaDisclosureEnter(reasoning = true), exit = nolaDisclosureExit(reasoning = true)) {
-            val previewText = remember(activeThinkingSummary) { cleanLiveThinkingPreview(activeThinkingSummary.orEmpty()) }
-            val topMaskAlpha by animateFloatAsState(if (previewText.length > 110 || previewText.count { it == '\n' } >= 3) 0f else 1f, tween(200), label = "thinkingTopMaskAlpha")
+            val rawSummary = activeThinkingSummary.orEmpty()
+            val previewText = remember(rawSummary.length) { cleanLiveThinkingPreview(tailForLiveThinking(rawSummary)) }
+            val topMaskAlpha by animateFloatAsState(if (rawSummary.length > 110 || previewText.count { it == '\n' } >= 3) 0f else 1f, tween(200), label = "thinkingTopMaskAlpha")
             val previewScroll = rememberScrollState()
-            LaunchedEffect(previewText) { if (!previewScroll.isScrollInProgress) previewScroll.scrollTo(previewScroll.maxValue) }
+            LaunchedEffect(rawSummary.length) { if (!previewScroll.isScrollInProgress) previewScroll.scrollTo(previewScroll.maxValue) }
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 6.dp, top = 2.dp, bottom = 6.dp)) {
                 Box(Modifier.width(2.dp).fillMaxHeight().background(NolaColors.hairlineBorder))
                 Spacer(Modifier.width(10.dp))
@@ -864,13 +893,27 @@ private fun Fact(partId: String, field: CanonicalPartReadField, onReadText: (Can
     }
 }
 
+private fun tailForLiveThinking(raw: String, maxChars: Int = 1400, maxLines: Int = 10): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val suffix = if (trimmed.length > maxChars) trimmed.takeLast(maxChars) else trimmed
+    val lines = suffix.split('\n')
+    return when {
+        lines.size > maxLines -> "…\n" + lines.takeLast(maxLines).joinToString("\n")
+        trimmed.length > maxChars -> "…$suffix"
+        else -> suffix
+    }
+}
+
 private fun cleanLiveThinkingPreview(raw: String): String = raw
     .replace(THINKING_HEADING_REGEX, "").replace(THINKING_BOLD_REGEX, "$1")
     .replace(THINKING_INLINE_CODE_REGEX, "$1").replace(THINKING_MULTI_NEWLINE_REGEX, "\n\n").trim()
 
 private fun extractActiveThinkingHeading(reasoning: String?): String? {
     if (reasoning.isNullOrBlank()) return null
-    val lines = reasoning.lineSequence().toList()
+    // Bound heading scan to the tail so 5+ minute reasoning streams stay O(1) on the main thread.
+    val tail = if (reasoning.length > 2048) reasoning.takeLast(2048) else reasoning
+    val lines = tail.lineSequence().toList()
     for (i in lines.lastIndex downTo 0) {
         val line = lines[i].trim()
         if (line.isEmpty()) continue

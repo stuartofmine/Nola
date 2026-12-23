@@ -433,7 +433,11 @@ fn remove_path_if_exists(path: &Path) {
 }
 
 fn cow_clone_entry(src: &Path, dst: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(src).map_err(|e| format!("failed to stat '{}': {e}", src.display()))?;
+    let meta = match fs::symlink_metadata(src) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("failed to stat '{}': {e}", src.display())),
+    };
     let ft = meta.file_type();
     if ft.is_symlink() {
         let target = fs::read_link(src).map_err(|e| format!("failed to read symlink '{}': {e}", src.display()))?;

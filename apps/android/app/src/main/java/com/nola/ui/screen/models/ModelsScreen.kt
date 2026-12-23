@@ -604,9 +604,12 @@ private fun LocalModelsDownloadCard(state: ModelsUiState, viewModel: ModelsViewM
         )
         localSearchError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         (remoteLocalEntries.ifEmpty { state.deviceCatalog }).forEach { entry ->
+            val isDownloading = state.downloadingModelId == entry.id
             DeviceModelCatalogRow(
                 entry = entry, deviceRamBytes = deviceRamBytes, installed = state.installedLocalModels.any { it.id == entry.id },
-                downloading = state.downloadingModelId == entry.id, progress = state.downloadProgress,
+                downloading = isDownloading, progress = if (isDownloading) state.downloadProgress else null,
+                downloadedBytes = if (isDownloading) state.downloadedBytes else 0L,
+                totalBytes = if (isDownloading) state.totalBytes else null,
                 downloadsBlocked = state.downloadingModelId != null,
                 onDownload = { viewModel.downloadLocalModel(entry) }, onCancelDownload = viewModel::cancelLocalModelDownload,
             )
@@ -924,8 +927,10 @@ private fun ModelExecutionCapabilitiesSheet(
 @Composable
 private fun DeviceModelCatalogRow(
     entry: DeviceModelCatalogEntry, deviceRamBytes: Long, installed: Boolean, downloading: Boolean,
-    progress: Float?, downloadsBlocked: Boolean, onDownload: () -> Unit, onCancelDownload: () -> Unit,
+    progress: Float?, downloadedBytes: Long = 0L, totalBytes: Long? = null,
+    downloadsBlocked: Boolean, onDownload: () -> Unit, onCancelDownload: () -> Unit,
 ) {
+    val context = LocalContext.current
     val (fitLabel, fitTint) = when (entry.fitForRam(deviceRamBytes)) {
         DeviceModelFit.Best -> stringResource(R.string.models_device_fit_best) to MaterialTheme.colorScheme.primary
         DeviceModelFit.Light -> stringResource(R.string.models_device_fit_light) to NolaColors.success
@@ -939,7 +944,28 @@ private fun DeviceModelCatalogRow(
             }
             Text("${DeviceModelCatalog.formatGb(entry.byteSize)} · ${entry.quantization} · ${entry.contextWindow / 1024}K",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (downloading) LinearProgressIndicator(progress = { progress ?: 0f }, modifier = Modifier.fillMaxWidth())
+            if (downloading) {
+                if (progress != null) {
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                val progressParts = buildList {
+                    if (progress != null) add("${(progress * 100f).toInt().coerceIn(0, 100)}%")
+                    val resolvedTotal = totalBytes?.takeIf { it > 0L }
+                    when {
+                        resolvedTotal != null -> add("${Formatter.formatFileSize(context, downloadedBytes)} / ${Formatter.formatFileSize(context, resolvedTotal)}")
+                        downloadedBytes > 0L -> add(Formatter.formatFileSize(context, downloadedBytes))
+                    }
+                }
+                if (progressParts.isNotEmpty()) {
+                    Text(
+                        progressParts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
         when {
             installed -> NolaBadge(stringResource(R.string.models_installed), icon = Icons.Filled.Check)

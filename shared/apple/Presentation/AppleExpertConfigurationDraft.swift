@@ -6,7 +6,7 @@ nonisolated struct AppleExpertExecutor: Hashable, Codable, Sendable {
     var model: String? = nil
     var model_provider: String? = nil
 
-    static func backendKey(_ id: String) -> String { id == "opencode" ? "open_code" : id }
+    static func backendKey(_ id: String) -> String { id == "open_code" ? "opencode" : id }
 }
 
 nonisolated struct AppleExpertExecutorModel: Decodable, Hashable, Sendable {

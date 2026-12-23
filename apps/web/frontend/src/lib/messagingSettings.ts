@@ -19,6 +19,13 @@ export type MessagingChannelConversation = {
     created_at_ms: number;
     updated_at_ms: number;
 };
+export type MessagingChannelAttachment = {
+    filename: string;
+    mime_type: string;
+    size_bytes: number;
+    sha256: string;
+    uri: string;
+};
 export type MessagingChannelMessage = {
     seq: number;
     direction: string;
@@ -26,6 +33,7 @@ export type MessagingChannelMessage = {
     chat_id: string;
     text: string;
     created_at_ms: number;
+    attachments: MessagingChannelAttachment[];
 };
 export class MessagingError extends Error { key: string; constructor(key: string) { super(key); this.key = key; } }
 function invalid(): never { throw new MessagingError('messaging.invalidResponse'); }
@@ -154,5 +162,17 @@ export async function listMessagingChannelMessages(
             chat_id: typeof row.chat_id === 'string' ? row.chat_id : '',
             text: typeof row.text === 'string' ? row.text : '',
             created_at_ms: typeof row.created_at_ms === 'number' && Number.isFinite(row.created_at_ms) ? row.created_at_ms : 0,
+            attachments: Array.isArray(row.attachments)
+                ? row.attachments
+                    .filter((att): att is Record<string, unknown> => Boolean(att && typeof att === 'object' && !Array.isArray(att)))
+                    .map(att => ({
+                        filename: typeof att.filename === 'string' ? att.filename : '',
+                        mime_type: typeof att.mime_type === 'string' ? att.mime_type : '',
+                        size_bytes: typeof att.size_bytes === 'number' && Number.isFinite(att.size_bytes) ? att.size_bytes : 0,
+                        sha256: typeof att.sha256 === 'string' ? att.sha256 : '',
+                        uri: typeof att.uri === 'string' ? att.uri : '',
+                    }))
+                    .filter(att => att.filename.length > 0 || att.uri.length > 0)
+                : [],
         }));
 }

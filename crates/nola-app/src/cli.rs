@@ -49,11 +49,13 @@ use crate::tui::TuiLaunchOptions;
 
 mod domain_cmds;
 mod channel_cmd;
+mod mcp_serve_cmd;
 mod model_cmd;
 mod model_import;
 pub(crate) mod model_siwc;
 mod plugin_cmd;
 mod run_turn;
+mod worker_cmd;
 
 #[allow(unused_imports)]
 pub(crate) use model_import::{extract_import_candidates_with_options, ExtractedImportCandidate};
@@ -109,8 +111,9 @@ fn is_known_subcommand(cmd: &str) -> bool {
     matches!(
         cmd,
         "help" | "version" | "config" | "sessions" | "update" | "web" | "tui"
-            | "session" | "server" | "daemon" | "run" | "model"
+            | "session" | "server" | "daemon" | "run" | "model" | "worker"
             | "model-import-bridge" | "model-siwc-bridge" | "memory" | "plugin" | "scheduler"
+            | "mcp-serve"
     )
 }
 
@@ -154,6 +157,14 @@ fn tui_launch_opts(db_path: &Path, opts: &CliOptions) -> TuiLaunchOptions {
 
 pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     if let Some(result) = crate::web_server::tailcat_client::run_if_requested(args) { return result.map(|_| 0); }
+    if args.first().map(String::as_str) == Some("worker") {
+        let rest = &args[1..];
+        if rest.iter().any(|a| a == "--help" || a == "-h") {
+            print_command_help("worker");
+            return Ok(0);
+        }
+        return worker_cmd::handle_worker_cmd(rest);
+    }
     let opts = parse_args(args)?;
 
     if let Some(cmd) = opts.positional.first().map(String::as_str) {
@@ -200,6 +211,9 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
 
     let workspace = resolve_workspace_root(opts.project.as_deref());
     let db_path = opts.db_path.clone().unwrap_or_else(default_db_path);
+    if opts.db_path.is_some() || std::env::var_os("NOLA_DB_PATH").is_none() {
+        std::env::set_var("NOLA_DB_PATH", &db_path);
+    }
     let is_server_cmd = matches!(opts.positional.first().map(String::as_str), Some("server" | "daemon"));
     let archive_incompatible_dir = is_server_cmd.then(|| {
         let rest = &opts.positional[1..];
@@ -265,6 +279,7 @@ pub fn run_with_args(args: &[String]) -> Result<u8, String> {
             "model-import-bridge" => handle_model_import_bridge_cmd(&store, &suite, rest),
             "model-siwc-bridge" => handle_model_siwc_bridge_cmd(&store, &db_path, rest),
             "memory" => handle_memory_cmd(&store, rest, opts.lang.as_deref()),
+            "mcp-serve" => mcp_serve_cmd::handle_mcp_serve_cmd(&suite, &workspace),
             "plugin" => handle_plugin_cmd(&store, &suite, &db_path, rest),
             "scheduler" => handle_scheduler_cmd(&store, &suite, &opts, rest),
             "run" => handle_run_subcommand(&store, &suite, &db_path, &workspace, &home, &opts, rest),
@@ -751,6 +766,7 @@ const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
          Usage:\n  \
            nola [--resume] [--session <id>] [-m <model>] [--permission-profile <profile>] [--lang <locale>] [--project <dir>] [--db <path>]\n  \
            nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
+           nola worker --host <url> --token <nola_wrk_...> [--os <os>] [--cap <cap>] [--slots <n>] [--work-dir <dir>] [--once]\n  \
            nola channel [list | add <telegram|feishu|weixin> ... | approve <id> <code> | remove <id> | run]\n  \
            nola config [init [--force] | check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
            nola sessions [list | show <id> | delete <id> | backup <dest>]\n  \

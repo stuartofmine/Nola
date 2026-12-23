@@ -7,16 +7,18 @@
 </script>
 
 <script lang="ts">
-    import { onDestroy } from 'svelte';
+    import { onDestroy, onMount } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import {
         clearCoreNotifications,
+        coreNotificationsUpdatedEvent,
         deleteCoreNotification,
         fetchCoreNotifications,
         markCoreNotificationsRead,
+        unreadNotificationCount,
     } from '../lib/notifications';
 
     let { onopen }: { onopen?: (href: string) => void } = $props();
@@ -48,6 +50,7 @@
             if (request.signal.aborted) return;
             items = res.items ?? [];
             unreadCount = res.unread_count ?? 0;
+            unreadNotificationCount.set(unreadCount);
             loaded = true;
             cachedItems = items;
             cachedUnreadCount = unreadCount;
@@ -101,6 +104,21 @@
         if (tier === 'actionable') return 'settings.notifications.tierActionable';
         return 'settings.notifications.tierDigest';
     }
+
+    onMount(() => {
+        const onUpdated = () => {
+            if (mounted && !loading && !busy) void load();
+        };
+        const onVisible = () => {
+            if (mounted && !document.hidden && !loading && !busy) void load();
+        };
+        window.addEventListener(coreNotificationsUpdatedEvent, onUpdated);
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            window.removeEventListener(coreNotificationsUpdatedEvent, onUpdated);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    });
 
     onDestroy(() => {
         mounted = false;

@@ -134,8 +134,18 @@
                 <input
                     type="checkbox"
                     role="switch"
-                    checked={prefs.tiers.critical}
+                    checked={prefs.enabled}
                     disabled={prefsSaving}
+                    onchange={e => void updatePrefs({ enabled: e.currentTarget.checked })}
+                />
+                {t($locale, 'settings.notifications.masterEnabled')}
+            </label>
+            <label>
+                <input
+                    type="checkbox"
+                    role="switch"
+                    checked={prefs.tiers.critical}
+                    disabled={prefsSaving || !prefs.enabled}
                     onchange={e => void updatePrefs({ tiers: { critical: e.currentTarget.checked } })}
                 />
                 {t($locale, 'settings.notifications.prefCritical')}
@@ -145,7 +155,7 @@
                     type="checkbox"
                     role="switch"
                     checked={prefs.tiers.actionable}
-                    disabled={prefsSaving}
+                    disabled={prefsSaving || !prefs.enabled}
                     onchange={e => void updatePrefs({ tiers: { actionable: e.currentTarget.checked } })}
                 />
                 {t($locale, 'settings.notifications.prefActionable')}
@@ -155,7 +165,7 @@
                     type="checkbox"
                     role="switch"
                     checked={prefs.tiers.digest}
-                    disabled={prefsSaving}
+                    disabled={prefsSaving || !prefs.enabled}
                     onchange={e => void updatePrefs({ tiers: { digest: e.currentTarget.checked } })}
                 />
                 {t($locale, 'settings.notifications.prefDigest')}
@@ -165,7 +175,7 @@
                     type="checkbox"
                     role="switch"
                     checked={prefs.quiet_hours.enabled}
-                    disabled={prefsSaving}
+                    disabled={prefsSaving || !prefs.enabled}
                     onchange={e => void updatePrefs({ quiet_hours: { enabled: e.currentTarget.checked } })}
                 />
                 {t($locale, 'settings.notifications.quietHours')} ({String(prefs.quiet_hours.start_hour).padStart(2, '0')}:00–{String(prefs.quiet_hours.end_hour).padStart(2, '0')}:00)
@@ -176,7 +186,7 @@
                         <span>{t($locale, 'settings.notifications.quietStart')}</span>
                         <select
                             value={String(prefs.quiet_hours.start_hour)}
-                            disabled={prefsSaving}
+                            disabled={prefsSaving || !prefs.enabled}
                             onchange={e => void updatePrefs({ quiet_hours: { start_hour: Number(e.currentTarget.value) } })}
                         >
                             {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
@@ -188,7 +198,7 @@
                         <span>{t($locale, 'settings.notifications.quietEnd')}</span>
                         <select
                             value={String(prefs.quiet_hours.end_hour)}
-                            disabled={prefsSaving}
+                            disabled={prefsSaving || !prefs.enabled}
                             onchange={e => void updatePrefs({ quiet_hours: { end_hour: Number(e.currentTarget.value) } })}
                         >
                             {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
@@ -207,7 +217,7 @@
                         min="10"
                         max="3600"
                         value={prefs.cooldown_secs}
-                        disabled={prefsSaving}
+                        disabled={prefsSaving || !prefs.enabled}
                         required
                         step="1"
                         onchange={e => void saveRate(e.currentTarget, 'cooldown_secs')}
@@ -220,7 +230,7 @@
                         min="1"
                         max="20"
                         value={prefs.max_alerts_per_minute}
-                        disabled={prefsSaving}
+                        disabled={prefsSaving || !prefs.enabled}
                         required
                         step="1"
                         onchange={e => void saveRate(e.currentTarget, 'max_alerts_per_minute')}

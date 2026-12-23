@@ -145,9 +145,12 @@ struct MacAutomationCenterView: View {
             Text(autoText("This removes the schedule and its future runs. Existing run history is kept."))
         }
         .task {
-            if store.errorMessage != nil { store.reloadFromStore() }
+            store.reloadFromStore()
             await MacPlatformDataService.shared.refresh()
             await MacWebSourceStore.shared.refreshDueSources()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacPersistentDataDidChange)) { _ in
+            store.reloadFromStore()
         }
         .animation(.easeOut(duration: 0.18), value: store.errorMessage)
     }
@@ -274,6 +277,7 @@ struct MacAutomationCenterView: View {
 
     @ViewBuilder
     private func metadataItems(_ automation: MacAutomation) -> some View {
+        if automation.oneShot == true { metadataLabel(MacAutomation.localizedOneTimeLabel, symbol: "1.circle") }
         if let format = automation.format, format != .agent { metadataLabel(format.title, symbol: format.symbol) }
         if let skillID = automation.skillID { metadataLabel(skillID.localizedTitle, symbol: "sparkles") }
         if let dependencies = automation.dataDependencyDescription { metadataLabel(dependencies, symbol: "square.stack.3d.up") }
@@ -702,7 +706,13 @@ private struct MacAutomationEditor: View {
             authorizationApproved: canPreserveAuthorization,
             scriptApproved: format == .script ? (canPreserveAuthorization ? true : false) : existing?.scriptApproved,
             authorizationFingerprint: canPreserveAuthorization ? newFingerprint : nil,
-            authorizedAtMs: canPreserveAuthorization ? existing?.authorizedAtMs : nil
+            authorizedAtMs: canPreserveAuthorization ? existing?.authorizedAtMs : nil,
+            isCoreBridged: existing?.isCoreBridged,
+            scheduleFormat: existing?.scheduleFormat,
+            oneShot: existing?.oneShot,
+            runAtMs: existing?.runAtMs,
+            timezone: existing?.timezone,
+            lastRunMs: existing?.lastRunMs
         )
         isSaving = true
         Task { @MainActor in _ = await saveGate.run { await save(payload) }; isSaving = false }

@@ -519,7 +519,7 @@ pub(crate) fn conversation_preview(store: &Store, id: &str) -> Value {
     let after = store.latest_event_sequence(id).unwrap_or(0).saturating_sub(16).max(0);
     if after > 0 && !id.starts_with("sub_") {
         if let Ok(EventPage::Events(events)) = store.events_after(id, after, i64::MAX as usize) {
-            if let Some(index) = events.iter().rposition(|e| matches!(e.kind.as_str(), "user_message" | "chat_user")) {
+            if let Some(index) = events.iter().rposition(|e| matches!(e.kind.as_str(), "user_message" | "chat_user" | "messaging_inbound")) {
                 let (rows, _) = project_events(store, id, &events[index..], false, false);
                 if let Some(row) = preview_row(rows) { return json!({"conversationId": id, "messages": [row]}); }
             }
@@ -741,7 +741,7 @@ fn project_events(
         if include_raw_events { raw_events.push(serde_json::to_value(ev).unwrap_or(json!({}))); }
         match ev.kind.as_str() {
             "tool_started" | "tool_finished" => turn_tools.record(ev),
-            "user_message" | "chat_user" => {
+            "user_message" | "chat_user" | "messaging_inbound" => {
                 turn_tools.take();
                 last_was_turn_completed = false;
                 let mut entry = json!({
@@ -757,6 +757,22 @@ fn project_events(
                     if let Some(arr) = ev.payload.get(key).filter(|v| v.is_array()) { entry[key] = arr.clone(); }
                 }
                 messages.push(entry);
+            }
+            "messaging_outbound" => {
+                // Only project messaging_outbound when no assistant turn_completed/chat_assistant
+                // already emitted this reply (e.g. direct slash command replies in IM channels).
+                let already_emitted = last_was_turn_completed
+                    || messages.last().is_some_and(|m| m["role"] == "assistant");
+                if !already_emitted {
+                    let text = ev.payload.str_or(&["reply", "content", "text"], "");
+                    if !text.trim().is_empty() {
+                        messages.push(json!({
+                            "id": event_message_id(ev), "seq": ev.seq, "role": "assistant",
+                            "content": text, "reasoning": "", "toolCalls": [],
+                            "attachments": [], "createdAtMs": ev.created_at_ms
+                        }));
+                    }
+                }
             }
             "assistant_message" | "chat_assistant" | "turn_completed" => {
                 let text = ev.payload.str_or(&["content", "final_text"], "");
@@ -1296,6 +1312,9 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         if plugin_hooks_enabled { &plugin_hook_files } else { &[] },
     ).hook_count();
 
+    let external_agent_mcp_bridge_enabled =
+        crate::execution_backends::read_external_agent_mcp_bridge_enabled(store);
+
     json!({
         "source_store_epoch": source_store_epoch,
         "host_identity": {"id": host_id, "name": host_name, "display_name": host_name,
@@ -1303,6 +1322,7 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "permission_profile": normalize_permission_profile(saved.str_any(&["permission_profile"])),
         "custom_system_prompt": saved.str_or(&["custom_system_prompt"], ""),
         "enable_local_dev_tools": saved.bool_any(&["enable_local_dev_tools"]).unwrap_or(true),
+        "external_agent_mcp_bridge_enabled": external_agent_mcp_bridge_enabled,
         "hooks_enabled": hooks_enabled,
         "plugin_hooks_enabled": plugin_hooks_enabled,
         "hooks_count": hooks_count,
@@ -1715,16 +1735,39 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     let updated_at = raw.str_non_empty(&["updatedAt"]).map(ToString::to_string)
         .or_else(|| raw.i64_any(&["updated_at_ms", "updatedAtMs"]).and_then(chrono::DateTime::<Utc>::from_timestamp_millis).map(|ts| ts.to_rfc3339()))
         .unwrap_or_default();
+    let enabled = raw.bool_any(&["enabled"]).unwrap_or(true);
+    let is_one_shot = raw.bool_any(&["one_shot", "oneShot"]).unwrap_or(false);
+    let run_at_ms = raw.i64_any(&["run_at_ms", "runAtMs"]);
+    let next_ms = if enabled && approved {
+        parse_automation_value(raw, Path::new("."))
+            .and_then(|rec| next_scheduled_at_ms_for_raw(&rec.schedule, Utc::now(), Some(raw)))
+    } else {
+        None
+    };
     let mut obj = json!({
         "id": id, "name": raw.str_non_empty(&["name", "title"]).unwrap_or("Automation"), "url": url, "format": format, "userPrompt": prompt,
         "revision": raw.i64_any(&["revision"]).unwrap_or(1).max(1),
         "frequency": frequency, "weekday": weekday, "time": raw.str_non_empty(&["time"]).unwrap_or("09:00"),
-        "timezone": timezone, "enabled": raw.bool_any(&["enabled"]).unwrap_or(true),
+        "timezone": timezone, "enabled": enabled,
         "updatedAt": updated_at, "scriptApproved": script_approved, "scriptCwd": script_cwd,
         "approvedCapabilities": automation_capabilities(raw, &format), "authorizationApproved": approved, "authorizedAtMs": authorized_at_ms,
         "latestResult": raw.get("latestResult").cloned().unwrap_or(Value::Null),
-        "executionSpec": raw.get("executionSpec").cloned().unwrap_or(Value::Null)
+        "executionSpec": raw.get("executionSpec").cloned().unwrap_or(Value::Null),
+        "nextScheduledAt": next_ms.map(ms_to_rfc3339),
+        "next_scheduled_at_ms": next_ms
     });
+    if is_one_shot {
+        obj["one_shot"] = json!(true);
+        obj["oneShot"] = json!(true);
+    }
+    if let Some(target_ms) = run_at_ms {
+        obj["run_at_ms"] = json!(target_ms);
+        obj["runAtMs"] = json!(target_ms);
+    }
+    if let Some(ws) = raw.str_non_empty(&["workspaceRoot", "workspace_root"]) {
+        obj["workspaceRoot"] = json!(ws);
+        obj["workspace_root"] = json!(ws);
+    }
     obj["authorizationFingerprint"] = match raw.str_non_empty(&["authorizationFingerprint", "authorization_fingerprint"]) {
         Some(fp) => json!(fp),
         None if approved => json!(compute_automation_authorization_fingerprint(&obj)),
@@ -1753,8 +1796,12 @@ pub fn build_dashboard_snapshot(suite: &ModulesSuite) -> Value {
             if let Some(ms) = task_next_ms { earliest_next_ms = Some(match earliest_next_ms { Some(cur) => cur.min(ms), None => ms, }); }
             json!({
                 "sourceId": norm["id"], "name": norm["name"], "format": norm["format"], "enabled": enabled,
+                "one_shot": norm.get("one_shot").and_then(Value::as_bool).unwrap_or(false),
+                "run_at_ms": norm.get("run_at_ms").cloned().unwrap_or(Value::Null),
                 "scheduleFrequency": norm["frequency"], "scheduledTimeISO": norm["time"], "scheduledWeekday": norm["weekday"],
-                "nextScheduledAt": task_next_ms.map(ms_to_rfc3339), "latestResult": norm["latestResult"]
+                "nextScheduledAt": task_next_ms.map(ms_to_rfc3339),
+                "next_scheduled_at_ms": task_next_ms,
+                "latestResult": norm["latestResult"]
             })
         }).collect();
 

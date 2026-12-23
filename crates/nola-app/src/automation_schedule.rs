@@ -27,12 +27,36 @@ pub fn automation_plan_json(req: &Value) -> Value {
             else {
                 continue;
             };
-            let upcoming = compute_upcoming_runs(&rec.schedule, now_ms, zone, count);
-            let next_ms = upcoming.first().copied();
-            let is_due = if rec.enabled {
-                is_automation_due(&rec.schedule, rec.last_run_ms, now_ms, zone)
+            let is_one_shot = raw.bool_any(&["one_shot", "oneShot"]).unwrap_or(false);
+            let (upcoming, next_ms, is_due, valid) = if is_one_shot {
+                let target_ms = raw.i64_any(&["run_at_ms", "runAtMs"]);
+                let next_ms = if rec.enabled {
+                    target_ms.filter(|&t| t > now_ms)
+                } else {
+                    None
+                };
+                let upcoming: Vec<i64> = next_ms.into_iter().collect();
+                let is_due = rec.enabled
+                    && target_ms.is_some_and(|t| {
+                        rec.last_run_ms.is_none_or(|last| last < t) && now_ms >= t
+                    });
+                (upcoming, next_ms, is_due, target_ms.is_some())
             } else {
-                false
+                let rec_zone = if raw.str_non_empty(&["timezone"]).is_some()
+                    || raw.i64_any(&["timezone_offset_secs"]).is_some()
+                {
+                    ScheduleZone::from_input(raw)
+                } else {
+                    zone
+                };
+                let upcoming = compute_upcoming_runs(&rec.schedule, now_ms, rec_zone, count);
+                let next_ms = upcoming.first().copied();
+                let is_due = if rec.enabled {
+                    is_automation_due(&rec.schedule, rec.last_run_ms, now_ms, rec_zone)
+                } else {
+                    false
+                };
+                (upcoming, next_ms, is_due, next_ms.is_some())
             };
             if is_due {
                 due_ids.push(rec.id.clone());
@@ -49,8 +73,10 @@ pub fn automation_plan_json(req: &Value) -> Value {
                 "id": rec.id,
                 "name": rec.name,
                 "enabled": rec.enabled,
+                "one_shot": is_one_shot,
+                "run_at_ms": raw.i64_any(&["run_at_ms", "runAtMs"]),
                 "schedule": rec.schedule,
-                "valid": next_ms.is_some(),
+                "valid": valid,
                 "is_due": is_due,
                 "next_run_ms": next_ms,
                 "upcoming_runs_ms": upcoming,
@@ -63,6 +89,34 @@ pub fn automation_plan_json(req: &Value) -> Value {
             "due_ids": due_ids,
             "earliest_next_run_ms": earliest_next_ms,
             "items": items,
+        });
+    }
+
+    let is_one_shot = req.bool_any(&["one_shot", "oneShot"]).unwrap_or(false)
+        || req.i64_any(&["run_at_ms", "runAtMs"]).is_some();
+    if is_one_shot {
+        let target_ms = req.i64_any(&["run_at_ms", "runAtMs"]);
+        let enabled = req.bool_any(&["enabled"]).unwrap_or(true);
+        let last_run_ms = req.i64_any(&["last_run_ms", "lastRunMs"]);
+        let next_ms = if enabled {
+            target_ms.filter(|&t| t > now_ms)
+        } else {
+            None
+        };
+        let upcoming: Vec<i64> = next_ms.into_iter().collect();
+        let is_due = enabled
+            && target_ms.is_some_and(|t| last_run_ms.is_none_or(|last| last < t) && now_ms >= t);
+        let cron = req.str_non_empty(&["schedule", "cron"]).unwrap_or("");
+        return json!({
+            "ok": target_ms.is_some(),
+            "one_shot": true,
+            "run_at_ms": target_ms,
+            "schedule": cron,
+            "valid": target_ms.is_some(),
+            "now_ms": now_ms,
+            "is_due": is_due,
+            "next_run_ms": next_ms,
+            "upcoming_runs_ms": upcoming,
         });
     }
 

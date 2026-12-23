@@ -369,7 +369,28 @@ struct AppleNotificationCenterView: View {
         guard !item.isRead, item.deliveryState != .scheduled else { return }
         Task { await store.markRead(item) }
     }
-    private func openConversation(_ id: String, from item: MacNotificationInboxItem) { markOpened(item); openWindow(value: id) }
+    private func openConversation(_ id: String, from item: MacNotificationInboxItem) {
+        markOpened(item)
+        MacMainChatNavigationHandoff.pendingSessionID = id
+        if let mainChatWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "nola.main.chat" }) {
+            if mainChatWindow.isMiniaturized { mainChatWindow.deminiaturize(nil) }
+            mainChatWindow.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(
+                name: Notification.Name("NolaMacOpenConversationInMainChat"),
+                object: nil,
+                userInfo: ["sessionId": id]
+            )
+        } else {
+            openWindow(id: "chat")
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(
+                name: Notification.Name("NolaMacOpenConversationInMainChat"),
+                object: nil,
+                userInfo: ["sessionId": id]
+            )
+        }
+    }
     private func selectableRow(_ item: MacNotificationInboxItem) -> some View {
         Button { selection = item.id; compactDetailIsPresented = true; markOpened(item) } label: {
             row(item).contentShape(Rectangle())

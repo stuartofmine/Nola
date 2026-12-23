@@ -49,6 +49,7 @@
         type OrchestrationWorkDiff,
     } from '../lib/v2Chat';
     import WorkspaceWorktreesPanel from '../components/WorkspaceWorktreesPanel.svelte';
+    import HeterogeneousVerifyPanel from '../components/HeterogeneousVerifyPanel.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
@@ -107,6 +108,7 @@
     let showCheckpoints = $state(false);
     let showWorktrees = $state(false);
     let showOrchestration = $state(false);
+    let showVerify = $state(untrack(() => location.read().searchParams.get('verify') === '1'));
 
     const diffMap = (text?: string | null) => new Map(parseUnifiedDiffByFile(text).map(item => [item.path, item]));
     const stagedDiffMap = $derived(diffMap(review?.staged.text));
@@ -470,6 +472,9 @@
                     <button type="button" class="pill-toggle" class:active={showWorktrees} aria-expanded={showWorktrees} onclick={() => (showWorktrees = !showWorktrees)}>
                         <span>{t($locale, 'chatInspector.worktrees')}</span>
                     </button>
+                    <button type="button" class="pill-toggle" class:active={showVerify} aria-expanded={showVerify} onclick={() => (showVerify = !showVerify)}>
+                        <span>{t($locale, 'verifyRuntime.toggle')}</span>
+                    </button>
                     {#if orchestrationRuns.length}
                         <button type="button" class="pill-toggle" class:active={showOrchestration} aria-expanded={showOrchestration} onclick={() => (showOrchestration = !showOrchestration)}>
                             <span>{t($locale, 'chatInspector.orchestrationTitle')}</span>
@@ -529,6 +534,12 @@
         {#if showWorktrees}
             <section class="collapsible-drawer" aria-label={t($locale, 'chatInspector.worktrees')}>
                 <WorkspaceWorktreesPanel onchanged={() => void load()} />
+            </section>
+        {/if}
+
+        {#if showVerify}
+            <section class="collapsible-drawer verify-drawer" aria-label={t($locale, 'verifyRuntime.title')}>
+                <HeterogeneousVerifyPanel conversationId={selected} repoRoot={review?.root ?? ''} />
             </section>
         {/if}
 
@@ -814,9 +825,9 @@
 </section>
 
 <style>
-    .workspace-review { min-width: 0; }
+    .workspace-review { min-width: 0; max-width: 100%; overflow-x: clip; }
     .review-page-header { padding-bottom: 12px; }
-    .review-page-content { padding-top: 8px; gap: 14px; }
+    .review-page-content { padding-top: 8px; gap: 14px; grid-template-columns: minmax(0, 1fr); min-width: 0; max-width: 100%; }
     .review-page-content.hosted-in-workspace { padding-top: 16px; }
     .embedded-review { display: grid; gap: 12px; }
     .review-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -829,7 +840,17 @@
     .diff-header-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .summary-bar,
     .collapsible-drawer,
-    .review-workbench { border: 1px solid var(--glass-rim); border-radius: var(--radius-panel); background: var(--surface); }
+    .review-workbench {
+        border: 1px solid var(--glass-rim);
+        border-radius: var(--radius-panel);
+        background: color-mix(in srgb, var(--glass-bg) 86%, transparent);
+        backdrop-filter: blur(20px) saturate(170%);
+        -webkit-backdrop-filter: blur(20px) saturate(170%);
+        box-shadow: var(--glass-inset-highlight), var(--surface-shadow);
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
     .summary-controls,
     .summary-drawer-toggles,
     .summary-actions,
@@ -837,8 +858,8 @@
     .orch-item-meta { display: flex; flex-wrap: wrap; align-items: center; }
 
     /* Top Summary Bar */
-    .summary-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 16px; }
-    .summary-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; flex: 1 1 260px; }
+    .summary-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 16px; overflow: hidden; }
+    .summary-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; max-width: 100%; flex: 1 1 220px; }
     .workspace-path-pill {
         display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
         padding: 4px 10px 4px 6px; border-radius: 999px; border: 1px solid var(--hairline);
@@ -867,6 +888,15 @@
     }
     .pill-toggle.active,
     .diff-tool-btn.active { background: var(--accent-subtle); border-color: var(--outline); color: var(--content); font-weight: 600; }
+    :global(:root[data-appearance='dark']) .collapsible-drawer.verify-drawer {
+        background: rgba(14, 19, 32, 0.78);
+        border-color: rgba(129, 140, 248, 0.22);
+    }
+    :global(:root[data-appearance='dark']) .pill-toggle.active {
+        background: rgba(59, 130, 246, 0.22);
+        border-color: rgba(96, 165, 250, 0.55);
+        color: #dbeafe;
+    }
     .pill-count {
         display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
         padding: 0 5px; border-radius: 999px; background: var(--surface-subtle); border: 1px solid var(--hairline);
@@ -879,7 +909,7 @@
     .status-banner.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
 
     /* Collapsible Drawers */
-    .collapsible-drawer { display: grid; gap: 10px; padding: 14px 16px; }
+    .collapsible-drawer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 14px 16px; overflow: hidden; }
     .drawer-head { display: flex; align-items: center; gap: 8px; }
     .drawer-head h3 { margin: 0; font-size: 0.875rem; font-weight: 600; }
     .checkpoint-list,

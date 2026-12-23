@@ -992,7 +992,7 @@ fn check_conversation_revision(store: &Store, id: &str, expected: Option<i64>) -
 
 fn stored_event_role(ev: &nola_store::StoredEvent) -> &str {
     ev.payload.str_any(&["role"]).unwrap_or(match ev.kind.as_str() {
-        "user_message" => "user",
+        "user_message" | "chat_user" | "messaging_inbound" => "user",
         "tool_result" => "tool",
         _ => "assistant",
     })
@@ -2450,7 +2450,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let terminal = obs_state.get("terminal").cloned().filter(|v| !v.is_null());
             let run_status = run_rec.as_ref().and_then(|r| r.str_any(&["status"])).map(ToString::to_string);
             let worker_kind = latest_worker.as_ref().and_then(|w| w.str_any(&["kind"]));
-            let phase = if terminal.is_some() || matches!(run_status.as_deref(), Some("completed" | "failed" | "cancelled")) {
+            let phase = if terminal.is_some() || matches!(run_status.as_deref(), Some("completed" | "succeeded" | "failed" | "cancelled")) {
                 "terminal"
             } else if run_status.as_deref() == Some("launch_failed") || worker_kind == Some("launch_failed") {
                 "launch_failed"
@@ -5149,6 +5149,58 @@ fn put_product_setting_impl(store: &Store, args: &Value, require_check: bool) ->
         crate::config::save_applied_config(store, &cfg).map_err(|msg| ("storage_error", msg))?;
         val = crate::config::image_model_setting_value(&cfg.llm);
         val_json_str = serde_json::to_string(&val).unwrap_or_else(|_| "{}".into());
+    } else if key == crate::execution_backends::PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE {
+        if let Some(enabled) = val.as_bool().or_else(|| val.get("value").and_then(Value::as_bool)) {
+            let mut merged = store.get_kv("agent_settings").ok().flatten().unwrap_or_else(|| json!({}));
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("external_agent_mcp_bridge_enabled".to_string(), json!(enabled));
+                let _ = store.set_kv("agent_settings", &merged);
+            }
+            let _ = store.set_kv(key, &json!(enabled));
+            crate::execution_backends::set_cached_external_mcp_bridge_enabled(enabled);
+            crate::web_api::invalidate_read_caches(store.instance_id());
+        }
+    } else if key == "assistant.hooks.enabled" {
+        if let Some(enabled) = val.as_bool().or_else(|| val.get("value").and_then(Value::as_bool)) {
+            let mut merged = store.get_kv("agent_settings").ok().flatten().unwrap_or_else(|| json!({}));
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("hooks_enabled".to_string(), json!(enabled));
+                let _ = store.set_kv("agent_settings", &merged);
+            }
+            let _ = store.set_kv("assistant.hooks.enabled", &json!(enabled));
+            crate::web_api::invalidate_read_caches(store.instance_id());
+        }
+    } else if key == "assistant.hooks.plugin_enabled" {
+        if let Some(enabled) = val.as_bool().or_else(|| val.get("value").and_then(Value::as_bool)) {
+            let mut merged = store.get_kv("agent_settings").ok().flatten().unwrap_or_else(|| json!({}));
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("plugin_hooks_enabled".to_string(), json!(enabled));
+                let _ = store.set_kv("agent_settings", &merged);
+            }
+            let _ = store.set_kv("assistant.hooks.plugin_enabled", &json!(enabled));
+            crate::web_api::invalidate_read_caches(store.instance_id());
+        }
+    } else if key == "assistant.memory.enabled" {
+        if let Some(enabled) = val.as_bool().or_else(|| val.get("value").and_then(Value::as_bool)) {
+            let mut merged = store.get_kv("agent_settings").ok().flatten().unwrap_or_else(|| json!({}));
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("auto_recall_memory".to_string(), json!(enabled));
+                let _ = store.set_kv("agent_settings", &merged);
+            }
+            let _ = store.set_kv("assistant_memory_default", &json!({"enabled": enabled}));
+            crate::web_api::invalidate_read_caches(store.instance_id());
+        }
+    } else if key == "assistant.default_permission_profile" {
+        if let Some(raw_profile) = val.as_str().or_else(|| val.get("value").and_then(Value::as_str)) {
+            let profile = nola_types::PermissionProfile::parse_strict(raw_profile)
+                .map_err(|_| ("invalid_argument", format!("invalid permission profile '{raw_profile}'")))?;
+            let mut merged = store.get_kv("agent_settings").ok().flatten().unwrap_or_else(|| json!({}));
+            if let Some(obj) = merged.as_object_mut() {
+                obj.insert("permission_profile".to_string(), json!(profile.as_str()));
+                let _ = store.set_kv("agent_settings", &merged);
+            }
+            crate::web_api::invalidate_read_caches(store.instance_id());
+        }
     }
     let next_rev = stored_rev + 1;
     let ts = pick_i64(&[input, args], &["updated_at_ms"]).unwrap_or_else(now_ms);

@@ -1669,4 +1669,24 @@
     <string name="models_subagent_routing_load_failed">无法加载子代理路由设置。</string>
     <string name="models_subagent_routing_save_failed">无法保存子代理路由设置。</string>
     <string name="models_subagent_routing_custom">%1$s（自定义）</string>
+    <string name="information_search_placeholder">搜索记忆、知识点或数据源</string>
+    <string name="information_sources_and_connections">数据源与连接</string>
+    <string name="information_connected_count">%1$d 个已连接</string>
+    <string name="information_host_unpaired">未连接宿主机</string>
+    <string name="information_host_connect_hint">去连接</string>
+    <string name="information_host_connected">已连接</string>
+    <string name="information_source_synced">同步正常</string>
+    <string name="information_source_needs_attention">需重新授权</string>
+    <string name="information_recent_highlights">近期沉淀</string>
+    <string name="information_tag_memory">记忆</string>
+    <string name="information_tag_knowledge">知识</string>
+    <string name="information_tag_source">数据</string>
+    <string name="information_search_empty">未找到匹配的记忆、知识点或数据源</string>
+    <string name="activity_tab_running">运行中</string>
+    <string name="activity_tab_automation">自动化</string>
+    <string name="activity_section_briefings">例行汇报</string>
+    <string name="activity_manage_rules">管理规则</string>
+    <string name="activity_tag_briefing">汇报</string>
+    <string name="activity_tag_automation">自动化</string>
+    <string name="activity_tag_highlight">关注</string>
 </resources>

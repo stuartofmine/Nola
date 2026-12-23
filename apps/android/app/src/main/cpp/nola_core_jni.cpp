@@ -122,6 +122,7 @@ JNI_METHOD(jbyteArray, ApplicationIntelligenceSnapshot)(JNIEnv* env, jobject, jl
 }
 
 JNI_METHOD(jboolean, ApplicationIntelligenceClear)(JNIEnv*, jobject, jlong handle) {
+    if (!handle) return JNI_FALSE;
     auto* application = from_handle<NolaCoreApplication>(handle);
     return nola_core_application_intelligence_clear(application) ? JNI_TRUE : JNI_FALSE;
 }
@@ -131,6 +132,7 @@ JNI_METHOD(jlong, ChildPumpStart)(JNIEnv* env, jobject, jlong handle, jbyteArray
 }
 
 JNI_METHOD(jlong, MobileMcpRetain)(JNIEnv*, jobject, jlong handle) {
+    if (!handle) return 0;
     auto* host = nola_core_mobile_mcp_retain(from_handle<NolaCoreApplication>(handle));
     return static_cast<jlong>(reinterpret_cast<std::intptr_t>(host));
 }

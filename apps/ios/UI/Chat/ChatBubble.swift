@@ -775,13 +775,25 @@ struct ChatBubble: View {
                         default: return true
                         }
                     })
-                    ForEach(segments) { segment in
+                    ForEach(Array(segments.enumerated()), id: \.element.id) { segmentIndex, segment in
                         if segment.kind == .process {
+                            let segmentHasStartedText: Bool = if hasCanonicalText {
+                                segments.dropFirst(segmentIndex + 1).contains { later in
+                                    later.parts.contains { part in
+                                        if case .text(let text) = part {
+                                            return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                        }
+                                        return false
+                                    }
+                                }
+                            } else {
+                                runtime.hasContent
+                            }
                             let segmentIsLive = ChatExecutionProcessPolicy.isSegmentLive(segment, in: segments, runActive: runtime.isActive)
-                                || (runtime.isActive && !hasStartedText && segment.parts.allSatisfy { if case .reasoning = $0 { return true }; return false })
+                                || (runtime.isActive && !segmentHasStartedText && segment.parts.allSatisfy { if case .reasoning = $0 { return true }; return false })
                             ChatCanonicalExecutionProcess(
                                 parts: segment.parts, events: message.hostToolEvents, activities: message.traceActivities,
-                                isLive: segmentIsLive, hasStartedText: hasStartedText,
+                                isLive: segmentIsLive, hasStartedText: segmentHasStartedText,
                                 expanded: processExpansion(segment.parts, live: segmentIsLive),
                                 toolExpanded: { toolExpansion($0, technical: false) },
                                 technicalExpanded: { toolExpansion($0, technical: true) },

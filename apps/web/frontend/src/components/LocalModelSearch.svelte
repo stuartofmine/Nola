@@ -359,17 +359,22 @@
                             </p>
                             {#if activeDl}
                                 {@const pct = downloadPercentFor(activeDl)}
+                                {@const metricParts = [
+                                    (activeDl.totalBytes ?? 0) > 0
+                                        ? `${formatUnifiedGb(activeDl.downloadedBytes, $locale)} / ${formatUnifiedGb(activeDl.totalBytes ?? 0, $locale)}`
+                                        : activeDl.downloadedBytes > 0
+                                            ? formatUnifiedGb(activeDl.downloadedBytes, $locale)
+                                            : '',
+                                    activeDl.speedBytesPerSec && activeDl.speedBytesPerSec > 1024
+                                        ? `${modelByteSize(activeDl.speedBytesPerSec, $locale)}/s`
+                                        : '',
+                                ].filter(Boolean)}
                                 <div class="candidate-progress" aria-live="polite">
                                     <div class="candidate-progress-meta tabular">
                                         <span>{downloadPhaseLabel(activeDl.status)}{#if (activeDl.totalBytes ?? 0) > 0 || pct > 0} · {pct}%{/if}</span>
-                                        <span class="muted">
-                                            {#if (activeDl.totalBytes ?? 0) > 0}
-                                                {formatUnifiedGb(activeDl.downloadedBytes, $locale)} / {formatUnifiedGb(activeDl.totalBytes ?? 0, $locale)}
-                                            {/if}
-                                            {#if activeDl.speedBytesPerSec && activeDl.speedBytesPerSec > 1024}
-                                                {' · '}{modelByteSize(activeDl.speedBytesPerSec, $locale)}/s
-                                            {/if}
-                                        </span>
+                                        {#if metricParts.length}
+                                            <span class="muted">{metricParts.join(' · ')}</span>
+                                        {/if}
                                     </div>
                                     <progress aria-label={t($locale, 'models.downloadProgress')} max={activeDl.totalBytes || 1} value={(activeDl.totalBytes ?? 0) > 0 ? activeDl.downloadedBytes : undefined}></progress>
                                 </div>

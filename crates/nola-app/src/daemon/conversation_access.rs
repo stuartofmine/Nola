@@ -75,6 +75,28 @@ pub(crate) fn command(store: &Store, args: &Value, write: bool) -> Result<Value,
                 if let Some((group, allowed)) = toggle {
                     if allowed {
                         groups.remove(&group);
+                        if group == "memory" {
+                            // Explicitly enabling long-term memory permission in a conversation
+                            // should also enable per-conversation memory recall so the model
+                            // actually perceives long-term memory even when the global default is off.
+                            let settings_key = format!("conv_settings:{id}");
+                            let existing_raw = tx.get_kv(&settings_key)?;
+                            let was_string = matches!(existing_raw, Some(Value::String(_)));
+                            let mut obj = match existing_raw {
+                                Some(Value::Object(map)) => map,
+                                Some(Value::String(ref s)) => serde_json::from_str::<serde_json::Map<String, Value>>(s).unwrap_or_default(),
+                                _ => serde_json::Map::new(),
+                            };
+                            if obj.get("memoryEnabledOverride").and_then(Value::as_bool) != Some(true) {
+                                obj.insert("memoryEnabledOverride".into(), json!(true));
+                                let updated = if was_string {
+                                    Value::String(serde_json::to_string(&obj).unwrap_or_else(|_| "{}".into()))
+                                } else {
+                                    Value::Object(obj)
+                                };
+                                tx.set_kv(&settings_key, &updated)?;
+                            }
+                        }
                     } else {
                         groups.insert(group);
                     }

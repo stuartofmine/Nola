@@ -80,7 +80,7 @@ nonisolated struct MacModelAcquisitionEvent: Decodable, Sendable {
 
     let engineStatus: EngineStatus?
     let setup: SetupResult?
-    let phase: String?
+    let phase, status: String?
     let percent, speedBytesPerSec: Double?
     let error: String?
     let hardware: Hardware?
@@ -311,6 +311,20 @@ final class MacLocalModelAcquisition: ObservableObject {
         return gb < 0.1 ? "\(Int((Double(bytes) / 1_000_000.0).rounded())) MB" : gb.formatted(.number.precision(.fractionLength(0...1))) + " GB"
     }
 
+    static func formatSpeed(_ bytesPerSecond: Double) -> String {
+        guard bytesPerSecond.isFinite, bytesPerSecond > 0 else { return "< 1 KB/s" }
+        if bytesPerSecond < 1_000_000 {
+            let kb = Int((bytesPerSecond / 1_000.0).rounded())
+            return kb < 1 ? "< 1 KB/s" : "\(kb) KB/s"
+        }
+        if bytesPerSecond < 1_000_000_000 {
+            let mb = bytesPerSecond / 1_000_000.0
+            return String(format: "%.1f MB/s", mb)
+        }
+        let gb = bytesPerSecond / 1_000_000_000.0
+        return String(format: "%.2f GB/s", gb)
+    }
+
     static func formatETA(_ seconds: Double?) -> String? {
         guard let seconds, seconds.isFinite, seconds >= 1 else { return nil }
         let f = DateComponentsFormatter()
@@ -483,19 +497,27 @@ final class MacLocalModelAcquisition: ObservableObject {
             defer { downloadTasks.removeValue(forKey: key) }
             do {
                 let response = try await client.confirm(engine: engine, source: source, candidate: candidate) { update in
-                    guard var current = self.activeDownloads[key], current.status.isActive,
-                          let done = update.downloadedBytes, let size = update.totalBytes else { return }
+                    guard var current = self.activeDownloads[key], current.status.isActive else { return }
+                    guard update.downloadedBytes != nil || update.totalBytes != nil || update.status != nil || update.phase != nil || update.speedBytesPerSec != nil else { return }
+                    let done = update.downloadedBytes ?? current.receivedBytes
+                    let size = max(update.totalBytes ?? current.totalBytes, done)
                     current.receivedBytes = done; current.totalBytes = size
-                    if size > 0 && done >= size {
+                    let isVerifying = update.status == "verifying" || update.phase == "verifying"
+                    if isVerifying || (size > 0 && done >= size && update.totalBytes != nil) {
                         current.status = .verifying; current.estimatedRemainingSeconds = nil
                     } else {
                         current.status = .downloading
                         let elapsed = Date().timeIntervalSince(startedAt)
-                        if elapsed >= 0.25 && done > 0 {
-                            let speed = Double(done) / elapsed
-                            current.speedBytesPerSecond = speed
-                            current.estimatedRemainingSeconds = (size > done && speed > 0) ? Double(size - done) / speed : nil
+                        let speed: Double
+                        if let reported = update.speedBytesPerSec, reported.isFinite, reported > 0 {
+                            speed = reported
+                        } else if elapsed >= 0.25 && done > 0 {
+                            speed = Double(done) / elapsed
+                        } else {
+                            speed = current.speedBytesPerSecond
                         }
+                        current.speedBytesPerSecond = speed
+                        current.estimatedRemainingSeconds = (size > done && speed > 0) ? Double(size - done) / speed : nil
                     }
                     self.activeDownloads[key] = current
                 }

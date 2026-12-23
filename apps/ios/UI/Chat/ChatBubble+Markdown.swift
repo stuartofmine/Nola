@@ -807,7 +807,7 @@ struct SelectableMessageText: UIViewRepresentable {
             reveal = state
             guard let first = state.segments.first, let last = state.segments.last else { return }
             let text = state.text
-            var cursor = text.index(text.endIndex, offsetBy: first.range.lowerBound - last.range.upperBound)
+            guard var cursor = text.index(text.endIndex, offsetBy: first.range.lowerBound - last.range.upperBound, limitedBy: text.startIndex) else { return }
             var previous: TimeInterval?
             for segment in state.segments {
                 let elapsed = now.timeIntervalSince(segment.startedAt), step = AppleStreamingRevealTiming.glyphsPerDraw
@@ -815,7 +815,7 @@ struct SelectableMessageText: UIViewRepresentable {
                     let end = text.index(cursor, offsetBy: min(step, segment.range.count - index), limitedBy: text.endIndex) ?? text.endIndex
                     let range = NSRange(cursor..<end, in: text)
                     cursor = end
-                    guard range.length > 0, NSMaxRange(range) <= view.textStorage.length else { continue }
+                    guard range.length > 0, NSMaxRange(range) <= view.textStorage.length, range.location < source.length else { continue }
                     let remaining = AppleStreamingRevealTiming.remaining(elapsed: elapsed,
                         position: Double(index) / Double(max(1, segment.range.count - 1)),
                         completionElapsed: completion, precedingElapsed: previous)
@@ -873,7 +873,10 @@ struct SelectableMessageText: UIViewRepresentable {
             var offset = 0
             for run in value.runs {
                 let length = String(value[run.range].characters).utf16.count
-                let range = NSRange(location: offset, length: length); offset += length
+                guard offset < mutable.length else { break }
+                let clampedLen = min(length, mutable.length - offset)
+                let range = NSRange(location: offset, length: clampedLen); offset += length
+                guard clampedLen > 0 else { continue }
                 var face = run.swiftUI.font ?? font ?? .body
                 let intent = run.inlinePresentationIntent ?? []
                 if intent.contains(.code) { face = face.monospaced() }

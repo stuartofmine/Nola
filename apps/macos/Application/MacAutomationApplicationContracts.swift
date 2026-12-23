@@ -81,6 +81,10 @@ protocol MacAutomationApplicationClient: Sendable {
     func reconcileAutomations(
         _ input: MacCanonicalReconcileAutomationsInput
     ) throws -> [MacCanonicalAutomation]
+    func updateCoreAutomation(id: String, fields: [String: MacCanonicalJSONValue]) throws
+    func authorizeCoreAutomation(id: String, approvedCapabilities: [String]?, isScript: Bool) throws
+    func setCoreAutomationEnabled(id: String, enabled: Bool) throws
+    func deleteCoreAutomation(id: String) throws
     func listAutomations() throws -> [MacCanonicalAutomation]
     func enqueueAutomationRun(
         _ input: MacCanonicalAutomationRun

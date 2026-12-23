@@ -1660,4 +1660,24 @@
     <string name="models_subagent_routing_load_failed">서브에이전트 라우팅 설정을 불러올 수 없습니다.</string>
     <string name="models_subagent_routing_save_failed">서브에이전트 라우팅 설정을 저장할 수 없습니다.</string>
     <string name="models_subagent_routing_custom">%1$s (사용자 지정)</string>
+    <string name="information_search_placeholder">기억, 지식 또는 데이터 소스 검색</string>
+    <string name="information_sources_and_connections">데이터 소스 및 연결</string>
+    <string name="information_connected_count">%1$d개 연결됨</string>
+    <string name="information_host_unpaired">호스트 미연결</string>
+    <string name="information_host_connect_hint">연결</string>
+    <string name="information_host_connected">연결됨</string>
+    <string name="information_source_synced">동기화됨</string>
+    <string name="information_source_needs_attention">확인 필요</string>
+    <string name="information_recent_highlights">최근 정리</string>
+    <string name="information_tag_memory">기억</string>
+    <string name="information_tag_knowledge">지식</string>
+    <string name="information_tag_source">데이터</string>
+    <string name="information_search_empty">일치하는 기억, 지식 또는 데이터 소스가 없습니다</string>
+    <string name="activity_tab_running">실행 중</string>
+    <string name="activity_tab_automation">자동화</string>
+    <string name="activity_section_briefings">정기 브리핑</string>
+    <string name="activity_manage_rules">규칙 관리</string>
+    <string name="activity_tag_briefing">브리핑</string>
+    <string name="activity_tag_automation">자동화</string>
+    <string name="activity_tag_highlight">관심</string>
 </resources>

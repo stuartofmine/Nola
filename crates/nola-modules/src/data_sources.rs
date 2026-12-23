@@ -62,8 +62,8 @@ fn check_single_path_sensitive(path: &Path) -> bool {
     let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     let trimmed = norm.trim_end_matches('/');
     const SYSTEM_SENSITIVE_PREFIXES: &[&str] = &[
-        "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/master.passwd",
-        "/private/etc/shadow", "/private/etc/gshadow", "/private/etc/sudoers", "/private/etc/sudoers.d", "/private/etc/master.passwd",
+        "/etc/passwd", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/master.passwd",
+        "/private/etc/passwd", "/private/etc/shadow", "/private/etc/gshadow", "/private/etc/sudoers", "/private/etc/sudoers.d", "/private/etc/master.passwd",
     ];
     if SYSTEM_SENSITIVE_PREFIXES.iter().any(|p| trimmed == *p || trimmed.starts_with(&format!("{p}/"))) {
         return true;
@@ -79,7 +79,11 @@ fn check_single_path_sensitive(path: &Path) -> bool {
             return true;
         }
         if seg == ".config" && next.is_some_and(|n| matches!(n, "gcloud" | "gh" | "aws" | "kube")) { return true; }
-        if seg == "library" && next == Some("keychains") { return true; }
+        if seg == "library" && next.is_some_and(|n| matches!(n, "keychains" | "messages" | "mail" | "cookies" | "safari")) {
+            return true;
+        }
+        if seg == "google" && next == Some("chrome") { return true; }
+        if seg == "firefox" && next == Some("profiles") { return true; }
     }
     if let Some(file_name) = components.last() {
         let is_env_template = matches!(file_name.as_str(), ".env.example" | ".env.sample" | ".env.template" | ".env.dist" | ".env.schema");
@@ -576,7 +580,12 @@ pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u6
         }
         "imap" => {
             let secret = load_data_source_secret_from_store(store, source_id);
-            let spec = crate::imap_source::parse_imap_spec(location_str, &raw["metadata"], secret.as_deref())?;
+            let meta = if raw["metadata"].as_object().is_some_and(|m| !m.is_empty()) {
+                &raw["metadata"]
+            } else {
+                raw.pointer("/configuration/parameters").unwrap_or(&raw["metadata"])
+            };
+            let spec = crate::imap_source::parse_imap_spec(location_str, meta, secret.as_deref())?;
             let fetched = crate::imap_source::fetch_recent_imap_messages(&spec)?;
             for msg in &fetched.messages {
                 let doc = format!("# {}\nFrom: {}\nTo: {}\nDate: {}\nMailbox: {}\n\n{}", msg.subject, msg.from, msg.to, msg.date, fetched.mailbox, msg.body);
@@ -750,8 +759,27 @@ impl ToolHandler for DataSourceManageTool {
                     metadata: args.get("metadata").cloned().unwrap_or_else(|| json!({})),
                     usage_count: 0, updated_at_ms: now_ms(),
                 };
-                if is_local_source_kind(&rec.kind) && !rec.location.trim().is_empty() && is_sensitive_local_path(Path::new(rec.location.trim())) {
-                    return err_tool("sensitive_path_denied", format!("refused to register sensitive local path: {}", rec.location));
+                if is_local_source_kind(&rec.kind) && !rec.location.trim().is_empty() {
+                    let loc_path = Path::new(rec.location.trim());
+                    if is_sensitive_local_path(loc_path) {
+                        return err_tool("sensitive_path_denied", format!("refused to register sensitive local path: {}", rec.location));
+                    }
+                    let ws_canon = canonicalize_best_effort(&self.suite.workspace_root);
+                    let target_canon = if loc_path.is_absolute() {
+                        canonicalize_best_effort(loc_path)
+                    } else {
+                        canonicalize_best_effort(&self.suite.workspace_root.join(loc_path))
+                    };
+                    if let (Some(ws), Some(target)) = (ws_canon, target_canon) {
+                        if !target.starts_with(&ws) {
+                            return err_tool(
+                                "workspace_boundary_denied",
+                                format!("refused to register local path outside workspace root: {}", rec.location),
+                            );
+                        }
+                    } else {
+                        return err_tool("invalid_source_location", format!("cannot resolve local path: {}", rec.location));
+                    }
                 }
                 match self.suite.store.insert_module_record(KIND_DATA_SOURCE, &rec.id, &rec) {
                     Ok(false) => err_tool("conflict", "Source ID already exists"),
@@ -772,7 +800,17 @@ impl ToolHandler for DataSourceManageTool {
                     Ok(records) => {
                         let items: Vec<DataSourceRecord> = records.into_iter()
                             .filter(|r| matches!(access.disabled_reason(r), Ok(None)))
-                            .filter_map(|mut r| { r["location"] = json!(source_location(&r)); serde_json::from_value(r).ok() })
+                            .filter_map(|mut r| {
+                                r["location"] = json!(source_location(&r));
+                                if let Some(meta) = r.get_mut("metadata").and_then(Value::as_object_mut) {
+                                    meta.remove("headers");
+                                    meta.remove("password");
+                                    meta.remove("secret");
+                                    meta.remove("apiKey");
+                                    meta.remove("api_key");
+                                }
+                                serde_json::from_value(r).ok()
+                            })
                             .collect();
                         let count = items.len();
                         ok_json(json!({"count": count, "data_sources": items}), format!("Listed {count} data source(s)"))
@@ -782,6 +820,12 @@ impl ToolHandler for DataSourceManageTool {
             }
             "index" => {
                 let id = match a.req_str("id") { Ok(v) => v, Err(e) => return e };
+                if let Ok(Some(record)) = self.suite.get_record::<Value>(KIND_DATA_SOURCE, id) {
+                    let kind_norm = connector_kind(record["kind"].as_str().unwrap_or_default());
+                    if matches!(kind_norm, "http" | "rss" | "imap") && !ctx.network_allowed {
+                        return err_tool("network_denied", "Network access is disabled for this conversation; cannot index remote data source.");
+                    }
+                }
                 match index_data_source(&self.suite.store, id) {
                     Ok(n) => ok_json(json!({"id": id, "indexed": true, "chunk_count": n}), format!("Indexed data source '{id}' ({n} chunk(s))")),
                     Err(e) => err_tool("ds_index_error", e),
@@ -799,6 +843,10 @@ impl ToolHandler for DataSourceManageTool {
                 let Ok(Some(record)) = self.suite.get_record::<Value>(KIND_DATA_SOURCE, id) else {
                     return err_tool("not_found", "Data source not found");
                 };
+                let kind_norm = connector_kind(record["kind"].as_str().unwrap_or_default());
+                if matches!(kind_norm, "http" | "rss" | "imap") && !ctx.network_allowed {
+                    return err_tool("network_denied", "Network access is disabled for this conversation; cannot test remote data source.");
+                }
                 let probe = test_data_source_connection_with_secret(&record, load_data_source_secret_from_store(&self.suite.store, id).as_deref());
                 if probe["ok"].as_bool() == Some(true) {
                     ok_json(probe, "Data source connection verified")

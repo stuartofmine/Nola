@@ -79,6 +79,7 @@ mod helpers;
 mod interactions;
 mod model_inventory;
 mod network_guard;
+mod workers;
 fn paired_ui_queue_key(conversation: &str, client: &str) -> String { format!("ui_queue:{}", json!([conversation, client])) }
 
 /// Dispatch a canonical daemon command over HTTP, mapping daemon error codes to HTTP status codes.
@@ -705,8 +706,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let method_str = method_as_str(&method);
 
     let is_gateway_route = path.starts_with("/gateway/v1/");
+    let is_worker_route = path.starts_with("/api/workers/");
+    let is_verify_control_route = path.starts_with("/api/verify/");
+    let has_worker_bearer = workers::extract_worker_bearer(&req).is_some();
     let is_native_browser_host_route = matches!(path, "/api/native-browser/host/poll" | "/api/native-browser/host/result");
     let is_inbound_webhook_route = is_inbound_webhook_path(path);
+
+    if has_worker_bearer && !is_worker_route {
+        let _ = respond_json(
+            req,
+            403,
+            &json!({"ok": false, "error": "worker_token_scope_denied"}),
+        );
+        return;
+    }
 
     if is_native_browser_host_route {
         if !validate_native_browser_token_with_store(&req, Some(&store)) {
@@ -717,7 +730,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             return;
         }
-    } else if !is_gateway_route && !is_inbound_webhook_route {
+    } else if !is_gateway_route && !is_inbound_webhook_route && !is_worker_route {
         if let Err(reason) = validate_same_origin(&req) {
             let _ = respond_json(
                 req,
@@ -735,6 +748,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             return;
         }
     };
+
+    if is_worker_route {
+        workers::handle_worker_route(req, &store, &method, path, &raw_body);
+        return;
+    }
     let is_public_api = matches!(
         path,
         "/api/health" | "/api/web/session" | "/api/web/login" | "/api/login"
@@ -758,8 +776,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     // when NOLA_WEB_ACCESS_TOKEN is not set. Never bypass auth on `/api/mobile/*` or when
     // explicit auth credentials (`Authorization` / `X-Nola-Mobile-Auth`) were presented.
     let has_explicit_auth = header_value(&req, "x-nola-mobile-auth").is_some() || header_value(&req, "authorization").is_some();
-    let local_trust = !tailcat.ingress && compute_local_trust(loopback, env_token_override, raw_path, has_explicit_auth);
-    let plan_local_trust = local_trust && header_value(&req, "host").is_some_and(chatgpt_plan::is_loopback_host);
+    let is_loopback_host_header = header_value(&req, "host").is_some_and(chatgpt_plan::is_loopback_host);
+    let local_trust = !tailcat.ingress
+        && is_loopback_host_header
+        && compute_local_trust(loopback, env_token_override, raw_path, has_explicit_auth);
+    let plan_local_trust = local_trust;
     if !local_trust && path.starts_with("/api/") && !is_public_api && !req_authenticated {
         let _ = respond_json(req, 401, &json!({"error": "unauthorized"}));
         return;
@@ -797,6 +818,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     // --- Model Gateway Reverse Proxy (/gateway/v1/*) ---
     if is_gateway_route {
         handle_gateway_route(req, &store, &suite, &method, path, query, &raw_body);
+        return;
+    }
+
+    // --- RFC-001 Heterogeneous Verification Control Plane (/api/verify/*) ---
+    if is_verify_control_route {
+        workers::handle_verify_control_route(req, &store, &suite.workspace_root, &method, path, &body, crypto_tok);
         return;
     }
 
@@ -2158,11 +2185,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let display_name = found.str_non_empty(&["displayName", "filename", "name"]).unwrap_or("document.pdf");
             if let Some(raw_bytes) = extract_resource_raw_bytes(&found) {
                 let safe_name: String = display_name.chars().filter(|c| *c != '"' && *c != '\\' && !c.is_control()).take(200).collect();
-                let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes())
-                    .unwrap_or_else(|_| Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..]).unwrap());
-                let cd = Header::from_bytes(&b"Content-Disposition"[..], format!("inline; filename=\"{safe_name}\"").as_bytes()).unwrap();
+                let mime_lc = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                let safe_inline = matches!(
+                    mime_lc.as_str(),
+                    "application/pdf" | "image/png" | "image/jpeg" | "image/webp" | "image/gif" | "text/plain"
+                );
+                let served_mime = if safe_inline { mime_lc.as_str() } else { "application/octet-stream" };
+                let disposition = if safe_inline {
+                    format!("inline; filename=\"{safe_name}\"")
+                } else {
+                    format!("attachment; filename=\"{safe_name}\"")
+                };
+                let ct = Header::from_bytes(&b"Content-Type"[..], served_mime.as_bytes()).unwrap();
+                let cd = Header::from_bytes(&b"Content-Disposition"[..], disposition.as_bytes()).unwrap();
                 let nosniff = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
-                let _ = req.respond(Response::from_data(raw_bytes).with_status_code(StatusCode(200)).with_header(ct).with_header(cd).with_header(nosniff));
+                let csp = Header::from_bytes(&b"Content-Security-Policy"[..], &b"default-src 'none'; sandbox"[..]).unwrap();
+                let _ = req.respond(Response::from_data(raw_bytes).with_status_code(StatusCode(200)).with_header(ct).with_header(cd).with_header(nosniff).with_header(csp));
             } else { reply_ok(req, &found, crypto_tok); }
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages/receipt") => {
@@ -2653,9 +2691,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if let Some(changes) = skill_changes { if !changes.apply(tx, &mut merged)? { return Ok(Some("skill_settings_conflict")); } }
                 if let Some(entries) = &mut mcp { (changed_servers, removed_servers) = replace_settings_mcp_servers(tx, entries, &current)?; }
                 if let Some(obj) = merged.as_object_mut() { obj.remove("uploaded_skills"); }
+                let mirror_bool_setting = |tx: &nola_store::StoreTx<'_>, setting_key: &str, enabled: bool| -> Result<(), nola_store::StoreError> {
+                    let setting_val = json!({"schemaVersion": 1, "value": enabled});
+                    let val_json = serde_json::to_string(&setting_val).unwrap_or_else(|_| "{}".into());
+                    let ts = now_ms();
+                    tx.set_kv(&format!("product_setting:{setting_key}"), &json!({
+                        "__nola_setting": true,
+                        "key": setting_key,
+                        "value_json": val_json,
+                        "value": setting_val,
+                        "revision": ts.max(1) as u64,
+                        "updated_at_ms": ts,
+                    }))
+                };
                 if let Some(enabled) = body.bool_any(&["auto_recall_memory", "auto_recall_memory_default", "memory_auto_recall"]) {
                     merged["auto_recall_memory"] = json!(enabled);
                     tx.set_kv("assistant_memory_default", &json!({"enabled": enabled}))?;
+                    mirror_bool_setting(tx, "assistant.memory.enabled", enabled)?;
                 }
                 if let Some(ret_val) = body.get("retrieval_default").or_else(|| body.get("retrieval_enabled")) {
                     if let Some(enabled) = ret_val.as_bool() {
@@ -2668,10 +2720,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if let Some(enabled) = body.bool_any(&["hooks_enabled"]) {
                     merged["hooks_enabled"] = json!(enabled);
                     tx.set_kv("assistant.hooks.enabled", &json!(enabled))?;
+                    mirror_bool_setting(tx, "assistant.hooks.enabled", enabled)?;
                 }
                 if let Some(enabled) = body.bool_any(&["plugin_hooks_enabled"]) {
                     merged["plugin_hooks_enabled"] = json!(enabled);
                     tx.set_kv("assistant.hooks.plugin_enabled", &json!(enabled))?;
+                    mirror_bool_setting(tx, "assistant.hooks.plugin_enabled", enabled)?;
+                }
+                if let Some(enabled) = body.bool_any(&["external_agent_mcp_bridge_enabled"]) {
+                    merged["external_agent_mcp_bridge_enabled"] = json!(enabled);
+                    let key = crate::execution_backends::PRODUCT_SETTING_EXTERNAL_MCP_BRIDGE;
+                    tx.set_kv(key, &json!(enabled))?;
+                    mirror_bool_setting(tx, key, enabled)?;
+                    crate::execution_backends::set_cached_external_mcp_bridge_enabled(enabled);
                 }
                 tx.set_kv("agent_settings", &merged)?;
                 Ok(None)
@@ -3014,12 +3075,30 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let active_caps = nola_modules::automations_messaging::active_automation_approved_capabilities(&store, &action_id, &action);
             let name = action.str_any(&["name"]).unwrap_or(&action_id).to_string();
             let exec_spec = action.pointer("/executionSpec/spec");
-            let ws_root_path = exec_spec.and_then(|s| s.pointer("/execution_scope/root")).and_then(Value::as_str)
-                .map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_dir())
-                .unwrap_or_else(|| suite.workspace_root.clone());
+            let ws_candidate = exec_spec.and_then(|s| s.pointer("/execution_scope/root")).and_then(Value::as_str)
+                .map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_dir());
+            let ws_root_path = match ws_candidate {
+                Some(p) if nola_tools::path_within_workspace(&suite.workspace_root, &p) => p,
+                Some(p) => {
+                    let stored_ws = action.str_any(&["workspaceRoot", "workspace_root", "workspacePath", "workspace_path"])
+                        .map(str::trim).unwrap_or("");
+                    if !stored_ws.is_empty() && std::path::Path::new(stored_ws) == p.as_path()
+                        && p != std::path::Path::new("/") && Some(p.as_path()) != suite.user_home.as_deref()
+                    {
+                        p
+                    } else {
+                        return reply(req, 403, &json!({"error": "workspace_boundary_denied"}));
+                    }
+                }
+                None => suite.workspace_root.clone(),
+            };
             let spec_perm = exec_spec.and_then(|s| s.get("permission_profile")).and_then(Value::as_str)
                 .and_then(|s| PermissionProfile::parse_strict(s).ok()).unwrap_or(PermissionProfile::WorkspaceAuto);
-            let base_prompt = body.str_any(&["promptOverride", "prompt_override"]).filter(|s| !s.trim().is_empty())
+            let prompt_override = body.str_any(&["promptOverride", "prompt_override"]).filter(|s| !s.trim().is_empty());
+            if prompt_override.is_some() && (!active_caps.is_empty() || spec_perm == PermissionProfile::AllowAll) {
+                return reply(req, 403, &json!({"error": "prompt_override_forbidden_for_privileged_automation"}));
+            }
+            let base_prompt = prompt_override
                 .or_else(|| exec_spec.and_then(|s| s.get("prompt")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
                 .or_else(|| action.str_any(&["userPrompt", "prompt"]).filter(|s| !s.trim().is_empty()))
                 .unwrap_or("Run scheduled automation check");
@@ -3061,9 +3140,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if format == "data_source" {
                     let ds_id = action.str_or(&["url"], "").trim();
                     if !ds_id.is_empty() {
-                        match nola_modules::data_sources::index_data_source(&store, ds_id) {
-                            Ok(chunks) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]")),
-                            Err(e) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refresh note: {e}]")),
+                        let ds_kind = store.get_module_record::<Value>(nola_modules::data_sources::KIND_DATA_SOURCE, ds_id)
+                            .ok().flatten()
+                            .and_then(|r| r["kind"].as_str().map(|s| s.to_ascii_lowercase()))
+                            .unwrap_or_default();
+                        let is_remote_ds = matches!(ds_kind.as_str(), "http" | "rss" | "imap" | "url");
+                        if is_remote_ds && !network_allowed {
+                            effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refresh skipped: network access is disabled for this automation.]"));
+                        } else {
+                            let _ = nola_modules::source_access::set_conversation_override(&store, &conv_id, ds_id, &json!("enabled"));
+                            match nola_modules::data_sources::index_data_source(&store, ds_id) {
+                                Ok(chunks) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]")),
+                                Err(e) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refresh note: {e}]")),
+                            }
                         }
                     }
                 }
@@ -3088,7 +3177,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         stream: false, json_schema: None, cancel: Arc::new(AtomicBool::new(false)),
                         auto_recall_memory: turn_policy.auto_recall_memory, inbox: None,
                     };
-                    engine.run(&ctx, &effective_prompt, run_cfg, |_| {}).map(|res| (res.final_text, "answered")).map_err(|e| e.to_string())
+                    engine.run(&ctx, &effective_prompt, run_cfg, |_| {}).and_then(|res| {
+                        if res.cancelled {
+                            Err(nola_engine::AgentError::Cancelled)
+                        } else if let Some(reason) = res.stop_reason {
+                            Ok((res.final_text, if reason == "approval_required" { "approval_required" } else { "incomplete" }))
+                        } else {
+                            Ok((res.final_text, "answered"))
+                        }
+                    }).map_err(|e| e.to_string())
                 })
             };
 
@@ -3117,6 +3214,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     nola_modules::scheduler::notify_result(&suite, ch_id, &name, &summary, failure.is_some());
                 }
             }
+            let mut notif_params = BTreeMap::new();
+            notif_params.insert("title".to_string(), name.clone());
+            notif_params.insert("detail".to_string(), summary.chars().take(240).collect::<String>());
+            let _ = nola_modules::dispatch_notification(
+                &store,
+                nola_modules::NotificationCandidate {
+                    kind: if failure.is_none() {
+                        nola_modules::NotificationKind::AutomationCompleted
+                    } else {
+                        nola_modules::NotificationKind::AutomationFailed
+                    },
+                    dedupe_key: format!(
+                        "automation_manual:{}:{}:{}",
+                        action_id,
+                        run_id,
+                        if failure.is_none() { "ok" } else { "err" }
+                    ),
+                    collapse_key: format!("automation:{action_id}"),
+                    conversation_id: Some(conv_id.clone()),
+                    run_id: Some(run_id.clone()),
+                    params: notif_params,
+                    duration_secs: None,
+                    source_tag: None,
+                },
+                None,
+            );
             if let Some(error) = failure { return reply(req, 400, &json!({"error": error})); }
             let binding = json!({"occurrence_id": occ_id, "definition_revision": rev, "conversation_id": conv_id, "run_id": run_id});
             reply(req, 200, &json!({

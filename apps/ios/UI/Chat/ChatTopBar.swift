@@ -54,6 +54,7 @@ struct ChatTopBar: View {
     var reasoningSelectionEnabled = true
     var onSelectReasoning: (String) -> Void = { _ in }
     var onShowHostModels: (() -> Void)? = nil
+    var verifyHostEndpoint: IOSVerifyHostEndpoint? = nil
 
     private var actionForeground: Color {
         colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
@@ -63,7 +64,10 @@ struct ChatTopBar: View {
         switch presentation {
         case .model: modelPicker
         case .actions:
-            HStack(spacing: 0) {
+            HStack(spacing: 4) {
+                if hostConnectionPhase == .connected, let verifyHostEndpoint {
+                    IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint)
+                }
                 Button(action: onShowResources) {
                     Image("nola-file").renderingMode(.template).resizable().scaledToFit()
                         .foregroundStyle(actionForeground)
@@ -179,7 +183,12 @@ struct ChatTopBar: View {
             Spacer(minLength: 4)
 
             if roomTitle == nil {
-                actionsMenu
+                HStack(spacing: 6) {
+                    if hostConnectionPhase == .connected, let verifyHostEndpoint {
+                        IOSVerifyNodesStatusIndicator(endpoint: verifyHostEndpoint)
+                    }
+                    actionsMenu
+                }
             } else {
                 Button(action: onShowAccess) {
                     topBarIconCircle {
@@ -288,7 +297,7 @@ struct ChatTopBar: View {
                                 .foregroundStyle(selectedModel == nil ? modelTint : DesignTokens.contentColor)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                 .truncationMode(.tail)
-                                .frame(maxWidth: presentation == .model ? nil : 220, alignment: .leading)
+                                .frame(maxWidth: presentation == .model ? nil : 250, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)

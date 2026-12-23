@@ -1669,4 +1669,24 @@
     <string name="models_subagent_routing_load_failed">Subagent-Routing-Einstellungen konnten nicht geladen werden.</string>
     <string name="models_subagent_routing_save_failed">Subagent-Routing-Einstellungen konnten nicht gespeichert werden.</string>
     <string name="models_subagent_routing_custom">%1$s (Benutzerdefiniert)</string>
+    <string name="information_search_placeholder">Erinnerungen, Wissen oder Quellen suchen</string>
+    <string name="information_sources_and_connections">Datenquellen &amp; Verbindungen</string>
+    <string name="information_connected_count">%1$d verbunden</string>
+    <string name="information_host_unpaired">Host nicht verbunden</string>
+    <string name="information_host_connect_hint">Verbinden</string>
+    <string name="information_host_connected">Verbunden</string>
+    <string name="information_source_synced">Synchron</string>
+    <string name="information_source_needs_attention">Prüfen</string>
+    <string name="information_recent_highlights">Aktuelle Highlights</string>
+    <string name="information_tag_memory">Erinnerung</string>
+    <string name="information_tag_knowledge">Wissen</string>
+    <string name="information_tag_source">Quelle</string>
+    <string name="information_search_empty">Keine passenden Erinnerungen, Wissen oder Quellen</string>
+    <string name="activity_tab_running">Aktiv</string>
+    <string name="activity_tab_automation">Automation</string>
+    <string name="activity_section_briefings">Regelmäßige Berichte</string>
+    <string name="activity_manage_rules">Regeln verwalten</string>
+    <string name="activity_tag_briefing">Bericht</string>
+    <string name="activity_tag_automation">Auto</string>
+    <string name="activity_tag_highlight">Fokus</string>
 </resources>

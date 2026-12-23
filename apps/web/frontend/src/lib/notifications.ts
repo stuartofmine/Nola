@@ -1,4 +1,8 @@
+import { writable } from 'svelte/store';
 import { api } from './api';
+
+export const coreNotificationsUpdatedEvent = 'nola:notifications-updated';
+export const unreadNotificationCount = writable(0);
 
 export type CoreNotificationTier = 'critical' | 'actionable' | 'digest' | 'silent';
 

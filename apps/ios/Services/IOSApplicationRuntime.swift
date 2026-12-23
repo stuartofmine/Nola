@@ -492,7 +492,9 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
                 pending.removeValue(forKey: unresolved)
             }
         }
-        let activeID = envelopeInput["request_id"] as! String
+        guard let activeID = envelopeInput["request_id"] as? String, !activeID.isEmpty else {
+            throw IOSApplicationRuntimeError.invalidResponse
+        }
         pending[activeID] = envelopeInput
         try journal.save(pending)
         let receipt = recoveringOriginal ? try recoverEnvelope(envelopeInput) : try transmitEnvelope(envelopeInput)

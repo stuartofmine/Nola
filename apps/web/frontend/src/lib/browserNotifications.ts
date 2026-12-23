@@ -1,12 +1,17 @@
 export const notificationPreferenceKey = 'nola.browserNotifications.enabled';
 
+type NotifyOptions = {
+    tag?: string;
+    onClick?: () => void;
+};
+
 type Environment = {
     supported(): boolean;
     permission(): NotificationPermission;
     read(): string | null;
     write(value: string): void;
     request(): Promise<NotificationPermission>;
-    show(title: string, body: string): void;
+    show(title: string, body: string, options?: NotifyOptions): void;
 };
 
 export function createBrowserNotifications(environment: Environment) {
@@ -27,6 +32,16 @@ export function createBrowserNotifications(environment: Environment) {
             environment.write(String(enabled));
             return enabled;
         },
+        notify(title: string, body: string, options?: NotifyOptions): boolean {
+            const state = snapshot();
+            if (!state.supported || !state.enabled || state.permission !== 'granted') return false;
+            try {
+                environment.show(title, body, options);
+                return true;
+            } catch {
+                return false;
+            }
+        },
         test(title: string, body: string) {
             const state = snapshot();
             if (!state.supported || state.permission !== 'granted') throw new Error('Notifications unavailable');
@@ -41,11 +56,12 @@ export const browserNotifications = createBrowserNotifications({
     read: () => localStorage.getItem(notificationPreferenceKey),
     write: value => localStorage.setItem(notificationPreferenceKey, value),
     request: () => Notification.requestPermission(),
-    show: (title, body) => {
-        const notification = new Notification(title, { body });
+    show: (title, body, options) => {
+        const notification = new Notification(title, { body, tag: options?.tag });
         notification.onclick = event => {
             event.preventDefault();
             window.focus();
+            options?.onClick?.();
             notification.close();
         };
     },

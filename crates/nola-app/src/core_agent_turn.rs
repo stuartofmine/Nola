@@ -462,7 +462,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         }
     }
     let turn_policy = crate::turn_context::resolve_turn_policy(
-        store, &cfg, Some(&conversation_id), obj.bool_any(&["auto_recall_memory"]), explicit_perm,
+        store, &cfg, Some(&conversation_id), obj.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]), explicit_perm,
     );
     let publish_live_journal = obj.bool_any(&["publish_live_journal"]).unwrap_or(true);
 
@@ -600,11 +600,18 @@ fn run_agent_turn_worker(
     let control = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
     nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &control.active_toolset_ids);
 
+    let effective_workspace_root = store.get_session(&req.conversation_id).ok().flatten()
+        .map(|s| s.workspace_root)
+        .filter(|w| !w.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| workspace_root.clone());
+
     let approval_cb: Option<ApprovalCallback> = req.enable_approval_callback.then(|| {
         let (owner, run, events) = (req.conversation_id.clone(), req.run_id.clone(), ev_tx.clone());
         crate::turn_context::build_hub_approval_callback(
             store.clone(), crate::shared_conversation_runtime().interactions(),
-            req.conversation_id.clone(), Some(req.run_id.clone()), workspace_root.clone(),
+            req.conversation_id.clone(), Some(req.run_id.clone()), effective_workspace_root.clone(),
             false, approval_prefix, Duration::from_secs(300), Arc::clone(&cancel), None,
             move |p| events.send(json!({
                 "kind": "approval_request", "request_id": p.request_id,
@@ -635,10 +642,10 @@ fn run_agent_turn_worker(
             })
     });
     let mut policy = crate::turn_context::hydrate_effective_policy(
-        &store, &workspace_root, user_home.as_deref(), &req.turn_policy, req.network_allowed, effective_plan_mode,
+        &store, &effective_workspace_root, user_home.as_deref(), &req.turn_policy, req.network_allowed, effective_plan_mode,
     );
     policy.profile = req.permission_profile;
-    let hooks = crate::web_api::load_configured_hooks(&store, &workspace_root, user_home.as_deref(), policy.workspace_trusted);
+    let hooks = crate::web_api::load_configured_hooks(&store, &effective_workspace_root, user_home.as_deref(), policy.workspace_trusted);
 
     let run_cfg = AgentRunConfig {
         session_id: Some(req.conversation_id.clone()), resume: req.resume, route: req.route.clone(),
@@ -651,7 +658,7 @@ fn run_agent_turn_worker(
         cancel: Arc::clone(&cancel), auto_recall_memory: req.auto_recall_memory, inbox: None,
     };
 
-    let mut ctx = ToolContext::new(&workspace_root)
+    let mut ctx = ToolContext::new(&effective_workspace_root)
         .with_session_id(req.conversation_id.clone())
         .with_cancel(Arc::clone(&cancel));
     ctx.permission_profile = req.permission_profile;
@@ -665,8 +672,21 @@ fn run_agent_turn_worker(
             "error": canon.user_message, "canonical_error": canon, "error_detail": canon, "cancelled": cancelled,
         }));
     };
+    if crate::execution_backends::is_external_backend(req.execution_backend.as_deref()) {
+        emit_turn_failed(
+            CanonicalError::from_code(
+                "unsupported_execution_backend",
+                format!(
+                    "External execution backend '{}' cannot fall back to the embedded Nola chat model",
+                    req.execution_backend.as_deref().unwrap_or("")
+                ),
+            ),
+            false,
+        );
+        return;
+    }
     let admission = crate::runtime_state::conversation_commit_guard();
-    if !runtime.try_reserve_turn(&req.conversation_id, Arc::clone(&cancel)) {
+    if !runtime.try_reserve_turn_wait_if_cancelling(&req.conversation_id, Arc::clone(&cancel), std::time::Duration::from_secs(3)) {
         emit_turn_failed(CanonicalError::from_code("conversation_busy", "Conversation already has an active turn"), false);
         return;
     }
@@ -764,7 +784,7 @@ fn run_agent_turn_worker(
             "assistant_message_id": req.assistant_message_id,
             "status": "running", "journal_seq": 0, "started_at_ms": now_ms(),
         }),
-        "core_embedded".into(), 1, Some(workspace_root.clone()),
+        "core_embedded".into(), 1, Some(effective_workspace_root.clone()),
     ));
 
     let input = TurnAttachments::prepare(req.media, &req.attachments, req.route.capabilities.native_pdf_input, true);

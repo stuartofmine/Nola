@@ -143,11 +143,9 @@ impl ToolDomainPolicies {
         ] {
             match decision {
                 Deny => add_rules(policy, domain, RuleScope::CliOverride, PermissionAction::Deny),
-                Ask if domain == "network" => {
-                    add_rules(policy, domain, RuleScope::CliOverride, PermissionAction::Ask)
-                }
-                // Read-only exemptions precede an explicit Ask for non-network domains.
-                Ask if explicit.contains(domain) => {
+                // Route explicit Ask (including network) through domain_ask_patterns so explicit
+                // per-automation CliOverride Allow grants are honored consistently across all domains.
+                Ask if domain == "network" || explicit.contains(domain) => {
                     for &pattern in patterns(domain) {
                         if !policy.domain_ask_patterns.iter().any(|p| p == pattern) {
                             policy.domain_ask_patterns.push(pattern.into());
@@ -161,8 +159,11 @@ impl ToolDomainPolicies {
 }
 
 pub fn apply_grants(policy: &mut EffectivePolicy, active: &[String]) {
+    // Use CliOverride (not User) so AgentEngine's middleware.rs (`effective_policy_snapshot`),
+    // which strips RuleScope::User rules before reloading chat-session grants, does not wipe
+    // scheduled automation grants. At CliOverride scope, Deny/Ask still strictly beat Allow.
     for domain in active {
-        add_rules(policy, domain, RuleScope::User, PermissionAction::Allow);
+        add_rules(policy, domain, RuleScope::CliOverride, PermissionAction::Allow);
     }
 }
 

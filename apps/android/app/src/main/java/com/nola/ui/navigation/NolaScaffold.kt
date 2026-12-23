@@ -282,7 +282,11 @@ private fun NolaNavigationHost(
             ActivityScreen(onOpenPlans = { workspacePage = 2; openSingleTop(WORKSPACE_ROUTE) }, onOpenConversation = { openChat(it) }, viewModel = activityViewModel)
         }
         composable(NolaTab.Information.route) {
-            if (compact) InformationOverview(onOpen = { workspacePage = it; openSingleTop(WORKSPACE_ROUTE) })
+            if (compact) InformationOverview(
+                onOpen = { workspacePage = it; openSingleTop(WORKSPACE_ROUTE) },
+                onOpenHost = { openSingleTop(MODELS_HOST_ROUTE) },
+                onOpenConversation = { openChat(it) },
+            )
             else DataWorkspaceScreen(initialPage = 4, onCreateInChat = { openChat(newConversation = true) }, onOpenConversation = { openChat(it) }, activityViewModel = activityViewModel)
         }
         composable(WORKSPACE_ROUTE) {

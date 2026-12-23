@@ -55,6 +55,11 @@ internal fun decodeWebHostChatHistory(
             text = text, createdAt = row.getValue("createdAtMs").jsonPrimitive.long, meta = meta,
             replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(row),
         )
+    }.let { raw ->
+        // Deduplicate by message id (keeping latest) so LazyColumn never crashes on duplicate keys.
+        val byId = LinkedHashMap<String, ConversationMessage>(raw.size)
+        for (msg in raw) byId[msg.id] = msg
+        byId.values.toList()
     }
     val pending = buildList {
         (progress["pendingPermission"] as? JsonObject)?.let {

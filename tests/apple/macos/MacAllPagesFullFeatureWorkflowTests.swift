@@ -2853,4 +2853,144 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             try dpng.write(to: evidenceDir.appendingPathComponent("\(name)-dark.png"))
         }
     }
+
+    func testCoreOneShotAutomationNextRunAuthMutationAndNotificationSync() async throws {
+        let root = try makeTempDirectory("core-oneshot-automation")
+        let workspace = root.appendingPathComponent("Workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let dbURL = root.appendingPathComponent("nola.sqlite")
+        let port = try MacApplicationPort(databaseURL: dbURL)
+
+        let now = Date()
+        let runAt = now.addingTimeInterval(120)
+        let runAtMs = Int64(runAt.timeIntervalSince1970 * 1_000)
+        // Use a past-minute cron in UTC to verify one-shot uses runAtMs instead of rolling 11+ months ahead.
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let pastDate = now.addingTimeInterval(-3600)
+        let pastComps = utcCal.dateComponents([.minute, .hour, .day, .month], from: pastDate)
+        let pastCron = "\(pastComps.minute ?? 0) \(pastComps.hour ?? 0) \(pastComps.day ?? 1) \(pastComps.month ?? 1) *"
+
+        let coreID = UUID()
+        let coreIDString = coreID.uuidString.lowercased()
+        let createPayload: [String: Any] = [
+            "type": "automation",
+            "command": [
+                "type": "definition",
+                "command": [
+                    "type": "create",
+                    "input": [
+                        "id": coreIDString,
+                        "name": "Core One-Shot E2E",
+                        "prompt": "Check latest build status",
+                        "userPrompt": "Check latest build status",
+                        "format": "agent",
+                        "frequency": "custom_cron",
+                        "cron": pastCron,
+                        "schedule": pastCron,
+                        "one_shot": true,
+                        "run_at_ms": runAtMs,
+                        "timezone": "UTC",
+                        "workspaceRoot": workspace.path,
+                        "enabled": true,
+                        "approvedCapabilities": ["network", "browser_desktop"],
+                    ],
+                ],
+            ],
+        ]
+        _ = try port.executeRawCommand(try JSONSerialization.data(withJSONObject: createPayload))
+        try port.authorizeCoreAutomation(id: coreIDString, approvedCapabilities: ["network", "browser_desktop"], isScript: false)
+        try port.setCoreAutomationEnabled(id: coreIDString, enabled: true)
+
+        let activityStore = MacActivityStore(
+            baseDirectory: root.appendingPathComponent("Activity", isDirectory: true),
+            applicationPort: port
+        )
+        let store = try MacAutomationStore(
+            baseDirectory: root.appendingPathComponent("Automations", isDirectory: true),
+            authorizationResolver: { _ in true },
+            activityStore: activityStore,
+            automationClient: port,
+            skillCatalogClient: port
+        )
+
+        let loaded = try XCTUnwrap(store.automations.first(where: { $0.id == coreID }))
+        XCTAssertTrue(loaded.effectiveIsCoreBridged)
+        XCTAssertEqual(loaded.oneShot, true)
+        XCTAssertEqual(loaded.runAtMs, runAtMs)
+        XCTAssertEqual(loaded.timezone, "UTC")
+        XCTAssertFalse(loaded.needsAuthorization)
+
+        let computedNextRun = try XCTUnwrap(loaded.nextRun)
+        XCTAssertGreaterThanOrEqual(computedNextRun.timeIntervalSince(now), 60)
+        XCTAssertLessThanOrEqual(computedNextRun.timeIntervalSince(now), 180)
+
+        // Saving a Mac-native automation alongside a Core-bridged one must never fail with schedule-format mismatch.
+        let macNative = MacAutomation(
+            id: UUID(),
+            name: "Mac Native Companion",
+            prompt: "Summarize workspace status",
+            frequency: .daily,
+            weekday: 1,
+            hour: 9,
+            minute: 30,
+            workspacePath: workspace.path,
+            isEnabled: true,
+            createdAt: now
+        )
+        let savedNative = await store.upsertAsync(macNative)
+        XCTAssertTrue(savedNative, "Unexpected error saving Mac-native automation alongside Core-bridged one: \(store.errorMessage ?? "nil")")
+        XCTAssertNil(store.errorMessage)
+        XCTAssertTrue(store.automations.contains(where: { $0.id == coreID }))
+        XCTAssertTrue(store.automations.contains(where: { $0.id == macNative.id }))
+
+        // Toggling enabled off on the Core one-shot automation must succeed and clear nextRun.
+        await store.setEnabledAsync(false, for: loaded)
+        XCTAssertNil(store.errorMessage)
+        let disabled = try XCTUnwrap(store.automations.first(where: { $0.id == coreID }))
+        XCTAssertFalse(disabled.isEnabled)
+        XCTAssertNil(disabled.nextRun)
+
+        // Re-enabling and deleting the Core one-shot automation must succeed cleanly.
+        await store.setEnabledAsync(true, for: disabled)
+        XCTAssertNil(store.errorMessage)
+        let reEnabled = try XCTUnwrap(store.automations.first(where: { $0.id == coreID }))
+        XCTAssertTrue(reEnabled.isEnabled)
+
+        await store.deleteAsync(reEnabled)
+        XCTAssertNil(store.errorMessage)
+        XCTAssertFalse(store.automations.contains(where: { $0.id == coreID }))
+        store.reloadFromStore()
+        XCTAssertFalse(store.automations.contains(where: { $0.id == coreID }))
+
+        // Verify MacNotificationCenterStore merges Core notifications and syncs markRead / markAllRead.
+        var markedReadIDs: [String?] = []
+        let syntheticCoreItem = MacNotificationInboxItem(
+            identifier: "core-notif-e2e-notif-1",
+            title: "Automation completed",
+            body: "Core One-Shot E2E finished",
+            date: now,
+            deliveryState: .history,
+            conversationID: "auto_e2e_1",
+            isRead: false
+        )
+        let notifStore = MacNotificationCenterStore(
+            coreNotificationsLoader: {
+                _ = try port.listCoreNotifications(unreadOnly: false, locale: "en")
+                return [syntheticCoreItem]
+            },
+            coreNotificationReadMarker: { id in
+                markedReadIDs.append(id)
+                try port.markCoreNotificationRead(id: id)
+            }
+        )
+        await notifStore.refresh()
+        let mergedItem = try XCTUnwrap(notifStore.items.first(where: { $0.identifier == "core-notif-e2e-notif-1" }))
+        XCTAssertFalse(mergedItem.isRead)
+        await notifStore.markRead(mergedItem)
+        XCTAssertEqual(markedReadIDs.first ?? nil, "e2e-notif-1")
+        XCTAssertEqual(notifStore.items.first(where: { $0.identifier == "core-notif-e2e-notif-1" })?.isRead, true)
+        await notifStore.markAllRead()
+        XCTAssertTrue(markedReadIDs.contains(where: { $0 == nil }))
+    }
 }

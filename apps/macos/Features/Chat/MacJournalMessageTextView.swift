@@ -1239,17 +1239,24 @@ struct MacJournalMessageTextView: View {
                 let hasStreamingPublicText = effectiveDelivery == .running && ordered.contains {
                     MacJournalPartFlow.rendersPublicTextPart($0, runDelivery: effectiveDelivery)
                 }
-                ForEach(flow) { segment in
+                ForEach(Array(flow.enumerated()), id: \.element.id) { index, segment in
                     if segment.kind == .process {
-                        let process = MacJournalProcessProjection(segment.parts, hasStreamingText: hasStreamingPublicText)
+                        let segmentHasFollowingText = flow.dropFirst(index + 1).contains { later in
+                            later.parts.contains { part in
+                                guard case .text(let text) = part.metadata, text.visibility == "public",
+                                      let content = part.bodies.first(where: { $0.field == "markdown" }) else { return false }
+                                return content.utf8_bytes != "0"
+                            }
+                        }
+                        let process = MacJournalProcessProjection(segment.parts, hasStreamingText: hasStreamingPublicText || segmentHasFollowingText)
                         let processDelivery = MacJournalPartFlow.processDelivery(run: effectiveDelivery,
                             segment: segment, in: flow)
                         MacJournalProcessView(partIDs: segment.parts.map(\.part_id), delivery: processDelivery,
                             requiresAttention: processDelivery == .running && process.requiresAttention,
                             toolCount: process.toolCount, attentionState: process.attentionState,
                             reasoningOnly: process.toolCount == 0, hasReasoning: process.hasReasoning,
-                            hasLiveReasoning: MacJournalPartFlow.hasLiveReasoning(segment.parts, delivery: processDelivery),
-                            hasTasks: Self.segmentHasTasks(segment.parts), hasStartedText: hasStreamingPublicText,
+                            hasLiveReasoning: !segmentHasFollowingText && MacJournalPartFlow.hasLiveReasoning(segment.parts, delivery: processDelivery),
+                            hasTasks: Self.segmentHasTasks(segment.parts), hasStartedText: segmentHasFollowingText,
                             currentActivityTitle: processDelivery == .running ? process.currentActivityTitle : nil,
                             activeStageNarrative: processDelivery == .running ? process.activeStageNarrative : nil,
                             completedSummary: processDelivery == .running ? nil : process.completedStageSummary,
@@ -2154,7 +2161,7 @@ struct MacJournalProcessView<Content: View>: View {
     @State private var liveStartedAt: Date?
     private var expanded: Bool {
         AppleMessagePartFlow.isExpanded(choices: partIDs.compactMap { (owner?.processChoices ?? localChoices)[$0] },
-            defaultExpanded: hasTasks || requiresAttention || (hasLiveReasoning && !hasStartedText))
+            defaultExpanded: requiresAttention || (!hasStartedText && (hasLiveReasoning || (hasTasks && delivery == .running))))
     }
 
     private var heading: String {
@@ -2180,15 +2187,22 @@ struct MacJournalProcessView<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let next = !expanded
-                if let owner { for id in partIDs { owner.processChoices[id] = next } }
-                else { for id in partIDs { localChoices[id] = next } }
+                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
+                    if let owner { for id in partIDs { owner.processChoices[id] = next } }
+                    else { for id in partIDs { localChoices[id] = next } }
+                }
             } label: {
                 HStack(spacing: 8) {
-                    if delivery == .running {
-                        ProgressView().controlSize(.mini).scaleEffect(0.82).tint(MacDesignColor.info).frame(width: 14, height: 14).accessibilityHidden(true)
-                    } else {
-                        Image(systemName: reasoningOnly ? "sparkles" : "checkmark.circle").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Group {
+                        if delivery == .running {
+                            ProgressView().controlSize(.mini).scaleEffect(0.82).tint(MacDesignColor.info).frame(width: 14, height: 14).accessibilityHidden(true)
+                                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        } else {
+                            Image(systemName: reasoningOnly ? "sparkles" : "checkmark.circle").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
+                                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        }
                     }
+                    .animation(reduceMotion ? nil : ReasoningMotion.surface, value: delivery == .running)
                     Text(verbatim: heading).font(.system(size: 13, weight: .medium)).foregroundStyle(Color("NolaTextPrimary")).lineLimit(1)
                     if delivery == .running, let targetChip = activeTargetChip {
                         Text(verbatim: targetChip).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.tertiary)
@@ -2224,7 +2238,8 @@ struct MacJournalProcessView<Content: View>: View {
                 }
                 .font(.body).frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
-                .background(hovering ? MacDesignColor.hover : Color.clear)
+                .background(hovering ? MacDesignColor.hover : Color.clear, in: RoundedRectangle(cornerRadius: expanded ? 0 : 10, style: .continuous))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovering)
             }
             .buttonStyle(.plain)
             .onHover { next in
@@ -2276,17 +2291,33 @@ struct MacJournalProcessView<Content: View>: View {
         .onAppear { if delivery == .running && liveStartedAt == nil { liveStartedAt = Date() } }
         .onChange(of: hasStartedText) { _, started in
             guard started && !requiresAttention else { return }
-            if let owner { for id in partIDs { owner.processChoices[id] = false } }
-            else { for id in partIDs { localChoices[id] = false } }
+            withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
+                if let owner { for id in partIDs { owner.processChoices[id] = false } }
+                else { for id in partIDs { localChoices[id] = false } }
+            }
         }
         .onChange(of: delivery) { _, next in if next == .running, liveStartedAt == nil { liveStartedAt = Date() } }
-        .background(expanded ? MacDesignColor.surfaceRaised : Color.clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(expanded ? MacDesignColor.surfaceRaised.opacity(0.92) : Color.clear)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(requiresAttention || contrast == .increased ? Color(nsColor: .separatorColor) : Color.primary.opacity(0.08),
-                              lineWidth: requiresAttention || contrast == .increased ? 1 : 0.75)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: requiresAttention || contrast == .increased
+                            ? [Color(nsColor: .separatorColor), Color(nsColor: .separatorColor)]
+                            : [Color.primary.opacity(0.12), Color.primary.opacity(0.05)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: requiresAttention || contrast == .increased ? 1 : 0.75
+                )
                 .opacity(expanded || requiresAttention || contrast == .increased ? 1 : 0)
         }
+        .shadow(color: Color.black.opacity(expanded ? 0.06 : 0), radius: expanded ? 8 : 0, x: 0, y: expanded ? 2 : 0)
+        .animation(reduceMotion ? nil : ReasoningMotion.surface, value: expanded)
         .environment(\.journalProcessPartIDs, partIDs)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.journal.process")

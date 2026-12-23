@@ -56,6 +56,29 @@
     let snapshotQuery: string | undefined = initialCached ? initialKey : undefined;
     let requestedQuery: string | undefined, lastRequestedOwner: ActivityOwner | undefined;
     const time = (ms: number) => new Date(ms).toLocaleString($locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    function relativeTime(ms: number): string {
+        if (!Number.isFinite(ms) || ms <= 0) return '';
+        const diffSec = Math.round((ms - Date.now()) / 1000);
+        const absSec = Math.abs(diffSec);
+        try {
+            const rtf = new Intl.RelativeTimeFormat($locale, { numeric: 'auto', style: 'narrow' });
+            if (absSec < 60) return rtf.format(0, 'minute');
+            if (absSec < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
+            if (absSec < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
+            if (absSec < 86400 * 7) return rtf.format(Math.round(diffSec / 86400), 'day');
+        } catch { /* fallback below */ }
+        return time(ms);
+    }
+    function briefingTagKey(entry: ActivityEntry): string {
+        if (entry.source === 'automation') return 'activity.briefings.tag.digest';
+        if (entry.source === 'goal' || entry.source === 'agent') return 'activity.briefings.tag.report';
+        return 'activity.briefings.tag.focus';
+    }
+    function openAutomations(event: MouseEvent) {
+        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        onopen('/automations');
+    }
     const clearFilters = () => { activeTab = 'all'; query = ''; searchInput?.focus(); };
 
     async function load(more = false, explicit = false) {
@@ -165,7 +188,10 @@
     {#snippet sectionGroup(titleKey: string, dotClass: string, list: ActivityEntry[])}
         {#if list.length > 0}
             <section class="act-section">
-                <h2 class="act-section-head"><span class="act-dot {dotClass}"></span>{t($locale, titleKey)}</h2>
+                <div class="act-section-bar">
+                    <h2 class="act-section-head"><span class="act-dot {dotClass}"></span>{t($locale, titleKey)}</h2>
+                    <span class="act-section-count">{t($locale, 'activity.count_items', { count: list.length })}</span>
+                </div>
                 <div class="act-cards">
                     {#each list as entry (entry.run_id)}
                         {@const sec = entry.section}
@@ -178,7 +204,7 @@
                                     <span class="act-dot {isFailed ? 'is-danger' : dotClass}"></span>
                                     <strong class="act-card-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
                                     {#if targetBadge}<span class="act-target-badge" title={targetBadge}>{targetBadge}</span>{/if}
-                                    <span class="act-card-time">{time(entry.created_at_ms)}</span>
+                                    <span class="act-card-time">{relativeTime(entry.created_at_ms)}</span>
                                 </div>
                                 {#if summary}<p class="act-card-summary">{summary}</p>{/if}
                                 {#if sec === 'running'}<div class="act-progress"><div class="act-progress-bar"></div></div>{/if}
@@ -196,8 +222,34 @@
     {/snippet}
 
     {@render sectionGroup('activity.section.attention', 'is-warn', attentionEntries)}
-    {@render sectionGroup('activity.section.running', 'is-info', runningEntries)}
-    {@render sectionGroup('activity.section.outcomes', 'is-success', outcomeEntries)}
+    {@render sectionGroup('activity.section.running', 'is-running', runningEntries)}
+    {#if outcomeEntries.length > 0}
+        <section class="act-section act-briefings-section">
+            <div class="act-section-bar">
+                <h2 class="act-section-head">{t($locale, 'activity.section.briefings')}</h2>
+                <a class="act-manage-rules" href="/automations" onclick={openAutomations}>
+                    {t($locale, 'activity.briefings.manageRules')}<span class="act-chevron" aria-hidden="true">›</span>
+                </a>
+            </div>
+            <div class="act-glass-card act-briefing-list">
+                {#each outcomeEntries as entry (entry.run_id)}
+                    {@const isFailed = entry.status === 'failed' || entry.status === 'error'}
+                    {@const summary = activitySummaryText(entry)}
+                    <button type="button" class="act-briefing-row" class:is-failed={isFailed} onclick={() => showDetail(entry)}>
+                        <span class="act-briefing-tag" class:is-failed={isFailed}>{t($locale, briefingTagKey(entry))}</span>
+                        <span class="act-briefing-body">
+                            <span class="act-briefing-top">
+                                <strong class="act-briefing-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
+                                <span class="act-briefing-time">{relativeTime(entry.created_at_ms)}</span>
+                                <span class="act-chevron" aria-hidden="true">›</span>
+                            </span>
+                            {#if summary}<span class="act-briefing-summary">{summary}</span>{/if}
+                        </span>
+                    </button>
+                {/each}
+            </div>
+        </section>
+    {/if}
 
     {#if !loading && !error && !entries.length}
         <div class="act-glass-card act-empty" role="status">
@@ -254,14 +306,31 @@
     .act-search { min-width: 0; flex: 1; max-width: 280px; color: var(--content); }
     .act-refresh { white-space: nowrap; }
     .act-section { display: grid; gap: 10px; }
+    .act-section-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 2px; }
     .act-section-head { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+    .act-section-count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .act-manage-rules { display: inline-flex; align-items: center; gap: 3px; font-size: 13px; font-weight: 500; color: var(--muted); white-space: nowrap; }
+    .act-manage-rules:hover { color: var(--content); }
+    .act-chevron { color: var(--muted); font-size: 15px; line-height: 1; flex: none; opacity: 0.75; }
     .act-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
     .act-dot.is-warn { background: var(--warning); }
     .act-dot.is-danger { background: var(--danger); }
+    .act-dot.is-running { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 24%, transparent); }
     .act-dot.is-info { background: var(--info, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info, var(--accent)) 22%, transparent); }
     .act-dot.is-success { background: var(--success); }
+    .act-briefing-row { position: relative; display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 13px 16px; border: 0; border-radius: 0; background: transparent; color: var(--content); text-align: start; box-shadow: none; min-width: 0; }
+    .act-briefing-row + .act-briefing-row::before { content: ''; position: absolute; inset: 0 16px auto 16px; height: 1px; background: var(--hairline); }
+    .act-briefing-row:hover:not(:disabled) { background: color-mix(in srgb, var(--content) 3.5%, transparent); border-color: transparent; }
+    .act-briefing-tag { flex: none; margin-top: 2px; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: color-mix(in srgb, var(--content) 7%, transparent); color: var(--muted); white-space: nowrap; }
+    .act-briefing-tag.is-failed { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+    .act-briefing-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
+    .act-briefing-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+    .act-briefing-title { flex: 1; min-width: 0; font-size: 14.5px; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .act-briefing-time { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .act-briefing-summary { font-size: 13px; line-height: 1.45; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .act-cards { display: grid; gap: 8px; }
     .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 16px; background: var(--surface); box-shadow: var(--surface-shadow); border: 1px solid var(--hairline); transition: border-color var(--motion-fast) ease; }
+    .act-glass-card.act-briefing-list { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; padding: 0; gap: 0; overflow: hidden; }
     .act-glass-card:not(.act-empty):hover { border-color: color-mix(in srgb, var(--content) 20%, transparent); }
     .act-glass-card.is-attention { border-color: color-mix(in srgb, var(--warning) 40%, var(--glass-rim)); }
     .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
@@ -273,7 +342,7 @@
     .act-target-badge { display: inline-flex; align-items: center; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); background: var(--surface-subtle); color: var(--muted); border: 1px solid var(--border); }
     .act-card-summary { margin: 0; padding-inline-start: 16px; font-size: 13.5px; line-height: 1.55; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .act-progress { margin-inline-start: 16px; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
-    .act-progress-bar { width: 45%; height: 100%; border-radius: 999px; background: var(--info, var(--accent)); animation: act-indeterminate 1.4s ease-in-out infinite; }
+    .act-progress-bar { width: 45%; height: 100%; border-radius: 999px; background: var(--success); animation: act-indeterminate 1.4s ease-in-out infinite; }
     @keyframes act-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
     .act-card-actions { flex: none; display: flex; align-items: center; gap: 8px; }
     .act-pill-btn { min-height: 34px; padding: 0 13px; border-radius: 999px; font-size: 13px; font-weight: 550; white-space: nowrap; }
@@ -298,9 +367,24 @@
     dialog { width: min(760px, calc(100vw - 24px)); }
     @media (pointer: coarse), (max-width: 760px) { .act-pill-btn, .act-refresh { min-height: 44px; } }
     @media (max-width: 760px) {
-        .act-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; }
+        .act-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; -webkit-overflow-scrolling: touch; background: rgba(24, 24, 27, 0.05); border-color: rgba(24, 24, 27, 0.06); }
         .act-tabs::-webkit-scrollbar { display: none; }
         .act-tabs button { flex: 0 0 auto; white-space: nowrap; }
+        .act-tabs button.selected { background: rgba(255, 255, 255, 0.92); border-color: rgba(24, 24, 27, 0.08); color: #18181B; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08); }
+        :global(:root[data-appearance='dark']) .act-tabs { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.08); }
+        :global(:root[data-appearance='dark']) .act-tabs button.selected { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.16); color: #F4F4F5; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+        :global(:root[data-appearance='dark']) .act-briefing-tag { background: rgba(255, 255, 255, 0.08); color: #D4D4D8; }
+        :global(:root[data-appearance='dark']) .act-briefing-row + .act-briefing-row::before { background: rgba(255, 255, 255, 0.06); }
+        :global(:root[data-appearance='dark']) .act-dot.is-running { background: #30D158; box-shadow: 0 0 0 3px rgba(48, 209, 88, 0.24); }
+        :global(:root[data-appearance='dark']) .act-dot.is-warn { background: #F59E0B; }
+        @media (prefers-color-scheme: dark) {
+            :global(:root:not([data-appearance='light'])) .act-tabs { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.08); }
+            :global(:root:not([data-appearance='light'])) .act-tabs button.selected { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.16); color: #F4F4F5; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); }
+            :global(:root:not([data-appearance='light'])) .act-briefing-tag { background: rgba(255, 255, 255, 0.08); color: #D4D4D8; }
+            :global(:root:not([data-appearance='light'])) .act-briefing-row + .act-briefing-row::before { background: rgba(255, 255, 255, 0.06); }
+            :global(:root:not([data-appearance='light'])) .act-dot.is-running { background: #30D158; box-shadow: 0 0 0 3px rgba(48, 209, 88, 0.24); }
+            :global(:root:not([data-appearance='light'])) .act-dot.is-warn { background: #F59E0B; }
+        }
     }
     @media (max-width: 700px) {
         .act-glass-card { flex-direction: column; align-items: stretch; }

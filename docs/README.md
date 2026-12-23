@@ -6,11 +6,11 @@
 | --- | --- | --- |
 | 开始使用 | [中文用户指南](guide/README.md) · [English user guide](guide/README.en.md) | 模型设置、手机连接 Host、浏览器与 Mac 电脑操作、审批和故障排查 |
 | 软件架构 | [中文](architecture/README.md) · [English](architecture/README.en.md) | 总体设计、所有权、接口、15 个模块与恢复契约 |
-| 跨平台交互 | [设计目录](design/README.md) | 输入、消息、检查器、权限、宿主机、主题与动效 |
+| 跨平台设计 | [设计目录](design/README.md) | 视觉系统、输入、消息、检查器、权限、宿主机、主题与动效 |
 | 平台接入 | [平台目录](platforms/README.md) | macOS、iOS/iPadOS、Android、Web、Windows、CLI，以及 Apple 共用设计 |
-| 跨平台设计 | [设计入口](design/README.md) | 视觉系统、会话交互、检查器与宿主机流程 |
 | 开发与构建 | [工程入口](engineering/README.md) | 环境、测试配置、构建缓存与跨语言规范 |
 | 验收与质量 | [质量入口](quality/README.md) | 证据分层、真实 Host 长任务与原型回放的范围和限制 |
+| 设计提案 (RFC) | [RFC-001 异构验收运行时](rfc-001-heterogeneous-verify-runtime.md) | 跨平台异构编译与多端协同验收运行时设计 |
 
 2.0.0 是受支持基线，SQLite 数据库格式为 2，各接口单独标识版本；未知格式拒绝且不自动删除或重建数据。外部标准协议沿用自身版本。详见[版本兼容策略](architecture/总体设计/VERSION_COMPATIBILITY.md)。
 

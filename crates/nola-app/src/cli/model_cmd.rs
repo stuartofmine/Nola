@@ -444,11 +444,13 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 let cur = store.get_kv(&format!("local_model_download:{download_id}")).map_err(|e| e.to_string())?
                     .ok_or_else(|| format!("missing state for download {download_id}"))?;
                 let status = cur.str_or(&["status"], "downloading").to_string();
-                let dl_bytes = cur.u64_any(&["downloadedBytes"]).unwrap_or(last_downloaded);
-                let total_bytes = cur.u64_any(&["totalBytes"]);
+                let dl_bytes = cur.u64_any(&["downloaded_bytes", "downloadedBytes"]).unwrap_or(last_downloaded);
+                let total_bytes = cur.u64_any(&["total_bytes", "totalBytes"]).or(initial.total_bytes);
+                let speed_bps = cur.u64_any(&["speed_bytes_per_sec", "speedBytesPerSec"]);
+                let percent = cur.f64_any(&["percent"]);
 
                 if matches!(status.as_str(), "installed" | "completed") {
-                    let model_id = cur.str_any(&["modelId"]).map(ToString::to_string).unwrap_or_else(|| download_id.clone());
+                    let model_id = cur.str_any(&["model_id", "modelId"]).map(ToString::to_string).unwrap_or_else(|| download_id.clone());
                     let actual_bytes = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(dl_bytes).max(1);
                     let eff_snapshot_dir = dest_path.parent().map(Path::to_path_buf).unwrap_or_else(|| snapshot_dir.clone());
                     let rel_name = dest_path.file_name().and_then(|s| s.to_str()).unwrap_or(&safe_file).to_string();
@@ -460,14 +462,20 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                         quantization: quant.as_deref(), context_window_tokens: ctx_tokens, recommended_device: &device,
                         snapshot_path: &eff_snapshot_dir, artifact_path: Some(&dest_path), artifact_bytes: actual_bytes as i64,
                     })?;
-                    emit_compact_json_line(&json!({ "model": { "id": model_id }, "downloadedBytes": dl_bytes, "totalBytes": total_bytes.or(Some(dl_bytes)), "status": "completed" }));
+                    emit_compact_json_line(&json!({ "model": { "id": model_id }, "downloadedBytes": dl_bytes, "totalBytes": total_bytes.or(Some(dl_bytes)), "percent": 100.0, "status": "completed" }));
                     return Ok(0);
                 }
                 if status == "failed" || status == "cancelled" {
                     return Err(cur.str_or(&["error"], "model download failed").to_string());
                 }
                 if dl_bytes != last_downloaded || status != last_status {
-                    emit_compact_json_line(&json!({ "downloadedBytes": dl_bytes, "totalBytes": total_bytes, "status": status }));
+                    emit_compact_json_line(&json!({
+                        "downloadedBytes": dl_bytes,
+                        "totalBytes": total_bytes,
+                        "speedBytesPerSec": speed_bps,
+                        "percent": percent,
+                        "status": status
+                    }));
                     last_downloaded = dl_bytes;
                     last_status = status;
                 }
@@ -587,8 +595,21 @@ pub(super) fn is_mlx_snapshot_file(path: &str) -> bool {
 pub(super) fn download_mlx_repo_snapshot(
     source: &str, repo: &str, rev: &str, plan_json: &Value, snapshot_dir: &Path,
 ) -> Result<(Vec<(String, u64)>, u64), String> {
+    use std::collections::VecDeque;
+    use std::io::{Seek, SeekFrom};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    const MLX_FILE_CONCURRENCY: usize = 4;
+    const MLX_RANGE_CHUNKS: usize = 4;
+    const MLX_RANGE_MIN_BYTES: u64 = 8 * 1024 * 1024;
+
     fs::create_dir_all(snapshot_dir).map_err(|e| e.to_string())?;
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(300)).user_agent("Nola/2.0").build().map_err(|e| e.to_string())?;
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .user_agent("Nola/2.0")
+        .build()
+        .map_err(|e| e.to_string())?;
     let mut files_to_fetch: Vec<(String, String, Option<u64>)> = Vec::new();
     if let Some(arr) = plan_json.arr_any(&["files"]) {
         for f in arr {
@@ -613,28 +634,192 @@ pub(super) fn download_mlx_repo_snapshot(
         }
     }
     if files_to_fetch.is_empty() { return Err(format!("no MLX snapshot files found for repository '{repo}' (revision '{rev}')")); }
-
-    let expected_total: u64 = files_to_fetch.iter().filter_map(|(_, _, sz)| *sz).sum();
-    let (mut downloaded_total, mut artifacts) = (0u64, Vec::new());
-    emit_compact_json_line(&json!({ "downloadedBytes": 0, "totalBytes": if expected_total > 0 { json!(expected_total) } else { Value::Null }, "status": "downloading" }));
-    for (rel, url, sz) in files_to_fetch {
-        if let Some(expected_sz) = sz {
+    for (rel, _, sz) in &files_to_fetch {
+        if let Some(expected_sz) = *sz {
             if expected_sz > MAX_MLX_SNAPSHOT_FILE_BYTES {
                 return Err(format!("MLX file '{rel}' size ({expected_sz} bytes) exceeds maximum allowed ({MAX_MLX_SNAPSHOT_FILE_BYTES} bytes)"));
             }
         }
-        let resp = client.get(&url).send().map_err(|e| format!("failed downloading MLX file {rel}: {e}"))?;
-        if !resp.status().is_success() { return Err(format!("failed downloading MLX file {rel}: HTTP {}", resp.status())); }
-        let file_bytes = write_staged_mlx_file(snapshot_dir, &rel, resp, MAX_MLX_SNAPSHOT_FILE_BYTES)?;
-        downloaded_total = downloaded_total.saturating_add(file_bytes);
-        artifacts.push((rel, file_bytes));
+    }
+
+    let expected_total = Arc::new(AtomicU64::new(files_to_fetch.iter().filter_map(|(_, _, sz)| *sz).sum()));
+    let downloaded_total = Arc::new(AtomicU64::new(0));
+    let started_at = Instant::now();
+    let emit_gate = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
+    let emit_progress = |force: bool| {
+        let mut last = match emit_gate.lock() { Ok(g) => g, Err(p) => p.into_inner() };
+        if !force && last.elapsed() < Duration::from_millis(120) { return; }
+        *last = Instant::now();
+        let done = downloaded_total.load(Ordering::Relaxed);
+        let exp = expected_total.load(Ordering::Relaxed);
+        let total_opt = if exp > 0 { Some(exp.max(done)) } else if done > 0 { Some(done) } else { None };
+        let elapsed = started_at.elapsed().as_secs_f64();
+        let speed = (elapsed > 0.05 && done > 0).then(|| (done as f64 / elapsed) as u64);
+        let pct = total_opt.filter(|&t| t > 0).map(|t| ((done as f64 / t as f64) * 100.0).min(100.0));
         emit_compact_json_line(&json!({
-            "downloadedBytes": downloaded_total,
-            "totalBytes": if expected_total > 0 { json!(expected_total.max(downloaded_total)) } else { json!(downloaded_total) },
+            "downloadedBytes": done,
+            "totalBytes": total_opt,
+            "speedBytesPerSec": speed,
+            "percent": pct,
             "status": "downloading"
         }));
-    }
-    Ok((artifacts, downloaded_total))
+    };
+    emit_progress(true);
+
+    // Download larger files first so small config files don't block the tail while big safetensors run.
+    files_to_fetch.sort_by(|a, b| b.2.unwrap_or(0).cmp(&a.2.unwrap_or(0)));
+    let queue = Arc::new(Mutex::new(VecDeque::from(files_to_fetch)));
+    let artifacts = Arc::new(Mutex::new(Vec::<(String, u64)>::new()));
+    let first_err = Arc::new(Mutex::new(None::<String>));
+    let aborted = Arc::new(AtomicBool::new(false));
+    let worker_count = MLX_FILE_CONCURRENCY.min(queue.lock().map(|q| q.len()).unwrap_or(1)).max(1);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let client = client.clone();
+            let queue = Arc::clone(&queue);
+            let artifacts = Arc::clone(&artifacts);
+            let first_err = Arc::clone(&first_err);
+            let aborted = Arc::clone(&aborted);
+            let expected_total = Arc::clone(&expected_total);
+            let downloaded_total = Arc::clone(&downloaded_total);
+            let emit_progress = &emit_progress;
+            scope.spawn(move || {
+                while !aborted.load(Ordering::Relaxed) {
+                    let next = match queue.lock() { Ok(mut q) => q.pop_front(), Err(_) => None };
+                    let Some((rel, url, sz)) = next else { break };
+                    let res: Result<u64, String> = (|| {
+                        let clean_rel = validate_mlx_relative_path(&rel)?;
+                        reject_mlx_symlink_ancestors(snapshot_dir, &clean_rel)?;
+                        let target = snapshot_dir.join(&clean_rel);
+                        if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+                        reject_mlx_symlink_ancestors(snapshot_dir, &clean_rel)?;
+
+                        // For large single files (>= 8 MiB), probe HEAD for Range support and split across 4 parallel streams.
+                        let range_total: Option<u64> = if sz.map(|s| s >= MLX_RANGE_MIN_BYTES).unwrap_or(true) {
+                            client.head(&url).send().ok().and_then(|head| {
+                                if !head.status().is_success() { return None; }
+                                let accepts = head.headers().get(reqwest::header::ACCEPT_RANGES)
+                                    .and_then(|v| v.to_str().ok())
+                                    .is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
+                                let len = head.headers().get(reqwest::header::CONTENT_LENGTH)
+                                    .and_then(|v| v.to_str().ok())
+                                    .and_then(|s| s.trim().parse::<u64>().ok())
+                                    .filter(|&n| n > 0)
+                                    .or(sz)?;
+                                (accepts && len >= MLX_RANGE_MIN_BYTES && len <= MAX_MLX_SNAPSHOT_FILE_BYTES).then_some(len)
+                            })
+                        } else {
+                            None
+                        };
+
+                        if let Some(total_len) = range_total {
+                            if sz.is_none() { expected_total.fetch_add(total_len, Ordering::Relaxed); }
+                            let parent_dir = target.parent().unwrap_or(snapshot_dir);
+                            let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
+                            let part_path = parent_dir.join(format!(".{file_name}.{}.part", new_id()));
+                            {
+                                let f = fs::OpenOptions::new().write(true).create_new(true).open(&part_path)
+                                    .map_err(|e| format!("failed creating {}: {e}", part_path.display()))?;
+                                f.set_len(total_len).map_err(|e| format!("failed preallocating {}: {e}", part_path.display()))?;
+                            }
+                            let chunk_size = total_len.div_ceil(MLX_RANGE_CHUNKS as u64);
+                            let chunk_err = Arc::new(Mutex::new(None::<String>));
+                            let chunk_abort = Arc::new(AtomicBool::new(false));
+                            std::thread::scope(|chunk_scope| {
+                                for idx in 0..MLX_RANGE_CHUNKS {
+                                    let start = idx as u64 * chunk_size;
+                                    if start >= total_len { break; }
+                                    let end = ((idx as u64 + 1) * chunk_size - 1).min(total_len - 1);
+                                    let (client, url, rel, part_path) = (client.clone(), url.clone(), rel.clone(), part_path.clone());
+                                    let (chunk_err, chunk_abort, aborted, downloaded_total) = (
+                                        Arc::clone(&chunk_err), Arc::clone(&chunk_abort), Arc::clone(&aborted), Arc::clone(&downloaded_total),
+                                    );
+                                    chunk_scope.spawn(move || {
+                                        let r: Result<(), String> = (|| {
+                                            let mut resp = client.get(&url)
+                                                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                                                .send()
+                                                .map_err(|e| format!("failed downloading MLX chunk {rel}: {e}"))?;
+                                            if resp.status().as_u16() != 206 {
+                                                return Err(format!("MLX chunk {rel} returned HTTP {} (expected 206)", resp.status()));
+                                            }
+                                            let mut f = fs::OpenOptions::new().write(true).open(&part_path)
+                                                .map_err(|e| format!("failed opening MLX part {}: {e}", part_path.display()))?;
+                                            f.seek(SeekFrom::Start(start)).map_err(|e| format!("seek failed for {rel}: {e}"))?;
+                                            let mut buf = [0u8; 64 * 1024];
+                                            let mut written = 0u64;
+                                            let expected = end - start + 1;
+                                            loop {
+                                                if chunk_abort.load(Ordering::Relaxed) || aborted.load(Ordering::Relaxed) {
+                                                    return Err("download aborted".into());
+                                                }
+                                                let n = resp.read(&mut buf).map_err(|e| format!("failed reading MLX chunk {rel}: {e}"))?;
+                                                if n == 0 { break; }
+                                                f.write_all(&buf[..n]).map_err(|e| format!("failed writing MLX chunk {rel}: {e}"))?;
+                                                written = written.saturating_add(n as u64);
+                                                downloaded_total.fetch_add(n as u64, Ordering::Relaxed);
+                                                emit_progress(false);
+                                            }
+                                            f.flush().map_err(|e| format!("failed flushing MLX chunk {rel}: {e}"))?;
+                                            if written != expected {
+                                                return Err(format!("MLX chunk {rel} truncated ({written}/{expected} bytes)"));
+                                            }
+                                            Ok(())
+                                        })();
+                                        if let Err(e) = r {
+                                            chunk_abort.store(true, Ordering::Relaxed);
+                                            if let Ok(mut g) = chunk_err.lock() { if g.is_none() { *g = Some(e); } }
+                                        }
+                                    });
+                                }
+                            });
+                            if let Some(err) = chunk_err.lock().ok().and_then(|mut g| g.take()) {
+                                let _ = fs::remove_file(&part_path);
+                                return Err(err);
+                            }
+                            if let Err(err) = reject_mlx_symlink_ancestors(snapshot_dir, &clean_rel) {
+                                let _ = fs::remove_file(&part_path);
+                                return Err(err);
+                            }
+                            if let Err(err) = fs::rename(&part_path, &target) {
+                                let _ = fs::remove_file(&part_path);
+                                return Err(format!("failed finalizing MLX file {}: {err}", target.display()));
+                            }
+                            return Ok(total_len);
+                        }
+
+                        let resp = client.get(&url).send().map_err(|e| format!("failed downloading MLX file {rel}: {e}"))?;
+                        if !resp.status().is_success() { return Err(format!("failed downloading MLX file {rel}: HTTP {}", resp.status())); }
+                        if sz.is_none() {
+                            if let Some(cl) = resp.content_length() { expected_total.fetch_add(cl, Ordering::Relaxed); }
+                        }
+                        write_staged_mlx_file_with_progress(snapshot_dir, &rel, resp, MAX_MLX_SNAPSHOT_FILE_BYTES, |delta| {
+                            downloaded_total.fetch_add(delta, Ordering::Relaxed);
+                            emit_progress(false);
+                        })
+                    })();
+                    match res {
+                        Ok(file_bytes) => {
+                            if let Ok(mut a) = artifacts.lock() { a.push((rel, file_bytes)); }
+                            emit_progress(true);
+                        }
+                        Err(e) => {
+                            aborted.store(true, Ordering::Relaxed);
+                            if let Ok(mut g) = first_err.lock() { if g.is_none() { *g = Some(e); } }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(err) = first_err.lock().ok().and_then(|mut g| g.take()) { return Err(err); }
+    let final_artifacts = artifacts.lock().map(|g| g.clone()).unwrap_or_default();
+    let total_done = downloaded_total.load(Ordering::Relaxed);
+    emit_progress(true);
+    Ok((final_artifacts, total_done))
 }
 
 pub(super) fn validate_mlx_relative_path(rel: &str) -> Result<PathBuf, String> {
@@ -663,7 +848,9 @@ fn reject_mlx_symlink_ancestors(root: &Path, clean_rel: &Path) -> Result<(), Str
     Ok(())
 }
 
-pub(super) fn write_staged_mlx_file<R: Read>(snapshot_dir: &Path, rel: &str, mut reader: R, max_bytes: u64) -> Result<u64, String> {
+fn write_staged_mlx_file_with_progress<R: Read, F: FnMut(u64)>(
+    snapshot_dir: &Path, rel: &str, mut reader: R, max_bytes: u64, mut on_chunk: F,
+) -> Result<u64, String> {
     let clean_rel = validate_mlx_relative_path(rel)?;
     reject_mlx_symlink_ancestors(snapshot_dir, &clean_rel)?;
     let target = snapshot_dir.join(&clean_rel);
@@ -685,6 +872,7 @@ pub(super) fn write_staged_mlx_file<R: Read>(snapshot_dir: &Path, rel: &str, mut
             if next_bytes > max_bytes { return Err(format!("MLX file '{rel}' exceeded maximum allowed size of {max_bytes} bytes")); }
             file.write_all(&buf[..n]).map_err(|e| format!("failed writing MLX file {rel}: {e}"))?;
             file_bytes = next_bytes;
+            on_chunk(n as u64);
         }
         file.flush().map_err(|e| format!("failed flushing MLX file {rel}: {e}"))
     })();

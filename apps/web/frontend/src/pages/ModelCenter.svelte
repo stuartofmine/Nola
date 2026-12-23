@@ -58,12 +58,35 @@
     let externalAgentDefaults = $state<Record<string, ExternalAgentDefault>>(readWebPreferences().externalAgentDefaults ?? {});
     let externalModelSearch = $state<Record<string, string>>({});
     function updateExternalAgentDefault(agentId: string, patch: Partial<ExternalAgentDefault>) {
+        const current = externalAgentDefaults[agentId] ?? {};
+        const nextEntry: ExternalAgentDefault = { ...current, ...patch };
+        if (patch.modelId && !patch.enabledModelIds) {
+            const existing = nextEntry.enabledModelIds ?? [];
+            if (!existing.includes(patch.modelId)) nextEntry.enabledModelIds = [...existing, patch.modelId];
+        }
         const next: Record<string, ExternalAgentDefault> = {
             ...externalAgentDefaults,
-            [agentId]: { ...(externalAgentDefaults[agentId] ?? {}), ...patch },
+            [agentId]: nextEntry,
         };
         externalAgentDefaults = next;
         writeWebPreferences({ externalAgentDefaults: next });
+    }
+
+    function toggleExternalAgentModel(agentId: string, modelId: string, fallbackActiveId?: string) {
+        const current = externalAgentDefaults[agentId] ?? {};
+        let enabled = [...(current.enabledModelIds ?? [])];
+        if (enabled.length === 0 && fallbackActiveId && fallbackActiveId !== modelId) {
+            enabled.push(fallbackActiveId);
+        }
+        const idx = enabled.indexOf(modelId);
+        if (idx >= 0) {
+            enabled.splice(idx, 1);
+            const nextModelId = current.modelId === modelId ? enabled[0] : current.modelId;
+            updateExternalAgentDefault(agentId, { enabledModelIds: enabled, modelId: nextModelId });
+        } else {
+            enabled.push(modelId);
+            updateExternalAgentDefault(agentId, { enabledModelIds: enabled, modelId });
+        }
     }
     const toggleExternalAgentModels = (agentId: string) => {
         expandedExternalAgentIds = { ...expandedExternalAgentIds, [agentId]: !expandedExternalAgentIds[agentId] };
@@ -902,17 +925,22 @@
                                     </div>
                                 </div>
                                 {#if active}
+                                    {@const metricParts = [
+                                        (dl.totalBytes ?? 0) > 0
+                                            ? `${formatUnifiedGb(dl.downloadedBytes, $locale)} / ${formatUnifiedGb(dl.totalBytes ?? 0, $locale)}`
+                                            : dl.downloadedBytes > 0
+                                                ? formatUnifiedGb(dl.downloadedBytes, $locale)
+                                                : '',
+                                        speed > 1024 ? `${modelByteSize(speed, $locale)}/s` : '',
+                                        eta || '',
+                                    ].filter(Boolean)}
                                     <div class="download-task-metrics tabular">
                                         <span role="status">
                                             {downloadPhaseText(dl.status)}{#if (dl.totalBytes ?? 0) > 0 || pct > 0} · {pct}%{/if}
                                         </span>
-                                        <span class="muted">
-                                            {#if (dl.totalBytes ?? 0) > 0}
-                                                {formatUnifiedGb(dl.downloadedBytes, $locale)} / {formatUnifiedGb(dl.totalBytes ?? 0, $locale)}
-                                            {/if}
-                                            {#if speed > 1024}{' · '}{modelByteSize(speed, $locale)}/s{/if}
-                                            {#if eta}{' · '}{eta}{/if}
-                                        </span>
+                                        {#if metricParts.length}
+                                            <span class="muted">{metricParts.join(' · ')}</span>
+                                        {/if}
                                     </div>
                                     <progress aria-label={t($locale, 'models.downloadProgress')} max={dl.totalBytes || 1} value={(dl.totalBytes ?? 0) > 0 ? dl.downloadedBytes : undefined}></progress>
                                 {:else if dl.status === 'failed' || dl.status === 'cancelled'}
@@ -1146,14 +1174,15 @@
                                         {/if}
                                         <ul class="external-models-list">
                                             {#each visibleExternalModels as modelItem (modelItem.id)}
-                                                {@const isModelSelected = activeModelId ? modelItem.id === activeModelId : Boolean(modelItem.is_default)}
+                                                {@const enabledIds = externalAgentDefaults[item.id]?.enabledModelIds ?? []}
+                                                {@const isModelSelected = enabledIds.length > 0 ? enabledIds.includes(modelItem.id) : (activeModelId ? modelItem.id === activeModelId : Boolean(modelItem.is_default))}
                                                 <li data-default={isModelSelected || undefined}>
                                                     <button
                                                         type="button"
                                                         class="external-model-btn"
                                                         aria-pressed={isModelSelected}
                                                         data-selected={isModelSelected || undefined}
-                                                        onclick={() => updateExternalAgentDefault(item.id, { modelId: modelItem.id })}
+                                                        onclick={() => toggleExternalAgentModel(item.id, modelItem.id, activeModelId || item.default_model_id || undefined)}
                                                     >
                                                         <div class="external-model-main">
                                                             <span class="external-model-title">

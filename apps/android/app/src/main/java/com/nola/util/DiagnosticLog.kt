@@ -67,8 +67,14 @@ internal object DiagnosticLog {
             try {
                 synchronized(fileLock) {
                     target.parentFile?.mkdirs()
-                    if (target.length() + line.size > MAX_BYTES) target.writeBytes(line)
-                    else target.appendBytes(line)
+                    if (target.length() + line.size > MAX_BYTES) {
+                        val backup = File(target.parentFile, "${target.name}.1")
+                        if (backup.exists()) backup.delete()
+                        target.renameTo(backup)
+                        target.writeBytes(line)
+                    } else {
+                        target.appendBytes(line)
+                    }
                 }
             } catch (_: java.io.IOException) {
                 android.util.Log.w("NolaDiagnostics", "Unable to write the client diagnostic file")
@@ -78,7 +84,10 @@ internal object DiagnosticLog {
 
     fun preview(): String = synchronized(fileLock) {
         val target = file ?: return@synchronized ""
-        if (!target.isFile) return@synchronized ""
-        target.bufferedReader().use { it.readLines().takeLast(120).joinToString("\n") }
+        val backup = File(target.parentFile, "${target.name}.1")
+        val lines = ArrayList<String>()
+        if (backup.isFile) backup.bufferedReader().use { lines.addAll(it.readLines().takeLast(200)) }
+        if (target.isFile) target.bufferedReader().use { lines.addAll(it.readLines().takeLast(400)) }
+        lines.takeLast(400).joinToString("\n")
     }
 }

@@ -23,15 +23,38 @@ final class MacNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         defer { completionHandler() }
+        let identifier = response.notification.request.identifier
+        Task {
+            await MacNotificationHistoryRepository.shared.markRead(identifier: identifier)
+            if identifier.hasPrefix("core-notif-") {
+                let coreID = String(identifier.dropFirst("core-notif-".count))
+                _ = try? await Task.detached(priority: .utility) {
+                    try MacApplicationPort.shared.markCoreNotificationRead(id: coreID)
+                }.value
+            }
+        }
         guard let conversationID = response.notification.request.content.userInfo["conversation_id"] as? String,
               !conversationID.isEmpty else { return }
         UserDefaults.standard.set(conversationID, forKey: Self.pendingConversationKey)
         DispatchQueue.main.async {
-            if let delegate = NolaMacApplicationDelegate.shared {
+            MacMainChatNavigationHandoff.pendingSessionID = conversationID
+            if let mainChatWindow = NSApp.windows.first(where: { $0.identifier?.rawValue == "nola.main.chat" }) {
+                if mainChatWindow.isMiniaturized { mainChatWindow.deminiaturize(nil) }
+                mainChatWindow.makeKeyAndOrderFront(nil)
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            } else if let delegate = NolaMacApplicationDelegate.shared {
                 delegate.restoreToForeground(openMainWindowIfNeeded: true)
             } else {
                 NSApplication.shared.activate(ignoringOtherApps: true)
@@ -39,7 +62,7 @@ final class MacNotificationRouter: NSObject, UNUserNotificationCenterDelegate {
             NotificationCenter.default.post(
                 name: .nolaMacOpenConversation,
                 object: nil,
-                userInfo: ["conversation_id": conversationID]
+                userInfo: ["conversation_id": conversationID, "notification_id": identifier]
             )
         }
     }
@@ -57,8 +80,32 @@ nonisolated enum MacRunNotificationPreferenceKeys {
     }
 }
 
+struct MacCoreNotificationItem: Decodable, Sendable {
+    let id: String
+    let kind: String
+    let tier: String
+    let title: String
+    let body: String
+    let conversationID: String?
+    let isRead: Bool
+    let osAlerted: Bool
+    let createdAtMs: Int64
+    let updatedAtMs: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, tier, title, body
+        case conversationID = "conversation_id"
+        case isRead = "is_read"
+        case osAlerted = "os_alerted"
+        case createdAtMs = "created_at_ms"
+        case updatedAtMs = "updated_at_ms"
+    }
+}
+
 actor MacRunNotificationService {
     static let shared = MacRunNotificationService()
+    private static let deliveredCoreIDsKey = "nola.mac.delivered_core_notifications.v1"
+    private var corePollerTask: Task<Void, Never>?
 
     nonisolated struct AgentCompletionNotification: Sendable, Equatable {
         let title: String
@@ -120,7 +167,7 @@ actor MacRunNotificationService {
     init(
         completionNotificationsEnabled: @escaping @Sendable () -> Bool = {
             MacRunNotificationPreferenceKeys.areNotificationsEnabled
-                && UserDefaults.standard.bool(forKey: MacRunNotificationPreferenceKeys.agentCompletion)
+                && (UserDefaults.standard.object(forKey: MacRunNotificationPreferenceKeys.agentCompletion) as? Bool ?? true)
         },
         deliverAgentCompletion: @escaping @Sendable (AgentCompletionNotification) async -> Void = {
             await MacRunNotificationService.deliverSystemAgentCompletion($0)
@@ -200,7 +247,38 @@ actor MacRunNotificationService {
             conversationID: notification.conversationID,
             isRead: false
         ))
-        try? await UNUserNotificationCenter.current().add(request)
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
+        }
+        try? await center.add(request)
+    }
+
+    func sendTestNotification(title: String, body: String) async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            let granted = (try? await center.requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+            guard granted else { return false }
+        } else if settings.authorizationStatus == .denied {
+            return false
+        }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "nola-test-notification-\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        do {
+            try await center.add(request)
+            return true
+        } catch {
+            return false
+        }
     }
 
     func notifyAutomationCompletion(name: String, receipt: MacAutomationExecutionReceipt) async throws {
@@ -217,7 +295,7 @@ actor MacRunNotificationService {
         let content = UNMutableNotificationContent()
         content.title = Self.localizedStatusTitle(mappedStatus)
         content.body = name
-        content.sound = (mappedStatus == .blocked) ? .default : nil
+        content.sound = (mappedStatus == .blocked || mappedStatus == .failed || mappedStatus == .answered || mappedStatus == .actionCompleted) ? .default : nil
         content.categoryIdentifier = "NOLA_AUTOMATION_COMPLETION"
         content.userInfo = ["conversation_id": receipt.binding.conversationID]
         let request = UNNotificationRequest(
@@ -234,10 +312,88 @@ actor MacRunNotificationService {
             conversationID: receipt.binding.conversationID,
             isRead: false
         ))
-        // ACK means committed local inbox delivery; only alert OS for actionable/critical outcomes.
-        let shouldAlert = (mappedStatus == .blocked || mappedStatus == .failed)
+        // Deliver OS banner for completed, incomplete, blocked, or failed automations.
+        let shouldAlert = (mappedStatus != .cancelled && mappedStatus != .delegationAccepted)
         if shouldAlert && MacRunNotificationPreferenceKeys.areNotificationsEnabled {
-            try? await UNUserNotificationCenter.current().add(request)
+            let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
+        }
+        try? await center.add(request)
+        }
+    }
+
+    func startCoreNotificationPoller() {
+        guard corePollerTask == nil else { return }
+        corePollerTask = Task {
+            while !Task.isCancelled {
+                await pollAndDeliverCoreNotificationsOnce()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    private func pollAndDeliverCoreNotificationsOnce() async {
+        guard MacRunNotificationPreferenceKeys.areNotificationsEnabled else { return }
+        let locale = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first
+        let items: [MacCoreNotificationItem] = (try? await Task.detached(priority: .utility) {
+            try MacApplicationPort.shared.listCoreNotifications(unreadOnly: true, locale: locale)
+        }.value) ?? []
+        guard !items.isEmpty else { return }
+
+        var delivered = UserDefaults.standard.stringArray(forKey: Self.deliveredCoreIDsKey) ?? []
+        var deliveredSet = Set(delivered)
+        var deliveredAny = false
+        let center = UNUserNotificationCenter.current()
+
+        for item in items.reversed() {
+            let deliveryKey = "\(item.id):\(item.updatedAtMs ?? item.createdAtMs)"
+            guard !deliveredSet.contains(deliveryKey) && !deliveredSet.contains(item.id) else { continue }
+            // Strictly honor Rust Core's anti-spam / quiet-hours / cooldown decision (`osAlerted`).
+            guard item.osAlerted else { continue }
+
+            deliveredSet.insert(deliveryKey)
+            delivered.append(deliveryKey)
+            deliveredAny = true
+
+            let content = UNMutableNotificationContent()
+            content.title = item.title
+            content.body = item.body
+            content.sound = .default
+            content.categoryIdentifier = "NOLA_CORE_NOTIFICATION"
+            if let cid = item.conversationID, !cid.isEmpty {
+                content.userInfo = ["conversation_id": cid]
+            }
+            let request = UNNotificationRequest(
+                identifier: "core-notif-\(item.id)",
+                content: content,
+                trigger: nil
+            )
+            await MacNotificationHistoryRepository.shared.record(MacNotificationInboxItem(
+                identifier: request.identifier,
+                title: content.title,
+                body: content.body,
+                date: Date(timeIntervalSince1970: Double(item.createdAtMs) / 1000.0),
+                deliveryState: .history,
+                conversationID: item.conversationID,
+                isRead: false
+            ))
+            let settings = await center.notificationSettings()
+            if settings.authorizationStatus == .notDetermined {
+                _ = try? await center.requestAuthorization(options: [.alert, .badge, .sound])
+            }
+            try? await center.add(request)
+        }
+
+        if deliveredAny {
+            if delivered.count > 200 {
+                delivered = Array(delivered.suffix(200))
+            }
+            UserDefaults.standard.set(delivered, forKey: Self.deliveredCoreIDsKey)
+            await MainActor.run {
+                NotificationCenter.default.post(name: .nolaMacPersistentDataDidChange, object: nil)
+            }
         }
     }
 }

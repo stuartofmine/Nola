@@ -17,6 +17,7 @@ nonisolated enum MacProductSettingKeys {
     static let autoCompactTriggerPercent = "assistant.auto_compact_trigger_percent"
     static let hooksEnabled = "assistant.hooks.enabled"
     static let pluginHooksEnabled = "assistant.hooks.plugin_enabled"
+    static let externalAgentMcpBridgeEnabled = "assistant.external_agent.mcp_bridge_enabled"
     static let conversationAutoArchiveDays = "conversations.auto_archive_days"
     static let groupConversationsByWorkspace = "conversations.group_by_workspace"
     static let defaultWorkspacePath = "assistant.default_workspace_path"
@@ -38,6 +39,7 @@ nonisolated enum MacProductSettingKeys {
         autoCompactTriggerPercent,
         hooksEnabled,
         pluginHooksEnabled,
+        externalAgentMcpBridgeEnabled,
         conversationAutoArchiveDays,
         groupConversationsByWorkspace,
         defaultWorkspacePath,
@@ -195,6 +197,15 @@ enum MacAssistantPreferences {
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 
+    static var externalAgentMcpBridgeEnabled: Bool {
+        value(for: MacProductSettingKeys.externalAgentMcpBridgeEnabled, default: true, in: MacApplicationPort.shared)
+    }
+
+    static func setExternalAgentMcpBridgeEnabled(_ enabled: Bool, in store: MacApplicationPort = MacApplicationPort.shared) {
+        set(enabled, for: MacProductSettingKeys.externalAgentMcpBridgeEnabled, in: store)
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+    }
+
     static var groupConversationsByWorkspace: Bool {
         value(for: MacProductSettingKeys.groupConversationsByWorkspace, default: true, in: MacApplicationPort.shared)
     }
@@ -226,9 +237,44 @@ enum MacAssistantPreferences {
         return "nola.mac.external_backend.model.\(normalized)"
     }
 
+    private static func externalEnabledModelsKey(for backendID: String) -> String {
+        let normalized = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "nola.mac.external_backend.enabled_models.\(normalized)"
+    }
+
     private static func externalReasoningEffortDefaultsKey(for backendID: String) -> String {
         let normalized = backendID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return "nola.mac.external_backend.reasoning_effort.\(normalized)"
+    }
+
+    static func enabledExternalModelIDs(for backendID: String) -> [String] {
+        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBackend.isEmpty else { return [] }
+        let stored = UserDefaults.standard.stringArray(forKey: externalEnabledModelsKey(for: trimmedBackend)) ?? []
+        var seen = Set<String>()
+        return stored.compactMap { raw in
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { return nil }
+            return id
+        }
+    }
+
+    static func setEnabledExternalModelIDs(_ modelIDs: [String], for backendID: String) {
+        let trimmedBackend = backendID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBackend.isEmpty else { return }
+        var seen = Set<String>()
+        let cleaned = modelIDs.compactMap { raw -> String? in
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty, seen.insert(id).inserted else { return nil }
+            return id
+        }
+        let key = externalEnabledModelsKey(for: trimmedBackend)
+        if cleaned.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(cleaned, forKey: key)
+        }
+        NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
 
     static func preferredExternalModelID(for backendID: String) -> String? {
@@ -251,6 +297,11 @@ enum MacAssistantPreferences {
             UserDefaults.standard.removeObject(forKey: key)
         } else {
             UserDefaults.standard.set(normalized, forKey: key)
+            var enabled = enabledExternalModelIDs(for: trimmedBackend)
+            if !enabled.contains(normalized) {
+                enabled.append(normalized)
+                UserDefaults.standard.set(enabled, forKey: externalEnabledModelsKey(for: trimmedBackend))
+            }
         }
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
@@ -282,6 +333,21 @@ enum MacAssistantPreferences {
     nonisolated private final class Cache: @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [String: String?] = [:]
+        private var observer: NSObjectProtocol?
+
+        init() {
+            observer = NotificationCenter.default.addObserver(
+                forName: .nolaMacPersistentDataDidChange,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.invalidateAll()
+            }
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
 
         func get(_ key: String) -> String?? {
             lock.lock()
@@ -294,9 +360,19 @@ enum MacAssistantPreferences {
             defer { lock.unlock() }
             entries[key] = valueJSON
         }
+
+        func invalidateAll() {
+            lock.lock()
+            defer { lock.unlock() }
+            entries.removeAll()
+        }
     }
 
     nonisolated private static let sharedCache = Cache()
+
+    nonisolated static func invalidateCache() {
+        sharedCache.invalidateAll()
+    }
 
     nonisolated private static func value<Value: Codable>(
         for key: String,

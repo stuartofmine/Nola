@@ -485,6 +485,20 @@
         dialog.close(); editing = undefined; baseline = undefined; wizardStep = 1; editorTab = 'config';
         resetHistoryState(); resetTransientEditorState(); ++editorVersion;
     }
+    function closeForNavigation() {
+        if (dialog?.open) dialog.close();
+        editing = undefined; baseline = undefined; wizardStep = 1; editorTab = 'config';
+        resetHistoryState(); resetTransientEditorState(); ++editorVersion;
+    }
+    function isSafeAttachmentUri(uri: string): boolean {
+        return uri.startsWith('/api/') || uri.startsWith('https://') || uri.startsWith('http://');
+    }
+    function formatAttachmentSize(bytes: number): string {
+        if (!bytes || bytes <= 0) return '';
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
     async function saveWizardChannel(event?: SubmitEvent) {
         event?.preventDefault();
         if (busy || !editing) return;
@@ -1092,6 +1106,7 @@
                                         <a
                                             class="im-open-chat-btn"
                                             href={`/chat?conversation=${encodeURIComponent(activeConv.session_id)}`}
+                                            onclick={closeForNavigation}
                                         >
                                             {t($locale, 'messaging.openInChat')}
                                         </a>
@@ -1116,6 +1131,27 @@
                                                         <div class="im-chat-prose">
                                                             <Markdown prose source={msg.text} streaming={false} />
                                                         </div>
+                                                        {#if msg.attachments.length > 0}
+                                                            <div class="im-att-list">
+                                                                {#each msg.attachments as att (`${att.sha256}-${att.filename}-${att.uri}`)}
+                                                                    {#if att.mime_type.startsWith('image/') && isSafeAttachmentUri(att.uri)}
+                                                                        <a class="im-att-image-link" href={att.uri} target="_blank" rel="noopener noreferrer">
+                                                                            <img class="im-att-image" src={att.uri} alt={att.filename || 'image'} loading="lazy" />
+                                                                        </a>
+                                                                    {:else if isSafeAttachmentUri(att.uri)}
+                                                                        <a class="im-att-pill" href={att.uri} target="_blank" rel="noopener noreferrer">
+                                                                            <span>{att.filename || att.uri}</span>
+                                                                            {#if att.size_bytes > 0}<small>{formatAttachmentSize(att.size_bytes)}</small>{/if}
+                                                                        </a>
+                                                                    {:else}
+                                                                        <span class="im-att-pill">
+                                                                            <span>{att.filename || att.mime_type}</span>
+                                                                            {#if att.size_bytes > 0}<small>{formatAttachmentSize(att.size_bytes)}</small>{/if}
+                                                                        </span>
+                                                                    {/if}
+                                                                {/each}
+                                                            </div>
+                                                        {/if}
                                                         {#if msg.created_at_ms}
                                                             <div class="im-chat-meta">
                                                                 <time>{formatEpochMs(msg.created_at_ms)}</time>
@@ -1124,9 +1160,32 @@
                                                     </article>
                                                 {:else}
                                                     <article class="im-chat-msg user">
-                                                        <div class="im-user-bubble">
-                                                            <p class="im-user-text">{msg.text}</p>
-                                                        </div>
+                                                        {#if msg.text}
+                                                            <div class="im-user-bubble">
+                                                                <p class="im-user-text">{msg.text}</p>
+                                                            </div>
+                                                        {/if}
+                                                        {#if msg.attachments.length > 0}
+                                                            <div class="im-att-list user-att">
+                                                                {#each msg.attachments as att (`${att.sha256}-${att.filename}-${att.uri}`)}
+                                                                    {#if att.mime_type.startsWith('image/') && isSafeAttachmentUri(att.uri)}
+                                                                        <a class="im-att-image-link" href={att.uri} target="_blank" rel="noopener noreferrer">
+                                                                            <img class="im-att-image" src={att.uri} alt={att.filename || 'image'} loading="lazy" />
+                                                                        </a>
+                                                                    {:else if isSafeAttachmentUri(att.uri)}
+                                                                        <a class="im-att-pill" href={att.uri} target="_blank" rel="noopener noreferrer">
+                                                                            <span>{att.filename || att.uri}</span>
+                                                                            {#if att.size_bytes > 0}<small>{formatAttachmentSize(att.size_bytes)}</small>{/if}
+                                                                        </a>
+                                                                    {:else}
+                                                                        <span class="im-att-pill">
+                                                                            <span>{att.filename || att.mime_type}</span>
+                                                                            {#if att.size_bytes > 0}<small>{formatAttachmentSize(att.size_bytes)}</small>{/if}
+                                                                        </span>
+                                                                    {/if}
+                                                                {/each}
+                                                            </div>
+                                                        {/if}
                                                         <div class="im-chat-meta user-meta">
                                                             <span>{msg.sender || t($locale, 'messaging.inboundLabel')}</span>
                                                             {#if msg.created_at_ms}
@@ -1349,6 +1408,13 @@
     .im-chat-prose { width: 100%; min-width: 0; color: var(--content); }
     .im-chat-meta { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
     .im-chat-meta.user-meta { justify-content: flex-end; }
+    .im-att-list { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+    .im-att-list.user-att { justify-content: flex-end; }
+    .im-att-image-link { display: inline-block; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--surface); max-width: 240px; }
+    .im-att-image { display: block; max-width: 240px; max-height: 180px; width: auto; height: auto; object-fit: cover; }
+    .im-att-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--content); font-size: 12.5px; text-decoration: none; max-width: 100%; }
+    .im-att-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+    .im-att-pill small { color: var(--muted); font-size: 11.5px; flex: none; }
     .im-dialog-footer, .im-wizard-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--hairline); }
     .im-dialog-footer { padding-top: 14px; }
     .im-wizard-footer { padding: 14px 24px; background: var(--surface); }

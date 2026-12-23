@@ -14,6 +14,7 @@
     let cachedUserHooks: CommandHookItem[] = [];
     let cachedHooksEnabled = false;
     let cachedPluginHooksEnabled = false;
+    let cachedExternalAgentMcpBridgeEnabled = true;
     let cachedHooksCount = 0;
     let cachedAppVersion = '2.0.0';
 </script>
@@ -66,6 +67,8 @@
     const HOOK_EVENTS: readonly HookEventName[] = ['PreToolUse', 'PostToolUse', 'SessionStart', 'Stop'];
     let hooksEnabled = $state(cachedHooksEnabled);
     let pluginHooksEnabled = $state(cachedPluginHooksEnabled);
+    let externalAgentMcpBridgeEnabled = $state(cachedExternalAgentMcpBridgeEnabled);
+    let externalAgentMcpBridgeBusy = $state(false);
     let hooksCount = $state(cachedHooksCount);
     let hooksBusy = $state(false);
     let userHooks = $state<CommandHookItem[]>(cachedUserHooks);
@@ -157,6 +160,31 @@
             }
         } finally {
             if (!disposed) hooksBusy = false;
+        }
+    }
+
+    async function updateExternalMcpBridgeSetting(enabled: boolean) {
+        if (externalAgentMcpBridgeBusy || disposed) return;
+        externalAgentMcpBridgeBusy = true;
+        agentPrefError = '';
+        const prev = externalAgentMcpBridgeEnabled;
+        externalAgentMcpBridgeEnabled = enabled;
+        try {
+            const res = await api<{ external_agent_mcp_bridge_enabled?: boolean }>('/api/agent/settings', {
+                method: 'POST',
+                body: JSON.stringify({ external_agent_mcp_bridge_enabled: enabled }),
+            });
+            if (!disposed && typeof res?.external_agent_mcp_bridge_enabled === 'boolean') {
+                externalAgentMcpBridgeEnabled = res.external_agent_mcp_bridge_enabled;
+                cachedExternalAgentMcpBridgeEnabled = externalAgentMcpBridgeEnabled;
+            }
+        } catch (cause) {
+            if (!disposed) {
+                externalAgentMcpBridgeEnabled = prev;
+                agentPrefError = errorMessage(cause);
+            }
+        } finally {
+            if (!disposed) externalAgentMcpBridgeBusy = false;
         }
     }
     function updateWebPref<K extends keyof typeof webPrefs>(key: K, value: (typeof webPrefs)[K]) {
@@ -297,11 +325,12 @@
                 }
             })
             .catch(() => {});
-        void api<{ hooks_enabled?: boolean; plugin_hooks_enabled?: boolean; hooks_count?: number }>('/api/agent/settings')
+        void api<{ hooks_enabled?: boolean; plugin_hooks_enabled?: boolean; external_agent_mcp_bridge_enabled?: boolean; hooks_count?: number }>('/api/agent/settings')
             .then(res => {
                 if (disposed || !res) return;
                 if (typeof res.hooks_enabled === 'boolean') { hooksEnabled = res.hooks_enabled; cachedHooksEnabled = hooksEnabled; }
                 if (typeof res.plugin_hooks_enabled === 'boolean') { pluginHooksEnabled = res.plugin_hooks_enabled; cachedPluginHooksEnabled = pluginHooksEnabled; }
+                if (typeof res.external_agent_mcp_bridge_enabled === 'boolean') { externalAgentMcpBridgeEnabled = res.external_agent_mcp_bridge_enabled; cachedExternalAgentMcpBridgeEnabled = externalAgentMcpBridgeEnabled; }
                 if (typeof res.hooks_count === 'number') { hooksCount = res.hooks_count; cachedHooksCount = hooksCount; }
             })
             .catch(() => {});
@@ -430,6 +459,11 @@
                         {#each ([['nola', 'Nola'], ['codex', 'Codex'], ['claude_code', 'Claude Code'], ['antigravity', 'Antigravity'], ['opencode', 'OpenCode'], ['dsh', 'DeepSeek Harness']] as const) as [val, label]}<option value={val}>{label}</option>{/each}
                     </select>
                 </label>
+                <label class="preference-switch-row">
+                    <span>{t($locale, 'settings.agentDefaults.externalMcpBridge')}</span>
+                    <input type="checkbox" role="switch" checked={externalAgentMcpBridgeEnabled} disabled={externalAgentMcpBridgeBusy} onchange={e => void updateExternalMcpBridgeSetting(e.currentTarget.checked)} />
+                </label>
+                <p class="muted">{t($locale, 'settings.agentDefaults.externalMcpBridgeDetail')}</p>
                 <label>{t($locale, 'settings.agentDefaults.reasoning')}
                     <select value={webPrefs.defaultReasoningEffort} onchange={e => updateWebPref('defaultReasoningEffort', e.currentTarget.value as V2ReasoningEffort)}>
                         {#each (['automatic', 'none', 'low', 'medium', 'high', 'xhigh', 'max'] as const) as effort}<option value={effort}>{t($locale, `chatSession.${effort}`)}</option>{/each}

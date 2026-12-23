@@ -422,8 +422,8 @@ class RealModelE2EAndroidTest {
         waitForWorkspaceReady()
         // 3. Activity tab -> android-03-activity.png
         selectTab(R.string.tab_activity)
-        val agentFilter = composeRule.onNodeWithText(context.getString(R.string.activity_agent))
-        agentFilter.performProductClick().assertIsSelected()
+        val automationFilter = composeRule.onNodeWithText(context.getString(R.string.activity_tab_automation))
+        automationFilter.performProductClick().assertIsSelected()
         composeRule.onNodeWithText(context.getString(R.string.activity_all)).performProductClick().assertIsSelected()
         captureScreenshot("android-03-activity.png")
 

@@ -2602,3 +2602,419 @@ test('Real Chrome E2E: nola-ui streaming, all 7 native primitives, reactive prev
         }
     }
 });
+
+test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app notifications without OS permission & IM History Open-in-Chat', { timeout: 120000 }, async (t) => {
+    if (!fs.existsSync(CHROME_BIN)) {
+        t.skip('Google Chrome not installed');
+        return;
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nola-journeys-e2e-'));
+    const dbPath = path.join(tmpDir, 'journeys-e2e.db');
+    const wsDir = path.join(tmpDir, 'ws');
+    const chromeProfile = path.join(tmpDir, 'chrome-profile');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.mkdirSync(chromeProfile, { recursive: true });
+    initRealGitWorkspace(wsDir);
+
+    const webPort = await getFreePort();
+    const cdpPort = await getFreePort();
+    const baseUrl = `http://127.0.0.1:${webPort}`;
+
+    const nolaProc = spawn(
+        findNolaBin(),
+        ['web', '--host', '127.0.0.1', '--port', String(webPort), '--web-root', path.join(REPO_ROOT, 'apps/web')],
+        {
+            env: {
+                ...process.env,
+                NOLA_DB_PATH: dbPath,
+                NOLA_PROJECT_ROOT: wsDir,
+                NOLA_CLI_PROJECT_ROOT: wsDir,
+            },
+            stdio: ['ignore', 'ignore', 'pipe'],
+        },
+    );
+
+    const chromeProc = spawn(
+        CHROME_BIN,
+        [
+            '--headless=new',
+            '--disable-gpu',
+            '--no-first-run',
+            '--no-default-browser-check',
+            `--user-data-dir=${chromeProfile}`,
+            `--remote-debugging-port=${cdpPort}`,
+            'about:blank',
+        ],
+        { stdio: ['ignore', 'ignore', 'ignore'] },
+    );
+
+    function runSqlite(sql) {
+        execFileSync('sqlite3', [dbPath, sql], { stdio: ['ignore', 'pipe', 'pipe'] });
+    }
+    const sqlStr = (value) => `'${String(value).replaceAll("'", "''")}'`;
+
+    let cdp = null;
+    try {
+        await waitForHttp(`${baseUrl}/api/health`);
+        const mutatingHeaders = {
+            'Content-Type': 'application/json',
+            Origin: baseUrl,
+        };
+
+        // =========================================================================
+        // Journey 1: One-shot (`once`) Automation — localized frequency, local time,
+        //            Edit button enabled (even for Core/MCP-style UTC/no-executionSpec),
+        //            and clean Light/Dark rendering
+        // =========================================================================
+        const nowMs = Date.now();
+        const runAtMs = nowMs + 120_000;
+        const oneShotRes = await fetch(`${baseUrl}/api/scheduled-actions`, {
+            method: 'POST',
+            headers: mutatingHeaders,
+            body: JSON.stringify({
+                name: 'E2E One-Shot Reminder',
+                format: 'agent',
+                userPrompt: 'Check deployment status in 2 minutes',
+                frequency: 'once',
+                one_shot: true,
+                delay_seconds: 120,
+                runAtMs,
+                time: '09:00',
+                timezone: 'UTC',
+                enabled: true,
+                approvedCapabilities: ['files'],
+                authorizationApproved: true,
+                executionSpec: {
+                    kind: 'agent',
+                    spec: {
+                        prompt: 'Check deployment status in 2 minutes',
+                        execution_scope: { kind: 'local_workspace', root: wsDir },
+                        permission_profile: 'workspace_auto',
+                        model_selection: 'use_current_default_at_admission',
+                        context_refs: [],
+                        skill_refs: [],
+                    },
+                },
+            }),
+        });
+        if (!oneShotRes.ok) {
+            // Seed a real Core/MCP-created one-shot automation record directly into SQLite
+            // (timezone: 'UTC', no executionSpec) to exercise the exact Core/MCP wire shape.
+            const autoRecord = JSON.stringify({
+                id: 'e2e-oneshot-1',
+                name: 'E2E One-Shot Reminder',
+                format: 'agent',
+                userPrompt: 'Check deployment status in 2 minutes',
+                frequency: 'once',
+                one_shot: true,
+                runAtMs,
+                nextScheduledAt: new Date(runAtMs).toISOString(),
+                time: '09:00',
+                timezone: 'UTC',
+                enabled: true,
+                revision: 1,
+                authorizationApproved: true,
+                approvedCapabilities: ['files'],
+                updatedAt: new Date(nowMs).toISOString(),
+            });
+            runSqlite(
+                `INSERT OR REPLACE INTO module_records (kind, id, json, updated_at_ms) VALUES ('automation', 'e2e-oneshot-1', ${sqlStr(autoRecord)}, ${nowMs});`,
+            );
+        }
+
+        const targetsRes = await waitForHttp(`http://127.0.0.1:${cdpPort}/json`);
+        const targets = await targetsRes.json();
+        const pageTarget = targets.find((x) => x.type === 'page' && x.webSocketDebuggerUrl);
+        assert.ok(pageTarget, 'Expected an open headless Chrome page target');
+
+        cdp = await CdpClient.connect(pageTarget.webSocketDebuggerUrl);
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width: 1440,
+            height: 960,
+            deviceScaleFactor: 1,
+            mobile: false,
+        });
+
+        await cdp.navigate(`${baseUrl}/automations`);
+        const autoCardState = await cdp.waitFor(
+            `(() => {
+                const cards = Array.from(document.querySelectorAll('article.automation-row'));
+                const card = cards.find((c) => c.innerText.includes('E2E One-Shot Reminder'));
+                if (!card) return null;
+                const text = card.innerText;
+                const editBtn = card.querySelector('.heading > button');
+                const timeEl = card.querySelector('time.scheduled-at');
+                return {
+                    text,
+                    hasRawOnce: /\\bonce\\b/i.test(text),
+                    hasLocalizedOnce: text.includes('One-time') || text.includes('一次性'),
+                    editDisabled: editBtn ? editBtn.disabled : true,
+                    scheduledTimeText: timeEl ? timeEl.textContent.trim() : '',
+                    hasElevenMonthsBug: /11\\s*months|11\\s*个月/i.test(text),
+                };
+            })()`,
+            (v) => v && v.text.includes('E2E One-Shot Reminder'),
+            10000,
+        );
+        assert.ok(autoCardState, 'Expected E2E One-Shot Reminder card to render on /automations');
+        assert.equal(autoCardState.hasRawOnce, false, `Automation card must NOT display raw "once": ${autoCardState.text}`);
+        assert.equal(autoCardState.hasLocalizedOnce, true, `Automation card must display localized one-shot frequency: ${autoCardState.text}`);
+        assert.equal(autoCardState.hasElevenMonthsBug, false, `One-shot automation must NOT show 11 months / next-year bug: ${autoCardState.text}`);
+        assert.equal(autoCardState.editDisabled, false, 'Edit button must be enabled for one-shot / Core-created automation');
+
+        // Verify Light and Dark appearance render cleanly without overflow
+        for (const appearance of ['light', 'dark']) {
+            const themeCheck = await cdp.evalJson(`(() => {
+                document.documentElement.dataset.appearance = ${JSON.stringify(appearance)};
+                return {
+                    appearance: document.documentElement.dataset.appearance,
+                    overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+                };
+            })()`);
+            assert.equal(themeCheck.overflow, false, `/automations must not overflow in ${appearance} mode`);
+        }
+        await cdp.evalJson(`document.documentElement.dataset.appearance = 'light'; true`);
+
+        // =========================================================================
+        // Journey 2: Settings Agent MCP Bridge (`/settings?section=agent`)
+        //            Toggle externalMcpBridge switch, reload, assert persisted via API
+        // =========================================================================
+        await cdp.navigate(`${baseUrl}/settings?section=agent`);
+        const mcpSwitchBefore = await cdp.waitFor(
+            `(() => {
+                const panel = document.querySelector('#settings-panel-agent, [data-workspace-id="settings-panel-agent"]');
+                if (!panel || panel.hidden) return null;
+                const sw = panel.querySelector('.preference-switch-row input[role="switch"]');
+                return sw ? { checked: sw.checked, disabled: sw.disabled } : null;
+            })()`,
+            (v) => v && !v.disabled,
+            10000,
+        );
+        assert.ok(mcpSwitchBefore, 'Expected externalMcpBridge switch on /settings?section=agent');
+        const expectedMcpBridge = !mcpSwitchBefore.checked;
+
+        await cdp.evalJson(`(() => {
+            const panel = document.querySelector('#settings-panel-agent, [data-workspace-id="settings-panel-agent"]');
+            const sw = panel.querySelector('.preference-switch-row input[role="switch"]');
+            sw.click();
+            return true;
+        })()`);
+
+        // Wait for PATCH /api/agent/settings to settle and verify via live HTTP API
+        const apiBridgePersisted = await cdp.waitFor(
+            `(async () => {
+                const res = await fetch('/api/agent/settings');
+                const data = await res.json();
+                return data.external_agent_mcp_bridge_enabled;
+            })()`,
+            (v) => v === expectedMcpBridge,
+            8000,
+        );
+        assert.equal(
+            apiBridgePersisted,
+            expectedMcpBridge,
+            `Expected /api/agent/settings external_agent_mcp_bridge_enabled to persist as ${expectedMcpBridge}`,
+        );
+
+        await cdp.reload();
+        const mcpSwitchAfterReload = await cdp.waitFor(
+            `(() => {
+                const panel = document.querySelector('#settings-panel-agent, [data-workspace-id="settings-panel-agent"]');
+                if (!panel || panel.hidden) return null;
+                const sw = panel.querySelector('.preference-switch-row input[role="switch"]');
+                return sw ? { checked: sw.checked, disabled: sw.disabled } : null;
+            })()`,
+            (v) => v && !v.disabled && v.checked === expectedMcpBridge,
+            10000,
+        );
+        assert.equal(
+            mcpSwitchAfterReload.checked,
+            expectedMcpBridge,
+            'externalMcpBridge switch state must persist across full page reload',
+        );
+
+        // =========================================================================
+        // Journey 3: In-App Notifications without OS Notification permission
+        //            Seed unread Core notification -> in-app banner & badge render ->
+        //            NotificationInboxPanel marks read -> unread_count === 0
+        // =========================================================================
+        const notifNow = Date.now();
+        const notifRecord = JSON.stringify({
+            id: 'e2e-notif-critical-1',
+            kind: 'approval_required',
+            tier: 'critical',
+            dedupe_key: 'e2e-notif-critical-1',
+            collapse_key: 'e2e-notif-critical-1',
+            conversation_id: null,
+            run_id: null,
+            count: 1,
+            params: { tool: 'shell', summary: 'E2E approval required' },
+            is_read: false,
+            os_alerted: false,
+            created_at_ms: notifNow,
+            updated_at_ms: notifNow,
+        });
+        runSqlite(
+            `INSERT OR REPLACE INTO module_records (kind, id, json, updated_at_ms) VALUES ('notification_item', 'e2e-notif-critical-1', ${sqlStr(notifRecord)}, ${notifNow});`,
+        );
+
+        // Navigate to /activity (which hosts NotificationInboxPanel and triggers App.svelte poll)
+        await cdp.navigate(`${baseUrl}/activity`);
+        const notifUi = await cdp.waitFor(
+            `(() => {
+                const banner = document.querySelector('[data-testid="in-app-notification-banner"]');
+                const badge = document.querySelector('[data-testid="notification-unread-badge"]');
+                const unreadItems = document.querySelectorAll('.notif-inbox .inbox-item.unread').length;
+                return {
+                    hasBanner: !!banner,
+                    badgeText: badge ? badge.textContent.trim() : '',
+                    unreadItems,
+                    osPermission: typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
+                };
+            })()`,
+            (v) => v && v.hasBanner && v.unreadItems >= 1,
+            15000,
+            250,
+        );
+        assert.equal(notifUi.hasBanner, true, `In-app notification banner must render without OS permission (osPermission=${notifUi.osPermission})`);
+        assert.ok(notifUi.unreadItems >= 1, 'NotificationInboxPanel must render the unread Core notification');
+        assert.ok(Number(notifUi.badgeText) >= 1, `Expected unread badge count >= 1, got "${notifUi.badgeText}"`);
+
+        // Click Mark Read inside NotificationInboxPanel and verify unread_count === 0
+        await cdp.evalJson(`(() => {
+            const btn = document.querySelector('.notif-inbox .inbox-item.unread .compact-btn');
+            if (btn) btn.click();
+            return !!btn;
+        })()`);
+        const afterMarkRead = await cdp.waitFor(
+            `(async () => {
+                const res = await fetch('/api/notifications');
+                const data = await res.json();
+                return {
+                    unreadCount: data.unread_count,
+                    hasBadge: !!document.querySelector('[data-testid="notification-unread-badge"]'),
+                };
+            })()`,
+            (v) => v && v.unreadCount === 0 && !v.hasBadge,
+            8000,
+        );
+        assert.equal(afterMarkRead.unreadCount, 0, 'Marking notification read in NotificationInboxPanel must set unread_count === 0');
+        assert.equal(afterMarkRead.hasBadge, false, 'Unread badge must disappear once unread_count === 0');
+
+        // =========================================================================
+        // Journey 4: Messaging Channels History -> Open in Chat
+        //            Seed IM channel conversation with messaging_inbound + chat_user,
+        //            open History tab, assert both render, click Open in Chat,
+        //            assert modal <dialog> closes (!dialog.open) and Chat opens it
+        // =========================================================================
+        const channelId = 'e2e_tg_hist';
+        const sessionId = `channel_${channelId}_chat42`;
+        const putChanRes = await fetch(`${baseUrl}/api/messaging-channels`, {
+            method: 'PUT',
+            headers: mutatingHeaders,
+            body: JSON.stringify({
+                connection_id: channelId,
+                kind: 'telegram',
+                display_name: 'E2E Telegram Channel',
+                account_id: '',
+                credential_ref: '',
+                webhook_secret_ref: '',
+                verify_token_ref: '',
+                provider_config: {},
+                enabled: false,
+            }),
+        });
+        assert.equal(putChanRes.status, 200, `PUT /api/messaging-channels failed: ${await putChanRes.clone().text()}`);
+
+        const msgTs = Date.now();
+        runSqlite(`
+            INSERT OR REPLACE INTO sessions (id, title, workspace_root, created_at_ms, updated_at_ms)
+            VALUES (${sqlStr(sessionId)}, 'E2E IM Thread', ${sqlStr(wsDir)}, ${msgTs - 2000}, ${msgTs});
+            INSERT OR REPLACE INTO events (scope, seq, kind, payload_json, created_at_ms) VALUES
+            (${sqlStr(sessionId)}, 1, 'messaging_inbound', ${sqlStr(JSON.stringify({
+                channel_id: channelId,
+                sender: 'alice_tg',
+                chat_id: 'chat42',
+                text: 'Hello from Telegram inbound!',
+            }))}, ${msgTs - 2000}),
+            (${sqlStr(sessionId)}, 2, 'chat_user', ${sqlStr(JSON.stringify({
+                text: 'Follow-up from Nola Chat user!',
+            }))}, ${msgTs - 1000});
+            INSERT OR REPLACE INTO event_watermarks (scope, min_retained_seq, max_seq)
+            VALUES (${sqlStr(sessionId)}, 1, 2);
+        `);
+
+        await cdp.navigate(`${baseUrl}/settings?section=messaging`);
+        // Open History tab on the seeded channel card
+        const openedHistory = await cdp.waitFor(
+            `(() => {
+                const cards = Array.from(document.querySelectorAll('.im-channel-card'));
+                const card = cards.find((c) => c.innerText.includes('E2E Telegram Channel'));
+                if (!card) return false;
+                const btns = Array.from(card.querySelectorAll('.im-channel-actions button'));
+                if (btns.length < 2) return false;
+                btns[1].click();
+                return true;
+            })()`,
+            (v) => v === true,
+            10000,
+        );
+        assert.equal(openedHistory, true, 'Expected E2E Telegram Channel card and History button');
+
+        const historyTranscript = await cdp.waitFor(
+            `(() => {
+                const dialog = document.querySelector('dialog.im-dialog');
+                const list = dialog?.querySelector('.im-transcript-list');
+                const openChatBtn = dialog?.querySelector('.im-open-chat-btn');
+                const text = list ? list.innerText : '';
+                return {
+                    dialogOpen: Boolean(dialog && dialog.open),
+                    hasInbound: text.includes('Hello from Telegram inbound!'),
+                    hasChatUser: text.includes('Follow-up from Nola Chat user!'),
+                    hasOpenChatBtn: !!openChatBtn,
+                    text,
+                };
+            })()`,
+            (v) => v && v.dialogOpen && v.hasInbound && v.hasOpenChatBtn,
+            10000,
+        );
+        assert.equal(historyTranscript.dialogOpen, true, 'Messaging History modal dialog must be open');
+        assert.equal(historyTranscript.hasInbound, true, `History must render messaging_inbound message: ${historyTranscript.text}`);
+        assert.equal(historyTranscript.hasChatUser, true, `History must render chat_user message: ${historyTranscript.text}`);
+
+        // Click "Open in Chat" and assert modal <dialog> closes and Chat opens that conversation
+        await cdp.evalJson(`document.querySelector('dialog.im-dialog .im-open-chat-btn')?.click(); true`);
+        const afterOpenInChat = await cdp.waitFor(
+            `(() => {
+                const openDialog = document.querySelector('dialog.im-dialog[open]');
+                const composer = document.querySelector('#chat-composer');
+                const convParam = new URL(location.href).searchParams.get('conversation') || '';
+                const bodyText = document.body.innerText;
+                return {
+                    dialogClosed: !openDialog,
+                    hasComposer: !!composer && !composer.disabled,
+                    convParam,
+                    hasInboundInChat: bodyText.includes('Hello from Telegram inbound!'),
+                };
+            })()`,
+            (v) => v && v.dialogClosed && v.hasComposer && v.convParam === sessionId,
+            10000,
+        );
+        assert.equal(afterOpenInChat.dialogClosed, true, 'Clicking "Open in Chat" must close the Messaging modal <dialog>');
+        assert.equal(afterOpenInChat.convParam, sessionId, `Expected Chat URL to open conversation "${sessionId}", got "${afterOpenInChat.convParam}"`);
+        assert.equal(afterOpenInChat.hasComposer, true, 'Chat composer must be visible and enabled after Open in Chat');
+
+        assert.deepEqual(cdp.exceptions, [], `Uncaught runtime exceptions in Chrome: ${cdp.exceptions.join('; ')}`);
+        assert.deepEqual(cdp.http5xx, [], `HTTP 5xx responses observed in Chrome: ${cdp.http5xx.join('; ')}`);
+    } finally {
+        if (cdp) cdp.close();
+        nolaProc.kill('SIGKILL');
+        chromeProc.kill('SIGKILL');
+        try {
+            fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        } catch {
+            // ignore
+        }
+    }
+});

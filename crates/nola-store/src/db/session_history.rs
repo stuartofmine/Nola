@@ -8,7 +8,7 @@ use serde_json::Value;
 
 macro_rules! visible_turn_kinds {
     () => {
-        "('user_message','chat_user','assistant_message','chat_assistant','turn_completed')"
+        "('user_message','chat_user','assistant_message','chat_assistant','turn_completed','messaging_inbound','messaging_outbound')"
     };
 }
 
@@ -124,7 +124,7 @@ fn recovered_paired_inputs(conn: &Connection, scope: &str) -> Result<Vec<(i64, V
     while let Some(row) = visible_rows.next()? {
         let payload: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
         let kind = row.get::<_, String>(1)?;
-        let is_user = matches!(kind.as_str(), "user_message" | "chat_user");
+        let is_user = matches!(kind.as_str(), "user_message" | "chat_user" | "messaging_inbound");
         if let Some(id) = payload["id"].as_str().or(payload["message_id"].as_str()) { ids.insert(id.to_owned()); }
         if is_user {
             if let Some(run) = payload["run_id"].as_str() { runs.insert(run.to_owned()); }
@@ -289,6 +289,7 @@ impl Store {
             "SELECT scope, seq, kind, payload_json, created_at_ms FROM events
              WHERE scope=?1 AND seq BETWEEN ?2 AND ?3
                AND kind IN ('user_message','chat_user','assistant_message','chat_assistant',
+                            'messaging_inbound','messaging_outbound',
                             'turn_completed','tool_started','tool_finished','turn_failed','run_error')
              ORDER BY seq", params![scope, first, last]))
     }

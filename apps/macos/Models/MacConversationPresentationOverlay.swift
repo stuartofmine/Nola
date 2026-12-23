@@ -33,11 +33,19 @@ struct MacConversationPresentationOverlay: Hashable, Sendable {
         }
         return canonical.map { message in
             guard message.role == .assistant,
-                  let old = previousByID[message.id],
-                  old.text == message.text,
+                  let old = previousByID[message.id] else { return message }
+            if message.text.isEmpty && message.journalReference == nil && old.deliveryState == .completed && !old.text.isEmpty {
+                var result = message
+                result.text = old.text
+                result.presentation = old.presentation
+                result.replyAttribution = message.replyAttribution ?? old.replyAttribution
+                return result
+            }
+            guard old.text == message.text,
                   let completed = old.presentation,
                   completed.isComplete else { return message }
             var result = message
+            result.replyAttribution = message.replyAttribution ?? old.replyAttribution
             if var presentation = message.presentation {
                 presentation.textNodes = completed.textNodes
                 presentation.mutableTextNode = nil

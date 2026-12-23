@@ -512,19 +512,19 @@ final class MacPlatformDataService {
 
     private func reminderContext() async -> String {
         guard !Self.suppressesPersonalDataReadsForTests else { return "" }
-        let reminders: [EKReminder] = await Task.detached(priority: .utility) {
+        return await Task.detached(priority: .utility) {
             let store = EKEventStore()
-            return await withCheckedContinuation { cont in
+            let reminders: [EKReminder] = await withCheckedContinuation { cont in
                 store.fetchReminders(matching: store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)) {
                     cont.resume(returning: $0 ?? [])
                 }
             }
+            return reminders.prefix(100).map { r in
+                let due = r.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
+                    .map { " · due \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
+                return "\(r.title ?? "Untitled")\(due)"
+            }.joined(separator: "\n")
         }.value
-        return reminders.prefix(100).map { r in
-            let due = r.dueDateComponents.flatMap { Calendar.current.date(from: $0) }
-                .map { " · due \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
-            return "\(r.title ?? "Untitled")\(due)"
-        }.joined(separator: "\n")
     }
 
     private func isEventAccessAvailable(_ type: EKEntityType) -> Bool {

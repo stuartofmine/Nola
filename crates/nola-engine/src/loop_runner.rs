@@ -353,9 +353,14 @@ fn hydrate_history_from_events(store: &Store, session_id: &str, current_user_pro
     let Ok(events) = store.read_event_range(session_id, latest_seq.saturating_sub(4_000).max(1), 4_000) else { return Vec::new(); };
     let mut history = Vec::new();
     for ev in events {
-        let Some(content) = ev.payload.get("content").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { continue; };
+        let Some(content) = ev.payload.get("content")
+            .or_else(|| ev.payload.get("text"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else { continue; };
         match ev.kind.as_str() {
-            "chat_user" | "user_message" => history.push(HistoryMessage::User { content: content.to_string(), media: Vec::new() }),
+            "chat_user" | "user_message" | "messaging_inbound" => history.push(HistoryMessage::User { content: content.to_string(), media: Vec::new() }),
             "chat_assistant" | "assistant_message" => history.push(HistoryMessage::Assistant { content: content.to_string(), reasoning: None, tool_calls: Vec::new(), continuation: None }),
             _ => {}
         }
@@ -1025,7 +1030,7 @@ impl AgentEngine {
                 { let (lock, cvar) = &*cancel_bridge_done; *lock.lock().unwrap() = true; cvar.notify_all(); }
                 let _ = cancel_bridge_handle.join();
                 if let Some(err) = checkpoint_error { return Err(err); }
-                if stream_reset_flag.swap(false, Ordering::SeqCst) {
+                if response.is_ok() && stream_reset_flag.swap(false, Ordering::SeqCst) {
                     partial_text.clear(); partial_reasoning.clear(); step_streamed_text = false; step_streamed_trailing_newlines = 0;
                     if last_checkpoint.is_some() { checkpoint(&mut history, "", "")?; }
                     on_event(AgentEvent::StreamReset);
@@ -1527,16 +1532,14 @@ fn recall_scoped_memories(
 ) -> Vec<String> {
     use nola_types::memory::{score_memory_record, MemoryMetadata, MemorySensitivity, KIND_MEMORY_META};
     let (ws_ns, session_ns) = (workspace_memory_namespace(workspace_root), format!("session:{session_id}"));
-    let namespaces = [
-        ws_ns.as_str(), session_ns.as_str(), "default", "intelligence:memory",
-        "global:fact", "global:preference", "global:decision", "global:procedure",
-        "global:episode", "global:identity", "global:project", "global:feedback", "global:reference", "global:other",
-    ];
-    let candidates = store.memory_recall_candidates(&namespaces, query, limit.saturating_mul(6).clamp(24, 120)).unwrap_or_default();
+    let candidates = store.memory_recall_candidates(&[], query, limit.saturating_mul(6).clamp(24, 120)).unwrap_or_default();
     let now = now_ms();
     let mut ranked = Vec::new();
     for (item, rel) in candidates {
-        if !namespaces.contains(&item.namespace.as_str()) || !item.eligible_for_context_recall() || rel < 0.20
+        if item.namespace == "code_memory" || item.namespace.starts_with("code_memory:")
+            || (item.namespace.starts_with("ws:") && item.namespace != ws_ns)
+            || (item.namespace.starts_with("session:") && item.namespace != session_ns)
+            || !item.eligible_for_context_recall() || rel < 0.20
             || item.tags.iter().any(|t| t == "code_memory" || (t.starts_with("ws:") && t != &ws_ns)) { continue; }
         let Ok(metadata) = store.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, &item.id) else { continue; };
         let meta = metadata.unwrap_or_default();

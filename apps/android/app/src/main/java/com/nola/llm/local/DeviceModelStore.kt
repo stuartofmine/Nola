@@ -48,6 +48,8 @@ data class DeviceModelDownloadState(
     val downloadingModelId: String? = null,
     val downloadingDisplayName: String? = null,
     val progress: Float? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long? = null,
     val completedModelId: String? = null,
     val completedDisplayName: String? = null,
     val error: String? = null,
@@ -77,7 +79,9 @@ class DeviceModelStore @Inject constructor(
         _downloadState.value = DeviceModelDownloadState(
             downloadingModelId = entry.id,
             downloadingDisplayName = entry.displayName,
-            progress = 0f,
+            progress = null,
+            downloadedBytes = 0L,
+            totalBytes = entry.byteSize.takeIf { it > 0L },
         )
         var lastEmittedTimeMs = Long.MIN_VALUE
         var lastEmittedFraction = -1f
@@ -107,7 +111,11 @@ class DeviceModelStore @Inject constructor(
                         lastEmittedTimeMs = nowMs
                         if (fraction != null) lastEmittedFraction = fraction
                         _downloadState.update { state ->
-                            state.copy(progress = fraction)
+                            state.copy(
+                                progress = fraction,
+                                downloadedBytes = progress.downloadedBytes,
+                                totalBytes = total,
+                            )
                         }
                     }
                 }
@@ -150,7 +158,15 @@ class DeviceModelStore @Inject constructor(
         val job = activeDownloadJob
         activeDownloadJob = null
         activeDownloadModelId = null
-        _downloadState.update { it.copy(downloadingModelId = null, downloadingDisplayName = null, progress = null) }
+        _downloadState.update {
+            it.copy(
+                downloadingModelId = null,
+                downloadingDisplayName = null,
+                progress = null,
+                downloadedBytes = 0L,
+                totalBytes = null,
+            )
+        }
         job?.cancel()
         if (modelId != null) {
             downloadScope.launch {

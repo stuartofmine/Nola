@@ -152,8 +152,17 @@ enum MacProductivityToolService {
         reminder.notes = string(arguments["notes"])
         reminder.priority = boundedInt(arguments["priority"], default: 0, range: 0...9)
         reminder.calendar = try calendar(named: string(arguments["list"]), entityType: .reminder)
-        if let due = date(arguments["due_date"]) {
-            reminder.dueDateComponents = Calendar.current.dateComponents(in: .current, from: due)
+        let rawDue = string(arguments["due_date"])
+        if !rawDue.isEmpty {
+            guard let parsed = parsedDueDate(rawDue) else {
+                throw ToolError.invalid(String(localized: "due_date must be a valid ISO-8601 date"))
+            }
+            if parsed.isDateOnly {
+                reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day], from: parsed.date)
+            } else {
+                reminder.dueDateComponents = Calendar.current.dateComponents(in: .current, from: parsed.date)
+                reminder.addAlarm(EKAlarm(absoluteDate: parsed.date))
+            }
         }
         try eventStore.save(reminder, commit: true)
         guard !reminder.calendarItemIdentifier.isEmpty else {
@@ -173,15 +182,43 @@ enum MacProductivityToolService {
                 )
             )
         }
-        if arguments.keys.contains("title") { reminder.title = try requiredString(arguments, "title") }
+        // Validate all inputs before mutating the cached EKReminder instance.
+        let validatedTitle: String? = arguments.keys.contains("title") ? try requiredString(arguments, "title") : nil
+        let validatedDue: (date: Date, isDateOnly: Bool)?
+        let hasDueUpdate = arguments.keys.contains("due_date")
+        if hasDueUpdate {
+            let rawDue = string(arguments["due_date"])
+            if rawDue.isEmpty {
+                validatedDue = nil
+            } else {
+                guard let parsed = parsedDueDate(rawDue) else {
+                    throw ToolError.invalid(String(localized: "due_date must be a valid ISO-8601 date"))
+                }
+                validatedDue = parsed
+            }
+        } else {
+            validatedDue = nil
+        }
+        if let validatedTitle { reminder.title = validatedTitle }
         if arguments.keys.contains("notes") { reminder.notes = arguments["notes"] as? String }
         if let completed = arguments["completed"] as? Bool { reminder.isCompleted = completed }
         if arguments.keys.contains("priority") {
             reminder.priority = boundedInt(arguments["priority"], default: reminder.priority, range: 0...9)
         }
-        if arguments.keys.contains("due_date") {
-            reminder.dueDateComponents = date(arguments["due_date"])
-                .map { Calendar.current.dateComponents(in: .current, from: $0) }
+        if hasDueUpdate {
+            for existing in reminder.alarms ?? [] {
+                reminder.removeAlarm(existing)
+            }
+            if let due = validatedDue {
+                if due.isDateOnly {
+                    reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day], from: due.date)
+                } else {
+                    reminder.dueDateComponents = Calendar.current.dateComponents(in: .current, from: due.date)
+                    reminder.addAlarm(EKAlarm(absoluteDate: due.date))
+                }
+            } else {
+                reminder.dueDateComponents = nil
+            }
         }
         try eventStore.save(reminder, commit: true)
         return (reminderValue(reminder), "Updated reminder \(reminder.title ?? identifier)")
@@ -253,10 +290,44 @@ enum MacProductivityToolService {
         (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
+    private static let localTimedFormatters: [DateFormatter] = [
+        "yyyy-MM-dd'T'HH:mm:ss",
+        "yyyy-MM-dd'T'HH:mm",
+        "yyyy-MM-dd HH:mm:ss",
+        "yyyy-MM-dd HH:mm",
+    ].map { pattern in
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .autoupdatingCurrent
+        df.dateFormat = pattern
+        return df
+    }
+
+    private static let localDateOnlyFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .autoupdatingCurrent
+        df.dateFormat = "yyyy-MM-dd"
+        return df
+    }()
+
+    private static func parsedDueDate(_ text: String) -> (date: Date, isDateOnly: Bool)? {
+        if let parsed = iso8601Fractional.date(from: text) ?? iso8601.date(from: text) {
+            return (parsed, false)
+        }
+        for formatter in localTimedFormatters {
+            if let parsed = formatter.date(from: text) { return (parsed, false) }
+        }
+        if let parsed = localDateOnlyFormatter.date(from: text) {
+            return (parsed, true)
+        }
+        return nil
+    }
+
     private static func date(_ value: Any?) -> Date? {
         let text = string(value)
         guard !text.isEmpty else { return nil }
-        return iso8601Fractional.date(from: text) ?? iso8601.date(from: text)
+        return parsedDueDate(text)?.date
     }
 
     private static func boundedInt(_ value: Any?, default fallback: Int, range: ClosedRange<Int>) -> Int {

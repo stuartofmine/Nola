@@ -1680,4 +1680,24 @@
     <string name="models_subagent_routing_load_failed">Could not load subagent routing settings.</string>
     <string name="models_subagent_routing_save_failed">Could not save subagent routing settings.</string>
     <string name="models_subagent_routing_custom">%1$s (Custom)</string>
+    <string name="information_search_placeholder">Search memories, knowledge, or sources</string>
+    <string name="information_sources_and_connections">Data Sources &amp; Connections</string>
+    <string name="information_connected_count">%1$d connected</string>
+    <string name="information_host_unpaired">Host not connected</string>
+    <string name="information_host_connect_hint">Connect</string>
+    <string name="information_host_connected">Connected</string>
+    <string name="information_source_synced">Synced</string>
+    <string name="information_source_needs_attention">Needs attention</string>
+    <string name="information_recent_highlights">Recent Highlights</string>
+    <string name="information_tag_memory">Memory</string>
+    <string name="information_tag_knowledge">Knowledge</string>
+    <string name="information_tag_source">Source</string>
+    <string name="information_search_empty">No matching memories, knowledge, or sources</string>
+    <string name="activity_tab_running">Running</string>
+    <string name="activity_tab_automation">Automation</string>
+    <string name="activity_section_briefings">Routine Briefings</string>
+    <string name="activity_manage_rules">Manage Rules</string>
+    <string name="activity_tag_briefing">Briefing</string>
+    <string name="activity_tag_automation">Auto</string>
+    <string name="activity_tag_highlight">Focus</string>
 </resources>

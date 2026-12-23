@@ -13,6 +13,7 @@ export const FONT_SCALE_MULTIPLIERS: Record<FontScale, number> = {
 
 export interface ExternalAgentDefault {
     modelId?: string;
+    enabledModelIds?: string[];
     reasoningEffort?: string;
 }
 
@@ -62,15 +63,27 @@ function sanitizeExternalAgentDefaults(raw: unknown): Record<string, ExternalAge
     for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
         const id = key.trim();
         if (!id || !val || typeof val !== 'object' || Array.isArray(val)) continue;
-        const entry = val as { modelId?: unknown; reasoningEffort?: unknown };
+        const entry = val as { modelId?: unknown; enabledModelIds?: unknown; reasoningEffort?: unknown };
         const cleaned: ExternalAgentDefault = {};
         if (typeof entry.modelId === 'string' && entry.modelId.trim()) {
             cleaned.modelId = entry.modelId.trim();
         }
+        if (Array.isArray(entry.enabledModelIds)) {
+            const seen = new Set<string>();
+            const list: string[] = [];
+            for (const rawId of entry.enabledModelIds) {
+                if (typeof rawId !== 'string') continue;
+                const trimmed = rawId.trim();
+                if (!trimmed || seen.has(trimmed)) continue;
+                seen.add(trimmed);
+                list.push(trimmed);
+            }
+            if (list.length > 0) cleaned.enabledModelIds = list;
+        }
         if (typeof entry.reasoningEffort === 'string' && entry.reasoningEffort.trim()) {
             cleaned.reasoningEffort = entry.reasoningEffort.trim();
         }
-        if (cleaned.modelId || cleaned.reasoningEffort) {
+        if (cleaned.modelId || cleaned.enabledModelIds?.length || cleaned.reasoningEffort) {
             out[id] = cleaned;
         }
     }

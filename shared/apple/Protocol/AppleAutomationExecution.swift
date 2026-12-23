@@ -137,6 +137,7 @@ nonisolated struct AppleCanonicalAutomationRun: Codable, Equatable, Sendable {
     let updatedAtMs: Int64
     var receipt: AppleAutomationExecutionReceipt<AppleCoreJSONValue>? = nil
     var notificationDelivered: Bool? = nil
+    var sessionID: String? = nil
 
     var launchFailure: String? {
         guard status == "launch_failed", let errorJSON,
@@ -148,6 +149,7 @@ nonisolated struct AppleCanonicalAutomationRun: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, trigger, status, attempt, receipt
         case notificationDelivered = "notification_delivered"
+        case sessionID = "session_id"
         case automationID = "automation_id"
         case definitionRevision = "definition_revision"
         case occurrenceKey = "occurrence_key"

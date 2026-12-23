@@ -81,6 +81,8 @@ data class ModelsUiState(
     val downloadSource: LocalModelDownloadSource = DeviceModelCatalog.defaultSource(),
     val downloadingModelId: String? = null,
     val downloadProgress: Float? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long? = null,
     val webHostModel: ModelInfo? = null,
     val isLoading: Boolean = false,
     val hasLoaded: Boolean = false,
@@ -400,7 +402,14 @@ class ModelsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             deviceModelStore.downloadState.collect { dl ->
-                _uiState.update { it.copy(downloadingModelId = dl.downloadingModelId, downloadProgress = dl.progress) }
+                _uiState.update {
+                    it.copy(
+                        downloadingModelId = dl.downloadingModelId,
+                        downloadProgress = dl.progress,
+                        downloadedBytes = dl.downloadedBytes,
+                        totalBytes = dl.totalBytes,
+                    )
+                }
                 if (dl.completedModelId != null) {
                     val name = dl.completedDisplayName ?: dl.completedModelId
                     deviceModelStore.consumeTerminalDownloadEvent()

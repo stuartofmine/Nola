@@ -113,7 +113,18 @@ class ScheduledActionWorker @AssistedInject constructor(
                 }
             }
             if (isPermanentScheduledError(e) || runAttemptCount >= MAX_RETRY_ATTEMPTS) {
-                if (action.enabled && !shouldAutoDisableAfterReceipt(action.scheduleFrequency)) runCatching { scheduler.scheduleNext(action) }
+                try {
+                    notifyResult(action, reason, succeeded = false, notificationID = "failed:$occurrenceID")
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) { }
+                if (action.enabled && !shouldAutoDisableAfterReceipt(action.scheduleFrequency)) {
+                    try {
+                        scheduler.scheduleNext(action)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) { }
+                }
                 ScheduledActionOutcome.Failed
             } else ScheduledActionOutcome.Deferred
         }
@@ -213,7 +224,7 @@ class ScheduledActionWorker @AssistedInject constructor(
         val title = applicationContext.getString(if (succeeded) R.string.scheduled_notification_completed else R.string.scheduled_notification_failed)
         val body = "${action.name}: ${detail.take(160)}"
         notificationRepo.add(NotificationEntity(id = notificationID, title = title, body = body, source = "scheduled", notificationType = "scheduled_action", dedupeKey = notificationID))
-        localNotificationService.showScheduledActionResult(title, body, notificationID.hashCode())
+        localNotificationService.showScheduledActionResult(title, body, notificationID.hashCode(), urgent = !succeeded)
     }
 
     companion object {

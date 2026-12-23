@@ -21,6 +21,8 @@ pub(super) struct HostRunOverrides {
     pub(super) execution_model: Option<String>,
     pub(super) external_session_id: Option<String>,
     pub(super) permission_profile: Option<PermissionProfile>,
+    pub(super) plan_mode: Option<bool>,
+    pub(super) memory_enabled: Option<bool>,
     pub(super) reasoning_effort: Option<String>,
     pub(super) temperature: Option<f64>,
     pub(super) top_p: Option<f64>,
@@ -162,6 +164,14 @@ pub(super) fn handle_run_subcommand(
             execution_model: req.str_non_empty(&["execution_model", "executionModel"]).map(str::to_owned),
             external_session_id: req.str_non_empty(&["external_session_id", "externalSessionId"]).map(str::to_owned),
             permission_profile: req.str_any(&["permission_profile", "permissionProfile"]).and_then(|s| PermissionProfile::parse_strict(s).ok()),
+            plan_mode: req.bool_any(&["plan_mode", "planMode"]),
+            memory_enabled: req.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]).or_else(|| {
+                std::env::var("NOLA_LONG_TERM_MEMORY_ENABLED").ok().and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" | "on" => Some(true),
+                    "0" | "false" | "no" | "off" => Some(false),
+                    _ => None,
+                })
+            }),
             reasoning_effort: extract_reasoning_effort_from_req(&req),
             temperature: req.f64_any(&["temperature"]),
             top_p: req.f64_any(&["top_p", "topP"]),
@@ -263,7 +273,18 @@ pub(super) fn execute_agent_turn(
         None => load_active_config(store),
     };
     let is_eval = std::env::var("NOLA_BENCHMARK_TOKEN").is_ok();
-    let initial_turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, None, is_eval.then_some(false), None);
+    let explicit_memory_override = if is_eval {
+        Some(false)
+    } else {
+        overrides.as_ref().and_then(|o| o.memory_enabled).or_else(|| {
+            std::env::var("NOLA_LONG_TERM_MEMORY_ENABLED").ok().and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => Some(true),
+                "0" | "false" | "no" | "off" => Some(false),
+                _ => None,
+            })
+        })
+    };
+    let initial_turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, None, explicit_memory_override, None);
     let is_external_backend_override = crate::execution_backends::is_external_backend(
         overrides.as_ref().and_then(|o| o.execution_backend.as_deref()),
     );
@@ -308,7 +329,7 @@ pub(super) fn execute_agent_turn(
 
     let (turn_policy, profile, workspace_trusted, mut policy) = if let Some(explicit) = explicit_profile {
         crate::runtime_state::override_permission_profile_for_turn(store, &effective_session_id, explicit).map_err(|e| e.to_string())?;
-        let tp = crate::turn_context::resolve_turn_policy(store, &cfg, Some(&effective_session_id), is_eval.then_some(false), Some(explicit));
+        let tp = crate::turn_context::resolve_turn_policy(store, &cfg, Some(&effective_session_id), explicit_memory_override, Some(explicit));
         let p = tp.effective_permission_profile;
         let trusted = p == PermissionProfile::AllowAll;
         (tp, p, trusted, EffectivePolicy::load(workspace, home.as_deref(), trusted, Some(p), network_allowed))
@@ -316,7 +337,7 @@ pub(super) fn execute_agent_turn(
         let mut loaded = EffectivePolicy::load(workspace, home.as_deref(), false, None, network_allowed);
         let initial = if loaded.profile != PermissionProfile::default() { loaded.profile } else { initial_turn_policy.effective_permission_profile };
         crate::runtime_state::permission_profile_for_turn(store, &effective_session_id, initial).map_err(|e| e.to_string())?;
-        let tp = crate::turn_context::resolve_turn_policy(store, &cfg, Some(&effective_session_id), is_eval.then_some(false), None);
+        let tp = crate::turn_context::resolve_turn_policy(store, &cfg, Some(&effective_session_id), explicit_memory_override, None);
         let p = tp.effective_permission_profile;
         let trusted = p == PermissionProfile::AllowAll;
         if trusted || p != loaded.profile {
@@ -326,6 +347,7 @@ pub(super) fn execute_agent_turn(
     };
     crate::web_api::apply_store_user_permission_rules(store, &mut policy);
     crate::turn_context::apply_local_dev_tools_policy(&mut policy, turn_policy.enable_local_dev_tools);
+    crate::turn_context::apply_security_domain_policies(&mut policy, &turn_policy);
 
     let fallbacks = fallback_resolver(&cfg);
     let mut http_caller = crate::config::http_model_caller(300).map_err(|e| e.user_friendly_message())?
@@ -336,10 +358,13 @@ pub(super) fn execute_agent_turn(
         http_caller = http_caller.with_retry_notice(move |notice| eprintln!("\x1b[2m↻ {}\x1b[0m", notice.display_message(retry_locale)));
     }
     let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
-    if overrides.as_ref().is_some_and(|ov| ov.context_components.iter().any(|c| {
+    let has_plan_mode_component = overrides.as_ref().is_some_and(|ov| ov.context_components.iter().any(|c| {
         c.str_any(&["kind"]).is_some_and(|k| k.eq_ignore_ascii_case("plan_mode"))
             || c.str_any(&["id"]).is_some_and(|id| id.contains("plan-mode") || id.contains("plan_mode"))
-    })) {
+    }));
+    let effective_plan_mode = overrides.as_ref().and_then(|ov| ov.plan_mode)
+        .unwrap_or_else(|| has_plan_mode_component || nola_engine::is_plan_mode(store, &effective_session_id));
+    if effective_plan_mode {
         policy = policy.with_plan_mode(true);
     }
 
@@ -778,7 +803,7 @@ fn run_canonical_mac_host_turn(
 
     if !prompt.trim().is_empty() {
         let user_msg_id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
-        let _ = store.append_event(conv_id, "chat_user", json!({"id": user_msg_id, "message_id": user_msg_id, "content": prompt}), now_ms());
+        let _ = store.append_event(conv_id, "chat_user", json!({"id": user_msg_id, "message_id": user_msg_id, "content": prompt}), 50_000);
     }
     let effective_prompt = input.render(prompt, attachment_reads.then_some(ctx));
     let mut journal_pub = crate::daemon::live_journal::LiveJournalPublisher::new(
@@ -897,7 +922,7 @@ fn run_canonical_mac_host_turn(
             |sid| emit_line(&json!({"type": "status", "title": ext_backend, "detail": "external_session_started", "text": sid, "session_id": conv_id})),
         ).map(|(res, model)| { if model.is_some() { external_reported_model = model; } res })
     } else {
-        engine.run_identified(ctx, &effective_prompt, Vec::new(), run_cfg, Some(&run_id), on_event)
+        engine.run_identified(ctx, &effective_prompt, input.media, run_cfg, Some(&run_id), on_event)
     };
     let effective_attribution_model = if is_external_turn {
         external_reported_model.as_deref()
@@ -935,7 +960,7 @@ fn run_canonical_mac_host_turn(
                     "cancelled": was_cancelled, "toolCalls": recorded_tools, "uiSurfaces": recorded_surfaces, "usage": res.usage
                 });
                 crate::turn_context::apply_reply_attribution_fields(&mut payload, effective_attribution_model, false, turn_execution_backend, None, None);
-                let _ = store.append_event(conv_id, "chat_assistant", payload, now_ms());
+                let _ = store.append_event(conv_id, "chat_assistant", payload, 50_000);
             }
             emit_line(&json!({"type": "assistant_journal_committed_v1", "session_id": conv_id, "source_host_id": source_host_id, "through": finished_journal.latest_cursor}));
             let seq = emit_trace(if was_cancelled { "run.cancelled" } else if incomplete { "run.incomplete" } else { "run.completed" }, status, None, json!({}));
@@ -980,7 +1005,7 @@ fn run_canonical_mac_host_turn(
                 crate::turn_context::apply_reply_attribution_fields(&mut err_payload, effective_attribution_model, false, turn_execution_backend, None, None);
                 let _ = store.append_event(conv_id, "chat_assistant", err_payload, 50_000);
             }
-            let _ = store.append_event(conv_id, "run_error", json!({"run_id": run_id, "assistant_message_id": assistant_msg_id, "status": status, "error": err_msg}), now_ms());
+            let _ = store.append_event(conv_id, "run_error", json!({"run_id": run_id, "assistant_message_id": assistant_msg_id, "status": status, "error": err_msg}), 50_000);
             let seq = trace_seq.fetch_add(1, Ordering::SeqCst) + 1;
             journal_pub.run_state["status"] = json!(status);
             journal_pub.run_state["sequence"] = json!(seq);

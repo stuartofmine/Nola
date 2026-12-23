@@ -1081,13 +1081,17 @@ function parseExpertItem(raw: unknown): V2Expert | null {
     const defaults = pickObj(o, 'defaults');
     const rawTools = pickArr(o, 'allowedTools', 'allowed_tools') ?? (defaults ? pickArr(defaults, 'allowedTools') : undefined);
     const rawMode = pickStr(o, 'defaultWorkspaceMode', 'default_workspace_mode');
+    const defaultsExec = defaults ? pickObj(defaults, 'expertExecutor') : undefined;
+    const rawBackend = pickStr(o, 'executionBackend', 'execution_backend')
+        ?? (defaultsExec ? pickStr(defaultsExec, 'backend') : undefined);
+    const executionBackend = rawBackend?.toLowerCase() === 'open_code' ? 'opencode' : rawBackend;
     return {
         id, defaults, revision: pickNum(o, 'revision'), name, description: pickStr(o, 'description', 'responsibilities'),
         role: pickStr(o, 'role'), systemPrompt: pickStr(o, 'systemPrompt', 'system_prompt') ?? (defaults ? pickStr(defaults, 'systemPrompt') : undefined),
         modelOverride: pickStr(o, 'modelOverride', 'model_override'), allowedTools: rawTools ? strList(rawTools) : undefined,
         subagentCallable: (defaults ? pickBool(defaults, 'subagentCallable') : undefined) ?? pickBool(o, 'subagent_callable') ?? true,
         color: pickStr(o, 'color'), enabled: o.enabled !== false && !['disabled', 'archived'].includes(String(o.availability ?? '').toLowerCase()),
-        executionBackend: pickStr(o, 'executionBackend', 'execution_backend'),
+        executionBackend,
         defaultWorkspaceMode: rawMode === 'worktree' || rawMode === 'inherit' ? rawMode : undefined,
         defaultVerifyCmd: pickStr(o, 'defaultVerifyCmd', 'default_verify_cmd'),
     };

@@ -1607,6 +1607,12 @@ final class MacWorkspaceModel {
             // Conversation selection must not rewrite the global model default.
             _ = localModel
         }
+        if let selectedConversationID,
+           let index = conversations.firstIndex(where: { $0.id == selectedConversationID }),
+           conversations[index].executionBackendRawValue != "nola" {
+            conversations[index].executionBackendRawValue = "nola"
+            persistArchiveNow(conversationID: selectedConversationID)
+        }
         commitModelConfiguration(selectionID: option.id, displayName: option.displayName,
             host: option.isLocal ? .local : option.source == .connectedHost ? .remote : nil)
     }
@@ -1614,6 +1620,15 @@ final class MacWorkspaceModel {
     func selectExecutionHost(_ host: MacExecutionHost) { executionHost = host }
 
     func restoreDefaultModelInheritance() {
+        var resetExternalBackend = false
+        if let selectedConversationID,
+           let index = conversations.firstIndex(where: { $0.id == selectedConversationID }),
+           conversations[index].executionBackendRawValue != "nola" {
+            conversations[index].executionBackendRawValue = "nola"
+            persistArchiveNow(conversationID: selectedConversationID)
+            resetExternalBackend = true
+        }
+        guard selectedConversation?.modelSelectionID != nil || resetExternalBackend else { return }
         guard selectedConversation?.modelSelectionID != nil else { return }
         commitModelConfiguration(selectionID: nil, displayName: String(localized: "Default model"))
     }
@@ -3342,6 +3357,18 @@ final class MacWorkspaceModel {
         selectedPromptTemplateID = conversation.promptTemplateID
         // An outstanding request belongs to its original conversation. The
         // selectedPendingRemotePermission projection hides it in this new one.
+    }
+
+    func ensureConversationPresent(id: String) {
+        guard !conversations.contains(where: { $0.id == id }) else { return }
+        guard let stored = try? canonicalRepository?.load(conversationID: id) else { return }
+        var conversation = stored.conversation
+        if isDefaultConversationTitle(conversation.title) {
+            conversation.title = String(localized: "New Conversation")
+        }
+        conversations.insert(conversation, at: 0)
+        hydrateBookmarkedWorkspaceRoots(in: &conversations)
+        messagesByConversation[conversation.id] = stored.messages
     }
 
     func reloadPersistentData() {
@@ -7442,16 +7469,37 @@ final class MacWorkspaceModel {
         guard generationID == activeGenerationID, isPresentationAttached else { return }
         let projected = archive.messages
         let completedRow = renderedMessage(conversationID: conversationID, messageID: preservingMessageID)
-        messagesByConversation[conversationID] = projected.map { canonical in
-            guard canonical.id == preservingMessageID, let completedRow,
-                  completedRow.text == canonical.text else { return canonical }
-            // Preserve the stable semantic nodes that just finished revealing.
-            // Reconstructing the same Markdown presentation at this boundary
-            // changes row geometry and produces an avoidable completion flash.
-            var promoted = canonical
-            promoted.presentation = completedRow.presentation
-            return promoted
+        var matchedPreserved = false
+        var promotedMessages = projected.map { canonical in
+            guard canonical.id == preservingMessageID, let completedRow else { return canonical }
+            matchedPreserved = true
+            if completedRow.text == canonical.text {
+                // Preserve the stable semantic nodes that just finished revealing.
+                // Reconstructing the same Markdown presentation at this boundary
+                // changes row geometry and produces an avoidable completion flash.
+                var promoted = canonical
+                promoted.presentation = completedRow.presentation
+                promoted.replyAttribution = canonical.replyAttribution ?? completedRow.replyAttribution
+                return promoted
+            }
+            if canonical.text.isEmpty && canonical.journalReference == nil && !completedRow.text.isEmpty {
+                var promoted = canonical
+                promoted.text = completedRow.text
+                promoted.presentation = completedRow.presentation
+                promoted.replyAttribution = canonical.replyAttribution ?? completedRow.replyAttribution
+                return promoted
+            }
+            if canonical.replyAttribution == nil, let attribution = completedRow.replyAttribution {
+                var promoted = canonical
+                promoted.replyAttribution = attribution
+                return promoted
+            }
+            return canonical
         }
+        if !matchedPreserved, let completedRow, (!completedRow.text.isEmpty || completedRow.journalReference != nil) {
+            promotedMessages.append(completedRow)
+        }
+        messagesByConversation[conversationID] = promotedMessages
         presentationOverlays[conversationID] = nil
         markConversationResident(conversationID)
         if let index = conversations.firstIndex(where: { $0.id == conversationID }) {

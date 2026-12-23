@@ -402,11 +402,40 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     format!("{}...\n[truncated]", &s[..end])
 }
 
-fn run_verify_command(workspace: &Path, command: &str, cancel: &Arc<AtomicBool>) -> Result<String, String> {
+fn run_verify_command(
+    store: &Store,
+    workspace: &Path,
+    command: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<String, String> {
     use nola_tools::{shell_pipeline::BashTool, ToolContext, ToolHandler};
+    let args = json!({"command": command, "timeout_secs": 300});
+    let cfg = crate::config::load_active_config(store);
+    let turn_policy = crate::turn_context::resolve_turn_policy(store, &cfg, None, None, None);
+    let policy = crate::turn_context::hydrate_effective_policy(
+        store,
+        workspace,
+        None,
+        &turn_policy,
+        turn_policy.network_allowed,
+        false,
+    );
+    let decision = policy.evaluate(&BashTool.spec(), &args, workspace);
+    match decision.action {
+        nola_types::PermissionAction::Allow => {}
+        nola_types::PermissionAction::Deny => {
+            return Err(format!("verify_cmd denied by permission policy: {}", decision.reason));
+        }
+        nola_types::PermissionAction::Ask => {
+            return Err(format!(
+                "verify_cmd requires approval under current permission policy: {}",
+                decision.reason
+            ));
+        }
+    }
     let mut ctx = ToolContext::new(workspace);
     ctx.cancel = Some(cancel.clone());
-    let result = BashTool.execute(&ctx, json!({"command": command, "timeout_secs": 300}));
+    let result = BashTool.execute(&ctx, args);
     let data = result.payload.to_model_value();
     let output = ["stdout", "stderr"].iter().filter_map(|k| data[*k].as_str()).collect::<Vec<_>>().join("\n");
     let combined = truncate_utf8(output.trim(), MAX_VERIFY_OUTPUT_BYTES);
@@ -579,11 +608,18 @@ impl ExternalAgentOrchestrator {
 
         for (idx, spec) in specs.into_iter().enumerate() {
             let expert_id_trimmed = spec.expert_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let expert_peer: Option<ExpertPeer> = expert_id_trimmed
-                .and_then(|eid| store.get_module_record("expert_peer", eid).ok().flatten());
-            if let Some(eid) = expert_id_trimmed {
-                if expert_peer.is_none() { return Err(format!("expert '{eid}' not found for work item")); }
-            }
+            let expert_peer: Option<ExpertPeer> = if let Some(eid) = expert_id_trimmed {
+                let _callable = nola_engine::subagents::find_callable_expert(store, eid)
+                    .map_err(|e| format!("expert '{eid}' is not callable: {e}"))?;
+                let peer: ExpertPeer = store
+                    .get_module_record("expert_peer", eid)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| format!("expert '{eid}' not found for work item"))?;
+                Some(peer)
+            } else {
+                None
+            };
             let raw_backend = spec.backend.trim().to_ascii_lowercase();
             let backend = if raw_backend.is_empty() || raw_backend == "auto" {
                 expert_peer.as_ref().and_then(|p| p.execution_backend.as_deref())
@@ -830,9 +866,11 @@ impl ExternalAgentOrchestrator {
             let run_res = if item.backend == "nola" {
                 run_nola_native_work_item(store, run_conv_id.as_deref(), &mut item, prompt, &workspace_dir, cancel)
             } else {
+                let enable_mcp_bridge = crate::execution_backends::read_external_agent_mcp_bridge_enabled(store);
+                let db_path = store.database_path().ok().flatten();
                 run_external_agent_turn(
-                    &item.backend, prompt, &workspace_dir, item.model.as_deref(), item.reasoning_effort.as_deref(),
-                    item.external_session_id.as_deref(), cancel,
+                    &item.backend, prompt, &workspace_dir, db_path.as_deref(), item.model.as_deref(), item.reasoning_effort.as_deref(),
+                    item.external_session_id.as_deref(), enable_mcp_bridge, cancel,
                     |ev| if let ExternalAgentStreamEvent::SessionStarted(sid) = ev { captured_sid = Some(sid); },
                 ).map(|r| r.final_text)
             };
@@ -843,7 +881,7 @@ impl ExternalAgentOrchestrator {
                 item.status = WorkItemStatus::Verifying;
                 item.updated_at_ms = now_ms();
                 persist_work_item(store, &item)?;
-                match run_verify_command(&workspace_dir, cmd, cancel) {
+                match run_verify_command(store, &workspace_dir, cmd, cancel) {
                     Ok(output) => item.verify_output = Some(output),
                     Err(error) => { item.verify_output = Some(error.clone()); return Err(error); }
                 }

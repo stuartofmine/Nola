@@ -504,7 +504,7 @@ internal fun ChatScreen(
     val inlineMentions = composerDraft.mentions
     val selectedExpertIds = inlineMentions.map { it.agentId }.toSet()
     val pickerMembers by viewModel.pickerMembers.collectAsStateWithLifecycle()
-    var editor by remember(composerDraft) { mutableStateOf(TextFieldValue(inputText, TextRange(composerDraft.caret ?: inputText.length))) }
+    var editor by remember(composerDraft) { mutableStateOf(TextFieldValue(inputText, TextRange((composerDraft.caret ?: inputText.length).coerceIn(0, inputText.length)))) }
     val editorValue = if (editor.text == inputText) editor else TextFieldValue(inputText, TextRange((composerDraft.caret ?: inputText.length).coerceIn(0, inputText.length)))
     fun applyEdit(edit: MentionEdit) {
         editor = edit.value
@@ -1208,6 +1208,16 @@ internal fun ChatScreen(
                     HorizontalDivider()
                     Text(stringResource(if (isWebHostModel) R.string.execution_scope_host else R.string.execution_scope_local), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(stringResource(R.string.execution_scope_child), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            if (isWebHostModel) {
+                val verifyHost = viewModel.currentVerifyHostConfig()
+                if (verifyHost != null) {
+                    VerifyNodesStatusIndicator(
+                        hostBaseUrl = verifyHost.first,
+                        hostToken = verifyHost.second,
+                    )
                 }
             }
 
@@ -3739,16 +3749,25 @@ fun MessageBubble(
                 }
                 if (message.canonicalParts.isNotEmpty()) {
                     val blocks = canonicalBlocks
-                    val hasStreamingText = isStreaming && resolvedExecutionAnswer.isNotBlank()
-                    blocks.forEach { block ->
+                    val hasCanonicalText = message.canonicalParts.any { it is ConversationProjectionV1.Part.Text }
+                    blocks.forEachIndexed { blockIndex, block ->
+                        val blockHasStartedText = if (hasCanonicalText) {
+                            blocks.drop(blockIndex + 1).any { later ->
+                                later is CanonicalMessageBlock.Part &&
+                                    later.part is ConversationProjectionV1.Part.Text &&
+                                    later.part.disclosedMarkdown.isNotBlank()
+                            }
+                        } else {
+                            resolvedExecutionAnswer.isNotBlank()
+                        }
                         val blockIsLive = block is CanonicalMessageBlock.Activity && (
                             isActivityBlockLive(block, blocks, isStreaming) ||
-                                (isStreaming && !hasStreamingText && block.parts.all { it is ConversationProjectionV1.Part.Reasoning })
+                                (isStreaming && !blockHasStartedText && block.parts.all { it is ConversationProjectionV1.Part.Reasoning })
                         )
                         if (block is CanonicalMessageBlock.Activity && (!hasCanonicalActivities || block.parts.none { part ->
                             part is ConversationProjectionV1.Part.Tool || (thinkingEnabled && part is ConversationProjectionV1.Part.Reasoning &&
                                 (!part.summary.isNullOrBlank() || part.partId == visibleReasoningPlaceholderId(block.parts, blockIsLive)))
-                        })) return@forEach
+                        })) return@forEachIndexed
                         key(block.key) {
                         Column(Modifier.testTag("chat.part.${block.key}")) { when (block) {
                             is CanonicalMessageBlock.Activity -> CanonicalActivityCards(
@@ -3758,7 +3777,7 @@ fun MessageBubble(
                                 { activityChoices = it },
                                 onReadText,
                                 thinkingEnabled,
-                                hasStreamingText = hasStreamingText,
+                                hasStreamingText = blockHasStartedText,
                             )
                             is CanonicalMessageBlock.Part -> when (val part = block.part) {
                                 is ConversationProjectionV1.Part.Text -> if (part.disclosedMarkdown.isNotEmpty()) StreamingText(

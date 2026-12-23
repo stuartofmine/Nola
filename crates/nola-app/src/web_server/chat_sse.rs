@@ -326,7 +326,8 @@ pub(super) fn handle_sse_chat_turn(
         let _ = respond_api_json(req, 500, &json!({"error": "storage_error", "message": error.to_string()}), crypto_tok.as_deref());
         return;
     }
-    let turn_policy = crate::turn_context::resolve_turn_policy(&store, &cfg, Some(&conversation_id), None, explicit_body_profile);
+    let explicit_auto_recall = body.bool_any(&["memory_enabled", "memoryEnabled", "auto_recall_memory"]);
+    let turn_policy = crate::turn_context::resolve_turn_policy(&store, &cfg, Some(&conversation_id), explicit_auto_recall, explicit_body_profile);
     let profile = turn_policy.effective_permission_profile;
 
     let turn_execution_backend = body.str_non_empty(&["execution_backend", "executionBackend", "backend_id", "backendId"])
@@ -437,8 +438,10 @@ pub(super) fn handle_sse_chat_turn(
 
     let network_allowed = turn_policy.network_allowed;
     let workspace_trusted = profile == PermissionProfile::AllowAll;
+    let effective_plan_mode = body.bool_any(&["plan_mode", "planMode"])
+        .unwrap_or_else(|| nola_engine::is_plan_mode(&store, &conversation_id));
     let policy = crate::turn_context::hydrate_effective_policy(
-        &store, &effective_workspace_root, suite.user_home.as_deref(), &turn_policy, network_allowed, false,
+        &store, &effective_workspace_root, suite.user_home.as_deref(), &turn_policy, network_allowed, effective_plan_mode,
     );
     let hooks = crate::web_api::load_configured_hooks(&store, &effective_workspace_root, suite.user_home.as_deref(), workspace_trusted);
     let auto_recall_memory = turn_policy.auto_recall_memory;
@@ -800,6 +803,7 @@ pub(super) fn handle_sse_chat_turn(
             }
         };
 
+        let mut deferred_turn_completed: Option<AgentEvent> = None;
         let on_sse_event = |mut ev: AgentEvent| {
             match &ev {
                 AgentEvent::StreamReset => {
@@ -838,20 +842,12 @@ pub(super) fn handle_sse_chat_turn(
             if let AgentEvent::ToolFinished { is_error: false, effects, .. } = &ev {
                 collect_image_effect_attachments(&conv_id_c, effects, &mut turn_image_attachments);
             }
-            if matches!(ev, AgentEvent::TurnCompleted { .. }) && !turn_image_attachments.is_empty() {
-                #[derive(serde::Serialize)]
-                struct TurnCompletedWithAttachments<'a> {
-                    #[serde(flatten)]
-                    event: &'a AgentEvent,
-                    attachments: &'a [Value],
-                }
-                if let Some(bytes) = encode_sse_serializable(
-                    &TurnCompletedWithAttachments { event: &ev, attachments: &turn_image_attachments },
-                    crypto_ref,
-                ) {
-                    let _ = tx.send(bytes);
-                    return;
-                }
+            if matches!(ev, AgentEvent::TurnCompleted { .. }) {
+                // Defer emitting `turn_completed` until after `chat_assistant` and terminal
+                // journal frames are durably committed to SQLite so clients that immediately
+                // refetch canonical history on `turn_completed` never race and wipe the reply.
+                deferred_turn_completed = Some(ev);
+                return;
             }
             if let Some(bytes) = encode_sse_serializable(&ev, crypto_ref) {
                 let _ = tx.send(bytes);
@@ -924,6 +920,31 @@ pub(super) fn handle_sse_chat_turn(
                     attach_turn_metadata(&mut ok_payload, effective_attribution_model, turn_execution_backend.as_deref(), &turn_reply_attribution, &turn_image_attachments);
                     let _ = store.append_event(&conv_id_c, "chat_assistant", ok_payload, 50_000);
                     for j_frame in terminal_frames { send_sse(&tx, &j_frame, crypto_ref); }
+                    let completed_ev = deferred_turn_completed.take().unwrap_or(AgentEvent::TurnCompleted {
+                        session_id: conv_id_c.clone(),
+                        steps: res.steps,
+                        usage: res.usage.clone(),
+                        final_text: final_content.clone(),
+                        stop_reason: res.stop_reason.clone(),
+                        cancelled: res.cancelled,
+                        status: Some(status.to_string()),
+                    });
+                    if !turn_image_attachments.is_empty() {
+                        #[derive(serde::Serialize)]
+                        struct TurnCompletedWithAttachments<'a> {
+                            #[serde(flatten)]
+                            event: &'a AgentEvent,
+                            attachments: &'a [Value],
+                        }
+                        if let Some(bytes) = encode_sse_serializable(
+                            &TurnCompletedWithAttachments { event: &completed_ev, attachments: &turn_image_attachments },
+                            crypto_ref,
+                        ) {
+                            let _ = tx.send(bytes);
+                        }
+                    } else if let Some(bytes) = encode_sse_serializable(&completed_ev, crypto_ref) {
+                        let _ = tx.send(bytes);
+                    }
                 }
             }
             Err(e) => {
@@ -946,12 +967,12 @@ pub(super) fn handle_sse_chat_turn(
                         attach_turn_metadata(&mut err_payload, effective_attribution_model, turn_execution_backend.as_deref(), &turn_reply_attribution, &turn_image_attachments);
                         let _ = store.append_event(&conv_id_c, "chat_assistant", err_payload, 50_000);
                     }
-                    for j_frame in terminal_frames { send_sse(&tx, &j_frame, crypto_ref); }
                     let _ = store.append_event(&conv_id_c, "turn_failed", json!({
                         "type": "turn_failed", "session_id": conv_id_c, "code": ce.code,
                         "message": friendly_msg, "error": friendly_msg, "raw_error": e.to_string(),
                         "error_detail": ce, "partial_text_len": partial_text.len()
                     }), 50_000);
+                    for j_frame in terminal_frames { send_sse(&tx, &j_frame, crypto_ref); }
                     send_sse(&tx, &json!({
                         "type": "error", "session_id": conv_id_c, "code": ce.code,
                         "message": friendly_msg, "error": friendly_msg, "error_detail": ce

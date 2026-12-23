@@ -1,5 +1,6 @@
 <script lang="ts">
     import PrototypeIcon from './components/PrototypeIcon.svelte';
+    import VerifyNodesStatusIndicator from './components/VerifyNodesStatusIndicator.svelte';
     import ConfirmationDialog from './components/ConfirmationDialog.svelte';
     import ToastHost from './components/ToastHost.svelte';
     import type { ConfirmationHandle } from './lib/confirmation';
@@ -20,6 +21,14 @@
     import { createWorkspaceDrafts, workspaceDraftsContext } from './lib/workspaceDrafts';
     import { initialWorkspaceLocation, workspaceClick, workspaceDestination, workspaceNavigationEvent, workspaceContentNavigationEvent } from './lib/workspaceNavigation';
     import { api } from './lib/api';
+    import { browserNotifications } from './lib/browserNotifications';
+    import {
+        coreNotificationsUpdatedEvent,
+        fetchCoreNotifications,
+        markCoreNotificationsRead,
+        unreadNotificationCount,
+        type CoreNotificationItem,
+    } from './lib/notifications';
     import { extractAvailableUpdate, updateBannerDismissKey, type SoftwareUpdateBannerInfo } from './lib/softwareUpdateBanner';
     const drafts = createWorkspaceDrafts();
     setContext(workspaceDraftsContext, drafts);
@@ -48,11 +57,34 @@
     const UPDATE_BANNER_DISMISS_STORAGE_KEY = 'nola.web.dismissedUpdate';
     let availableUpdate = $state<SoftwareUpdateBannerInfo | null>(null);
     let dismissedUpdateKey = $state<string | null>(null);
+    let inAppBanner = $state<CoreNotificationItem | null>(null);
+    const dismissedBannerKeys = new Set<string>();
     const showUpdateBanner = $derived(
         path !== '/login'
         && !!availableUpdate
         && updateBannerDismissKey(availableUpdate) !== dismissedUpdateKey,
     );
+    function dismissInAppBanner() {
+        if (inAppBanner) {
+            dismissedBannerKeys.add(`${inAppBanner.id}:${inAppBanner.updated_at_ms}`);
+        }
+        inAppBanner = null;
+    }
+    function openInAppNotification(item: CoreNotificationItem) {
+        dismissedBannerKeys.add(`${item.id}:${item.updated_at_ms}`);
+        inAppBanner = null;
+        void markCoreNotificationsRead({ id: item.id })
+            .then(() => {
+                unreadNotificationCount.update(c => Math.max(0, c - 1));
+                window.dispatchEvent(new CustomEvent(coreNotificationsUpdatedEvent));
+            })
+            .catch(() => {});
+        const href = item.conversation_id
+            ? `/chat?conversation=${encodeURIComponent(item.conversation_id)}`
+            : '/activity';
+        const nav = new CustomEvent(workspaceNavigationEvent, { detail: href, cancelable: true });
+        if (window.dispatchEvent(nav)) window.location.assign(href);
+    }
     function dismissUpdateBanner() {
         if (!availableUpdate) return;
         const key = updateBannerDismissKey(availableUpdate);
@@ -117,6 +149,99 @@
     onMount(() => {
         try { loadWorkspaceWidths(localStorage); } catch { /* Optional browser preference. */ }
         try { dismissedUpdateKey = sessionStorage.getItem(UPDATE_BANNER_DISMISS_STORAGE_KEY); } catch { /* Optional browser preference. */ }
+        const seenNotificationIds = new Set<string>();
+        const MAX_SEEN_NOTIFICATIONS = 200;
+        const RECENT_INITIAL_WINDOW_MS = 10 * 60_000;
+        let notificationsPrimed = false;
+        let lastUnreadSignature = '';
+        let disposed = false;
+        let activeNotifAbort: AbortController | undefined;
+        let notifPollTimer: ReturnType<typeof setInterval> | undefined;
+        function rememberNotificationKey(key: string) {
+            seenNotificationIds.add(key);
+            if (seenNotificationIds.size > MAX_SEEN_NOTIFICATIONS) {
+                const oldest = seenNotificationIds.values().next().value;
+                if (oldest !== undefined) seenNotificationIds.delete(oldest);
+            }
+        }
+        function isBannerWorthy(item: CoreNotificationItem): boolean {
+            return item.tier === 'critical'
+                || item.tier === 'actionable'
+                || item.kind === 'automation_completed'
+                || item.kind === 'automation_failed';
+        }
+        async function pollCoreNotifications() {
+            if (disposed || path === '/login') return;
+            activeNotifAbort?.abort();
+            const controller = new AbortController();
+            activeNotifAbort = controller;
+            try {
+                const res = await fetchCoreNotifications({ locale: $locale, unreadOnly: true, limit: 15 }, controller.signal);
+                if (disposed || controller.signal.aborted) return;
+                const list = res.items ?? [];
+                const nextUnread = typeof res.unread_count === 'number' ? res.unread_count : list.length;
+                unreadNotificationCount.set(nextUnread);
+                const sig = `${nextUnread}:${list.map(i => `${i.id}:${i.updated_at_ms}`).join(',')}`;
+                if (sig !== lastUnreadSignature) {
+                    lastUnreadSignature = sig;
+                    window.dispatchEvent(new CustomEvent(coreNotificationsUpdatedEvent, { detail: { unreadCount: nextUnread, items: list } }));
+                }
+                if (inAppBanner && !list.some(i => i.id === inAppBanner?.id)) {
+                    inAppBanner = null;
+                }
+                const snap = browserNotifications.snapshot();
+                const canOsNotify = snap.supported && snap.enabled && snap.permission === 'granted';
+                const now = Date.now();
+                if (!notificationsPrimed) {
+                    let latestRecent: CoreNotificationItem | null = null;
+                    for (const item of list) {
+                        const key = `${item.id}:${item.updated_at_ms}`;
+                        rememberNotificationKey(key);
+                        if (
+                            !dismissedBannerKeys.has(key)
+                            && isBannerWorthy(item)
+                            && (now - item.updated_at_ms <= RECENT_INITIAL_WINDOW_MS || !item.updated_at_ms)
+                            && (!latestRecent || item.updated_at_ms >= latestRecent.updated_at_ms)
+                        ) {
+                            latestRecent = item;
+                        }
+                    }
+                    if (latestRecent) inAppBanner = latestRecent;
+                    notificationsPrimed = true;
+                    return;
+                }
+                for (const item of list) {
+                    const key = `${item.id}:${item.updated_at_ms}`;
+                    if (seenNotificationIds.has(key)) continue;
+                    rememberNotificationKey(key);
+                    if (!dismissedBannerKeys.has(key) && isBannerWorthy(item)) {
+                        inAppBanner = item;
+                    }
+                    if (canOsNotify && item.os_alerted) {
+                        browserNotifications.notify(item.title, item.body, {
+                            tag: item.collapse_key || item.id,
+                            onClick: item.conversation_id ? () => {
+                                const href = `/chat?conversation=${encodeURIComponent(item.conversation_id!)}`;
+                                const nav = new CustomEvent(workspaceNavigationEvent, { detail: href, cancelable: true });
+                                if (window.dispatchEvent(nav)) window.location.assign(href);
+                            } : undefined,
+                        });
+                    }
+                }
+            } catch { /* Ignore background polling errors while offline or unauthenticated. */ }
+        }
+        void pollCoreNotifications();
+        notifPollTimer = setInterval(() => { void pollCoreNotifications(); }, 10_000);
+        const onVisible = () => { if (!document.hidden) void pollCoreNotifications(); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            disposed = true;
+            activeNotifAbort?.abort();
+            if (notifPollTimer !== undefined) clearInterval(notifPollTimer);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    });
+    onMount(() => {
         const updateController = new AbortController();
         if (path !== '/login') {
             prefetchPrimaryPages();
@@ -276,7 +401,24 @@
     </div>
 </div>
 {/if}
-{#if primaryRoot}<div class="mobile-brand-bar"><a href="/conversations" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a><button type="button" aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}><svg aria-hidden="true" viewBox="0 0 24 24">{#if $darkAppearance}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>{:else}<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>{/if}</svg></button></div>{/if}
+{#if path !== '/login' && inAppBanner}
+<div class="in-app-notification-banner" data-testid="in-app-notification-banner" data-tier={inAppBanner.tier} role="status" aria-live="polite">
+    <div class="in-app-notification-copy">
+        {#if $unreadNotificationCount > 0}
+            <span class="notif-unread-badge" data-testid="notification-unread-badge" aria-label={t($locale, 'settings.notifications.inboxTitle')}>{$unreadNotificationCount}</span>
+        {/if}
+        <strong>{inAppBanner.title}</strong>
+        {#if inAppBanner.body}<span>{inAppBanner.body}</span>{/if}
+    </div>
+    <div class="in-app-notification-actions">
+        <button type="button" class="in-app-notification-open" onclick={() => openInAppNotification(inAppBanner!)}>
+            {t($locale, inAppBanner.conversation_id ? 'settings.notifications.openConversation' : 'settings.notifications.inboxTitle')}
+        </button>
+        <button type="button" class="in-app-notification-dismiss" aria-label={t($locale, 'shell.dismiss')} onclick={dismissInAppBanner}><PrototypeIcon name="close" size={14} /></button>
+    </div>
+</div>
+{/if}
+{#if primaryRoot}<div class="mobile-brand-bar"><a href="/conversations" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a><div class="mobile-brand-actions"><VerifyNodesStatusIndicator /><button type="button" aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}><svg aria-hidden="true" viewBox="0 0 24 24">{#if $darkAppearance}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>{:else}<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>{/if}</svg></button></div></div>{/if}
 {#if path === '/login' || path === '/chat' || path === '/conversations'}
     {@render pageContent()}
 {:else}
@@ -301,6 +443,12 @@
                 </nav>
             {/if}
             <a href={viewportWidth > 760 ? '/chat' : '/conversations'}>{t($locale, 'chatInspector.list.conversations')}</a>
+            {#if $unreadNotificationCount > 0}
+                <a href="/activity" class="notif-unread-badge" data-testid="notification-unread-badge" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
+                    {$unreadNotificationCount}
+                </a>
+            {/if}
+            <VerifyNodesStatusIndicator />
         </div>
     </header>{/if}
     <main id="page-main" tabindex="-1">{@render pageContent()}</main>
@@ -321,6 +469,7 @@
     @media(max-width:760px) {
         .workspace-content:has(.loading-detail, :global(.information-back), :global(.settings-back)) .mobile-brand-bar { display:none; }
         .mobile-brand-bar { display:flex; align-items:center; justify-content:space-between; padding:calc(20px + env(safe-area-inset-top)) 20px 12px; min-height:80px; }
+        .mobile-brand-actions { display:flex; align-items:center; gap:6px; }
         .mobile-brand-bar a { display:flex; align-items:center; gap:14px; color:var(--content); }
         .mobile-brand-bar strong { font-size:22px; font-weight:600; letter-spacing:-.5px; }
         .nola-mark { font: bold 34px Georgia,serif; }
@@ -440,6 +589,68 @@
         cursor: pointer;
     }
     .software-update-banner-dismiss:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
+    .in-app-notification-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: calc(7px + env(safe-area-inset-top, 0px)) 14px 7px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--hairline);
+        border-left: 3px solid var(--accent);
+        color: var(--content);
+        font-size: 0.8125rem;
+        line-height: 1.4;
+        flex: none;
+    }
+    .in-app-notification-banner[data-tier='critical'] { border-left-color: var(--danger); }
+    .in-app-notification-copy { display: flex; align-items: baseline; gap: 8px; min-width: 0; overflow: hidden; }
+    .in-app-notification-copy strong { flex: none; font-weight: 600; }
+    .in-app-notification-copy span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+    .in-app-notification-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+    .in-app-notification-open {
+        min-height: 26px;
+        padding: 2px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--hairline);
+        background: var(--accent-subtle);
+        color: var(--content);
+        font-size: 0.75rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .in-app-notification-open:hover { background: var(--composer-pill-hover-bg); }
+    .in-app-notification-dismiss {
+        display: grid;
+        place-items: center;
+        width: 26px;
+        height: 26px;
+        min-width: 26px;
+        min-height: 26px;
+        padding: 0;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+    }
+    .in-app-notification-dismiss:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
+    .notif-unread-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 20px;
+        height: 20px;
+        min-height: 20px !important;
+        padding: 0 6px;
+        border-radius: 999px;
+        background: var(--accent);
+        color: #ffffff !important;
+        font-size: 11.5px !important;
+        font-weight: 700;
+        line-height: 1;
+        text-decoration: none;
+    }
     @media (pointer: coarse) {
         .software-update-banner-dismiss {
             width: 44px;

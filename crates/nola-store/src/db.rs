@@ -1516,9 +1516,11 @@ impl Store {
     }
 
     /// Keep lexical scores for context selection without running FTS twice.
+    /// Passing an empty `namespaces` slice searches across all namespaces.
     pub fn memory_recall_candidates(&self, namespaces: &[&str], query: &str, cap: usize) -> Result<Vec<(MemoryItem, f64)>, StoreError> {
-        let lexical = self.search_memory_scored(query, Some(namespaces), cap.saturating_mul(4).clamp(16, 120))?;
-        let fused = self.fuse_memory_hits(Some(namespaces), query, None, cap, &lexical).unwrap_or_default();
+        let ns_filter = (!namespaces.is_empty()).then_some(namespaces);
+        let lexical = self.search_memory_scored(query, ns_filter, cap.saturating_mul(4).clamp(16, 120))?;
+        let fused = self.fuse_memory_hits(ns_filter, query, None, cap, &lexical).unwrap_or_default();
         let mut candidates: HashMap<_, _> = lexical.into_iter().take(cap).map(|pair| (pair.0.id.clone(), pair)).collect();
         for (item, rrf) in fused {
             let semantic = (rrf * 22.0).clamp(0.22, 0.90);
@@ -1606,7 +1608,7 @@ impl Store {
     /// Return the timestamp (epoch ms) of the most recent user input event in a conversation.
     pub fn last_user_message_at_ms(&self, session_id: &str) -> Result<Option<i64>, StoreError> {
         Ok(self.read_opt(
-            "SELECT MAX(created_at_ms) FROM events WHERE scope = ?1 AND kind IN ('user_message', 'chat_user')",
+            "SELECT MAX(created_at_ms) FROM events WHERE scope = ?1 AND kind IN ('user_message', 'chat_user', 'messaging_inbound')",
             params![session_id], |r| r.get::<_, Option<i64>>(0),
         )?.flatten())
     }
@@ -1682,7 +1684,7 @@ impl Store {
         if scopes.is_empty() { return Ok(HashMap::new()); }
         let rows = self.read_vec(
             "SELECT scope, MAX(created_at_ms) FROM events
-             WHERE scope IN (SELECT value FROM json_each(?1)) AND kind IN ('user_message', 'chat_user')
+             WHERE scope IN (SELECT value FROM json_each(?1)) AND kind IN ('user_message', 'chat_user', 'messaging_inbound')
              GROUP BY scope",
             params![serde_json::to_string(scopes)?],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),

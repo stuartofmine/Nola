@@ -1,10 +1,10 @@
-> **发布兼容约束：重新发布的 Nola 1.0.0 是首个受支持基线，Nola 自有协议、ABI 与数据库格式/epoch 从 1 开始；此前开发格式不保留兼容或转换代码。从本次发布起，后续版本须维护已发布接口与数据兼容，破坏性变更必须有明确版本协商、升级说明及回归测试；数据库迁移必须可验证、可回滚并保护原始数据。未知或不支持的格式明确拒绝，不得自动删除、重建或静默改写用户数据。外部服务标准协议沿用其自身版本。**
+> **发布兼容约束：Nola 2.0.0（v2 精简 8-crate 架构）是受支持基线，SQLite `user_version = 2`，单一二进制 `nola` 与统一 FFI 库 `nola-app`；不保留 v1 开发格式兼容或静默转换。从 2.0.0 起维护已发布接口与数据兼容，破坏性变更须有版本协商与升级说明；数据库迁移须可验证、可回滚并保护原始数据。未知或旧版 v1 格式明确拒绝，不得自动删除、重建或静默改写用户数据。外部服务标准协议沿用其自身版本。**
 
 # Nola Web Assets
 
-`apps/web/` contains the Web UI assets served by the Rust CLI Web backend. The
-runtime backend is `apps/cli/src/web.rs`; there is no Flask Web backend in this
-directory anymore.
+`apps/web/` contains the Web UI assets served by the Rust `nola` Web Host. The
+runtime backend lives under `crates/nola-app/src/web_server/`; there is no Flask
+Web backend in this directory anymore.
 
 Start the normal development stack from the repository root:
 
@@ -12,15 +12,13 @@ Start the normal development stack from the repository root:
 ./dev.sh
 ```
 
-Or run only the Rust Web backend:
+Or build and run the Rust Web Host from the repository root:
 
 ```bash
-cd apps/web/frontend
-npm ci
-npm run check
-npm run build
-cd ../../cli
-cargo run -- web --host 127.0.0.1 --port 5001 --web-root ../web
+npm --prefix apps/web/frontend ci
+npm --prefix apps/web/frontend run check
+npm --prefix apps/web/frontend run build
+cargo run --locked -p nola-app --bin nola -- web --host 127.0.0.1 --port 5001 --web-root "$PWD/apps/web"
 ```
 
 The Web UI uses Svelte 5 + TypeScript + Vite. All workspace pages (`/chat`,
@@ -64,8 +62,8 @@ web/
 
 Add or change Web API behavior in Rust, not Python:
 
-- Rust Web backend: `apps/cli/src/web.rs`
-- CLI command/config entrypoint: `apps/cli/src/config.rs`, `apps/cli/src/main.rs`
+- Rust Web backend: `crates/nola-app/src/web_server/`
+- CLI command/config entrypoint: `crates/nola-app/src/config.rs`, `crates/nola-app/src/main.rs`
 - Web UI: `apps/web/frontend/`; generated output: `apps/web/app/static/ui/`
 
 The Rust backend serves the Svelte build and implements the `/api/*`

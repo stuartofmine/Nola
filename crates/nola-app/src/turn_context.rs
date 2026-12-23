@@ -76,8 +76,9 @@ pub fn resolve_turn_policy(
 
     let enable_local_dev_tools = security_policy.tool_policy.enable_local_dev_tools;
 
-    let auto_recall_memory =
-        explicit_auto_recall.unwrap_or(security_policy.data_boundary.auto_recall_memory_default);
+    let auto_recall_memory = explicit_auto_recall
+        .or_else(|| conv_id.and_then(|id| load_conversation_memory_override(store, id)))
+        .unwrap_or(security_policy.data_boundary.auto_recall_memory_default);
 
     let default_profile = PermissionProfile::parse_strict(
         &security_policy.tool_policy.default_permission_profile,
@@ -106,6 +107,24 @@ pub fn resolve_turn_policy(
         auto_recall_memory,
         effective_permission_profile,
     }
+}
+
+/// Read the per-conversation long-term memory override from `conv_settings:{conv_id}`
+/// (supporting both JSON object and JSON-encoded string storage formats).
+fn load_conversation_memory_override(store: &Store, conv_id: &str) -> Option<bool> {
+    let raw = store.get_kv(&format!("conv_settings:{conv_id}")).ok().flatten()?;
+    let parsed: Option<Value> = match raw {
+        Value::Object(_) => Some(raw),
+        Value::String(ref s) => serde_json::from_str(s).ok(),
+        _ => None,
+    };
+    let obj = parsed.as_ref()?.as_object()?;
+    for key in ["memoryEnabledOverride", "memory_enabled_override", "memory_enabled", "auto_recall_memory"] {
+        if let Some(b) = obj.get(key).and_then(Value::as_bool) {
+            return Some(b);
+        }
+    }
+    None
 }
 
 /// Gate external agent execution against the resolved security policy.
@@ -410,7 +429,7 @@ where
         None => (persisted_sid, persisted_synced_seq),
     };
 
-    let effective_prompt = build_external_agent_history_prompt(
+    let mut effective_prompt = build_external_agent_history_prompt(
         store,
         conv_id,
         prompt,
@@ -419,13 +438,21 @@ where
     );
 
     let mut reported_model = model.map(ToString::to_string);
+    let enable_mcp_bridge = crate::execution_backends::read_external_agent_mcp_bridge_enabled(store);
+    if enable_mcp_bridge {
+        const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the `nola` MCP tools (e.g. `nola.automation_manage` for recurring or one-shot scheduled tasks/reminders, `nola.memory_save`/`nola.memory_search` for long-term memory, `nola.data_source_manage`/`nola.document_search` for data sources, `nola.goal_manage`/`nola.sop_manage` for goals/SOPs, `nola.messaging_manage` for messaging channels) instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
+        effective_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{effective_prompt}");
+    }
+    let db_path = store.database_path().ok().flatten();
     let res = crate::execution_backends::run_external_agent_turn(
         backend,
         &effective_prompt,
         workspace,
+        db_path.as_deref(),
         model,
         reasoning_effort,
         effective_sid.as_deref(),
+        enable_mcp_bridge,
         cancel,
         |ev| match ev {
             crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
