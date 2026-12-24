@@ -334,6 +334,7 @@ final class MacCanonicalConversationRepository {
             case modelOverrides, contextLimitOverride, memoryEnabledOverride, retrievalEnabledOverride
             case executionBackendRawValue, permissionModeRawValue, externalExecutionSessionIDs
             case externalExecutionModelIDs, externalExecutionModelProviderIDs, browserSnapshot, knowledge
+            case botId, botName, botAvatarColor, botAvatarImage
         }
         let version: Int
         var isPinned: Bool
@@ -353,6 +354,10 @@ final class MacCanonicalConversationRepository {
         var externalExecutionModelProviderIDs: [String: String]?
         var browserSnapshot: MacConversationBrowserSnapshot?
         var knowledge: MacConversationKnowledge?
+        var botId: String?
+        var botName: String?
+        var botAvatarColor: String?
+        var botAvatarImage: String?
 
         init(conversation: MacConversation, knowledge: MacConversationKnowledge?) {
             version = 1
@@ -373,6 +378,10 @@ final class MacCanonicalConversationRepository {
             externalExecutionModelProviderIDs = conversation.externalExecutionModelProviderIDs
             browserSnapshot = conversation.browserSnapshot
             self.knowledge = knowledge
+            botId = conversation.botId
+            botName = conversation.botName
+            botAvatarColor = conversation.botAvatarColor
+            botAvatarImage = conversation.botAvatarImage
         }
 
         func applying(to canonical: MacConversation) -> MacConversation {
@@ -393,6 +402,10 @@ final class MacCanonicalConversationRepository {
             result.externalExecutionModelIDs = externalExecutionModelIDs
             result.externalExecutionModelProviderIDs = externalExecutionModelProviderIDs
             result.browserSnapshot = browserSnapshot
+            result.botId = botId
+            result.botName = botName
+            result.botAvatarColor = botAvatarColor
+            result.botAvatarImage = botAvatarImage
             return result
         }
     }
@@ -473,6 +486,11 @@ final class MacCanonicalConversationRepository {
         // execution intent must propagate, never become an empty configuration.
         if object["version"] == nil { object["version"] = 1 }
         if object["isPinned"] == nil { object["isPinned"] = false }
+        if object["botId"] == nil, let v = object["bot_id"] { object["botId"] = v }
+        if object["botName"] == nil, let v = object["bot_name"] { object["botName"] = v }
+        if object["botAvatarColor"] == nil, let v = object["bot_avatar_color"] { object["botAvatarColor"] = v }
+        if object["botAvatarImage"] == nil, let v = object["bot_avatar_image"] { object["botAvatarImage"] = v }
+        if object["botModelOverride"] == nil, let v = object["bot_model_override"] ?? object["model_override"] { object["botModelOverride"] = v }
         object.removeValue(forKey: "browserSnapshot")
         for (canonical, local) in Self.configurationKeyAliases {
             if canonical != "permissionProfile" {

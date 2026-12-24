@@ -25,15 +25,18 @@ pub(super) fn bind_child(store: &Store, child: &str, parent: &str) -> Result<(),
 }
 
 pub(super) fn blocked(store: &Store, id: &str) -> Result<BTreeSet<String>, Failure> {
-    nola_store::conversation_access::blocked(store, id).map_err(storage_error)
+    let canonical = super::resolve_canonical_session_id(store, id);
+    nola_store::conversation_access::blocked(store, &canonical).map_err(storage_error)
 }
 
 pub(crate) fn command(store: &Store, args: &Value, write: bool) -> Result<Value, Failure> {
     let input = args.get("input").unwrap_or(args);
-    let id = input["conversation_id"]
+    let raw_id = input["conversation_id"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or(("invalid_argument", "A conversation ID is required".into()))?;
+    let id_owned = super::resolve_canonical_session_id(store, raw_id);
+    let id = id_owned.as_str();
     let key = format!("conversation_access:{id}");
     let snapshot = |get: &dyn Fn(&str) -> Result<Option<Value>, StoreError>| {
         let local: BTreeSet<String> = get(&key)?
@@ -202,7 +205,8 @@ pub(super) fn initialize_settings(
     owner: &str,
     initial: &Value,
 ) -> Result<(), Failure> {
-    let key = format!("conv_settings:{owner}");
+    let canonical = super::resolve_canonical_session_id(store, owner);
+    let key = format!("conv_settings:{canonical}");
     store
         .with_write_tx(|tx| {
             let mut settings = decode_settings(Some(initial.clone()))?;

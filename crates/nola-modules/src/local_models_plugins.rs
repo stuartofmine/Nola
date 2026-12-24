@@ -266,13 +266,7 @@ pub fn find_binary_on_path(binary: &str) -> Option<PathBuf> {
     let mut search_dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     #[cfg(unix)]
     {
-        let resolved_home = std::env::var_os("NOLA_REAL_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| {
-            std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
-                let s = h.to_string_lossy();
-                s.split_once("/Library/Application Support/Nola/").filter(|(p, _)| !p.is_empty()).map_or_else(|| PathBuf::from(&h), |(p, _)| PathBuf::from(p))
-            })
-        });
-        if let Some(home) = resolved_home {
+        if let Some(home) = nola_tools::RuntimeManager::real_user_home() {
             for rel in [
                 ".local/bin", ".gemini/antigravity-cli/bin", ".claude/local", ".opencode/bin",
                 ".npm-global/bin", ".bun/bin", ".cargo/bin", ".volta/bin", ".asdf/shims", ".mise/shims",
@@ -2879,7 +2873,12 @@ fn install_staged_plugin_dir(
         && !dest_dir.join("node_modules").exists()
     {
         if let Some(npm) = find_binary_on_path("npm") {
-            let _ = hide_console_window(&mut Command::new(&npm)).env("PATH", augmented_node_path(&npm))
+            let mut npm_cmd = Command::new(&npm);
+            let _ = nola_tools::RuntimeManager::apply_to_command(
+                &mut npm_cmd,
+                &nola_tools::RuntimeEnvironmentSpec::plugin_dedicated(&safe_name, Some(dest_dir.clone())),
+            );
+            let _ = hide_console_window(&mut npm_cmd)
                 .args(["install", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts"])
                 .current_dir(&dest_dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
@@ -3052,6 +3051,7 @@ pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nol
         Ok(())
     });
     let _ = cleanup_plugin_sidebar_prefs(&suite.store, id);
+    let _ = nola_tools::RuntimeManager::remove_plugin_environment(id);
     let _ = suite.store.delete_module_record(KIND_PLUGIN_TOOLS, id);
     suite.delete_record(KIND_PLUGIN, id)
 }
@@ -3136,11 +3136,19 @@ fn ensure_cordis_bridge_script(dir: &Path) -> Option<PathBuf> {
 
 fn collect_plugin_tools(manifest: &Value, id: &str, dir: &Path, summary: &mut PluginRuntimeSummary) {
     let dir_str = dir.to_string_lossy().to_string();
+    let plugin_env = nola_tools::RuntimeManager::ensure_plugin_environment(id, Some(dir.to_path_buf())).ok();
     let mut push_mcp = |entry: &Value| {
         let mut expanded = entry.clone();
         expand_plugin_root_placeholders(&mut expanded, &dir_str);
         match parse_plugin_mcp_server(id, &expanded) {
-            Ok(cfg) if cfg.enabled => { if !summary.mcp_servers.iter().any(|e| e.id == cfg.id) { summary.mcp_servers.push(cfg); } }
+            Ok(mut cfg) if cfg.enabled => {
+                if let Some(ref env) = plugin_env {
+                    for (k, v) in &env.env_set {
+                        cfg.env.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                if !summary.mcp_servers.iter().any(|e| e.id == cfg.id) { summary.mcp_servers.push(cfg); }
+            }
             Ok(_) => {}
             Err(e) => summary.errors.push(e),
         }

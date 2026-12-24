@@ -162,12 +162,14 @@ struct AppleExpertLiveIdentityBanner: View {
         let avatarRadius: CGFloat = 14
         #endif
         VStack(alignment: .leading, spacing: 14) {
+            let accent = bubbleColor.accent(colorScheme)
             let headerRow = HStack(alignment: .center, spacing: 12) {
                 Text(String(titleText.prefix(1)).uppercased())
-                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(.primary)
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .foregroundStyle(accent)
                     .frame(width: 44, height: 44)
-                    .background(bubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: avatarRadius, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: avatarRadius, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+                    .background(accent.opacity(colorScheme == .dark ? 0.20 : 0.14), in: RoundedRectangle(cornerRadius: avatarRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: avatarRadius, style: .continuous).strokeBorder(accent.opacity(colorScheme == .dark ? 0.42 : 0.28), lineWidth: 1))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(titleText).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
                     Text(descText).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -178,7 +180,7 @@ struct AppleExpertLiveIdentityBanner: View {
                 headerRow
                     .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                     .background(bubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(accent.opacity(0.24), lineWidth: 1))
             } else {
                 headerRow
                     .padding(.vertical, 2)
@@ -186,16 +188,34 @@ struct AppleExpertLiveIdentityBanner: View {
             }
 
             if showsColorPicker {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(colorPickerTitle).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                    AppleBadgeFlowLayout(spacing: 2) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !colorPickerTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(colorPickerTitle).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    AppleBadgeFlowLayout(spacing: 4) {
                         ForEach(AppleExpertBubbleColor.allCases) { swatch in
                             let isSelected = bubbleColor == swatch
+                            let swatchAccent = swatch.accent(colorScheme)
                             Button { bubbleColor = swatch } label: {
-                                Circle().fill(swatch.fill(colorScheme)).frame(width: 28, height: 28)
-                                    .overlay(Circle().stroke(isSelected ? Color.accentColor : Color.primary.opacity(0.16), lineWidth: isSelected ? 2 : 0.75))
-                                    .overlay { if isSelected { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.accentColor) } }
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                                Circle()
+                                    .fill(swatchAccent.opacity(colorScheme == .dark ? 0.85 : 0.88))
+                                    .frame(width: 24, height: 24)
+                                    .overlay(
+                                        Circle().strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.25 : 0.45), lineWidth: 0.75)
+                                    )
+                                    .padding(3)
+                                    .overlay(
+                                        Circle().stroke(isSelected ? swatchAccent : Color.clear, lineWidth: 2)
+                                    )
+                                    .overlay {
+                                        if isSelected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundStyle(Color.white)
+                                        }
+                                    }
+                                    .frame(width: 34, height: 34)
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(Text(LocalizedStringKey(swatch.localizationKey)))

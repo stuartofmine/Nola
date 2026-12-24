@@ -2991,6 +2991,7 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
         ("task_control", &["", "list", "read", "status", "get", "wait"]),
         ("agent_message", &["inbox", "wait"]),
         ("cluster_blackboard", &["get", "list"]),
+        ("bot_memory_write", &["read"]),
         ("bash_control", &["", "status", "wait", "wait_any", "list", "read", "output", "tail", "logs"]),
         (
             "data_source_manage",
@@ -3553,7 +3554,7 @@ pub fn approval_target_key_for_workspace(
 pub struct ApprovalMetadata {
     /// `"normal"` | `"high"`
     pub risk_level: String,
-    /// Whether "Allow in this conversation" is permitted (always `false` for sensitive secrets/credentials).
+    /// Whether "Allow in this conversation" is permitted (scoped strictly to `(conversation_id, tool_name, target_key)`).
     pub allow_session_grant: bool,
     /// Concise scannable target preview (command, path, URL, or endpoint).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3656,7 +3657,7 @@ pub fn classify_approval_metadata_for_profile(
             ));
 
     let allow_session_grant =
-        !is_sensitive && !is_dangerous_shell && !is_protected_meta && !cautious_blocks_escalation_grant;
+        !is_dangerous_shell && !is_protected_meta && !cautious_blocks_escalation_grant;
     // Describe the operation without echoing typed text or script bodies.
     let target_preview = if tool_lc == "browser" {
         let mut parts = vec![arg_str(args, "action").unwrap_or("browser").to_owned()];
@@ -3679,7 +3680,7 @@ pub fn classify_approval_metadata_for_profile(
         .to_string(),
         allow_session_grant,
         target_preview: target_preview.map(|text| nola_llm::PrivacyRedactor::redact_text(&text)),
-        suggested_prefix: allow_session_grant
+        suggested_prefix: (allow_session_grant && !is_sensitive)
             .then(|| shell_cmd.and_then(suggest_command_prefix))
             .flatten(),
     }

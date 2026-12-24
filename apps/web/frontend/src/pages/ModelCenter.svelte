@@ -827,56 +827,6 @@
             {/if}
         </div>
     </div>
-    {#if tab !== 'external'}
-    <details
-        class="card subagent-routing-card"
-        open={routingSectionOpen}
-        ontoggle={e => {
-            const nextOpen = e.currentTarget.open;
-            if (nextOpen !== routingSectionOpen) {
-                routingSectionOpen = nextOpen;
-                routingSectionToggledByUser = true;
-            }
-        }}
-    >
-        <summary class="subagent-routing-summary">
-            <span class="subagent-routing-heading">
-                <strong>{t($locale, 'models.subagentRoutingTitle')}</strong>
-                {#if configuredRoutingCount > 0}
-                    <span class="routing-count-pill tabular">{t($locale, 'models.routingConfiguredCount', { count: configuredRoutingCount })}</span>
-                {/if}
-            </span>
-            <span class="subagent-routing-status">
-                {#if routingSaving}
-                    <span class="muted" role="status">{t($locale, 'models.saving')}</span>
-                {:else if routingSaved}
-                    <span class="routing-saved-pill" role="status">{t($locale, 'models.routingSaved')}</span>
-                {/if}
-                <span class="routing-chevron" aria-hidden="true">›</span>
-            </span>
-        </summary>
-        <div class="subagent-routing-body">
-            <p class="muted subagent-routing-subtitle">{t($locale, 'models.subagentRoutingSubtitle')}</p>
-            {#if routingError}
-                <div class="notice error" role="alert">{routingError}</div>
-            {/if}
-            <div class="subagent-routing-grid">
-                {#each routingSlots as slot (slot.field)}
-                    <label class="routing-field">
-                        <span class="routing-field-label">{t($locale, slot.labelKey)}</span>
-                        <select value={routingConfig[slot.field]} disabled={routingSaving} onchange={e => void updateRoutingSlot(slot.field, e.currentTarget.value)}>
-                            <option value="">{t($locale, 'models.routingInheritAuto')}</option>
-                            {#each routingOptionsWithFallback(routingConfig[slot.field]) as opt (opt.value)}
-                                <option value={opt.value}>{opt.isLocal ? `${opt.label} · ${t($locale, 'models.local')}` : opt.label}</option>
-                            {/each}
-                        </select>
-                        <small class="muted">{t($locale, slot.hintKey)}</small>
-                    </label>
-                {/each}
-            </div>
-        </div>
-    </details>
-    {/if}
     <div id="panel-local" role="tabpanel" aria-labelledby="tab-local" hidden={tab !== 'local'}>
         {#if error}<div class="notice error" role="alert">{error}{catalog ? t($locale, 'models.stale') : ''} <button type="button" onclick={refresh} disabled={!!busy}>{t($locale, 'models.retry')}</button></div>{/if}
         {#if actionError}<div class="notice error" role="alert"><strong>{actionError.name}</strong> {actionError.message}</div>{/if}
@@ -1296,23 +1246,6 @@
     .default-model-picker { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 2px 10px; min-height: 32px; border: 1px solid var(--glass-rim); border-radius: 8px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
     .default-model-picker span { flex: none; max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
     .default-model-picker select { width: auto; text-overflow: ellipsis; min-width: 0; border: 0; background-color: transparent; padding: 2px 4px; padding-inline-end: 24px; min-height: 28px; font-weight: 500; max-width: 220px; }
-    .subagent-routing-card { background: var(--surface); border: 1px solid var(--hairline); border-radius: 14px; padding: 10px 16px; gap: 0; transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease; }
-    .subagent-routing-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; padding-block: 4px; min-height: 32px; color: var(--content); user-select: none; }
-    .subagent-routing-summary::-webkit-details-marker { display: none; }
-    .subagent-routing-heading { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
-    .subagent-routing-heading strong { font-size: .9rem; font-weight: 550; color: var(--content); }
-    .routing-count-pill { font-size: .75rem; font-weight: 500; padding: 1px 9px; border-radius: 999px; background: var(--accent-subtle); border: 1px solid var(--hairline); color: var(--muted); }
-    .subagent-routing-status { display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: .8125rem; }
-    .routing-saved-pill { font-size: .75rem; font-weight: 500; color: var(--success); }
-    .routing-chevron { display: inline-block; font-size: 1rem; line-height: 1; color: var(--muted); transition: transform 180ms var(--motion-spring), color var(--motion-fast) ease; }
-    .subagent-routing-card[open] .routing-chevron { transform: rotate(90deg); }
-    .subagent-routing-body { display: grid; gap: 14px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--border); }
-    .subagent-routing-subtitle { margin: 0; font-size: .84375rem; line-height: 1.45; }
-    .subagent-routing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-    .routing-field { display: grid; align-content: start; gap: 6px; min-width: 0; }
-    .routing-field-label { font-size: .84375rem; font-weight: 500; color: var(--content); }
-    .routing-field select { width: 100%; min-width: 0; background-color: var(--input-bg); border: 1px solid var(--border); color: var(--content); }
-    .routing-field small { font-size: .78125rem; line-height: 1.4; }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: stretch; }
     .external-agent-card { --agent-tone: #0d9488; display: flex; flex-direction: column; gap: 14px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box; padding: 18px 20px; border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-radius: var(--radius-card); background: radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent), transparent 58%), var(--surface); box-shadow: var(--glass-inset-highlight); animation: agentCardEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(var(--stagger, 0) * 45ms); transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 220ms ease; }
     .external-agent-card[data-agent='codex'] { --agent-tone: #0d9488; }
@@ -1373,26 +1306,26 @@
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
     .external-models-count { margin: 6px 2px 0; font-size: .72rem; }
     :global(:root[data-appearance='dark']) #panel-api :global(.empty-catalog-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
-    :global(:root[data-appearance='dark']) :is(#panel-api :global(.integrations details), .subagent-routing-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+    :global(:root[data-appearance='dark']) #panel-api :global(.integrations details) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
     :global(:root[data-appearance='dark']) .external-agent-card, :global(:root[data-appearance='dark']) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
     :global(:root[data-appearance='dark']) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
     :global(:root[data-appearance='dark']) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
     :global(:root[data-appearance='dark']) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
     @media (prefers-color-scheme: dark) {
         :global(:root:not([data-appearance='light'])) #panel-api :global(.empty-catalog-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
-        :global(:root:not([data-appearance='light'])) :is(#panel-api :global(.integrations details), .subagent-routing-card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+        :global(:root:not([data-appearance='light'])) #panel-api :global(.integrations details) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05); }
         :global(:root:not([data-appearance='light'])) .external-agent-card, :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
         :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
         :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
         :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
     }
     @media (hover: hover) {
-        #panel-api :global(.integrations details:not([open]):hover), .subagent-routing-card:not([open]):hover { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 16%, transparent); }
-        #panel-api :global(.integrations details:not([open]):hover > summary::after), .subagent-routing-card:not([open]):hover .routing-chevron { transform: translateX(2px); color: var(--content); }
+        #panel-api :global(.integrations details:not([open]):hover) { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 16%, transparent); }
+        #panel-api :global(.integrations details:not([open]):hover > summary::after) { transform: translateX(2px); color: var(--content); }
     }
     @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
-    @media (max-width: 900px) { .subagent-routing-grid, .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
+    @media (max-width: 900px) { .model-row { grid-template-columns: minmax(0, 1fr); } .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; } }
     @media (max-width: 760px) { .models-header { padding: 14px 18px 18px; gap: 12px; } .models-header h1 { font-size: 1.5rem; } .models-content { padding: 0 18px 32px; } .models-header-actions { width: 100%; } .default-model-picker { flex: 1 1 246px; padding-inline: 10px; } .default-model-picker select { flex: 1; max-width: none; min-height: 44px; } .tabs button { padding-inline: 10px; } .model-row { padding-block: 20px; } dialog { padding: 20px 16px; } }
     @media (pointer: coarse), (max-width: 760px) { .default-model-picker select, .copy-pill, .models-toggle-btn { min-height: 44px; } }
 </style>

@@ -85,6 +85,7 @@ struct ChatBubble: View {
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
     var onRetry: (() -> Void)? = nil
     var onQuote: ((String) -> Void)? = nil
+    var botIdentity: AppleBotReplyIdentity? = nil
 
     @State private var messageEditorSource: IOSMessageEditorSource?
     @State private var showManualCopy = false
@@ -126,9 +127,9 @@ struct ChatBubble: View {
                 AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
                     VStack(alignment: .leading, spacing: 8) {
                         if let attribution = message.replyAttribution, !attribution.isDefaultNola {
-                            AppleReplyAttributionHeader(attribution: attribution)
+                            AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
                         } else if assistantBubbleFill == nil {
-                            AppleConversationSignature().accessibilityHidden(true)
+                            AppleConversationSignature(botIdentity: botIdentity).accessibilityHidden(true)
                         }
                         assistantMessage
                         if !displayedSourceReferences.isEmpty {
@@ -371,7 +372,7 @@ struct ChatBubble: View {
                 if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let bubbleShape = UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6, topTrailingRadius: 20, style: .continuous)
                     let readingFont = AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system
-                    let userFontSize = UIFont.preferredFont(forTextStyle: .body).pointSize * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
+                    let userFontSize = (UIFont.preferredFont(forTextStyle: .body).pointSize + 0.5) * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
                     ExpertMentionText(
                         text: message.content, mentions: message.expertMentions,
                         mentionTint: Color(red: 0.58, green: 0.77, blue: 1.0),
@@ -748,16 +749,32 @@ struct ChatBubble: View {
                     let liveLabel = activeToolTitle ?? phase.label
                     if phase.showsDots {
                         HStack(spacing: 6) {
-                            Text(liveLabel).font(.callout.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                            Text(liveLabel)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .contentTransition(.opacity)
                             AppleReplyWaitingDots(label: Text(liveLabel)).accessibilityHidden(true)
                         }
+                        .padding(.horizontal, DesignTokens.spacing_sm)
+                        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44, alignment: .leading)
+                        .animation(.easeOut(duration: 0.2), value: liveLabel)
                         .accessibilityIdentifier("chat.assistant.processing")
                     } else {
                         HStack(spacing: 9) {
                             ChatThinkingStatusIcon(isFinished: false)
-                            Text(liveLabel).font(.callout.weight(.medium)).foregroundStyle(.secondary).contentTransition(.identity)
+                            Text(liveLabel)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .contentTransition(.opacity)
                         }
-                        .padding(.vertical, 4).accessibilityElement(children: .combine).accessibilityIdentifier("chat.assistant.phase")
+                        .padding(.horizontal, DesignTokens.spacing_sm)
+                        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44, alignment: .leading)
+                        .animation(.easeOut(duration: 0.2), value: liveLabel)
+                        .accessibilityElement(children: .combine).accessibilityIdentifier("chat.assistant.phase")
                     }
                 }
                 if !message.canonicalParts.isEmpty {

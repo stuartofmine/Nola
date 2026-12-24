@@ -615,14 +615,19 @@ pub(super) fn dispatch_domain_command(store: &Store, suite: &ModulesSuite, domai
             Ok(suite.get_record::<Value>("data_source", id).storage_err()?.filter(|r| r.get("deleted_at_ms").is_none_or(Value::is_null))
                 .map(|r| canonicalize_data_source_record(r, Some(id))).unwrap_or(Value::Null))
         }
+        ("data_source", "list_presets") => {
+            Ok(json!({"presets": nola_modules::imap_source::builtin_connector_presets()}))
+        }
         ("data_source", "create_draft" | "create" | "update_configuration" | "update"
             | "request_validation" | "record_validation" | "set_default_enabled"
             | "request_refresh" | "record_read" | "delete") => mutate_source(store, op, payload, args, |_| Ok(())),
         ("data_source", "get_conversation_override" | "set_conversation_override") => {
             let input = payload.get("input").unwrap_or(payload);
-            let conv_id = pick_str(&[input, args], &["conversation_id"])
+            let raw_conv_id = pick_str(&[input, args], &["conversation_id"])
                 .filter(|s| op == "get_conversation_override" || !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
+            let conv_id_owned = if raw_conv_id.trim().is_empty() { String::new() } else { super::resolve_canonical_session_id(store, raw_conv_id) };
+            let conv_id = conv_id_owned.as_str();
             let ds_id = pick_str(&[input, args], &["source_id", "data_source_id", "id"]).ok_or(("invalid_argument", "missing 'source_id'".into()))?;
             if op == "get_conversation_override" {
                 let val = store.get_kv(&format!("ds_override:{conv_id}:{ds_id}")).storage_err()?.unwrap_or_else(|| json!("inherit"));

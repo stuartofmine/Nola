@@ -592,6 +592,7 @@ fun PermissionDialog(
     reason: String? = null,
     commandPreview: String? = null,
     targetPreview: String? = null,
+    riskLevel: String? = null,
 ) {
     var instruction by remember(permissionIdentity) { mutableStateOf("") }
     var editingInstruction by remember(permissionIdentity) { mutableStateOf(false) }
@@ -633,7 +634,11 @@ fun PermissionDialog(
             confirmButton = { TextButton(onClick = { showingDetails = false }) { Text(stringResource(R.string.common_close)) } },
         )
     }
-    val isHighRisk = AndroidPermissionReasonLocalizer.isHighRisk(toolName, message, rawReasonText)
+    val isHighRisk = when (riskLevel?.trim()?.lowercase()) {
+        "high" -> true
+        "normal" -> false
+        else -> AndroidPermissionReasonLocalizer.isHighRisk(toolName, message, rawReasonText)
+    }
     val accentColor = if (isHighRisk) MaterialTheme.colorScheme.error else NolaColors.warning
     Card(
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),

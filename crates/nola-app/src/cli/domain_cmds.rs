@@ -203,7 +203,7 @@ pub(super) fn handle_host_goal_control_request(
     suite: &ModulesSuite,
     req: &Value,
 ) -> Result<Value, String> {
-    let payload = req.get("payload").unwrap_or(req);
+    let payload = req.get("payload").or_else(|| req.get("control")).unwrap_or(req);
     let goal_id = payload
         .get("goal_id")
         .or_else(|| payload.get("goalId"))

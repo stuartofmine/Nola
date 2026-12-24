@@ -39,6 +39,8 @@ nonisolated public struct Conversation: Identifiable, Codable {
     public var selectedPromptTemplateID: UUID?
     public var dataSourceOverrides: [String: Bool]
     public var selectedModelInfo: ModelInfo?
+    var botIdentity: AppleBotReplyIdentity? = nil
+    var botModelOverride: String? = nil
     public var configurationRevision: Int64? = nil
     public fileprivate(set) var agentRoomOwner: ConversationAgentRoomOwner? = nil
     public var appearsInOrdinaryHistory: Bool { agentRoomOwner == nil }
@@ -272,13 +274,13 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             let stored = try requireHeader(conversationId)
             let root = try IOSConversationSettingsObject.decode(stored.settingsJSON)
             if modelKey == "execution-host" {
-                guard root["clientHostParameters"] != nil else { return false }
+                guard let hostParams = root["clientHostParameters"], !(hostParams is NSNull) else { return false }
                 _ = try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: modelKey)
                 return true
             }
-            guard let raw = root["modelOverrides"] else { return false }
+            guard let raw = root["modelOverrides"], !(raw is NSNull) else { return false }
             guard let models = raw as? [String: Any] else { throw IOSApplicationRuntimeError.rejected("Invalid conversation model parameters") }
-            guard models[modelKey] != nil else { return false }
+            guard let entry = models[modelKey], !(entry is NSNull) else { return false }
             _ = try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: modelKey)
             return true
         }
@@ -505,13 +507,15 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     private func domainConversation(_ stored: IOSCanonicalConversation) throws -> Conversation {
         let fields = try IOSConversationSettingsObject.decode(stored.settingsJSON)
         var conversation = Conversation(id: UUID(uuidString: stored.id) ?? UUID(), title: stored.title, createdAt: Date(millisecondsSince1970: stored.createdAtMs), lastActiveAt: Date(millisecondsSince1970: stored.updatedAtMs))
-        if let value = fields["permissionModeRawValue"] {
-            guard let raw = value as? String, let mode = IOSPermissionMode(rawValue: raw) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Permission mode must be cautious or allow_all."))
+        if let value = fields["permissionModeRawValue"], !(value is NSNull) {
+            if let raw = value as? String, !raw.isEmpty {
+                guard let mode = IOSPermissionMode(rawValue: raw) else {
+                    throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Permission mode must be workspace_auto, cautious, or allow_all."))
+                }
+                conversation.permissionMode = mode
             }
-            conversation.permissionMode = mode
         }
-        if let owner = fields["agentRoomOwner"] { conversation.agentRoomOwner = try ConversationAgentRoomOwner.read(owner) }
+        if let owner = fields["agentRoomOwner"], !(owner is NSNull) { conversation.agentRoomOwner = try ConversationAgentRoomOwner.read(owner) }
         conversation.sessionMemory = fields["sessionMemory"] as? String ?? ""
         if let date = fields["lastCompactedAt"] as? String { conversation.lastCompactedAt = AppleJSONCodec.parseISO8601Date(date) }
         if let entries = fields["compactedMemoryEntries"] as? [Any] {
@@ -525,6 +529,26 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         if let overrides = fields["dataSourceOverrides"] as? [String: Bool] { conversation.dataSourceOverrides = overrides }
         conversation.selectedModelInfo = nil
         conversation.modelSelectionID = fields["modelSelectionID"] as? String
+        if let rawBotID = (fields["botId"] as? String) ?? (fields["bot_id"] as? String) {
+            let trimmedBotID = rawBotID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedBotID.isEmpty {
+                let rawBotName = ((fields["botName"] as? String) ?? (fields["bot_name"] as? String) ?? "Bot")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let botColor = (fields["botAvatarColor"] as? String) ?? (fields["bot_avatar_color"] as? String)
+                let botImage = (fields["botAvatarImage"] as? String) ?? (fields["bot_avatar_image"] as? String)
+                conversation.botIdentity = AppleBotReplyIdentity(
+                    id: trimmedBotID,
+                    name: rawBotName.isEmpty ? "Bot" : rawBotName,
+                    avatarColor: botColor,
+                    avatarImage: botImage
+                )
+                let override = (fields["botModelOverride"] as? String)
+                    ?? (fields["model_override"] as? String)
+                    ?? (fields["selectedModelId"] as? String)
+                let trimmedOverride = override?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                conversation.botModelOverride = trimmedOverride.isEmpty ? nil : trimmedOverride
+            }
+        }
         conversation.configurationRevision = stored.configurationRevision
         if let knowledge = fields["knowledge"] as? [String: Any] {
             conversation.knowledgePoints = knowledge["keyPointsMarkdown"] as? String ?? conversation.knowledgePoints
@@ -538,7 +562,11 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                 conversation.selectedModelInfo = ModelSelectionManager.modelInfo(from: profile)
             }
             if conversation.selectedModelInfo == nil {
-                conversation.modelUnavailableReason = "The conversation's selected model is unavailable. Select a model to continue; history is preserved."
+                conversation.modelUnavailableReason = NSLocalizedString(
+                    "chat.model.unavailable_notice",
+                    value: "The conversation's selected model is unavailable. Select a model to continue; history is preserved.",
+                    comment: "Shown when a conversation's persisted model is no longer configured"
+                )
             }
         } else if let binding = fields["executionHostBinding"] as? [String: Any], let baseURL = binding["baseURL"] as? String {
             conversation.selectedModelInfo = ModelInfo(id: "web-backend:local-host", name: "Web Host", source: "web", isLocal: false, baseURL: baseURL, tlsCertificateSHA256: binding["tlsCertificateSHA256"] as? String)

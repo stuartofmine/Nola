@@ -327,6 +327,17 @@ struct MacConversation: Identifiable, Hashable, Codable, Sendable {
     var browserSnapshot: MacConversationBrowserSnapshot?
     var workspaceRoot: String? = nil
     var lastUserMessageAt: Date? = nil
+    var botId: String? = nil
+    var botName: String? = nil
+    var botAvatarColor: String? = nil
+    var botAvatarImage: String? = nil
+    var botModelOverride: String? = nil
+
+    var botReplyIdentity: AppleBotReplyIdentity? {
+        guard let id = botId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        let resolvedName = (botName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Bot"
+        return AppleBotReplyIdentity(id: id, name: resolvedName, avatarColor: botAvatarColor, avatarImage: botAvatarImage)
+    }
 
     init(
         id: String = UUID().uuidString,

@@ -126,50 +126,50 @@ private fun buildNolaTypography(fontFamily: androidx.compose.ui.text.font.FontFa
     ),
     titleMedium = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 16.sp,
+        fontSize = 17.sp,
         lineHeight = 24.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.sp
+        letterSpacing = (-0.1).sp
     ),
     titleSmall = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
+        fontSize = 15.5.sp,
+        lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     bodyLarge = TextStyle(
         fontFamily = fontFamily,
         fontSize = 17.sp,
-        lineHeight = 31.sp,
+        lineHeight = 29.sp,
         fontWeight = FontWeight.Normal,
-        letterSpacing = 0.sp
+        letterSpacing = 0.1.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = fontFamily,
         fontSize = 16.sp,
-        lineHeight = 29.sp,
+        lineHeight = 26.sp,
         fontWeight = FontWeight.Normal,
-        letterSpacing = 0.sp
+        letterSpacing = 0.1.sp
     ),
     bodySmall = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 13.sp,
-        lineHeight = 20.sp,
+        fontSize = 14.sp,
+        lineHeight = 21.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.sp
     ),
     labelLarge = TextStyle(
         fontFamily = fontFamily,
         fontSize = 15.sp,
-        lineHeight = 20.sp,
+        lineHeight = 21.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     labelMedium = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 13.sp,
-        lineHeight = 18.sp,
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),

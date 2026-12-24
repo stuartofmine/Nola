@@ -1795,6 +1795,7 @@ impl TuiApp {
             self.ctx = ToolContext::new(target);
             self.ctx.interactive_user_input = true;
             self.ctx.network_allowed = self.network_allowed;
+            self.ctx.permission_profile = self.permission_profile;
             self.ctx.sandbox_mode = SandboxMode::from_env();
         }
         self.switch_session_draft(&sess.id);

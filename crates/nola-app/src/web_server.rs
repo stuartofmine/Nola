@@ -550,6 +550,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
             caller.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route),
         );
         crate::execution_backends::ensure_external_expert_runner_registered();
+        crate::execution_backends::hydrate_external_provider_env_policies(&store);
         let mgr = Arc::new(SubagentManager::new(store.clone(), caller));
         let _ = mgr.reconcile_orphaned_tasks();
         mgr
@@ -862,6 +863,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let save_source = |request, operation| {
         reply_pair(request, save_data_source(&suite, &body, operation).unwrap_or_else(|error| (500, json!({"error": error}))));
     };
+    let conv_path_id = |p: &str, suffix: &str| {
+        let raw = conv_path_id(p, suffix);
+        crate::daemon::resolve_canonical_session_id(&store, &raw)
+    };
 
     match (method.clone(), path) {
         // --- Health, Session, Auth & Software Update ---
@@ -1065,7 +1070,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/workspace/checkpoints") => reply(req, 200, &json!({"checkpoints": suite.list_records::<Value>("workspace_checkpoint").unwrap_or_default()})),
         (Method::Post, "/api/workspace/undo") => reply_pair(req, run_git_stash_http(&suite.workspace_root, &["stash", "push", "-u", "-m", "nola-v2-undo"])),
         (Method::Post, "/api/workspace/redo") => reply_pair(req, run_git_stash_http(&suite.workspace_root, &["stash", "pop"])),
-        (Method::Post, "/api/harness-plugins") | (Method::Post, "/api/harness/plugins") => {
+        (Method::Post, "/api/harness-plugins") => {
             let action = body.str_or(&["action"], "library").trim();
             match action {
                 "install" => {
@@ -1625,6 +1630,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 "backend_id": parse_query_str(query, "backend_id"), "refresh": query_flag(query, "refresh"),
             }));
         }
+        (Method::Get, "/api/runtime/environments") => {
+            core_command(req, "runtime_environments_list", json!({}));
+        }
+        (Method::Patch, "/api/runtime/environments/policy") => {
+            core_err_msg(req, "runtime_environment_policy_set", body);
+        }
+        (Method::Post, "/api/runtime/environments/plugin/ensure") => {
+            core_err_msg(req, "runtime_plugin_env_ensure", body);
+        }
+        (Method::Delete, p) if p.strip_prefix("/api/runtime/environments/plugin/").is_some_and(|id| !id.contains('/')) => {
+            core_err_msg(req, "runtime_plugin_env_remove", json!({"plugin_id": strip_id(p, "/api/runtime/environments/plugin/", "")}));
+        }
         (Method::Get, "/api/notifications") => {
             let req_locale = parse_query_str(query, "locale").or_else(|| {
                 req.headers().iter().find(|h| h.field.equiv("Accept-Language")).map(|h| h.value.as_str().to_string())
@@ -1694,6 +1711,145 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Post, "/api/chat/slash-commands/execute") => { core_err_msg(req, "slash_command_execute", body); }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") => {
             core_command(req, "conversation_runtime_snapshot", json!({"conversation_id": conv_path_id(p, "/runtime-snapshot")}));
+        }
+        (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/external-terminal") => {
+            core_command(req, "external_terminal_snapshot", json!({"conversation_id": conv_path_id(p, "/external-terminal")}));
+        }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/external-terminal/takeover") => {
+            let merged = with_body_field(&body, "conversation_id", json!(conv_path_id(p, "/external-terminal/takeover")));
+            core_err_msg(req, "external_terminal_takeover", merged);
+        }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/external-terminal/input") => {
+            let merged = with_body_field(&body, "conversation_id", json!(conv_path_id(p, "/external-terminal/input")));
+            core_err_msg(req, "external_terminal_input", merged);
+        }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/external-terminal/resize") => {
+            let merged = with_body_field(&body, "conversation_id", json!(conv_path_id(p, "/external-terminal/resize")));
+            core_err_msg(req, "external_terminal_resize", merged);
+        }
+        (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/external-terminal/stop") => {
+            core_err_msg(req, "external_terminal_stop", json!({"conversation_id": conv_path_id(p, "/external-terminal/stop")}));
+        }
+        (Method::Get, "/api/worktree/fanout") => {
+            let parent = parse_query_str(query, "conversation_id");
+            core_command(req, "worktree_fanout_list", json!({"parent_conversation_id": parent}));
+        }
+        (Method::Post, "/api/worktree/fanout") => {
+            core_err_msg(req, "worktree_fanout_create", body);
+        }
+        (Method::Get, p) if p.starts_with("/api/worktree/fanout/") && !p["/api/worktree/fanout/".len()..].contains('/') => {
+            let fid = percent_decode_path(p.trim_start_matches("/api/worktree/fanout/"));
+            core_command(req, "worktree_fanout_status", json!({"fanout_id": fid}));
+        }
+        (Method::Post, p) if p.starts_with("/api/worktree/fanout/") && p.ends_with("/cleanup") => {
+            let fid = percent_decode_path(
+                p.trim_start_matches("/api/worktree/fanout/")
+                    .trim_end_matches("/cleanup")
+                    .trim_matches('/'),
+            );
+            let merged = with_body_field(&body, "fanout_id", json!(fid));
+            core_err_msg(req, "worktree_fanout_cleanup", merged);
+        }
+        (Method::Get, "/api/bots") => {
+            let is_paired_mobile = req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some();
+            let mobile_header = is_paired_mobile || req.headers().iter().any(|h| {
+                let name = h.field.as_str().as_str();
+                let val = h.value.as_str().trim().to_ascii_lowercase();
+                (name.eq_ignore_ascii_case("x-nola-client-platform") && matches!(val.as_str(), "ios" | "android" | "mobile"))
+                    || (name.eq_ignore_ascii_case("x-nola-mobile-client") && matches!(val.as_str(), "1" | "true"))
+            });
+            let mobile_only = mobile_header
+                || parse_query_str(query, "mobile_only").is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+            let tag = parse_query_str(query, "tag");
+            core_command(req, "bots_list", json!({"mobile_only": mobile_only, "tag": tag}));
+        }
+        (Method::Post, "/api/bots") => {
+            if req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some() {
+                return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
+            }
+            core_err_msg(req, "bot_upsert", body);
+        }
+        (Method::Get, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
+            let is_paired_mobile = req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some();
+            let mobile_client = is_paired_mobile || req.headers().iter().any(|h| {
+                let name = h.field.as_str().as_str();
+                let val = h.value.as_str().trim().to_ascii_lowercase();
+                (name.eq_ignore_ascii_case("x-nola-client-platform") && matches!(val.as_str(), "ios" | "android" | "mobile"))
+                    || (name.eq_ignore_ascii_case("x-nola-mobile-client") && matches!(val.as_str(), "1" | "true"))
+            });
+            let bid = percent_decode_path(p.trim_start_matches("/api/bots/"));
+            core_command(req, "bot_get", json!({"bot_id": bid, "mobile_client": mobile_client}));
+        }
+        (Method::Put | Method::Patch, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
+            if req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some() {
+                return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
+            }
+            let bid = percent_decode_path(p.trim_start_matches("/api/bots/"));
+            let merged = with_body_field(&body, "bot_id", json!(bid));
+            core_err_msg(req, "bot_upsert", merged);
+        }
+        (Method::Delete, p) if p.starts_with("/api/bots/") && !p["/api/bots/".len()..].contains('/') => {
+            if req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some() {
+                return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
+            }
+            let bid = percent_decode_path(p.trim_start_matches("/api/bots/"));
+            core_err_msg(req, "bot_delete", json!({"bot_id": bid}));
+        }
+        (Method::Get, p) if p.starts_with("/api/bots/") && p.contains("/docs/") => {
+            let is_paired_mobile = req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some();
+            let mobile_client = is_paired_mobile || req.headers().iter().any(|h| {
+                let name = h.field.as_str().as_str();
+                let val = h.value.as_str().trim().to_ascii_lowercase();
+                (name.eq_ignore_ascii_case("x-nola-client-platform") && matches!(val.as_str(), "ios" | "android" | "mobile"))
+                    || (name.eq_ignore_ascii_case("x-nola-mobile-client") && matches!(val.as_str(), "1" | "true"))
+            });
+            let rest = p.trim_start_matches("/api/bots/");
+            if let Some((raw_id, raw_doc)) = rest.split_once("/docs/") {
+                core_command(
+                    req,
+                    "bot_doc_read",
+                    json!({"bot_id": percent_decode_path(raw_id), "doc": percent_decode_path(raw_doc), "mobile_client": mobile_client}),
+                );
+            } else {
+                let _ = respond_json(req, 400, &json!({"error": "invalid_bot_doc_path"}));
+            }
+        }
+        (Method::Put | Method::Post, p) if p.starts_with("/api/bots/") && p.contains("/docs/") => {
+            if req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some() {
+                return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
+            }
+            let mobile_client = req.headers().iter().any(|h| {
+                let name = h.field.as_str().as_str();
+                let val = h.value.as_str().trim().to_ascii_lowercase();
+                (name.eq_ignore_ascii_case("x-nola-client-platform") && matches!(val.as_str(), "ios" | "android" | "mobile"))
+                    || (name.eq_ignore_ascii_case("x-nola-mobile-client") && matches!(val.as_str(), "1" | "true"))
+            });
+            let rest = p.trim_start_matches("/api/bots/");
+            if let Some((raw_id, raw_doc)) = rest.split_once("/docs/") {
+                let mut merged = with_body_field(&body, "bot_id", json!(percent_decode_path(raw_id)));
+                merged = with_body_field(&merged, "doc", json!(percent_decode_path(raw_doc)));
+                merged = with_body_field(&merged, "mobile_client", json!(mobile_client));
+                core_err_msg(req, "bot_doc_write", merged);
+            } else {
+                let _ = respond_json(req, 400, &json!({"error": "invalid_bot_doc_path"}));
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/bots/") && p.ends_with("/conversations") => {
+            let is_paired_mobile = req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some();
+            let mobile_client = is_paired_mobile || req.headers().iter().any(|h| {
+                let name = h.field.as_str().as_str();
+                let val = h.value.as_str().trim().to_ascii_lowercase();
+                (name.eq_ignore_ascii_case("x-nola-client-platform") && matches!(val.as_str(), "ios" | "android" | "mobile"))
+                    || (name.eq_ignore_ascii_case("x-nola-mobile-client") && matches!(val.as_str(), "1" | "true"))
+            });
+            let bid = percent_decode_path(
+                p.trim_start_matches("/api/bots/")
+                    .trim_end_matches("/conversations")
+                    .trim_matches('/'),
+            );
+            let mut merged = with_body_field(&body, "bot_id", json!(bid));
+            merged = with_body_field(&merged, "mobile_client", json!(mobile_client));
+            core_err_msg(req, "bot_conversation_create", merged);
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-state") => {
             core_command(req, "conversation_control_get", json!({"conversation_id": conv_path_id(p, "/runtime-state")}));
@@ -2296,7 +2452,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 };
             }
             let mut patch = json!({});
-            for field in ["title", "selectedModelId", "selectedModelSource", "isPinned"] {
+            for field in ["title", "selectedModelId", "selectedModelSource", "isPinned", "isArchived"] {
                 if let Some(value) = body.get(field) { patch[field] = value.clone(); }
             }
             match crate::runtime_state::configure_session(&store, conversation_runtime, &id, &patch, None) {
@@ -2323,6 +2479,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
 
         // --- Models & Local Model Runtime ---
+        (Method::Get, "/api/model-profiles/presets") => {
+            reply(req, 200, &json!({"presets": crate::web_api::canonical_model_provider_presets()}));
+        }
         (Method::Get, "/api/models" | "/api/models/config" | "/api/model-profiles") => {
             let mut payload = crate::web_api::build_model_profiles_response_cached(&store);
             if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
@@ -2870,7 +3029,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, "/api/settings/conversations") => {
             let (days, group_by_ws) = (store.get_conversation_auto_archive_days(), store.get_group_conversations_by_workspace());
-            reply(req, 200, &json!({"ok": true, "autoArchiveDays": days, "auto_archive_days": days, "defaultDays": 7, "groupByWorkspace": group_by_ws, "group_by_workspace": group_by_ws}));
+            let ws_order: Vec<String> = store.get_kv("product_setting:conversations.workspace_order")
+                .ok().flatten()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            reply(req, 200, &json!({
+                "ok": true, "autoArchiveDays": days, "auto_archive_days": days, "defaultDays": 7,
+                "groupByWorkspace": group_by_ws, "group_by_workspace": group_by_ws,
+                "workspaceOrder": ws_order, "workspace_order": ws_order
+            }));
         }
         (Method::Patch, "/api/settings/conversations") => {
             let mut updated = false;
@@ -2882,9 +3049,24 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if let Err(e) = store.set_group_conversations_by_workspace(group_ws) { return reply(req, 500, &json!({"ok": false, "error": e.to_string()})); }
                 updated = true;
             }
-            if !updated { return reply(req, 400, &json!({"ok": false, "error": "missing autoArchiveDays or groupByWorkspace"})); }
+            if let Some(arr) = body.get("workspaceOrder").or_else(|| body.get("workspace_order")).and_then(Value::as_array) {
+                let order: Vec<String> = arr.iter().filter_map(Value::as_str).map(ToString::to_string).collect();
+                if let Err(e) = store.set_kv("product_setting:conversations.workspace_order", &json!(order)) {
+                    return reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
+                }
+                updated = true;
+            }
+            if !updated { return reply(req, 400, &json!({"ok": false, "error": "missing autoArchiveDays, groupByWorkspace, or workspaceOrder"})); }
             let (days, group_by_ws) = (store.get_conversation_auto_archive_days(), store.get_group_conversations_by_workspace());
-            reply(req, 200, &json!({"ok": true, "autoArchiveDays": days, "auto_archive_days": days, "groupByWorkspace": group_by_ws, "group_by_workspace": group_by_ws}));
+            let ws_order: Vec<String> = store.get_kv("product_setting:conversations.workspace_order")
+                .ok().flatten()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            reply(req, 200, &json!({
+                "ok": true, "autoArchiveDays": days, "auto_archive_days": days,
+                "groupByWorkspace": group_by_ws, "group_by_workspace": group_by_ws,
+                "workspaceOrder": ws_order, "workspace_order": ws_order
+            }));
         }
         (Method::Get, "/api/settings/hooks") => {
             let user_hooks = nola_engine::hooks::read_user_hooks(suite.user_home.as_deref());
@@ -3120,11 +3302,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if format == "script" && !turn_policy.security_policy.tool_policy.domain_policies.script_allowed(turn_policy.enable_local_dev_tools, &active_caps) {
                 return reply(req, 403, &json!({"error": "approval_required"}));
             }
-            // Upsert conversation Session BEFORE running so `/chat?conversation=auto-...` never 404s!
+            // Upsert conversation Session BEFORE running so Automation Center run detail never 404s,
+            // and tag origin='automation' so it stays excluded from main chat conversation lists.
             let _ = store.upsert_session(&Session {
                 id: conv_id.clone(), title: format!("Automation: {name}"), workspace_root: ws_root_path.display().to_string(),
                 model_connection: None, model_id: None, created_at_ms: now_ts, updated_at_ms: now_ts,
             });
+            let _ = store.set_kv(
+                &crate::web_api::session_meta_key(&conv_id),
+                &json!({"origin": "automation", "automationId": action_id}),
+            );
             let _ = store.append_event(&conv_id, "chat_user", json!({"content": if format == "script" { &name } else { &prompt }, "attachments": []}), 50_000);
 
             let exec_result: Result<(String, &'static str), String> = if format == "script" {

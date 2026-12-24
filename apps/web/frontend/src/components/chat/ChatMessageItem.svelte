@@ -30,18 +30,26 @@
 
     let {
         msg, msgIndex = 0, isLast, streaming, liveTurn = null, sending, copied, activeError = '', confirmingEdit, reasoningOpen, searchHighlighted = false,
+        botIdentity = null,
         resolveAccent, oncopy, onquote, onrequestEdit, onconfirmEdit, oncancelEdit, onregenerate, onopenAttachment, ontoggleReasoning, onsurfaceInteraction, onsurfaceRefresh,
     }: {
         msg: V2Message; msgIndex?: number; isLast: boolean; streaming: boolean; liveTurn?: V2LiveTurnSnapshot | null; sending: boolean; copied: boolean; activeError?: string; confirmingEdit: boolean; reasoningOpen: boolean; searchHighlighted?: boolean;
+        botIdentity?: { id: string; name: string; avatarColor?: string | null; avatarImage?: string | null } | null;
         resolveAccent: (expertId?: string, expertName?: string, explicitColor?: string) => { accent: string; light: string; dark: string };
         oncopy: (msg: V2Message) => void; onquote?: (msg: V2Message) => void; onrequestEdit: (index: number) => void; onconfirmEdit: (msg: V2Message, text: string) => void; oncancelEdit: () => void; onregenerate: (index: number) => void; onopenAttachment: (att: V2Attachment) => void; ontoggleReasoning: (msgId: string, open: boolean) => void;
         onsurfaceInteraction: (input: UiInteraction, requestId: string, submittedAtMs: number) => Promise<UiSubmissionOutcome>; onsurfaceRefresh: () => Promise<void>;
     } = $props();
 
+    const botColorHex: Record<string, string> = {
+        blue: '#2563eb', indigo: '#4f46e5', teal: '#0d9488', emerald: '#059669',
+        amber: '#d97706', rose: '#e11d48', violet: '#7c3aed', slate: '#475569',
+    };
+    const resolvedBotColor = $derived(botIdentity ? (botColorHex[(botIdentity.avatarColor ?? 'teal').toLowerCase()] ?? '#0d9488') : '');
+    const resolvedBotInitial = $derived(botIdentity ? ((botIdentity.name.trim()[0] ?? 'B').toUpperCase()) : '');
     const attribution = $derived(msg.role === 'assistant' ? resolveReplyAttribution(msg) : null);
     const isAttributed = $derived(Boolean(attribution && (attribution.kind === 'expert' || attribution.kind === 'expert_via_external')));
     const msgExpertPalette = $derived(isAttributed && attribution ? resolveAccent(attribution.expert_id ?? msg.expertId, attribution.expert_name ?? msg.expertName ?? undefined, msg.expertColor) : null);
-    const messageAriaLabel = $derived(msg.role === 'user' ? t($locale, 'chatInspector.you') : isAttributed ? `@${attribution?.expert_name ?? msg.expertName ?? 'Expert'}` : attribution?.kind === 'external_agent' ? attribution.backend_name ?? t($locale, 'chatInspector.attributionExternalAgent') : 'Nola');
+    const messageAriaLabel = $derived(msg.role === 'user' ? t($locale, 'chatInspector.you') : isAttributed ? `@${attribution?.expert_name ?? msg.expertName ?? 'Expert'}` : attribution?.kind === 'external_agent' ? attribution.backend_name ?? t($locale, 'chatInspector.attributionExternalAgent') : (botIdentity?.name || 'Nola'));
     const isStreamingMessage = $derived(streaming && isLast && msg.role === 'assistant');
 
     let SurfaceComponentRef = $state<SurfaceComponent | null>(cachedSurfaceComponent);
@@ -73,7 +81,7 @@
 
     const toolElapsedMs = $derived(hasTools ? computeExecutionElapsedMs(toolCalls, processStartedAtMs, processUpdatedAtMs, processNowMs, isProcessLive) : 0);
     const toolElapsedText = $derived(toolElapsedMs >= 1000 ? formatElapsedDuration(toolElapsedMs) : '');
-    const activeToolStage = $derived(resolveActiveStage(toolCalls, processStage, Boolean(msg.content?.trim())));
+    const activeToolStage = $derived(resolveActiveStage(toolCalls, processStage, Boolean(msg.content?.trim()), isActivelyThinking));
     const activeToolDescription = $derived.by(() => {
         if (!hasRunningTool || activeToolStage === 'draftingReply') return '';
         const anchor = resolveAnchorToolCall(toolCalls);
@@ -105,7 +113,7 @@
         if (!reasoningMounted) return;
         const timer = setTimeout(() => { reasoningMounted = false; }, 300); return () => clearTimeout(timer);
     });
-    const showLiveThinkingPreview = $derived(isActivelyThinking && !reasoningOpen);
+    const showLiveThinkingPreview = $derived(isProcessLive && !msg.content?.trim() && hasReasoning && !reasoningOpen);
     const activeThinkingHeading = $derived.by(() => {
         if (!isActivelyThinking) return '';
         const raw = msg.reasoning ?? ''; if (!raw.trim()) return '';
@@ -148,7 +156,7 @@
     };
 </script>
 
-{#snippet nolaRoleMark()}<span class="nola-role-mark"><span class="nola-role-glyph" aria-hidden="true">n</span><span class="nola-role-name">Nola</span></span>{/snippet}
+{#snippet nolaRoleMark()}{#if botIdentity}<span class="nola-role-mark"><span class="nola-role-glyph bot-role-glyph" style:background={resolvedBotColor} aria-hidden="true">{#if botIdentity.avatarImage}<img class="bot-role-avatar-img" src={botIdentity.avatarImage} alt="" />{:else}{resolvedBotInitial}{/if}</span><span class="nola-role-name">{botIdentity.name}</span></span>{:else}<span class="nola-role-mark"><span class="nola-role-glyph" aria-hidden="true">n</span><span class="nola-role-name">Nola</span></span>{/if}{/snippet}
 {#snippet expertPill()}
     <span class="attribution-glass-pill expert-pill">
         <svg class="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.75 9.65 5.85 14 7.5 9.65 9.15 8 13.25 6.35 9.15 2 7.5 6.35 5.85 8 1.75Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" /></svg>
@@ -209,17 +217,19 @@
     {#if hasProcess}
         <div class="process-disclosure" class:open={reasoningOpen} class:live={isProcessLive} class:live-thinking={isActivelyThinking} class:live-preview={showLiveThinkingPreview} data-live={isProcessLive ? 'true' : 'false'} data-open={reasoningOpen ? 'true' : 'false'}>
             <button type="button" class="process-trigger" aria-expanded={reasoningOpen} onclick={() => ontoggleReasoning(msg.id, !reasoningOpen)}>
-                <span class="process-status-slot" aria-hidden="true">
-                    {#if isProcessLive}<span class="process-live-dot"></span>
-                    {:else}<svg class="process-done-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="2.5" cy="4" r="0.9" fill="currentColor" stroke="none" /><path d="M5.75 4H13.5" /><circle cx="2.5" cy="8" r="0.9" fill="currentColor" stroke="none" /><path d="M5.75 8H13.5" /><circle cx="2.5" cy="12" r="0.9" fill="currentColor" stroke="none" /><path d="M5.75 12H13.5" /></svg>{/if}
-                </span>
+                {#if isProcessLive || hasTools}
+                    <span class="process-status-slot" aria-hidden="true">
+                        {#if isProcessLive}<span class="process-live-dot"></span>
+                        {:else}<svg class="process-done-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="2.5" cy="4" r="0.9" fill="currentColor" stroke="none" /><path d="M5.75 4H13.5" /><circle cx="2.5" cy="8" r="0.9" fill="currentColor" stroke="none" /><path d="M5.75 8H13.5" /><circle cx="2.5" cy="12" r="0.9" fill="currentColor" stroke="none" /><path d="M5.75 12H13.5" /></svg>{/if}
+                    </span>
+                {/if}
                 {#if hasRunningTool}
-                    <span class="process-title">{liveToolHeading}</span>
+                    {#key liveToolHeading}<span class="process-title status-label-swap">{liveToolHeading}</span>{/key}
                     {#if toolElapsedText}<span class="process-meta">· {toolElapsedText}</span>{/if}
                     {#if activeToolTarget}<span class="process-target-chip" title={activeToolTarget}>{activeToolTarget}</span>{/if}
                 {:else if isProcessLive}
                     <span class="process-title shimmer">{thinkingTriggerLabel}</span>
-                    {#if isActivelyThinking && activeThinkingHeading}<span class="thinking-active-step" title={activeThinkingHeading}>· {activeThinkingHeading}</span>{/if}
+                    {#if isActivelyThinking && activeThinkingHeading}{#key activeThinkingHeading}<span class="thinking-active-step status-label-swap" title={activeThinkingHeading}>· {activeThinkingHeading}</span>{/key}{/if}
                 {:else if hasTools}
                     <span class="process-title">{completedToolsSummary}</span>
                     {#if toolElapsedText}<span class="process-meta">· {toolElapsedText}</span>{/if}
@@ -230,7 +240,7 @@
                 </span>
             </button>
             {#if hasReasoning}
-                <div class="reasoning-live-collapse" class:visible={showLiveThinkingPreview} inert={!showLiveThinkingPreview}><div class="reasoning-clip"><div class="reasoning-live-window" class:masked={livePreviewNeedsMask} use:stickReasoningToBottom={showLiveThinkingPreview ? cleanLiveThinkingPreview : ''}><div class="reasoning-live-text">{cleanLiveThinkingPreview}</div></div></div></div>
+                <div class="reasoning-live-collapse" class:visible={showLiveThinkingPreview} inert={!showLiveThinkingPreview}><div class="reasoning-clip"><div class="reasoning-live-window" class:masked={livePreviewNeedsMask} class:dimmed={hasRunningTool} use:stickReasoningToBottom={showLiveThinkingPreview ? cleanLiveThinkingPreview : ''}><div class="reasoning-live-text">{cleanLiveThinkingPreview}</div></div></div></div>
             {/if}
             <div class="reasoning-reveal" inert={!reasoningOpen}>
                 <div class="reasoning-clip">
@@ -271,7 +281,7 @@
     {/if}
     <div class="message-footer-slot" class:user-footer={msg.role === 'user'}>
         {#if msg.role === 'assistant' && replyWaitingMounted}
-            <div class="reply-waiting" class:is-hidden={!isStreamingMessage} role="status" aria-live="polite" aria-hidden={!isStreamingMessage ? 'true' : undefined} inert={!isStreamingMessage}><span class="reply-waiting-label">{liveProcessingStatusLabel}</span><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
+            <div class="reply-waiting" class:is-hidden={!isStreamingMessage} role="status" aria-live="polite" aria-hidden={!isStreamingMessage ? 'true' : undefined} inert={!isStreamingMessage}>{#key liveProcessingStatusLabel}<span class="reply-waiting-label status-label-swap">{liveProcessingStatusLabel}</span>{/key}<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
         {/if}
         <div class="message-actions" class:user-actions={msg.role === 'user'} class:assistant-actions={msg.role !== 'user'} class:is-hidden={msg.role !== 'user' && isStreamingMessage} aria-hidden={msg.role !== 'user' && isStreamingMessage ? 'true' : undefined} inert={msg.role !== 'user' && isStreamingMessage}>
             {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}<time>{formatMessageTime(msg.createdAtMs, $locale)}</time>{/if}
@@ -292,6 +302,8 @@
     .reply-waiting { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; max-width: 100%; font-size: 12.5px; font-weight: 500; color: var(--muted); opacity: 1; visibility: visible; transition: opacity 240ms ease-out, visibility 0s linear 0s; }
     .reply-waiting.is-hidden { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 240ms ease-out, visibility 0s linear 240ms; }
     .reply-waiting.is-hidden .dots i { animation-play-state: paused; } .reply-waiting-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status-label-swap { animation: statusLabelEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+    @keyframes statusLabelEnter { from { opacity: 0; transform: translate3d(0, 3px, 0); } to { opacity: 1; transform: translate3d(0, 0, 0); } }
     .dots { display: flex; gap: 4px; contain: layout style paint; } .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; contain: layout style paint; }
     @media (prefers-reduced-motion: no-preference) { .reply-waiting:not(.is-hidden) .dots i { will-change: transform, opacity; animation: waiting 1.26s ease-in-out infinite; } .reply-waiting:not(.is-hidden) .dots i:nth-child(2) { animation-delay: .16s; } .reply-waiting:not(.is-hidden) .dots i:nth-child(3) { animation-delay: .32s; } }
     @keyframes waiting { 0%, 60%, 100% { opacity: .5; transform: translate3d(0, 0, 0); } 30% { opacity: 1; transform: translate3d(0, -2px, 0); } }
@@ -324,8 +336,10 @@
     .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; } .message-role { font-size: 12px; font-weight: 600; color: var(--muted); }
     .nola-role-mark { display: inline-flex; align-items: center; gap: 7px; color: var(--content); font-size: 14px; font-weight: 600; line-height: 1.25; }
     .nola-role-glyph { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 50%; background: color-mix(in srgb, var(--content) 7%, transparent); border: 1px solid color-mix(in srgb, var(--content) 20%, transparent); color: var(--content); font-family: var(--font-display); font-size: 12.5px; font-weight: 600; line-height: 1; flex: none; }
-    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; max-width: 100%; min-height: 32px; transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
-    .message-actions.is-hidden { opacity: 0; transform: translateY(4px); pointer-events: none; visibility: hidden; }
+    .nola-role-glyph.bot-role-glyph { color: #ffffff; border-color: color-mix(in srgb, #ffffff 28%, transparent); font-weight: 700; font-size: 11.5px; overflow: hidden; }
+    .bot-role-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; max-width: 100%; min-height: 32px; transition: opacity 180ms ease-out; }
+    .message-actions.is-hidden { opacity: 0; pointer-events: none; visibility: hidden; }
     .message-actions time { color: var(--ink-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; margin-right: 7px; opacity: 0.55; transition: opacity 100ms ease-out; }
     .message:hover .message-actions time { opacity: 0.9; } .user-actions { justify-content: flex-end; }
     .message.search-highlighted { outline: 2px solid var(--accent, var(--info)); outline-offset: 4px; border-radius: 14px; }
@@ -342,7 +356,7 @@
     .expert-chip { border-color: var(--info); color: var(--content); }
     .process-disclosure { padding: 2px 0; font-size: 13px; min-width: 0; border-radius: 12px; border: 1px solid transparent; background: transparent; transition: background-color 240ms cubic-bezier(.32, .72, 0, 1), border-color 240ms cubic-bezier(.32, .72, 0, 1), padding 240ms cubic-bezier(.32, .72, 0, 1), box-shadow 240ms cubic-bezier(.32, .72, 0, 1); }
     .process-disclosure.open { padding: 4px 10px 6px; background: color-mix(in srgb, var(--surface-raised, var(--panel)) 74%, transparent); border-color: var(--glass-rim, var(--border)); box-shadow: 0 2px 10px color-mix(in srgb, #000 7%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
-    .process-trigger { width: 100%; border: 0; border-radius: 9px; background: transparent; padding: 3px 6px; margin-inline: -4px; font: inherit; font-size: 12px; text-align: start; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 8px; min-height: 28px; min-width: 0; contain: layout style; transition: color 150ms ease, background-color 150ms ease; }
+    .process-trigger { width: 100%; border: 0; border-radius: 9px; background: transparent; padding: 3px 6px; margin-inline: -4px; font: inherit; font-size: 12px; text-align: start; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 8px; height: 28px; min-width: 0; contain: layout style; transition: color 150ms ease, background-color 150ms ease; }
     .process-disclosure.open .process-trigger { margin-inline: 0; padding-inline: 4px; }
     .process-trigger:hover { color: var(--content); background: color-mix(in srgb, var(--content) 4.5%, transparent); } .process-status-slot { width: 16px; height: 16px; display: inline-grid; place-items: center; flex: none; }
     .process-live-dot { width: 5.5px; height: 5.5px; border-radius: 50%; flex: none; background: var(--accent, var(--info)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent, var(--info)) 18%, transparent); animation: processBreath 2.2s ease-in-out infinite; }
@@ -359,7 +373,8 @@
     .disclosure-chevron { color: var(--ink-muted); opacity: 0.72; transition: transform 280ms cubic-bezier(.32, .72, 0, 1), opacity 180ms ease; } .process-disclosure.open .disclosure-chevron { transform: rotate(180deg); opacity: 0.96; }
     .reasoning-live-collapse { display: grid; grid-template-rows: 0fr; opacity: 0; transform: translateY(-3px); transition: grid-template-rows 260ms cubic-bezier(.32, .72, 0, 1), opacity 200ms ease-out, transform 240ms cubic-bezier(.32, .72, 0, 1); }
     .reasoning-live-collapse.visible { grid-template-rows: 1fr; opacity: 1; transform: translateY(0); } .process-disclosure.open .reasoning-live-collapse { transition: none; }
-    .reasoning-live-window { margin: 4px 0 6px 4px; padding: 2px 0 2px 12px; border-left: 2px solid var(--hairline); max-height: 78px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+    .reasoning-live-window { margin: 4px 0 6px 4px; padding: 2px 0 2px 12px; border-left: 2px solid var(--hairline); height: 74px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; transition: opacity 200ms ease; }
+    .reasoning-live-window.dimmed { opacity: 0.55; }
     .reasoning-live-window.masked { -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 100%); mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 100%); }
     .reasoning-live-window::-webkit-scrollbar { display: none; } .reasoning-live-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; color: var(--muted); opacity: 0.9; }
     .reasoning-reveal { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(.32, .72, 0, 1), opacity 200ms ease-out; }

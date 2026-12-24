@@ -855,6 +855,16 @@ class AndroidApplicationRuntime(
     fun loadAutomationDefinition(id: String): AndroidAutomationDefinition? =
         execAutomationDef("get") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject?.let(::decodeAndroidAutomationDefinition)
 
+    fun listAutomationDefinitions(): List<JsonObject> {
+        val raw = runCatching { execAutomationDef("list") }.getOrNull() ?: return emptyList()
+        val arr = when (raw) {
+            is JsonArray -> raw
+            is JsonObject -> raw["definitions"] as? JsonArray ?: raw["items"] as? JsonArray ?: return emptyList()
+            else -> return emptyList()
+        }
+        return arr.mapNotNull { it as? JsonObject }
+    }
+
     fun saveAutomationDefinition(
         id: String, name: String, enabled: Boolean, metadata: JsonObject, spec: AndroidAutomationSpec, expectedRevision: Long? = null,
     ): AndroidAutomationDefinition {

@@ -342,14 +342,27 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
     }
     private func parseTableColumns(_ value: JSON?) -> [AppleUITableColumn]? {
         guard let array = value?.journalArray else { return nil }
+        var seenKeys = Set<String>()
         return array.enumerated().compactMap { index, item in
+            func uniqueKey(_ base: String) -> String {
+                var candidate = base
+                var suffix = 2
+                while !seenKeys.insert(candidate).inserted {
+                    candidate = "\(base)_\(suffix)"
+                    suffix += 1
+                }
+                return candidate
+            }
             if let obj = item.journalObject {
-                let key = ["key", "dataIndex", "accessorKey", "accessor", "field", "id", "name", "label", "title", "header"]
+                let rawKey = ["key", "dataIndex", "accessorKey", "accessor", "field", "id", "name", "label", "title", "header"]
                     .lazy.compactMap { obj[$0]?.journalString }.first ?? "col_\(index)"
-                let label = ["label", "title", "header", "name"].lazy.compactMap { obj[$0]?.journalString }.first ?? key
+                let key = uniqueKey(rawKey)
+                let label = ["label", "title", "header", "name"].lazy.compactMap { obj[$0]?.journalString }.first ?? rawKey
                 return AppleUITableColumn(key: key, label: label, align: obj["align"]?.journalString ?? "leading", sortable: scalar(obj["sortable"], as: Bool.self) ?? true)
             }
-            if let str = item.journalString, !str.isEmpty { return AppleUITableColumn(key: str, label: str, align: "leading", sortable: true) }
+            if let str = item.journalString, !str.isEmpty {
+                return AppleUITableColumn(key: uniqueKey(str), label: str, align: "leading", sortable: true)
+            }
             return nil
         }
     }
@@ -357,13 +370,13 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
         guard let array = value?.journalArray else { return [] }
         return array.enumerated().compactMap { index, item in
             if let obj = item.journalObject {
-                return AppleUITableRow(id: index, cells: Dictionary(uniqueKeysWithValues: columns.map { ($0.key, AppleUITableCell(text: displayString(obj[$0.key]), numericValue: numericDouble(obj[$0.key]))) }))
+                return AppleUITableRow(id: index, cells: Dictionary(columns.map { ($0.key, AppleUITableCell(text: displayString(obj[$0.key]), numericValue: numericDouble(obj[$0.key]))) }, uniquingKeysWith: { first, _ in first }))
             }
             if let rowArr = item.journalArray {
-                return AppleUITableRow(id: index, cells: Dictionary(uniqueKeysWithValues: columns.enumerated().map { colIdx, col in
+                return AppleUITableRow(id: index, cells: Dictionary(columns.enumerated().map { colIdx, col in
                     let raw = colIdx < rowArr.count ? rowArr[colIdx] : nil
                     return (col.key, AppleUITableCell(text: displayString(raw), numericValue: numericDouble(raw)))
-                }))
+                }, uniquingKeysWith: { first, _ in first }))
             }
             return nil
         }
@@ -803,9 +816,9 @@ private struct AppleUITableView: View {
     private func resolvedColumnWidths() -> [String: CGFloat] {
         let naturals = columns.map { ($0.key, columnWidth(for: $0)) }
         let total = naturals.reduce(CGFloat(0)) { $0 + $1.1 }
-        guard containerWidth > 0, total > 0, total < containerWidth else { return Dictionary(uniqueKeysWithValues: naturals) }
+        guard containerWidth > 0, total > 0, total < containerWidth else { return Dictionary(naturals, uniquingKeysWith: { first, _ in first }) }
         let scale = containerWidth / total
-        return Dictionary(uniqueKeysWithValues: naturals.map { ($0.0, $0.1 * scale) })
+        return Dictionary(naturals.map { ($0.0, $0.1 * scale) }, uniquingKeysWith: { first, _ in first })
     }
     var body: some View {
         let displayed = filteredAndSortedRows, columnWidths = resolvedColumnWidths()

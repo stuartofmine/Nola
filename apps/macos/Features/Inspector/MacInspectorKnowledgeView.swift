@@ -41,7 +41,20 @@ struct MacInspectorKnowledgeView: View {
     @Bindable var model: MacWorkspaceModel
     @ObservedObject var navigation: MacInspectorNavigationState
     @State private var showsDiscardConfirmation = false
+    @State private var pointsDraft = ""
+    @State private var wikiDraft = ""
+    @State private var syncedConversationID: String?
+    @State private var isEditorFocused = false
     @Environment(\.colorScheme) private var colorScheme
+
+    private func syncDraftsFromModel(force: Bool = false) {
+        let currentID = model.selectedConversationID
+        if force || syncedConversationID != currentID {
+            syncedConversationID = currentID
+            pointsDraft = model.selectedKnowledgePointsText
+            wikiDraft = model.selectedWikiText
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -79,11 +92,21 @@ struct MacInspectorKnowledgeView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         MacInspectorDocumentEditor(
                             text: Binding(
-                                get: { model.selectedKnowledgePointsText },
-                                set: { model.selectedKnowledgePointsText = $0 }
+                                get: { pointsDraft },
+                                set: { newValue in
+                                    guard pointsDraft != newValue else { return }
+                                    pointsDraft = newValue
+                                    model.selectedKnowledgePointsText = newValue
+                                }
                             ),
                             placeholder: String(localized: "Add one knowledge point per line…", table: "Chat"),
-                            minHeight: 150
+                            minHeight: 150,
+                            onFocusChange: { focused in
+                                isEditorFocused = focused
+                                if !focused {
+                                    model.flushSelectedKnowledgeSave()
+                                }
+                            }
                         )
                         knowledgeSaveStatus
                     }
@@ -92,11 +115,21 @@ struct MacInspectorKnowledgeView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         MacInspectorDocumentEditor(
                             text: Binding(
-                                get: { model.selectedWikiText },
-                                set: { model.selectedWikiText = $0 }
+                                get: { wikiDraft },
+                                set: { newValue in
+                                    guard wikiDraft != newValue else { return }
+                                    wikiDraft = newValue
+                                    model.selectedWikiText = newValue
+                                }
                             ),
                             placeholder: String(localized: "Write the conversation Wiki in Markdown…", table: "Chat"),
-                            minHeight: 180
+                            minHeight: 180,
+                            onFocusChange: { focused in
+                                isEditorFocused = focused
+                                if !focused {
+                                    model.flushSelectedKnowledgeSave()
+                                }
+                            }
                         )
                         knowledgeSaveStatus
                     }
@@ -174,6 +207,25 @@ struct MacInspectorKnowledgeView: View {
                 }
             }
         }
+        .onAppear {
+            syncDraftsFromModel(force: true)
+        }
+        .onChange(of: model.selectedConversationID) { previousID, _ in
+            if let previousID {
+                model.flushPendingKnowledgeSave(conversationID: previousID)
+            }
+            syncDraftsFromModel(force: true)
+        }
+        .onChange(of: model.selectedKnowledgePointsText) { _, newValue in
+            if !isEditorFocused && pointsDraft != newValue {
+                pointsDraft = newValue
+            }
+        }
+        .onChange(of: model.selectedWikiText) { _, newValue in
+            if !isEditorFocused && wikiDraft != newValue {
+                wikiDraft = newValue
+            }
+        }
     }
 
     @ViewBuilder
@@ -198,8 +250,12 @@ struct MacInspectorKnowledgeView: View {
                             updatedAt.formatted(date: .abbreviated, time: .shortened)
                         )
                     )
+                } else {
+                    Text(" ")
+                        .accessibilityHidden(true)
                 }
             }
+            .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
             if model.selectedKnowledgeSaveFailed {
                 HStack(spacing: 8) {
                     Button(String(localized: "Retry Save", table: "Chat")) {
@@ -215,8 +271,6 @@ struct MacInspectorKnowledgeView: View {
         }
         .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .medium))
         .foregroundStyle(.secondary)
-        .frame(minHeight: 16, alignment: .leading)
-        .animation(.smooth(duration: 0.18), value: model.selectedKnowledgeIsSaving)
         .confirmationDialog(
             String(localized: "Discard unsaved changes?"),
             isPresented: $showsDiscardConfirmation,
@@ -224,6 +278,7 @@ struct MacInspectorKnowledgeView: View {
         ) {
             Button(String(localized: "Discard Unsaved Edits", table: "Chat"), role: .destructive) {
                 model.discardSelectedKnowledgeEdits()
+                syncDraftsFromModel(force: true)
             }
             Button(String(localized: "Keep Editing"), role: .cancel) {}
         }

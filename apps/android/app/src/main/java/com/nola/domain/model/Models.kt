@@ -50,6 +50,8 @@ data class Conversation(
     val executionBackend: String = "nola", val workspaceRoot: String? = null, val lastUserMessageAt: Long? = null,
     val externalExecutionSessions: Map<String, String> = emptyMap(), val persistenceEnabled: Boolean = true,
     val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(), @Transient val isPinned: Boolean = false,
+    val botId: String? = null, val botName: String? = null, val botAvatarColor: String? = null, val botAvatarImage: String? = null,
+    val botModelOverride: String? = null,
 )
 
 @Serializable
@@ -280,6 +282,7 @@ data class HostAgentPermissionRequest(
     val expiresAt: Long? = null, val protocolVersion: Int? = null, val deviceBridge: Boolean = false,
     val permissionInstructions: List<AgentPermissionInstruction> = emptyList(), val safeReviewText: String? = null,
     val supportsIntervention: Boolean = false, val suggestedPrefix: String? = null,
+    val riskLevel: String? = null,
 )
 
 object CanonicalTimestampSerializer : KSerializer<Long> {

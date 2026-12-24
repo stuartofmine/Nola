@@ -90,6 +90,7 @@
     import ChatErrorStrip from '../components/chat/ChatErrorStrip.svelte';
     import ChatExpertPicker from '../components/chat/ChatExpertPicker.svelte';
     import LocalModelStatusIndicator from '../components/LocalModelStatusIndicator.svelte';
+    import ExternalTerminalDrawer from '../components/ExternalTerminalDrawer.svelte';
 
     const NEW_DRAFT_KEY = '__new__';
     const ownDialog = workspaceDialog();
@@ -128,6 +129,18 @@
     let transcriptSearchOpen = $state(false);
     let transcriptSearchQuery = $state('');
     let transcriptSearchIndex = $state(0);
+    let externalTerminalOpen = $state(false);
+    let externalTerminalConversationId = $state<string | null>(null);
+    $effect(() => {
+        const cid = active?.conversationId ?? null;
+        if (cid !== externalTerminalConversationId) {
+            externalTerminalConversationId = cid;
+            externalTerminalOpen = false;
+        }
+        if (selectedExecutionBackend === 'nola' || !cid) {
+            externalTerminalOpen = false;
+        }
+    });
     let transcriptSearchInputEl = $state<HTMLInputElement>();
     let transcriptSearchCompositionEndMs = 0;
     const transcriptSearchMatches = $derived.by(() => {
@@ -249,7 +262,11 @@
     });
     let loading = $state(false);
     let showLoadingIndicator = $state(false);
+    let transcriptRevealed = $state(true);
     let loadingIndicatorTimer: ReturnType<typeof setTimeout> | undefined;
+    let userActivelyScrolling = false;
+    let userScrollIdleTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingScrollEndFlush: (() => void) | null = null;
     let sending = $state(false);
     let surfaceCommitConversation = $state<string | null>(null);
     let streaming = $state(false);
@@ -409,7 +426,7 @@
             : initialWebPrefs.defaultReasoningEffort,
     );
     const availableReasoningEfforts = $derived.by((): V2ReasoningEffort[] => {
-        const validEfforts = new Set<V2ReasoningEffort>(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+        const validEfforts = new Set<V2ReasoningEffort>(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
         let raw: string[];
         if (selectedExecutionBackend !== 'nola') {
             const backend = externalBackends.find(b => b.id === selectedExecutionBackend);
@@ -1129,12 +1146,29 @@
         recordViewportMetrics(top, scrollHeight, clientHeight);
     }
 
+    function markUserScrolling() {
+        userActivelyScrolling = true;
+        if (userScrollIdleTimer) clearTimeout(userScrollIdleTimer);
+        userScrollIdleTimer = setTimeout(() => {
+            userScrollIdleTimer = null;
+            userActivelyScrolling = false;
+            const flush = pendingScrollEndFlush;
+            pendingScrollEndFlush = null;
+            flush?.();
+        }, 140);
+    }
+
     function handleTranscriptScroll() { if (!scrollMetricsRafId) scrollMetricsRafId = requestAnimationFrame(processTranscriptScroll); }
-    function handleTranscriptWheel(event: WheelEvent) { historyAnchor = null; if (event.deltaY < 0 && lastScrollTop > 0) disengageFollowForUserScroll(); }
+    function handleTranscriptWheel(event: WheelEvent) {
+        historyAnchor = null;
+        if (streaming) markUserScrolling();
+        if (event.deltaY < 0 && lastScrollTop > 0) disengageFollowForUserScroll();
+    }
     function handleTranscriptTouchStart(event: TouchEvent) { historyAnchor = null; lastTouchY = event.touches[0]?.clientY ?? null; }
     function handleTranscriptTouchMove(event: TouchEvent) {
         const y = event.touches[0]?.clientY;
         if (y === undefined) return;
+        if (streaming) markUserScrolling();
         if (lastTouchY !== null && y > lastTouchY + 2 && lastScrollTop > 0) disengageFollowForUserScroll();
         lastTouchY = y;
     }
@@ -1427,7 +1461,13 @@
         const scheduleFlush = () => {
             if (flushRaf || flushTimer) return;
             if (typeof document !== 'undefined' && document.hidden) flushTimer = window.setTimeout(flushDeltas, 50);
-            else flushRaf = requestAnimationFrame(() => applyDeltas(false));
+            else if (userActivelyScrolling) {
+                pendingScrollEndFlush = () => applyDeltas(false);
+                flushTimer = window.setTimeout(() => {
+                    pendingScrollEndFlush = null;
+                    applyDeltas(false);
+                }, 140);
+            } else flushRaf = requestAnimationFrame(() => applyDeltas(false));
         };
 
         const appendDelta = (kind: 'text' | 'reasoning', delta: string) => {
@@ -2087,14 +2127,16 @@
         else syncUrl(conv.conversationId);
 
         const cached = getCachedConversation(conv.conversationId);
+        transcriptRevealed = false;
         if (cached) {
             messages = cached.messages; sessionUsage = cached.usage; sessionContextBreakdown = cached.contextBreakdown;
             historyCursor = cached.beforeOrdinal; historySequence = cached.eventSequence;
             loading = false; showLoadingIndicator = false;
-            void scrollToBottom(true);
+            void scrollToBottom(true).then(() => {
+                if (serial === generation) transcriptRevealed = true;
+            });
         } else {
-            loading = true; showLoadingIndicator = false;
-            loadingIndicatorTimer = setTimeout(() => { if (serial === generation && loading) showLoadingIndicator = true; }, 150);
+            loading = true; showLoadingIndicator = true;
         }
         const loadController = new AbortController();
         conversationLoadController = loadController;
@@ -2114,12 +2156,15 @@
                     beforeOrdinal: page.beforeOrdinal, eventSequence: page.eventSequence,
                 });
                 loading = false;
-                if (!cached || isPinnedToBottom) void scrollToBottom(true);
+                if (!cached || isPinnedToBottom) {
+                    await scrollToBottom(true);
+                }
+                if (serial === generation) transcriptRevealed = true;
             } catch (cause) {
                 if (serial !== generation || loadSignal.aborted) return;
                 clearTimeout(loadingIndicatorTimer); showLoadingIndicator = false;
                 if (!cached) messages = [];
-                error = errorMessage(cause); loading = false;
+                error = errorMessage(cause); loading = false; transcriptRevealed = true;
             }
 
             const [cfgResult, runtimeResult] = await hydration;
@@ -3077,10 +3122,16 @@
         onSelectNolaModel={modelId => void handleModelChange(modelId)}
         onSelectExternalModel={modelId => {
             selectedExternalModelId = modelId;
+            if (activeConversationId) {
+                void patchConversationRuntimeState(activeConversationId, { model_override: modelId || null }).catch(() => {});
+            }
         }}
         onSelectExternalBackendAndModel={(backendId, modelId) => {
             applyBackendPrefs(backendId, true);
             selectedExternalModelId = modelId;
+            if (activeConversationId) {
+                void patchConversationRuntimeState(activeConversationId, { model_override: modelId || null }).catch(() => {});
+            }
         }}
         onSelectReasoningEffort={effort => void handleReasoningEffortChange(effort)}
         onConfigureModels={() => openManagementTab('/models')}
@@ -3295,6 +3346,40 @@
                         {/if}
                     {/snippet}
                     {#if viewportWidth > 600}{@render secondaryActions()}{/if}
+                    {#if active?.botId}
+                        {@const topBotName = active.botName || 'Bot'}
+                        {@const topBotColor = ({ blue: '#2563eb', indigo: '#4f46e5', teal: '#0d9488', emerald: '#059669', amber: '#d97706', rose: '#e11d48', violet: '#7c3aed', slate: '#475569' } as Record<string, string>)[(active.botAvatarColor ?? 'teal').toLowerCase()] ?? '#0d9488'}
+                        <button
+                            type="button"
+                            class="topbar-pill topbar-icon-pill"
+                            data-testid="active-bot-pill"
+                            title={$locale.startsWith('zh') ? `长期 Bot：${topBotName}（点击编辑 Bot 设置、模型与工作区文档）` : `Long-lived Bot: ${topBotName} (click to edit Bot settings)`}
+                            onclick={() => openManagementTab('/bots')}
+                        >
+                            <span
+                                style:width="20px"
+                                style:height="20px"
+                                style:border-radius="50%"
+                                style:overflow="hidden"
+                                style:display="inline-flex"
+                                style:align-items="center"
+                                style:justify-content="center"
+                                style:background={active.botAvatarImage ? 'transparent' : topBotColor}
+                                style:color="#fff"
+                                style:font-size="11px"
+                                style:font-weight="700"
+                                style:flex="none"
+                                aria-hidden="true"
+                            >
+                                {#if active.botAvatarImage}
+                                    <img src={active.botAvatarImage} alt="" style:width="100%" style:height="100%" style:object-fit="cover" style:display="block" />
+                                {:else}
+                                    {topBotName.slice(0, 1).toUpperCase()}
+                                {/if}
+                            </span>
+                            <span>{topBotName}</span>
+                        </button>
+                    {/if}
                     {#if active && !inspectorOpen && activeBackgroundTaskCount > 0}
                         <button type="button" class="topbar-pill topbar-icon-pill bg-tasks-pill" data-testid="bg-tasks-pill" title={t($locale, 'chatInspector.coordinatingTasks', { count: activeBackgroundTaskCount })} aria-label={t($locale, 'chatInspector.coordinatingTasks', { count: activeBackgroundTaskCount })} onclick={() => { inspectorTab = 'tasks'; inspectorOpen = true; }}>
                             <span class="bg-tasks-dot" aria-hidden="true"></span>
@@ -3308,6 +3393,23 @@
                             {#if compact}<span class="topbar-btn-label">{t($locale, 'chatPage.searchConversation')}</span>{/if}
                         </button>
                     {/snippet}
+                    {#if viewportWidth > 600 && active && selectedExecutionBackend !== 'nola'}
+                        <button
+                            type="button"
+                            class="topbar-icon-btn"
+                            class:active={externalTerminalOpen}
+                            data-testid="external-terminal-toggle"
+                            title="CLI Terminal · PTY"
+                            aria-label="CLI Terminal · PTY"
+                            aria-pressed={externalTerminalOpen}
+                            onclick={() => { externalTerminalOpen = !externalTerminalOpen; }}
+                        >
+                            <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                                <path d="m8 10 3 2.5L8 15M13 15h3.5" />
+                            </svg>
+                        </button>
+                    {/if}
                     {#if viewportWidth > 600}{@render searchAction(false)}{/if}
                     <div class="topbar-permission-anchor">
                         <button type="button" class="topbar-pill permission-control" bind:this={accessButton}
@@ -3455,8 +3557,11 @@
                         bind:this={transcriptEl}
                         use:transcriptScrollListeners
                     >
-                        {#if showLoadingIndicator && messages.length === 0}
-                            <p class="status-note muted" role="status">{t($locale, 'chatPage.loading')}</p>
+                        {#if (loading || showLoadingIndicator) && messages.length === 0}
+                            <div class="transcript-opening-loader" role="status" aria-live="polite">
+                                <span class="opening-loader-dot" aria-hidden="true"></span>
+                                <span>{t($locale, 'chatPage.loading')}</span>
+                            </div>
                         {:else if !loading && messages.length === 0}
                             <ChatEmptyState
                                 hasActiveConversation={Boolean(active)}
@@ -3465,10 +3570,7 @@
                                 onselectPrompt={handleSelectWelcomePrompt}
                             />
                         {:else if messages.length > 0}
-                            {#if showLoadingIndicator}
-                                <p class="status-note muted conversation-loading-banner" role="status">{t($locale, 'chatPage.loading')}</p>
-                            {/if}
-                            <div class="messages-list" use:observeTranscriptLayout>
+                            <div class="messages-list" class:transcript-hydrating={!transcriptRevealed} use:observeTranscriptLayout>
                                 {#if historyCursor}
                                     <button class="toolbar-btn" type="button" onclick={loadEarlierMessages}
                                         disabled={loading || sending || streaming || !!historyRequest}>
@@ -3477,7 +3579,8 @@
                                 {/if}
                                 {#each messages as msg, msgIndex (messageRenderKey(msg))}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
-                                    <ChatMessageItem {msg} {msgIndex} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningOpen={isReasoningOpen(msg.id, false)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
+                                    {@const activeBotIdentity = activeConversation?.botId ? { id: activeConversation.botId, name: activeConversation.botName || 'Bot', avatarColor: activeConversation.botAvatarColor, avatarImage: activeConversation.botAvatarImage } : null}
+                                    <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningOpen={isReasoningOpen(msg.id, false)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
                                 {#if pendingPermission && permissionSummary}
@@ -3491,7 +3594,16 @@
                         {/if}
                     </div>
 
-                    {#if !isPinnedToBottom && messages.length > 0}
+                    {#if !transcriptRevealed && messages.length > 0}
+                        <div class="transcript-opening-overlay" role="status" aria-live="polite">
+                            <div class="transcript-opening-loader">
+                                <span class="opening-loader-dot" aria-hidden="true"></span>
+                                <span>{t($locale, 'chatPage.loading')}</span>
+                            </div>
+                        </div>
+                    {/if}
+
+                    {#if !isPinnedToBottom && messages.length > 0 && transcriptRevealed}
                         <div class="scroll-anchor-bar">
                             <button type="button" class="scroll-latest-btn" aria-label={t($locale, 'chatPage.latest')} title={t($locale, 'chatPage.latest')} onclick={() => void scrollToBottom(true)}>
                                 <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
@@ -3499,6 +3611,17 @@
                         </div>
                     {/if}
                     </div>
+
+                    {#if externalTerminalOpen && active && selectedExecutionBackend !== 'nola'}
+                        <div class="external-terminal-slot">
+                            <ExternalTerminalDrawer
+                                conversationId={active.conversationId}
+                                backend={selectedExecutionBackend}
+                                workspace={active.workspaceRoot ?? ''}
+                                onclose={() => { externalTerminalOpen = false; }}
+                            />
+                        </div>
+                    {/if}
 
                     <footer class="composer-wrap">
                         {#if needsModelConfig && messages.length > 0}
@@ -3866,8 +3989,6 @@
     }
     .scroll-latest-btn:hover { background: var(--surface-elevated); border-color: color-mix(in srgb, var(--content) 22%, var(--border)); transform: scale(1.04); box-shadow: 0 4px 14px rgb(0 0 0 / 0.18); }
     .scroll-latest-btn:active { transform: scale(0.95); }
-    .status-note { max-width: var(--transcript-width); margin: 24px auto; text-align: center; font-size: 13.5px; }
-    .conversation-loading-banner { margin: 4px auto 12px; font-size: 12.5px; opacity: 0.78; }
     .messages-list > .toolbar-btn { align-self: center; }
     .messages-list { width: 100%; max-width: var(--transcript-width); margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
     .attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -3989,6 +4110,12 @@
     .transcript-search-btn { width: 26px; height: 26px; min-width: 26px; min-height: 26px; border: 1px solid var(--hairline); background: transparent; color: var(--content); font-size: 12px; }
     .transcript-search-btn:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .transcript-search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .messages-list { transition: opacity 160ms ease-out; }
+    .messages-list.transcript-hydrating { opacity: 0; pointer-events: none; transition: none; }
+    .transcript-opening-overlay { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 2; }
+    .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: var(--glass-pill-shadow, none); backdrop-filter: blur(12px); margin: auto; }
+    .opening-loader-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent, var(--info)); animation: nola-opening-pulse 1.1s ease-in-out infinite; }
+    @keyframes nola-opening-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.1); } }
 
     .composer-quote-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; margin-bottom: 6px; border-radius: 10px; background: var(--surface-subtle, var(--canvas)); border: 1px solid var(--hairline); font-size: 12px; }
     .composer-quote-accent { width: 3px; align-self: stretch; border-radius: 999px; background: var(--accent, var(--info)); flex: none; }
@@ -4079,5 +4206,12 @@
         .topbar-more .topbar-icon-pill:hover { background: var(--composer-pill-hover-bg); }
         .topbar-more .topbar-btn-label,
         .topbar-more .host-status-text { display: block; position: static; width: auto; height: auto; clip-path: none; white-space: normal; text-align: start; }
+    }
+    .external-terminal-slot {
+        width: 100%;
+        max-width: min(var(--chat-column-max, 820px), 100%);
+        margin: 0 auto 8px;
+        padding-inline: 16px;
+        box-sizing: border-box;
     }
 </style>

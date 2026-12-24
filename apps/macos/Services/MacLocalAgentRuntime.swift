@@ -128,9 +128,19 @@ nonisolated struct MacLocalAgentRunRequest: Sendable {
         let canonicalAssistantMessageID = "\(submissionID):assistant"
         let automationPrefix = "automation-submission-"
         let automationKey = submissionID.dropFirst(automationPrefix.count)
-        let matchesAutomationIdentity = inputOrigin == "scheduled_action" && submissionID.hasPrefix(automationPrefix)
+        let matchesLegacyAutomationIdentity = inputOrigin == "scheduled_action" && submissionID.hasPrefix(automationPrefix)
             && automationKey.utf8.count == 64 && automationKey.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
             && conversationID == "automation-\(automationKey)" && assistantMessageID == "automation-assistant-\(automationKey)"
+        let matchesCanonicalAutomationIdentity: Bool = {
+            guard inputOrigin == "scheduled_action",
+                  submissionID.hasPrefix("automation:"),
+                  submissionID.hasSuffix(":submission") else { return false }
+            let occID = submissionID.dropFirst("automation:".count).dropLast(":submission".count)
+            return !occID.isEmpty
+                && conversationID == "automation:\(occID):conversation"
+                && assistantMessageID == "automation:\(occID):assistant"
+        }()
+        let matchesAutomationIdentity = matchesCanonicalAutomationIdentity || matchesLegacyAutomationIdentity
         if let assistantMessageID, assistantMessageID != canonicalAssistantMessageID, !matchesAutomationIdentity {
             throw MacLocalAgentContractError.assistantMessageIdentityMismatch(expected: canonicalAssistantMessageID, actual: assistantMessageID)
         }
@@ -1386,7 +1396,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         guard let process = processes[conversationID], process.isRunning,
               let input = controlInputs[conversationID] else { return false }
         let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(control))
-        try await writeControlFrame(["type": "goal_control", "session_id": conversationID, "control": value], to: input)
+        try await writeControlFrame(["type": "goal_control", "session_id": conversationID, "payload": value], to: input)
         return true
     }
 

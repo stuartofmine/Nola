@@ -82,9 +82,14 @@ struct MacThinkingProcessRow: View {
         return trimmed.isEmpty ? (isStreaming ? String(localized: "Processing…", table: "Chat") : String(localized: "Thinking Process")) : trimmed
     }
 
-    private var activeThinkingTrace: MacAssistantTrace? {
-        guard isStreaming, !hasStartedText, runningToolTrace == nil else { return nil }
+    private var latestLiveThinkingTrace: MacAssistantTrace? {
+        guard isStreaming, !hasStartedText else { return nil }
         return visibleTraces.last { $0.kind == .thinking && !$0.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    private var activeThinkingTrace: MacAssistantTrace? {
+        guard runningToolTrace == nil else { return nil }
+        return latestLiveThinkingTrace
     }
 
     private var isActivelyThinking: Bool { activeThinkingTrace != nil }
@@ -152,10 +157,12 @@ struct MacThinkingProcessRow: View {
                 hasExplicitDisclosureChoice = true; isExpanded = nextValue
             } label: {
                 HStack(alignment: .center, spacing: 8) {
-                    Group {
-                        if isLiveProcessActive { MacBreathingStatusLight(diameter: 16) }
-                        else { Image(systemName: "list.bullet").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary) }
-                    }.frame(width: 16, height: 16)
+                    if isLiveProcessActive || toolTraceCount > 0 {
+                        Group {
+                            if isLiveProcessActive { MacBreathingStatusLight(diameter: 16) }
+                            else { Image(systemName: "list.bullet").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary) }
+                        }.frame(width: 16, height: 16)
+                    }
                     if isLiveProcessActive {
                         TimelineView(.periodic(from: .now, by: 1.0)) { context in
                             let labelText = headerDisplayTitle(at: context.date)
@@ -207,9 +214,9 @@ struct MacThinkingProcessRow: View {
             .accessibilityLabel(title)
             .accessibilityValue(showsTimeline ? String(localized: "Expanded") : String(localized: "Collapsed"))
 
-            ReasoningReveal(expanded: activeThinkingTrace != nil && !showsTimeline) {
-                if let activeThinking = activeThinkingTrace {
-                    let previewText = Self.cleanLivePreview(activeThinking.detail)
+            ReasoningReveal(expanded: latestLiveThinkingTrace != nil && !showsTimeline) {
+                if let liveThinking = latestLiveThinkingTrace {
+                    let previewText = Self.cleanLivePreview(liveThinking.detail)
                     let needsTopMask = previewText.count > 120 || previewText.components(separatedBy: .newlines).count > 3
                     ScrollViewReader { proxy in
                         ScrollView(.vertical, showsIndicators: false) {
@@ -219,7 +226,7 @@ struct MacThinkingProcessRow: View {
                                 Color.clear.frame(height: 1).id("mac-thinking-live-bottom")
                             }.padding(.top, 4).padding(.bottom, 2)
                         }
-                        .frame(maxHeight: 78)
+                        .frame(height: 74)
                         .mask(
                             LinearGradient(stops: [
                                 .init(color: Color.black.opacity(needsTopMask ? 0.0 : 1.0), location: 0.0),
@@ -230,7 +237,9 @@ struct MacThinkingProcessRow: View {
                         .padding(.leading, 12)
                         .overlay(alignment: .leading) { Rectangle().fill(MacDesignColor.hairline).frame(width: 2).padding(.leading, 7) }
                         .padding(.top, 4).padding(.bottom, 6)
-                        .onChange(of: activeThinking.detail) { _, _ in proxy.scrollTo("mac-thinking-live-bottom", anchor: .bottom) }
+                        .opacity(isActivelyThinking ? 1.0 : 0.55)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isActivelyThinking)
+                        .onChange(of: liveThinking.detail) { _, _ in proxy.scrollTo("mac-thinking-live-bottom", anchor: .bottom) }
                         .onAppear { proxy.scrollTo("mac-thinking-live-bottom", anchor: .bottom) }
                     }
                 }

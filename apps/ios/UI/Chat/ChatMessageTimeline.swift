@@ -214,7 +214,9 @@ private struct ChatScrollViewportObserver: ViewModifier {
                     onIsAtBottomChange(isAtBottom)
                 }
                 .onScrollGeometryChange(for: ChatScrollContentMetrics.self) {
-                    ChatScrollContentMetrics(contentHeight: Int($0.contentSize.height.rounded()), containerHeight: Int($0.containerSize.height.rounded()))
+                    let ch = $0.contentSize.height.isFinite ? Int(max(0, min($0.contentSize.height, 10_000_000)).rounded()) : 0
+                    let vh = $0.containerSize.height.isFinite ? Int(max(0, min($0.containerSize.height, 10_000_000)).rounded()) : 0
+                    return ChatScrollContentMetrics(contentHeight: ch, containerHeight: vh)
                 } action: { _, _ in onContentMetricsChange() }
         } else {
             content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onLegacyHeightChange($0) }
@@ -244,6 +246,15 @@ struct ChatMessageTimeline: View {
     @State private var sourceLookupID: UUID?
     @State private var knownMessageIDs: [UUID]?
     @State private var knownMessageConversationID: UUID?
+    @State private var revealedConversationID: UUID?
+    @State private var revealTask: Task<Void, Never>?
+
+    private var isPresentationReady: Bool {
+        if isHydrating { return false }
+        guard let conversationID else { return true }
+        if messages.isEmpty { return true }
+        return revealedConversationID == conversationID
+    }
 
     let conversationID: UUID?
     let messages: [ChatMessage]
@@ -271,8 +282,10 @@ struct ChatMessageTimeline: View {
     var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
     var onQuoteMessage: ((String) -> Void)? = nil
     var scrollToMessageID: Binding<UUID?> = .constant(nil)
+    var botIdentity: AppleBotReplyIdentity? = nil
 
     var body: some View {
+        ZStack {
         ScrollViewReader { proxy in
             ScrollView {
                 timelineContent
@@ -353,6 +366,13 @@ struct ChatMessageTimeline: View {
                 restoredReadingPosition = false
                 followState.followsLatest = conversationID.flatMap { readingPositions?.conversations[$0]?.followsLatest } ?? true
                 if followState.followsLatest { followMeasuredContent(with: proxy) }
+                scheduleRevealIfNeeded()
+            }
+            .onChange(of: isHydrating) { _, _ in
+                scheduleRevealIfNeeded()
+            }
+            .onAppear {
+                scheduleRevealIfNeeded()
             }
             .overlay(alignment: .bottom) {
                 ChatLatestMessageFloatingButton(state: followState, hasMessages: !messages.isEmpty) {
@@ -371,6 +391,17 @@ struct ChatMessageTimeline: View {
                 resetTransientTasks()
             }
         }
+        .opacity(isPresentationReady ? 1 : 0)
+        .allowsHitTesting(isPresentationReady)
+        .animation(.easeOut(duration: 0.16), value: isPresentationReady)
+
+        if !isPresentationReady {
+            ChatTimelineLoadingView()
+                .transition(.opacity)
+                .allowsHitTesting(false)
+        }
+        }
+        .animation(.easeOut(duration: 0.16), value: isPresentationReady)
         .sheet(item: $messageEditorSource) { source in
             IOSMessageEditSheet(conversationID: source.conversationID, message: source.message, sourceRevision: source.sourceRevision, ownerIsRunning: ownerIsRunning, submit: onEditAndResend)
         }
@@ -396,9 +427,26 @@ struct ChatMessageTimeline: View {
         geometryUpdates.cancel()
         earlierTask?.cancel(); earlierTask = nil
         sourceLookupTask?.cancel(); sourceLookupTask = nil
+        revealTask?.cancel(); revealTask = nil
         sourceLookupID = nil
         sourceLookupInProgress = false
         cancelFollow()
+    }
+
+    private func scheduleRevealIfNeeded() {
+        revealTask?.cancel()
+        revealTask = nil
+        guard !isHydrating, let targetID = conversationID else { return }
+        if messages.isEmpty {
+            revealedConversationID = targetID
+            return
+        }
+        if revealedConversationID == targetID { return }
+        revealTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(110))
+            guard !Task.isCancelled, conversationID == targetID, !isHydrating else { return }
+            revealedConversationID = targetID
+        }
     }
 
     private func handleMessageIDsChange(_ ids: [UUID], with proxy: ScrollViewProxy) {
@@ -407,6 +455,7 @@ struct ChatMessageTimeline: View {
         )
         knownMessageIDs = ids
         knownMessageConversationID = conversationID
+        if !ids.isEmpty { scheduleRevealIfNeeded() }
         if appendedUserMessage {
             reengageFollowAtLatestOnDeceleration = false
             userScrolling = false
@@ -566,7 +615,8 @@ struct ChatMessageTimeline: View {
                                 ownerIsRunning: ownerIsRunning, hostPinnedSHA256: resolvedHostPinnedSHA256,
                                 presentMessageEditor: { messageEditorSource = $0 },
                                 onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil,
-                                onQuote: onQuoteMessage
+                                onQuote: onQuoteMessage,
+                                botIdentity: botIdentity
                             )
                             if message.role == .assistant, let cursor = message.canonicalJournalCursor {
                                 IOSCanonicalRunFeedbackView(cursor: cursor, store: container.applicationRuntime, isRunning: isActiveAssistant && ownerIsRunning)
@@ -779,5 +829,32 @@ private struct ChatLearningFeedbackSheet: View {
             Button(NSLocalizedString("common.discard", value: "Discard", comment: "Discard changes"), role: .destructive) { dismiss() }
             Button(L10n.cancel, role: .cancel) {}
         }
+    }
+}
+
+private struct ChatTimelineLoadingView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<3, id: \.self) { idx in
+                Circle()
+                    .fill(colorScheme == .dark ? Color.white.opacity(0.65) : Color.black.opacity(0.45))
+                    .frame(width: 6, height: 6)
+                    .scaleEffect(reduceMotion ? 1 : (pulse ? 1.15 : 0.72))
+                    .opacity(reduceMotion ? 0.75 : (pulse ? 1 : 0.35))
+                    .animation(
+                        reduceMotion ? nil : .easeInOut(duration: 0.55).repeatForever(autoreverses: true).delay(Double(idx) * 0.14),
+                        value: pulse
+                    )
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .hubGlass(in: Capsule(), showShadow: false)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .onAppear { pulse = true }
     }
 }

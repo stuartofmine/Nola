@@ -200,11 +200,17 @@ internal fun resolveLiveExecutionNarrativeResId(
     isLive: Boolean,
     hasStreamingText: Boolean = false,
 ): Int {
-    if (isLive && hasStreamingText) {
+    if (isLive) {
+        val hasActiveReasoning = parts.any {
+            it is ConversationProjectionV1.Part.Reasoning && it.state in ACTIVE_TOOL_STATES
+        }
         val hasActiveTool = parts.any {
             it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
         }
-        if (!hasActiveTool) {
+        if (hasActiveReasoning && !hasActiveTool) {
+            return R.string.chat_thinking
+        }
+        if (hasStreamingText && !hasActiveTool) {
             return R.string.execution_stage_drafting_reply_live
         }
     }

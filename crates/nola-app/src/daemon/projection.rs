@@ -146,12 +146,24 @@ pub(super) fn dispatch_projection_snapshot(
         }));
     }
 
-    let sessions = if scope_type == "root_conversations" {
+    let mut sessions = if scope_type == "root_conversations" {
         store.list_root_directory(200)
     } else {
         store.list_sessions(200)
     }
     .storage_err()?;
+    // Automation execution sessions belong exclusively to Automation Center,
+    // never to the main chat conversation list.
+    sessions.retain(|s| {
+        !s.id.starts_with("automation:")
+            && !s.id.starts_with("auto-")
+            && store
+                .get_kv(&format!("conv_meta:{}", s.id))
+                .ok()
+                .flatten()
+                .and_then(|v| v.get("origin").and_then(Value::as_str).map(|o| o.eq_ignore_ascii_case("automation")))
+                != Some(true)
+    });
     let conversations: Vec<Value> = crate::web_api::sessions_to_conversation_json(store, &sessions);
     let records: Vec<Value> = sessions
         .iter()

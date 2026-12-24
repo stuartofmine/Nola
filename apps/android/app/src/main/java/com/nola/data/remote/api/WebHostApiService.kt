@@ -173,6 +173,12 @@ class WebHostApiService @Inject constructor(
         requestV2Json(HttpMethod.Delete, hostBaseUrl, token, "chat/conversations/$conversationId", pinnedCertificateSha256 = pinnedCertificateSha256, allowNotFound = true)
     }
 
+    suspend fun v2ListBots(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = ""): JsonObject =
+        getV2Json(hostBaseUrl, token, "bots", pinnedCertificateSha256)
+
+    suspend fun v2CreateBotConversation(hostBaseUrl: String, token: String, botId: String, pinnedCertificateSha256: String = ""): JsonObject =
+        postV2Json(hostBaseUrl, token, "bots/${URLEncoder.encode(botId, "UTF-8")}/conversations", buildJsonObject {}, pinnedCertificateSha256)
+
     private fun streamV2(
         hostBaseUrl: String, token: String, path: String, payload: JsonObject? = null,
         accept: String = "text/event-stream", extraHeaders: Map<String, String> = emptyMap(), pinnedCertificateSha256: String = "",

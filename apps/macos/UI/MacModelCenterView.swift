@@ -219,8 +219,6 @@ struct MacModelCenterView: View {
                 .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1) }
                 .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.bottom, MacDesignTokens.Spacing.sm)
             }
-            MacSubagentRoutingSection(preference: preference, style: .card)
-                .padding(.horizontal, MacDesignTokens.Layout.pageGutter).padding(.bottom, MacDesignTokens.Spacing.sm)
             Divider().opacity(0.55)
             ZStack {
                 if visitedSources.contains(.local) {

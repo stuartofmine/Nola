@@ -4869,6 +4869,7 @@ class ChatViewModel @Inject constructor(
         targetPreview: String? = null,
         safeReviewText: String? = null,
         supportsIntervention: Boolean = false,
+        riskLevel: String? = null,
     ): HostAgentPermissionRequest {
         val label = tool.ifBlank { "tool" }
         val detail = targetPreview?.takeIf { it.isNotBlank() }
@@ -4885,6 +4886,7 @@ class ChatViewModel @Inject constructor(
             suggestedPrefix = suggestedPrefix,
             safeReviewText = safeReviewText ?: detail?.let { "$label: $it" } ?: label,
             supportsIntervention = supportsIntervention,
+            riskLevel = riskLevel,
         )
     }
 
@@ -4938,7 +4940,7 @@ class ChatViewModel @Inject constructor(
             for (p in pendingApprovals) {
                 if (p.requestId in shown) continue
                 val req = v2PermissionRequest(p.requestId, next.v2SessionId?.takeIf(String::isNotBlank) ?: p.conversationId.ifBlank { convId },
-                    p.toolName.orEmpty(), p.reason.orEmpty(), p.arguments, p.allowSessionGrant ?: false, p.suggestedPrefix, p.targetPreview)
+                    p.toolName.orEmpty(), p.reason.orEmpty(), p.arguments, p.allowSessionGrant ?: false, p.suggestedPrefix, p.targetPreview, riskLevel = p.riskLevel)
                 permissionSession.enqueueHostRequest(req); updatedTools = transitionHostToolPermission(updatedTools, req, "permission_required"); enqueued = true
             }
             if (enqueued) next = next.copy(toolEvents = updatedTools, hostPermissionQueue = permissionSession.hostRequests(), processingState = ProcessingState.Streaming, thinkingFinished = true)
@@ -5071,11 +5073,29 @@ class ChatViewModel @Inject constructor(
             is SseEvent.V2PermissionRequested -> {
                 executionSession.v2DeltaCoalescer.flush(_uiState)
                 enqueueHostPermission(v2PermissionRequest(event.requestId.ifBlank { UUID.randomUUID().toString() }, _uiState.value.v2SessionId?.takeIf(String::isNotBlank) ?: convId,
-                    event.tool, event.reason, event.arguments, event.allowSessionGrant, event.suggestedPrefix, safeReviewText = event.safeReviewText, supportsIntervention = event.supportsIntervention))
+                    event.tool, event.reason, event.arguments, event.allowSessionGrant, event.suggestedPrefix, safeReviewText = event.safeReviewText, supportsIntervention = event.supportsIntervention, riskLevel = event.riskLevel))
+            }
+            is SseEvent.V2PermissionResolved -> {
+                val rid = event.requestId.trim()
+                if (rid.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val next = state.hostPermissionQueue.filterNot { it.id == rid }
+                        if (next.size == state.hostPermissionQueue.size) state else state.copy(hostPermissionQueue = next)
+                    }
+                }
             }
             is SseEvent.V2UserQuestion -> {
                 executionSession.v2DeltaCoalescer.flush(_uiState)
                 _uiState.update { enqueueV2UserQuestion(it, V2UserQuestionPrompt(event.requestId, _uiState.value.v2SessionId?.takeIf(String::isNotBlank) ?: convId, event.question, event.options)) }
+            }
+            is SseEvent.V2UserQuestionResolved -> {
+                val rid = event.requestId.trim()
+                if (rid.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val next = state.userQuestionQueue.filterNot { it.requestId == rid }
+                        if (next.size == state.userQuestionQueue.size) state else state.copy(userQuestionQueue = next)
+                    }
+                }
             }
             is SseEvent.V2StreamReset -> {
                 executionSession.v2DeltaCoalescer.reset()

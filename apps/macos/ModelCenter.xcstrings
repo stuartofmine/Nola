@@ -4425,6 +4425,7 @@
       }
     },
     "Available to download" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -5577,6 +5578,7 @@
       }
     },
     "Chat with this model" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -6949,6 +6951,7 @@
       }
     },
     "Choose, configure, and start local models independently." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -9253,6 +9256,7 @@
       }
     },
     "Context window" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -10499,6 +10503,7 @@
       }
     },
     "Delete Local Model?" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -11695,6 +11700,7 @@
       }
     },
     "Dismiss" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -12088,6 +12094,7 @@
       }
     },
     "Download and storage settings" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -12198,6 +12205,7 @@
       }
     },
     "Download paused" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -12309,6 +12317,7 @@
       }
     },
     "Download Source" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -12426,6 +12435,7 @@
       }
     },
     "Downloaded · not running" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -12537,6 +12547,7 @@
       }
     },
     "Downloading model" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -13853,6 +13864,7 @@
       }
     },
     "Estimated download" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -16421,6 +16433,7 @@
       }
     },
     "Local model ready" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -16479,6 +16492,7 @@
       }
     },
     "Local model storage" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -17756,6 +17770,7 @@
       }
     },
     "Model Center" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -19126,6 +19141,7 @@
       }
     },
     "No local model downloaded" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -20568,6 +20584,7 @@
       }
     },
     "Parameters…" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -20684,6 +20701,7 @@
       }
     },
     "Pause" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -21807,6 +21825,7 @@
       }
     },
     "Recommended for this Mac" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -21917,6 +21936,7 @@
       }
     },
     "Recommended memory" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -22897,6 +22917,7 @@
       }
     },
     "Resume" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -23072,6 +23093,7 @@
       }
     },
     "Reveal" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -23676,6 +23698,7 @@
       }
     },
     "Running" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -23787,6 +23810,7 @@
       }
     },
     "Runtime" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -23845,6 +23869,7 @@
       }
     },
     "Runtime target" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -25089,6 +25114,7 @@
       }
     },
     "Select a model to view its details" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -26740,6 +26766,7 @@
       }
     },
     "Stop running model" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -27677,6 +27704,7 @@
       }
     },
     "The downloaded model files will be removed from this Mac." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

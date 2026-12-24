@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+    import { flip } from 'svelte/animate';
     import { onMount, tick, untrack } from 'svelte';
     import { api } from '../lib/api';
     import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle, workspaceDisplayName, isConversationAutoArchived, conversationPinRequest, conversationPinConfirmed, type ConversationOperationOwner } from '../lib/chatConversations';
@@ -33,6 +34,12 @@
     let editingTarget = $state<{ id: string; baseline: string; expectedRevision: number } | null>(null);
     const editing = $derived(editingTarget?.id ?? null);
     let renameInput = $state<HTMLInputElement>(), renameOpener: HTMLElement | undefined, renameCompositionEndMs = 0;
+
+    const WS_DRAG_PREFIX = 'nola.workspace:';
+    function parseWorkspaceDragPayload(raw: string | undefined): string | null {
+        if (!raw || !raw.startsWith(WS_DRAG_PREFIX)) return null;
+        return raw.slice(WS_DRAG_PREFIX.length);
+    }
 
     function loadCollapsedWorkspaces(): Set<string> {
         try { const arr = JSON.parse(localStorage.getItem(COLLAPSED_WS_KEY) || 'null'); return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === 'string')) : new Set(); }
@@ -136,6 +143,7 @@
         merged.splice(toIdx, 0, moved);
         workspaceOrder = merged;
         try { localStorage.setItem(WS_ORDER_KEY, JSON.stringify(merged)); } catch {}
+        void api('/api/settings/conversations', { method: 'PATCH', body: JSON.stringify({ workspaceOrder: merged }) }).catch(() => {});
     }
     function openRowContextMenu(event: MouseEvent, conversation: ChatConversation) {
         if (editing === conversation.conversationId || menuLocked(conversation)) return;
@@ -209,11 +217,18 @@
         mounted = true; void refresh();
         const onPrefsChanged = () => { const next = readWebPreferences(); autoArchiveDays = next.conversationAutoArchiveDays; groupByWorkspace = next.groupConversationsByWorkspace; };
         window.addEventListener('nola:preferences-changed', onPrefsChanged);
-        void api<{ autoArchiveDays?: number; groupByWorkspace?: boolean }>('/api/settings/conversations').then(res => {
+        void api<{ autoArchiveDays?: number; groupByWorkspace?: boolean; workspaceOrder?: string[] }>('/api/settings/conversations').then(res => {
             if (disposed || !res) return;
             const patch: Partial<ReturnType<typeof readWebPreferences>> = {};
             if (typeof res.autoArchiveDays === 'number' && Number.isFinite(res.autoArchiveDays) && res.autoArchiveDays >= 0 && res.autoArchiveDays <= 365) { autoArchiveDays = Math.round(res.autoArchiveDays); patch.conversationAutoArchiveDays = autoArchiveDays; }
             if (typeof res.groupByWorkspace === 'boolean') { groupByWorkspace = res.groupByWorkspace; patch.groupConversationsByWorkspace = groupByWorkspace; }
+            if (Array.isArray(res.workspaceOrder)) {
+                const order = res.workspaceOrder.filter((v): v is string => typeof v === 'string');
+                if (order.length > 0 || workspaceOrder.length === 0) {
+                    workspaceOrder = order;
+                    try { localStorage.setItem(WS_ORDER_KEY, JSON.stringify(order)); } catch {}
+                }
+            }
             if (Object.keys(patch).length > 0) writeWebPreferences(patch);
         }).catch(() => {});
         return () => { disposed = true; loadController?.abort(); window.removeEventListener('nola:preferences-changed', onPrefsChanged); };
@@ -302,7 +317,22 @@
                     <span class="sr-only">{t($locale, 'chatConversations.open')} </span>
                     <span class="conversation-heading">
                         {#if conversation.isPinned}<svg class="pin-indicator" aria-label={t($locale, 'chatConversations.pinned')} viewBox="0 0 16 16"><path d="M9.8 2.2 13.8 6.2 11.5 8.5l.8 2.2-1.1 1.1-3-3-3.4 3.4-.8-.8 3.4-3.4-3-3 1.1-1.1 2.2.8z" /></svg>{/if}
-                        <span title={labelFor(conversation)}>{labelFor(conversation)}</span><small title={conversationFullTime(conversation.updatedAt)}>{conversationTime(conversation.updatedAt)}</small>
+                        {#if conversation.botId}
+                            {@const botDisplayName = conversation.botName || 'Bot'}
+                            {@const rowTitle = labelFor(conversation)}
+                            <span class="conv-bot-prefix" title={botDisplayName}>
+                                <span class="conv-bot-avatar" style:background={conversation.botAvatarImage ? 'transparent' : (({ blue: '#2563eb', indigo: '#4f46e5', teal: '#0d9488', emerald: '#059669', amber: '#d97706', rose: '#e11d48', violet: '#7c3aed', slate: '#475569' } as Record<string, string>)[(conversation.botAvatarColor ?? 'teal').toLowerCase()] ?? '#0d9488')} aria-hidden="true">
+                                    {#if conversation.botAvatarImage}<img src={conversation.botAvatarImage} alt="" />{:else}{botDisplayName.slice(0, 1).toUpperCase()}{/if}
+                                </span>
+                                <span class="conv-bot-name">{botDisplayName}</span>
+                            </span>
+                            {#if rowTitle.toLowerCase() !== botDisplayName.toLowerCase()}
+                                <span title={rowTitle}>{rowTitle}</span>
+                            {/if}
+                        {:else}
+                            <span title={labelFor(conversation)}>{labelFor(conversation)}</span>
+                        {/if}
+                        <small title={conversationFullTime(conversation.updatedAt)}>{conversationTime(conversation.updatedAt)}</small>
                     </span>
                     {#if layout === 'sidebar'}{@const rowPreview = conversation.preview || (activeId === conversation.conversationId ? activePreview : '')}{#if rowPreview}<span class="sidebar-preview">{rowPreview}</span>{/if}{/if}
                     {#if layout === 'page'}<ConversationRowDetails conversationId={conversation.conversationId} version={JSON.stringify([generation, loadVersion, conversation.updatedAt, conversation.revision])} />{/if}
@@ -329,27 +359,32 @@
         </div>
     {/snippet}
     {#snippet collapsibleSection(icon: 'folder' | 'clock', label: string, count: number, expanded: boolean, extraClass: string, titleText: string | undefined, onclick: () => void, items: ChatConversation[], dragKey?: string)}
-        <button
-            type="button"
-            class="workspace-group-header {extraClass}"
-            class:collapsed={!expanded}
+        <div
+            class="workspace-group-container"
             class:dragging={dragKey !== undefined && draggingWorkspaceKey === dragKey}
             class:drag-over={dragKey !== undefined && dropTargetWorkspaceKey === dragKey && draggingWorkspaceKey !== dragKey}
-            aria-expanded={expanded}
-            title={titleText}
-            draggable={dragKey !== undefined}
-            ondragstart={dragKey !== undefined ? e => { draggingWorkspaceKey = dragKey; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragKey); } } : undefined}
+            role={dragKey !== undefined ? 'group' : undefined}
             ondragover={dragKey !== undefined ? e => { if (draggingWorkspaceKey === null) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; dropTargetWorkspaceKey = dragKey; } : undefined}
-            ondragleave={dragKey !== undefined ? () => { if (dropTargetWorkspaceKey === dragKey) dropTargetWorkspaceKey = null; } : undefined}
-            ondrop={dragKey !== undefined ? e => { e.preventDefault(); const src = draggingWorkspaceKey ?? e.dataTransfer?.getData('text/plain') ?? null; if (src !== null) reorderWorkspaceGroups(src, dragKey); draggingWorkspaceKey = null; dropTargetWorkspaceKey = null; } : undefined}
-            ondragend={dragKey !== undefined ? () => { draggingWorkspaceKey = null; dropTargetWorkspaceKey = null; } : undefined}
-            {onclick}
+            ondragleave={dragKey !== undefined ? e => { if (dropTargetWorkspaceKey === dragKey && !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) dropTargetWorkspaceKey = null; } : undefined}
+            ondrop={dragKey !== undefined ? e => { e.preventDefault(); const src = draggingWorkspaceKey ?? parseWorkspaceDragPayload(e.dataTransfer?.getData('text/plain')); if (src !== null) reorderWorkspaceGroups(src, dragKey); draggingWorkspaceKey = null; dropTargetWorkspaceKey = null; } : undefined}
         >
-            <span class="group-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={12} /></span>
-            <span class="group-icon" aria-hidden="true"><PrototypeIcon name={icon} size={13} /></span>
-            <span class="group-name">{label}</span><span class="group-count">{count}</span>
-        </button>
-        {#if expanded}{#each items as conversation (conversation.conversationId)}{@render conversationRow(conversation)}{/each}{/if}
+            <button
+                type="button"
+                class="workspace-group-header {extraClass}"
+                class:collapsed={!expanded}
+                aria-expanded={expanded}
+                title={titleText}
+                draggable={dragKey !== undefined}
+                ondragstart={dragKey !== undefined ? e => { draggingWorkspaceKey = dragKey; if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', WS_DRAG_PREFIX + dragKey); } } : undefined}
+                ondragend={dragKey !== undefined ? () => { draggingWorkspaceKey = null; dropTargetWorkspaceKey = null; } : undefined}
+                {onclick}
+            >
+                <span class="group-chevron" aria-hidden="true"><PrototypeIcon name="chevron" size={12} /></span>
+                <span class="group-icon" aria-hidden="true"><PrototypeIcon name={icon} size={13} /></span>
+                <span class="group-name">{label}</span><span class="group-count">{count}</span>
+            </button>
+            {#if expanded}{#each items as conversation (conversation.conversationId)}{@render conversationRow(conversation)}{/each}{/if}
+        </div>
     {/snippet}
     <div class="conversation-list" bind:this={listElement}>
         {#if query.trim()}
@@ -357,7 +392,11 @@
         {:else}
             {#if partitioned.pinned.length > 0}<h3 class="group-title">{t($locale, 'chatConversations.pinned')}</h3>{#each partitioned.pinned as conversation (conversation.conversationId)}{@render conversationRow(conversation)}{/each}{/if}
             {#if groupByWorkspace}
-                {#each partitioned.workspaceGroups as group (group.key)}{@render collapsibleSection('folder', group.label, group.items.length, !collapsedWorkspaces.has(group.key), '', group.fullPath, () => toggleWorkspaceSection(group.key), group.items, group.key)}{/each}
+                {#each partitioned.workspaceGroups as group (group.key)}
+                    <div class="workspace-group-flip" animate:flip={{ duration: 220 }}>
+                        {@render collapsibleSection('folder', group.label, group.items.length, !collapsedWorkspaces.has(group.key), '', group.fullPath, () => toggleWorkspaceSection(group.key), group.items, group.key)}
+                    </div>
+                {/each}
             {:else}
                 {#each partitioned.activeList as conversation, index (conversation.conversationId)}
                     {#if (layout !== 'sidebar' || partitioned.pinned.length > 0) && (index === 0 || conversationGroup(conversation) !== conversationGroup(partitioned.activeList[index - 1]))}<h3 class="group-title">{conversationGroup(conversation)}</h3>{/if}
@@ -392,12 +431,19 @@
     .conversation-search input { min-height: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 13.5px; }
     .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; box-shadow: none; }
     .pin-indicator { width: 10px; height: 10px; flex: none; color: var(--muted); align-self: center; } .rename-error { margin: 4px 0 0 4px; font-size: 12px; }
+    .conv-bot-prefix { display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 56%; }
+    .conv-bot-avatar { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; color: #fff; font-size: 10px; font-weight: 700; overflow: hidden; flex: none; }
+    .conv-bot-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .conv-bot-name { font-size: 12px; font-weight: 650; color: var(--content); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .group-title { display: flex; align-items: center; gap: 12px; font-size: 12px; line-height: 20px; color: var(--muted); margin: 12px 0 4px; font-weight: 600; }
     .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
-    .workspace-group-header { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; margin-top: 8px; padding: 3px 8px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--muted); font-size: 11.5px; font-weight: 600; text-align: left; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+    .workspace-group-flip { min-width: 0; }
+    .workspace-group-container { display: grid; gap: 3px; min-width: 0; border-radius: 10px; transition: opacity 150ms ease, transform 150ms ease, box-shadow 150ms ease; }
+    .workspace-group-container.dragging { opacity: 0.45; transform: scale(0.985); }
+    .workspace-group-container.drag-over { box-shadow: inset 0 2px 0 var(--brand, var(--content)); }
+    .workspace-group-header { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; margin-top: 8px; padding: 3px 8px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--muted); font-size: 11.5px; font-weight: 600; text-align: left; cursor: grab; transition: background-color 140ms ease, color 140ms ease; }
+    .workspace-group-header:active { cursor: grabbing; }
     .workspace-group-header:first-child { margin-top: 2px; } .workspace-group-header:hover { background: var(--composer-pill-hover-bg); color: var(--content); }
-    .workspace-group-header.dragging { opacity: 0.45; }
-    .workspace-group-header.drag-over { box-shadow: inset 0 2px 0 var(--brand, var(--content)); background: var(--composer-pill-hover-bg); }
     .workspace-group-header .group-chevron { display: inline-flex; align-items: center; transition: transform 160ms ease; transform: rotate(90deg); opacity: 0.72; }
     .workspace-group-header.collapsed .group-chevron { transform: rotate(0deg); }
     .workspace-group-header .group-icon { display: inline-flex; align-items: center; opacity: 0.85; flex: none; }

@@ -9,6 +9,7 @@ pub mod core_agent_turn;
 pub mod core_llm_bridge;
 pub mod daemon;
 mod execution_backends;
+pub mod external_pty;
 pub mod ffi;
 pub mod image_gen_tool;
 pub(crate) mod json_args;
@@ -33,6 +34,7 @@ pub(crate) mod updater_control;
 pub mod verify_runtime;
 pub mod web_api;
 pub mod web_server;
+pub mod worktree_fanout;
 
 pub(crate) use nola_modules::source_access::source_policy_gate;
 

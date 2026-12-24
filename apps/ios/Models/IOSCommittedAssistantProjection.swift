@@ -48,7 +48,7 @@ final class IOSRemoteJournalPresentationCache {
                 operation: { try readWindow(nil) }, sleep: sleep)
         }
         guard isCurrent(), generation == nextGeneration, identity == next.identity, let window else { return nil }
-        guard window.projection.conversationID == next.identity.conversation_id else {
+        guard IOSCommittedAssistantProjection.sameConversation(window.projection.conversationID, next.identity.conversation_id) else {
             throw IOSApplicationRuntimeError.rejected("Remote journal window belongs to another conversation")
         }
         if let cursor, !force {

@@ -592,8 +592,10 @@ const ALLOWED_CORE_CONFIG_FIELDS: &[&str] = &[
 
 pub(super) fn dispatch_begin_assistant_turn(store: &Store, suite: &ModulesSuite, cmd_type: &str, args: &Value) -> JournalResult<Value> {
     let input = args.get("input").unwrap_or(args);
-    let conv_id = input.str_any(&["conversation_id"]).filter(|s| !s.trim().is_empty())
+    let raw_conv_id = input.str_any(&["conversation_id"]).filter(|s| !s.trim().is_empty())
         .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
+    let conv_id_owned = super::resolve_canonical_session_id(store, raw_conv_id);
+    let conv_id = conv_id_owned.as_str();
     let core_config = input.get("core_config").ok_or(("invalid_command", "missing 'core_config'".into()))?;
     if let Some(key) = core_config.as_object().and_then(|o| o.keys().find(|k| !ALLOWED_CORE_CONFIG_FIELDS.contains(&k.as_str()))) {
         return Err(("invalid_command", format!("invalid core_config: unknown field `{key}`")));

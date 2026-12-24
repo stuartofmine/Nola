@@ -124,6 +124,7 @@ export function resolveActiveStage(
     toolCalls: readonly V2ToolCall[],
     backendStage?: string | null,
     hasStreamedContent = false,
+    isThinking = false,
 ): LiveNarrativeStage {
     for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
         if (toolCalls[i].status === 'running') {
@@ -131,7 +132,7 @@ export function resolveActiveStage(
         }
     }
     if (toolCalls.length > 0) {
-        if (hasStreamedContent) return 'draftingReply';
+        if (hasStreamedContent && !isThinking) return 'draftingReply';
         for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
             const stage = classifyToolCallStage(toolCalls[i]);
             if (stage !== 'analyzing' && stage !== 'working') {
@@ -140,7 +141,7 @@ export function resolveActiveStage(
         }
         return classifyToolCallStage(toolCalls[toolCalls.length - 1]);
     }
-    if (hasStreamedContent) return 'draftingReply';
+    if (hasStreamedContent && !isThinking) return 'draftingReply';
     const explicit = normalizeBackendStage(backendStage);
     if (explicit) return explicit;
     return 'working';

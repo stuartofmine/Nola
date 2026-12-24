@@ -107,8 +107,14 @@ async function orOn404<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
 
 export const normalizeV2PermissionProfile = (value: unknown): V2PermissionProfile => value === 'allow_all' || value === 'cautious' ? value : 'workspace_auto';
 const VALID_REASONING_EFFORTS = new Set<V2ReasoningEffort>(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
-export const normalizeV2ReasoningEffort = (value: unknown): V2ReasoningEffort =>
-    typeof value === 'string' && VALID_REASONING_EFFORTS.has(value as V2ReasoningEffort) ? (value as V2ReasoningEffort) : 'automatic';
+export const normalizeV2ReasoningEffort = (value: unknown): V2ReasoningEffort => {
+    if (typeof value !== 'string') return 'automatic';
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed === 'concise') return 'low';
+    if (trimmed === 'balanced') return 'medium';
+    if (trimmed === 'detailed') return 'high';
+    return VALID_REASONING_EFFORTS.has(trimmed as V2ReasoningEffort) ? (trimmed as V2ReasoningEffort) : 'automatic';
+};
 
 export interface V2ToolCall {
     callId: string; name: string; arguments?: unknown;

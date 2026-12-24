@@ -59,7 +59,7 @@ struct MacInspectorDataSourcesView: View {
                         .buttonStyle(MacPressFeedbackButtonStyle())
                 }
                 .accessibilityIdentifier("mac-inspector-data-source-error")
-            } else if loadedKey != key {
+            } else if loadedKey?.conversationID != key.conversationID {
                 ProgressView().controlSize(.small)
                     .accessibilityLabel(String(localized: "Loading"))
             }
@@ -109,7 +109,9 @@ struct MacInspectorDataSourcesView: View {
 
         }
         .task(id: key) {
-            loadedKey = nil
+            if loadedKey?.conversationID != key.conversationID {
+                loadedKey = nil
+            }
             readError = nil
             do {
                 let resolved = try await dataRegistry.displayedSelections(conversationID: key.conversationID, disclosesToCloud: key.disclosesToCloud)
@@ -139,7 +141,7 @@ struct MacInspectorDataSourcesView: View {
     ) -> some View {
         let conversationID = model.selectedConversationID
         let policy = dataRegistry.policy(for: sourceID, fallback: fallback)
-        let isLoaded = loadedKey == displayKey
+        let isLoaded = loadedKey?.conversationID == displayKey.conversationID && loadedKey != nil
         let override = isLoaded ? displayedOverrides[sourceID] : nil
         let binding = Binding(
             get: {

@@ -2434,7 +2434,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     private static let pinnedSessionCache = PinnedSessionCache()
-    private static func makeURLSession(pinnedCertificateSHA256: String?) -> URLSession {
+    static func makeURLSession(pinnedCertificateSHA256: String?) -> URLSession {
         Config.normalizedFingerprint(pinnedCertificateSHA256).map(pinnedSessionCache.session(for:)) ?? NolaTailcatTransport.session
     }
 

@@ -147,14 +147,26 @@ struct MacSelectableResponseText: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
+        scroll.contentView.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsetsZero
         let initialBounds = scroll.contentView.bounds.width > 0 ? scroll.contentView.bounds : NSRect(x: 0, y: 0, width: 480, height: 240)
-        let view = MacResponseSelectionTextView(frame: initialBounds)
+        // Explicit TextKit 1 stack up front (never trigger TextKit 2 -> 1 fallback).
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = false
+        let textContainer = NSTextContainer(size: NSSize(width: max(120, initialBounds.width - 24), height: CGFloat.greatestFiniteMagnitude))
+        textContainer.widthTracksTextView = true
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+        let view = MacResponseSelectionTextView(frame: initialBounds, textContainer: textContainer)
         view.drawsBackground = false; view.isVerticallyResizable = true; view.isHorizontallyResizable = false
-        view.autoresizingMask = [.width]; view.textContainer?.widthTracksTextView = true
+        view.autoresizingMask = [.width]
         view.isEditable = false; view.isSelectable = true; view.isRichText = false
         view.font = .systemFont(ofSize: 14); view.textColor = .labelColor
         view.appearance = NSAppearance(named: context.environment.colorScheme == .dark ? .darkAqua : .aqua)
         view.textContainerInset = NSSize(width: 12, height: 12); view.string = text
+        layoutManager.ensureLayout(for: textContainer)
         scroll.documentView = view
         return scroll
     }

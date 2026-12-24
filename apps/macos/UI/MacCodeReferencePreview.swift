@@ -686,6 +686,7 @@ private struct MacSelectableCodeView: NSViewRepresentable {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true; scrollView.hasHorizontalScroller = !wrapsLines
         scrollView.autohidesScrollers = true; scrollView.drawsBackground = false; scrollView.borderType = .noBorder
+        scrollView.automaticallyAdjustsContentInsets = false; scrollView.contentInsets = NSEdgeInsetsZero
 
         // Explicit TextKit 1 stack up front to avoid macOS 15+ TextKit 2 -> 1 fallback.
         let textStorage = NSTextStorage()

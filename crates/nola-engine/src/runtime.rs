@@ -154,7 +154,7 @@ impl InteractionHub {
 
     fn with_pruned<R>(&self, f: impl FnOnce(&mut InteractionHubState, i64) -> R) -> R {
         let now = now_ms();
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self::prune_expired_locked(&mut st, now);
         f(&mut st, now)
     }
@@ -265,11 +265,11 @@ impl InteractionHub {
     }
 
     pub fn has_session_grant(&self, conv_id: &str, tool_name: &str, target_key: &str) -> bool {
-        self.state.lock().unwrap().session_grants.contains(&Self::grant_key(conv_id, tool_name, target_key))
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).session_grants.contains(&Self::grant_key(conv_id, tool_name, target_key))
     }
 
     pub fn grant_session(&self, conv_id: &str, tool_name: &str, target_key: &str) {
-        self.state.lock().unwrap().session_grants.insert(Self::grant_key(conv_id, tool_name, target_key));
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).session_grants.insert(Self::grant_key(conv_id, tool_name, target_key));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -365,7 +365,7 @@ impl InteractionHub {
 
     /// Remove a specific pending interaction (e.g. when a waiter times out or cancels locally).
     pub fn remove_interaction(&self, conversation_id: &str, request_id: &str) -> bool {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(queue) = st.queues.get_mut(conversation_id) else { return false; };
         let Some(pos) = queue.iter().position(|r| r.view.request_id() == request_id) else {
             return false;
@@ -472,7 +472,7 @@ impl InteractionHub {
         &self, conversation_id: &str, run_id: Option<&str>, clear_grants: bool,
     ) -> usize {
         let drained = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if clear_grants {
                 st.session_grants.retain(|(cid, _, _)| cid != conversation_id);
             }

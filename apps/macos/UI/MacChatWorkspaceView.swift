@@ -275,6 +275,8 @@ struct MacChatWorkspaceView: View {
     @State private var showsExpertManagement = false
     @State private var opensLibraryAfterPicker = false
     @State private var showsAgentRooms = false
+    @State private var showsExternalTerminal = false
+    @State private var showsWorktreeFanout = false
     @State private var selectingPickerExpertID: String?
     @State private var pendingPickerReintroduction: (agent: MacPersistentAgent, owner: String)?
     @State private var messageEditSession: MacMessageEditSession?
@@ -959,6 +961,17 @@ struct MacChatWorkspaceView: View {
             }
         }
         .sheet(isPresented: $showsExpertManagement) { MacExpertDirectoryManagementView(workspace: roomWorkspace) }
+        .sheet(isPresented: $showsWorktreeFanout) {
+            MacWorktreeFanoutSheet(
+                parentConversationID: model.selectedConversationID,
+                repoRoot: model.workspaceURL?.path ?? FileManager.default.currentDirectoryPath,
+                onOpenConversation: { cid in
+                    model.reloadPersistentData()
+                    navigationActions.selectConversation(cid)
+                },
+                onClose: { showsWorktreeFanout = false }
+            )
+        }
         .sheet(isPresented: $showsAgentRooms, onDismiss: {
             pendingPickerReintroduction = nil
             if opensLibraryAfterPicker { opensLibraryAfterPicker = false; showsExpertManagement = true }
@@ -967,7 +980,7 @@ struct MacChatWorkspaceView: View {
                 MacChatExpertPicker(agents: roomWorkspace.directory, selection: .constant(expertSelection),
                     manage: model.executionHost == .remote ? nil : { opensLibraryAfterPicker = true; showsAgentRooms = false }, selected: { agent in
                         if let owner = model.selectedConversationID {
-                            selectExpertFromPicker(agent, owner: owner, allowReintroduction: false)
+                            selectExpertFromPicker(agent, owner: owner, allowReintroduction: true)
                         }
                     })
                     .disabled(selectingPickerExpertID != nil)
@@ -1177,6 +1190,16 @@ struct MacChatWorkspaceView: View {
             }
         case .chat:
             conversationContent
+        case .bots:
+            MacBotsCenterView(onOpenConversation: { convID in
+                Task { @MainActor in
+                    model.reloadPersistentData()
+                    model.selectedConversationID = convID
+                    selectedSection = .chat
+                    requestComposerFocus()
+                }
+            })
+            .transition(.opacity)
         case .models:
             MacModelCenterView(remoteHost: remoteHost, navigation: .shared)
                 .transition(.opacity)
@@ -1218,6 +1241,14 @@ struct MacChatWorkspaceView: View {
                         .padding(.top, 6)
                     }
                 }
+                if showsExternalTerminal, let cid = model.selectedConversationID, model.executionBackend.id != "nola" {
+                    MacExternalTerminalPanel(
+                        conversationID: cid,
+                        backendID: model.executionBackend.id,
+                        workspacePath: model.workspaceURL?.path,
+                        onClose: { showsExternalTerminal = false }
+                    )
+                } else {
                 MacConversationCanvas(model: model, composerFocused: $composerFocused,
                     composerFocusRequest: composerFocusRequest,
                     sendToExperts: {
@@ -1271,6 +1302,7 @@ struct MacChatWorkspaceView: View {
                         }
                     }
                 )
+                }
             }
     }
 
@@ -1327,6 +1359,8 @@ struct MacChatWorkspaceView: View {
                     selectedSection = .models
                 }
                 if selectedSection == .chat && inspectorColumnOpen {
+                    externalTerminalHeaderButton
+                    worktreeFanoutHeaderButton
                     searchConversationButton
                     headerPermissionModeMenu
                 }
@@ -1361,6 +1395,8 @@ struct MacChatWorkspaceView: View {
                     .overlay(alignment: .leading) { Rectangle().fill(MacDesignColor.hairline).frame(width: 1) }
                 } else {
                     HStack(spacing: 8) {
+                        externalTerminalHeaderButton
+                        worktreeFanoutHeaderButton
                         searchConversationButton
                         headerPermissionModeMenu
                         inspectorButtons(showsLabels: showsInspectorLabels)
@@ -1408,6 +1444,40 @@ struct MacChatWorkspaceView: View {
         .accessibilityLabel(String(localized: "Permission Mode") + " · " + state.permissionMode.title)
         .accessibilityIdentifier("mac-composer-permission-mode")
         .disabled(state.permissionConfigurationState == .saving)
+    }
+
+    @ViewBuilder
+    private var externalTerminalHeaderButton: some View {
+        if model.executionBackend.id != "nola" {
+            Button {
+                showsExternalTerminal.toggle()
+            } label: {
+                Image(systemName: "terminal")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 36, height: 36)
+            }
+            .macToolbarIcon(isActive: showsExternalTerminal)
+            .help(String(localized: "Toggle External CLI Terminal / PTY"))
+            .accessibilityLabel(String(localized: "External CLI Terminal"))
+            .accessibilityIdentifier("workspace.toggleExternalTerminal")
+        }
+    }
+
+    @ViewBuilder
+    private var worktreeFanoutHeaderButton: some View {
+        if model.executionHost == .local, model.workspaceURL != nil {
+            Button {
+                showsWorktreeFanout = true
+            } label: {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 36, height: 36)
+            }
+            .macToolbarIcon(isActive: showsWorktreeFanout)
+            .help(String(localized: "Worktree Fanout"))
+            .accessibilityLabel(String(localized: "Worktree Fanout"))
+            .accessibilityIdentifier("workspace.worktreeFanout")
+        }
     }
 
     private var searchConversationButton: some View {
@@ -1569,6 +1639,9 @@ struct MacChatWorkspaceView: View {
         } else if canRename {
             Button(action: beginInlineTitle) {
                 HStack(spacing: 6) {
+                    if let botIdentity = model.selectedConversation?.botReplyIdentity {
+                        AppleBotAvatarBadge(bot: botIdentity, size: 18)
+                    }
                     Text(model.selectedConversationDisplayTitle)
                         .font(.system(size: 14.5, weight: .semibold))
                         .foregroundStyle(.primary)
@@ -1590,14 +1663,19 @@ struct MacChatWorkspaceView: View {
             .onHover { isTitleHovered = $0 }
             .help(model.selectedConversationDisplayTitle)
         } else {
-            Text(model.selectedConversationDisplayTitle)
-                .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .macGlassSurface(in: Capsule(style: .continuous), strong: false, showShadow: false, interactive: false)
+            HStack(spacing: 6) {
+                if let botIdentity = model.selectedConversation?.botReplyIdentity {
+                    AppleBotAvatarBadge(bot: botIdentity, size: 18)
+                }
+                Text(model.selectedConversationDisplayTitle)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .macGlassSurface(in: Capsule(style: .continuous), strong: false, showShadow: false, interactive: false)
         }
     }
 

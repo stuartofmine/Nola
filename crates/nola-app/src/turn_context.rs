@@ -406,6 +406,26 @@ where
         .filter(|s| !s.is_empty())
         .unwrap_or(backend)
         .to_string();
+    let now = nola_types::now_ms();
+    let mut sess = store.get_session(conv_id).ok().flatten().unwrap_or_else(|| {
+        let title_src = prompt.trim();
+        let title = if title_src.is_empty() {
+            "New Chat".to_string()
+        } else {
+            title_src.chars().take(60).collect()
+        };
+        nola_types::Session {
+            id: conv_id.to_string(),
+            title,
+            workspace_root: workspace.to_string_lossy().to_string(),
+            model_connection: None,
+            model_id: Some(initial_model.clone()),
+            created_at_ms: now,
+            updated_at_ms: now,
+        }
+    });
+    sess.updated_at_ms = now;
+    let _ = store.upsert_session(&sess);
     on_event(AgentEvent::SessionStarted {
         session_id: conv_id.to_string(),
         model: initial_model,
@@ -436,6 +456,12 @@ where
         effective_sid.is_some(),
         last_synced_seq,
     );
+    if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
+        effective_prompt = format!("{}\n\n{effective_prompt}", knowledge_block.text);
+    }
+    if let Some(bot_block) = crate::web_api::conversation_bot_context_block(store, conv_id) {
+        effective_prompt = format!("{}\n\n{effective_prompt}", bot_block.text);
+    }
 
     let mut reported_model = model.map(ToString::to_string);
     let enable_mcp_bridge = crate::execution_backends::read_external_agent_mcp_bridge_enabled(store);
@@ -444,6 +470,14 @@ where
         effective_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{effective_prompt}");
     }
     let db_path = store.database_path().ok().flatten();
+    crate::external_pty::record_external_turn_start(
+        conv_id,
+        backend,
+        workspace,
+        &format!("{backend} ({})", model.unwrap_or("default")),
+        effective_sid.as_deref(),
+        None,
+    );
     let res = crate::execution_backends::run_external_agent_turn(
         backend,
         &effective_prompt,
@@ -457,15 +491,18 @@ where
         |ev| match ev {
             crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
                 if !delta.is_empty() {
+                    crate::external_pty::record_external_raw_line(conv_id, "stdout", &delta);
                     on_event(AgentEvent::TextDelta { delta });
                 }
             }
             crate::execution_backends::ExternalAgentStreamEvent::ReasoningDelta(delta) => {
                 if !delta.is_empty() {
+                    crate::external_pty::record_external_raw_line(conv_id, "stderr", &delta);
                     on_event(AgentEvent::ReasoningDelta { delta });
                 }
             }
             crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
+                crate::external_pty::record_external_session_id(conv_id, &sid);
                 crate::execution_backends::save_persisted_external_session_state(
                     store,
                     conv_id,
@@ -480,12 +517,22 @@ where
                     reported_model = Some(m);
                 }
             }
+            crate::execution_backends::ExternalAgentStreamEvent::Error(err) => {
+                crate::external_pty::record_external_raw_line(conv_id, "stderr", &err);
+            }
             crate::execution_backends::ExternalAgentStreamEvent::Usage(_)
-            | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_)
-            | crate::execution_backends::ExternalAgentStreamEvent::Error(_) => {}
+            | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_) => {}
         },
     )
-    .map_err(|msg| AgentError::Llm(nola_llm::LlmError::Wire(msg)))?;
+    .map_err(|msg| {
+        crate::external_pty::record_external_turn_finish(conv_id, Some(1), &msg);
+        AgentError::Llm(nola_llm::LlmError::Wire(msg))
+    })?;
+    crate::external_pty::record_external_turn_finish(
+        conv_id,
+        Some(if res.cancelled { 130 } else { 0 }),
+        if res.cancelled { "cancelled" } else { "completed" },
+    );
 
     if let Some(m) = res.reported_model {
         reported_model = Some(m);

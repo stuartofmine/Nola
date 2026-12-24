@@ -88,9 +88,11 @@ struct MacTranscriptView: View {
     var readLocalSource: () throws -> Bool = { false }
     var permitsFollowupUIActions = true
     var sourceAuthors: [String: String] = [:]
+    var botIdentity: AppleBotReplyIdentity? = nil
     @State private var scrollController = MacTranscriptScrollController()
     @State private var journalResidency = MacJournalPresentationResidency()
     @State private var trackedConversationID = ""
+    @State private var revealedConversationID = ""
     @State private var visibleMessageLimit = 20
     @State private var compactionSourceNotice: String?
     @State private var compactionNavigationID: UUID?
@@ -206,14 +208,16 @@ struct MacTranscriptView: View {
                 .padding(.horizontal, MacDesignTokens.Layout.chatTranscriptHorizontalPadding)
                 .padding(.top, 24)
                 .frame(maxWidth: .infinity)
-                .onGeometryChange(for: CGSize.self) { geometry in
-                    geometry.size
-                } action: { _ in
-                    scrollController.contentChanged()
-                }
                 .background {
                     MacTranscriptScrollObserver(controller: scrollController)
                     .frame(width: 0, height: 0)
+                }
+            }
+            .opacity(revealedConversationID == conversationID ? 1 : 0)
+            .overlay {
+                if revealedConversationID != conversationID && !messages.isEmpty {
+                    MacConversationLoadingView()
+                        .allowsHitTesting(false)
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .macCompactionSourceRequested)) {
@@ -262,6 +266,14 @@ struct MacTranscriptView: View {
                     visibleMessageLimit = windowLimit
                     scrollController.reset(conversationID: conversationID, viewportStore: viewportStore)
                     scrollController.validateReadingAnchor(in: transcriptWindow.messages.map(\.id))
+                }
+                if revealedConversationID != conversationID {
+                    try? await Task.sleep(for: .milliseconds(45))
+                    guard !Task.isCancelled else { return }
+                    scrollController.reconcileLayout()
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        revealedConversationID = conversationID
+                    }
                 }
             }
             .onChange(of: transcriptWindow.messages.map(\.id)) { _, ids in
@@ -346,7 +358,7 @@ struct MacTranscriptView: View {
                 messageID: message.canonicalMessageID ?? message.journalReference?.cursor.identity.assistant_message_id ?? "",
                 runID: message.journalReference?.cursor.identity.run_id),
             context: .init(readChanges: readUIChanges, preview: previewUI,
-                readRevision: readUIRevision, pendingSubmission: pendingUI, submit: submitUI, permitsFollowupActions: permitsFollowupUIActions, readLocalSource: readLocalSource),
+                readRevision: readUIRevision, pendingSubmission: pendingUI, submit: submitUI, permitsFollowupActions: permitsFollowupUIActions, readLocalSource: readLocalSource, identityToken: ObjectIdentifier(scrollController)),
             isCurrent: { trackedConversationID == conversationID }) {
         let resolvedTaskRunID = resolveTaskRunID?(message) ?? message.journalReference?.cursor.identity.run_id
         let isActiveAssistantTail = isRunning && message.role == .assistant && message.id == lastMessageID
@@ -360,6 +372,7 @@ struct MacTranscriptView: View {
             resolvedTaskRunID: resolvedTaskRunID,
             canControlTasks: resolvedTaskRunID != nil,
             userDisplayName: sourceAuthors[message.canonicalMessageID ?? ""],
+            botIdentity: botIdentity,
             journalPresentationOwner: message.journalReference.map { journalResidency.owner(for: $0) },
             onSendTaskGuidance: onSendTaskGuidance,
             onRequestTaskCancellation: onRequestTaskCancellation
@@ -385,6 +398,7 @@ private struct MacEquatableMessageRow: View, Equatable {
     let resolvedTaskRunID: String?
     let canControlTasks: Bool
     let userDisplayName: String?
+    let botIdentity: AppleBotReplyIdentity?
     let journalPresentationOwner: MacJournalPresentationOwner?
     let onSendTaskGuidance: (String, String, String) -> Void
     let onRequestTaskCancellation: (String, String) -> Void
@@ -399,6 +413,7 @@ private struct MacEquatableMessageRow: View, Equatable {
             && lhs.resolvedTaskRunID == rhs.resolvedTaskRunID
             && lhs.canControlTasks == rhs.canControlTasks
             && lhs.userDisplayName == rhs.userDisplayName
+            && lhs.botIdentity == rhs.botIdentity
             && lhs.journalPresentationOwner === rhs.journalPresentationOwner
     }
 
@@ -420,6 +435,7 @@ private struct MacEquatableMessageRow: View, Equatable {
             },
             canControlTasks: canControlTasks,
             userDisplayName: userDisplayName,
+            botIdentity: botIdentity,
             journalPresentationOwner: journalPresentationOwner
         )
     }

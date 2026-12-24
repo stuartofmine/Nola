@@ -254,14 +254,14 @@ fun NolaPage(
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .widthIn(max = 840.dp)
+                .widthIn(max = 720.dp)
                 .fillMaxWidth()
                 .verticalScroll(scrollState)
                 .let { if (fillViewport) it.heightIn(min = viewportHeight) else it }
                 .displayCutoutPadding()
                 .padding(horizontal = nolaPageGutter())
                 .padding(top = topPadding, bottom = 20.dp),
-            verticalArrangement = if (fillViewport) Arrangement.SpaceBetween else Arrangement.spacedBy(NolaSpacing.xl),
+            verticalArrangement = if (fillViewport) Arrangement.SpaceBetween else Arrangement.spacedBy(14.dp),
             content = content,
         )
     }
@@ -282,13 +282,15 @@ fun NolaPageHeader(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (icon != null) {
                     Box(
-                        Modifier.size(40.dp).clip(NolaContinuousShape(10.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                        Modifier
+                            .size(38.dp)
+                            .nolaSurface(radius = 12.dp, border = NolaColors.hairlineBorder),
                         contentAlignment = Alignment.Center,
-                    ) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary) }
+                    ) { Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface) }
                     Spacer(Modifier.width(NolaSpacing.md))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (!stackAction) trailing?.invoke()
@@ -300,16 +302,26 @@ fun NolaPageHeader(
 
 @Composable
 fun NolaCard(modifier: Modifier = Modifier, plain: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBorder = if (isDark) Color.White.copy(alpha = 0.105f) else Color.Black.copy(alpha = 0.075f)
     Box(
-        modifier = modifier.fillMaxWidth().nolaSurface(radius = NolaRadius.card, raised = !plain)
-            .let { if (plain) it.border(0.75.dp, NolaColors.hairlineBorder, NolaContinuousShape(NolaRadius.card)) else it }
-            .padding(NolaSpacing.lg),
+        modifier = modifier
+            .fillMaxWidth()
+            .nolaSurface(radius = 20.dp, raised = !plain, border = cardBorder)
+            .padding(16.dp),
     ) { Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.md), content = content) }
 }
 
 @Composable
 fun NolaCardCompact(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Box(modifier.fillMaxWidth().nolaSurface(radius = NolaRadius.card).padding(NolaSpacing.md)) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val cardBorder = if (isDark) Color.White.copy(alpha = 0.105f) else Color.Black.copy(alpha = 0.075f)
+    Box(
+        modifier
+            .fillMaxWidth()
+            .nolaSurface(radius = 18.dp, border = cardBorder)
+            .padding(14.dp),
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.sm), content = content)
     }
 }
@@ -349,11 +361,20 @@ fun NolaIconBadge(
 
 @Composable
 fun NolaSectionTitle(icon: ImageVector? = null, title: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
-    Row(modifier.fillMaxWidth().padding(vertical = NolaSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
-        if (icon != null) { Icon(icon, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(NolaSpacing.sm)) }
+    Row(
+        modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp, start = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .background(MaterialTheme.colorScheme.onSurfaceVariant, CircleShape),
+        )
         Text(
-            title.uppercase(), style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold,
+            title,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f).semantics { heading() },
         )
         action?.invoke()

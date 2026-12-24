@@ -94,13 +94,14 @@ extension ChatManager {
     }
 
     func observeRemoteAgentTasks(conversationId: String) {
-        guard currentConversationId?.uuidString == conversationId,
+        guard currentConversationId?.uuidString.caseInsensitiveCompare(conversationId) == .orderedSame,
               let provider = remoteSubmissionProviders[conversationId], let hostID = provider.journalSourceHostID else { return }
         let generation = activeGenerationId
         remoteTaskObservation.start(conversationID: conversationId, hostID: hostID, clientID: provider.observationClientID, runGeneration: generation) { [weak self] observation in
             guard let self else { return }
             let isCurrent = {
-                self.currentConversationId?.uuidString == conversationId && self.activeGenerationId == generation
+                self.currentConversationId?.uuidString.caseInsensitiveCompare(conversationId) == .orderedSame
+                    && self.activeGenerationId == generation
                     && self.taskProviderIsCurrent(provider, conversationID: conversationId)
             }
             var retryDelayNanoseconds: UInt64 = 500_000_000
@@ -112,7 +113,8 @@ extension ChatManager {
                 }
                 do {
                     for try await event in provider.taskProjectionEvents(conversationId: conversationId, afterCursor: observation.cursor) {
-                        guard !Task.isCancelled, isCurrent(), event.conversationId == conversationId else { return }
+                        guard !Task.isCancelled, isCurrent(),
+                              event.conversationId.caseInsensitiveCompare(conversationId) == .orderedSame else { return }
                         guard event.cursor >= observation.cursor else { throw IOSApplicationRuntimeError.invalidResponse }
                         if let projection = event.projection {
                             guard self.taskProjectionHasSameOwners(projection, previous: self.agentTaskProjection) else {

@@ -396,6 +396,31 @@ internal fun ChatScreen(
     var showExecutionBackendMenu by remember { mutableStateOf(false) }
     var showHostWorkspaceSheet by rememberSaveable(state.conversationId) { mutableStateOf(false) }
     var hostSheetInitialTab by rememberSaveable(state.conversationId) { mutableIntStateOf(0) }
+    var showBotSettingsSheet by rememberSaveable(state.conversationId) { mutableStateOf(false) }
+    val activeBotConversation = remember(state.conversations, state.conversationId) {
+        state.conversations.firstOrNull {
+            it.id.equals(state.conversationId, ignoreCase = true) && !it.botId.isNullOrBlank()
+        }
+    }
+    LaunchedEffect(activeBotConversation?.id, activeBotConversation?.botModelOverride, state.availableModels.size) {
+        val botConv = activeBotConversation ?: return@LaunchedEffect
+        val catalog = state.availableModels
+        if (catalog.isEmpty()) return@LaunchedEffect
+        val override = botConv.botModelOverride?.trim().orEmpty()
+        val desired = if (override.isNotEmpty()) {
+            catalog.firstOrNull { m ->
+                m.id == override || m.name == override || "configured:${m.id}" == override || "local:${m.id}" == override
+            }
+        } else {
+            null
+        }
+        val target = desired ?: state.currentModel?.takeUnless { it.source == ModelInfo.ModelSource.WebHost }
+            ?: catalog.firstOrNull { it.source != ModelInfo.ModelSource.WebHost }
+            ?: catalog.firstOrNull()
+        if (target != null && state.currentModel?.id != target.id) {
+            viewModel.setModel(target)
+        }
+    }
     // Opening an inspector is navigation within this conversation. Its panel reloads
     // the authoritative content when the asynchronous Host binding becomes available.
     var inspector by rememberSaveable(state.conversationId) { mutableStateOf<ConversationInspector?>(null) }
@@ -408,6 +433,19 @@ internal fun ChatScreen(
     fun setShowConversations(show: Boolean) {
         showConversations = show
         onDetailVisibilityChanged(!show)
+    }
+    if (showBotSettingsSheet && activeBotConversation?.botId != null) {
+        com.nola.ui.components.AndroidBotSettingsSheet(
+            botId = activeBotConversation.botId,
+            availableModelChoices = state.availableModels.map { it.id to it.name },
+            onSaved = { viewModel.loadConversations() },
+            onDeleted = {
+                showBotSettingsSheet = false
+                viewModel.loadConversations()
+                setShowConversations(true)
+            },
+            onDismiss = { showBotSettingsSheet = false },
+        )
     }
     var mentionDetails by remember(state.conversationId) { mutableStateOf<InlineExpertMention?>(null) }
     var expertHistoryTarget by remember { mutableStateOf<ExpertHistoryTarget?>(null) }
@@ -1110,6 +1148,47 @@ internal fun ChatScreen(
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                if (activeBotConversation != null) {
+                    val botInteraction = remember { MutableInteractionSource() }
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .nolaTactilePress(
+                                interactionSource = botInteraction,
+                                pressedScale = NolaMotion.tactileRowScale,
+                            )
+                            .testTag("chat.botHeader")
+                            .clickable(
+                                interactionSource = botInteraction,
+                                indication = null,
+                            ) { showBotSettingsSheet = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        com.nola.ui.components.NolaBotAvatarBadge(
+                            name = activeBotConversation.botName.orEmpty(),
+                            avatarColor = activeBotConversation.botAvatarColor,
+                            avatarImage = activeBotConversation.botAvatarImage,
+                            size = 26.dp,
+                        )
+                        Text(
+                            text = activeBotConversation.botName.orEmpty(),
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, lineHeight = 19.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Icon(
+                            Icons.Filled.Settings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                } else {
                 val modelInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
@@ -1146,6 +1225,7 @@ internal fun ChatScreen(
                     )
                     Icon(Icons.Filled.ExpandMore, contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
                 }
                 DropdownMenu(
                     expanded = showModelMenu, onDismissRequest = { showModelMenu = false },
@@ -1819,7 +1899,7 @@ internal fun ChatScreen(
                                             }
                                         }
                                     }
-                                    val modelEfforts = backendModels.firstOrNull { it.id == selectedExternalModelId || it.id == activeBackend?.defaultModelId }?.reasoningEfforts ?: backendModels.firstOrNull()?.reasoningEfforts.orEmpty()
+                                    val modelEfforts = (backendModels.firstOrNull { it.id == selectedExternalModelId } ?: backendModels.firstOrNull { it.id == activeBackend?.defaultModelId })?.reasoningEfforts ?: backendModels.firstOrNull()?.reasoningEfforts.orEmpty()
                                     if (modelEfforts.isNotEmpty()) {
                                         val selectedEffort = (state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier)
                                             ?.takeUnless { it.isBlank() || it.equals("automatic", ignoreCase = true) }
@@ -2369,11 +2449,36 @@ internal fun ChatTranscript(
         val canScrollToBottom by remember(listState) {
             derivedStateOf { listState.canScrollForward }
         }
-        val showLatest = !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty()
+        var revealedConversationId by remember { mutableStateOf<String?>(null) }
+        val activeConvId = state.conversationId
+        val isPresentationReady = rows.empty || activeConvId == null || revealedConversationId == activeConvId
+        LaunchedEffect(activeConvId, rows.empty) {
+            if (activeConvId == null) return@LaunchedEffect
+            if (rows.empty) {
+                revealedConversationId = activeConvId
+                return@LaunchedEffect
+            }
+            if (revealedConversationId == activeConvId) return@LaunchedEffect
+            androidx.compose.runtime.withFrameNanos { }
+            androidx.compose.runtime.withFrameNanos { }
+            kotlinx.coroutines.delay(90L)
+            revealedConversationId = activeConvId
+        }
+        val contentAlpha by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (isPresentationReady) 1f else 0f,
+            animationSpec = tween(durationMillis = 160),
+            label = "chat-timeline-reveal",
+        )
+        val showLatest = isPresentationReady && !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty()
         LazyColumn(
-            modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("chat-transcript-list").semantics {
-                this[ChatTranscriptMessageIds] = currentTimelineIds
-            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = contentAlpha }
+                .nestedScroll(readerScroll)
+                .testTag("chat-transcript-list")
+                .semantics {
+                    this[ChatTranscriptMessageIds] = currentTimelineIds
+                },
             state = listState,
             contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(
@@ -2570,6 +2675,9 @@ internal fun ChatTranscript(
                         val historicalThinking = remember(message.id, message.meta) {
                             if (isActiveResponse) "" else decodeAgentThinkingFromMeta(message.meta)
                         }
+                        val bubbleBot = remember(state.conversations, state.conversationId) {
+                            state.conversations.firstOrNull { it.id == state.conversationId && !it.botId.isNullOrBlank() && !it.botName.isNullOrBlank() }
+                        }
                         MessageBubble(
                             message = message,
                             isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
@@ -2588,6 +2696,9 @@ internal fun ChatTranscript(
                             taskHandles = taskHandlesForMessage,
                             taskGuidance = state.coreTaskProjection.guidance,
                             conversationId = state.conversationId,
+                            botName = bubbleBot?.botName,
+                            botAvatarColor = bubbleBot?.botAvatarColor,
+                            botAvatarImage = bubbleBot?.botAvatarImage,
                             onCancelTask = onCancelTask,
                             loadTaskDetail = loadTaskDetail,
                             taskRecovery = taskRecovery,
@@ -2688,6 +2799,18 @@ internal fun ChatTranscript(
             }
         }
         androidx.compose.animation.AnimatedVisibility(
+            visible = !isPresentationReady,
+            modifier = Modifier.align(Alignment.Center),
+            enter = fadeIn(tween(100)),
+            exit = fadeOut(tween(140)),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        androidx.compose.animation.AnimatedVisibility(
             visible = showLatest,
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp),
             enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base)) + androidx.compose.animation.slideInVertically(com.nola.ui.components.nolaTween(NolaMotion.base)) { it / 3 },
@@ -2761,6 +2884,9 @@ private fun ActiveStreamingMessageBubble(
     val liveTools = (if (matchesOwner && streaming.activeToolEvents.isNotEmpty()) streaming.activeToolEvents else state.toolEvents)
         .lastOrNull { it.status in ACTIVE_TOOL_STATUSES }?.let(::listOf).orEmpty()
     val effectiveMessage = if (liveText == baseMessage.text) baseMessage else baseMessage.copy(text = liveText)
+    val streamingBot = remember(state.conversations, state.conversationId) {
+        state.conversations.firstOrNull { it.id == state.conversationId && !it.botId.isNullOrBlank() && !it.botName.isNullOrBlank() }
+    }
     MessageBubble(
         message = effectiveMessage,
         isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
@@ -2777,6 +2903,9 @@ private fun ActiveStreamingMessageBubble(
         taskHandles = taskHandles,
         taskGuidance = state.coreTaskProjection.guidance,
         conversationId = state.conversationId,
+        botName = streamingBot?.botName,
+        botAvatarColor = streamingBot?.botAvatarColor,
+        botAvatarImage = streamingBot?.botAvatarImage,
         onCancelTask = onCancelTask,
         loadTaskDetail = loadTaskDetail,
         taskRecovery = taskRecovery,
@@ -3409,7 +3538,7 @@ private fun HostPermissionCard(
         onAllowAlways = if (canAllowAlways) ({ onAllowAlways?.invoke(request.id) }) else null,
         onAllow = { onDecision(request.id, true, false) }, onDeny = { onDecision(request.id, false, false) },
         permissionIdentity = request.id, permissionInstructions = request.permissionInstructions,
-        taskAttribution = taskAttribution, pendingCount = pendingCount,
+        taskAttribution = taskAttribution, pendingCount = pendingCount, riskLevel = request.riskLevel,
         onProvideInstruction = if (request.supportsIntervention && !request.deviceBridge && request.nonce != null) ({ instruction -> onInstruction(request.id, instruction) }) else null)
 }
 
@@ -3584,6 +3713,9 @@ fun MessageBubble(
     uiPartContent: (@Composable (com.nola.data.local.UiReferencePresentation) -> Unit)? = null,
     readOnlyHistory: Boolean = false,
     historyAuthor: String? = null,
+    botName: String? = null,
+    botAvatarColor: String? = null,
+    botAvatarImage: String? = null,
 ) {
     var activityChoices by remember(message.conversationId, message.id) { mutableStateOf(CanonicalActivityDisclosureChoices()) }
     val isUser = message.role == ChatRole.user
@@ -3666,15 +3798,26 @@ fun MessageBubble(
         } else if (!isUser && assistantContainerColor == null) {
             Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val markSize = with(LocalDensity.current) { 12.sp.toDp() } + 10.dp
-                Box(
-                    Modifier.size(markSize).clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("n", fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                val resolvedBotName = botName?.trim()?.takeIf { it.isNotEmpty() }
+                if (resolvedBotName != null) {
+                    com.nola.ui.components.NolaBotAvatarBadge(
+                        name = resolvedBotName,
+                        avatarColor = botAvatarColor,
+                        avatarImage = botAvatarImage,
+                        size = markSize,
+                    )
+                    Text(resolvedBotName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                } else {
+                    Box(
+                        Modifier.size(markSize).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .border(0.75.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("n", fontSize = 12.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Text("Nola", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 }
-                Text("Nola", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
             }
         }
         if (isUser) {

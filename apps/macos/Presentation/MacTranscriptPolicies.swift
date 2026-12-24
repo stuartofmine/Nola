@@ -33,9 +33,25 @@ final class MacTranscriptViewportStore {
 @MainActor
 enum MacTranscriptScrollActivity {
     private static var activeCount = 0
+    private static var scrollEndCallbacks: [() -> Void] = []
     static var isScrolling: Bool { activeCount > 0 }
     static func increment() { activeCount += 1 }
-    static func decrement() { activeCount = max(0, activeCount - 1) }
+    static func decrement() {
+        let wasScrolling = activeCount > 0
+        activeCount = max(0, activeCount - 1)
+        if wasScrolling && activeCount == 0 && !scrollEndCallbacks.isEmpty {
+            let callbacks = scrollEndCallbacks
+            scrollEndCallbacks.removeAll(keepingCapacity: true)
+            for callback in callbacks { callback() }
+        }
+    }
+    static func whenScrollEnds(_ action: @escaping () -> Void) {
+        if !isScrolling {
+            action()
+        } else {
+            scrollEndCallbacks.append(action)
+        }
+    }
 }
 
 /// Owns viewport intent independently of asynchronous layout observations.

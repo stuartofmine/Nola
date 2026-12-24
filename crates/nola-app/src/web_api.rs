@@ -239,6 +239,176 @@ pub fn load_conversation_knowledge(store: &Store, id: &str) -> Value {
     let raw = store.get_kv(&conversation_knowledge_key(id)).ok().flatten(); format_conversation_knowledge(raw.as_ref())
 }
 
+/// Build the canonical `[Conversation Knowledge]` system block for a conversation,
+/// shared across Web/HTTP turns, native embedded Core turns, and external backends.
+pub fn conversation_knowledge_block(store: &Store, id: &str) -> Option<nola_types::FrozenSystemBlock> {
+    let knowledge = load_conversation_knowledge(store, id);
+    let summary = knowledge.str_or(&["summary"], "").trim();
+    let key_points = knowledge.str_or(&["keyPointsMarkdown"], "").trim();
+    let wiki = knowledge.str_or(&["wikiMarkdown"], "").trim();
+    let mut k_parts = Vec::new();
+    if !summary.is_empty() {
+        k_parts.push(format!("Summary:\n{summary}"));
+    }
+    if !key_points.is_empty() && key_points != summary {
+        k_parts.push(format!("Key Points:\n{key_points}"));
+    }
+    if !wiki.is_empty() {
+        k_parts.push(format!("Knowledge Notes:\n{wiki}"));
+    }
+    if k_parts.is_empty() {
+        return None;
+    }
+    Some(nola_types::FrozenSystemBlock {
+        id: "conversation_knowledge".into(),
+        text: format!("[Conversation Knowledge]\n{}", k_parts.join("\n\n")),
+    })
+}
+
+/// Resolve the long-lived Bot bound to a conversation (if any) via `conv_meta:{id}.botId`
+/// (case-insensitive on conversation ID for iOS/macOS UUID casing parity).
+pub fn conversation_bot_record(store: &Store, id: &str) -> Option<nola_modules::bots::BotRecord> {
+    let mut candidates = vec![id.to_string()];
+    let lower = id.to_ascii_lowercase();
+    if lower != id {
+        candidates.push(lower);
+    }
+    if let Ok(sessions) = store.list_sessions(2000) {
+        for s in sessions {
+            if s.id.eq_ignore_ascii_case(id) && !candidates.iter().any(|c| c == &s.id) {
+                candidates.push(s.id);
+            }
+        }
+    }
+    for cand in &candidates {
+        if let Some(meta) = store.get_kv(&session_meta_key(cand)).ok().flatten() {
+            if let Some(bot_id) = meta.str_non_empty(&["botId", "bot_id"]) {
+                if let Some(bot) = nola_modules::bots::get_bot(store, bot_id) {
+                    return Some(bot);
+                }
+            }
+        }
+        if let Some(settings) = store.get_kv(&format!("conv_settings:{cand}")).ok().flatten() {
+            if let Some(bot_id) = settings.str_non_empty(&["botId", "bot_id"]) {
+                if let Some(bot) = nola_modules::bots::get_bot(store, bot_id) {
+                    return Some(bot);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Build the authoritative `<bot_context>` system block containing the Bot's dedicated
+/// workspace `soul.md`, `agents.md`, and `memory.md` for every turn in a Bot conversation.
+pub fn conversation_bot_context_block(store: &Store, id: &str) -> Option<nola_types::FrozenSystemBlock> {
+    let bot = conversation_bot_record(store, id)?;
+    let ws = PathBuf::from(&bot.workspace_path);
+    let _ = nola_modules::bots::ensure_bot_workspace_files(&ws, &bot.name, &bot.description);
+    let docs = nola_modules::bots::read_bot_workspace_docs(&ws);
+    let text = nola_modules::bots::render_bot_context_block(&bot, &docs);
+    Some(nola_types::FrozenSystemBlock {
+        id: format!("bot_context:{}", bot.id),
+        text,
+    })
+}
+
+/// Build the `[Conversation Goal]` system block when a conversation has an active bound goal.
+pub fn conversation_goal_block(store: &Store, id: &str) -> Option<nola_types::FrozenSystemBlock> {
+    let canonical = crate::daemon::resolve_canonical_session_id(store, id);
+    let binding = store.get_kv(&format!("conv_goal:{canonical}")).ok().flatten()?;
+    let goal_id = binding["id"].as_str()?.trim();
+    if goal_id.is_empty() || binding["cancelled"] == true {
+        return None;
+    }
+    let record = store
+        .get_module_record::<nola_modules::ExtendedGoalRecord>("goal", goal_id)
+        .ok()
+        .flatten()?;
+    let status = match record.status {
+        nola_types::GoalStatus::Completed | nola_types::GoalStatus::Failed => return None,
+        nola_types::GoalStatus::Pending => "pending",
+        nola_types::GoalStatus::Running => "running",
+        nola_types::GoalStatus::Paused => "paused",
+    };
+    let title = record.title.trim();
+    let desc = record.objective.trim();
+    if title.is_empty() && desc.is_empty() {
+        return None;
+    }
+    Some(nola_types::FrozenSystemBlock {
+        id: "conversation_goal".into(),
+        text: format!("[Conversation Goal ({status})]\nTitle: {title}\n{desc}"),
+    })
+}
+
+/// Build the `[Available Experts (Callable as Subagents)]` system block from active saved experts.
+pub fn available_subagent_experts_block(
+    suite: &nola_modules::ModulesSuite,
+) -> Option<nola_types::FrozenSystemBlock> {
+    let expert_lines: Vec<String> = suite
+        .list_records::<Value>("expert_peer")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|exp| {
+            if matches!(
+                exp.str_or(&["availability"], "active").to_ascii_lowercase().as_str(),
+                "disabled" | "archived"
+            ) {
+                return None;
+            }
+            if !exp
+                .pointer("/defaults/subagentCallable")
+                .or_else(|| exp.get("subagent_callable"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+            {
+                return None;
+            }
+            let (eid, name) = (exp.str_or(&["id"], "").trim(), exp.str_or(&["name"], "").trim());
+            if eid.is_empty() || name.is_empty() {
+                return None;
+            }
+            let desc = exp.str_any(&["description"]).map(str::trim).unwrap_or("");
+            let tools: Vec<&str> = exp
+                .arr_any(&["allowed_tools"])
+                .filter(|a| !a.is_empty())
+                .or_else(|| exp.pointer("/defaults/allowedTools").and_then(Value::as_array))
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let mut meta = vec![format!("id={eid}")];
+            let backend = nola_engine::expert_executor::read_expert_backend(exp);
+            if !backend.eq_ignore_ascii_case("nola") {
+                meta.push(format!("backend={backend}"));
+            }
+            if let Some(model) = nola_engine::subagents::expert_model_override(exp) {
+                meta.push(format!("model={model}"));
+            }
+            meta.push(if tools.is_empty() {
+                "tools: all default".into()
+            } else {
+                format!("tools: {}", tools.join(", "))
+            });
+            let meta_str = meta.join("; ");
+            Some(if desc.is_empty() {
+                format!("- @{name} ({meta_str})")
+            } else {
+                format!("- @{name} ({meta_str}) — {desc}")
+            })
+        })
+        .collect();
+    if expert_lines.is_empty() {
+        return None;
+    }
+    Some(nola_types::FrozenSystemBlock {
+        id: "available_subagent_experts".into(),
+        text: format!(
+            "[Available Experts (Callable as Subagents)]\nYou can directly invoke any of these saved experts as a focused subagent via `delegate_expert` or `spawn_agent(expert=...)` when delegating specialized work helps the user's request:\n{}",
+            expert_lines.join("\n")
+        ),
+    })
+}
+
 fn format_conversation_knowledge(raw: Option<&Value>) -> Value {
     let obj = raw.and_then(|v| v.as_object());
     let key_points = obj.and_then(|m| m.get("keyPointsMarkdown")).and_then(|v| v.as_str()).unwrap_or("");
@@ -625,6 +795,7 @@ fn session_header_json_inner(
         }
     };
     let is_pinned = meta.bool_any(&["isPinned"]).unwrap_or(false);
+    let is_archived = meta.bool_any(&["isArchived", "is_archived"]).unwrap_or(false);
     let revision = session_revision(meta);
     let config_rev = meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1);
     let explicit_perm = meta.val_any(&["permissionProfile", "permission_profile"]);
@@ -652,20 +823,104 @@ fn session_header_json_inner(
             cached_conversation_preview(store, &s.id, preloaded_stamp)
         }).unwrap_or_default();
 
+    let bot_id = meta.str_non_empty(&["botId", "bot_id"]);
+    let resolved_bot = bot_id.and_then(|id| nola_modules::bots::get_bot(store, id));
+    let (bot_name, bot_avatar_color, bot_avatar_image, bot_model_override) = if let Some(ref b) = resolved_bot {
+        (
+            Some(b.name.as_str()),
+            b.avatar_color.clone().filter(|s| !s.trim().is_empty()),
+            b.avatar_image.clone().filter(|s| !s.trim().is_empty()),
+            b.model_override.clone().filter(|s| !s.trim().is_empty()),
+        )
+    } else {
+        (
+            meta.str_non_empty(&["botName", "bot_name"]),
+            meta.str_non_empty(&["botAvatarColor", "bot_avatar_color"]).map(str::to_string),
+            meta.str_non_empty(&["botAvatarImage", "bot_avatar_image"]).map(str::to_string),
+            None,
+        )
+    };
+
     json!({
-        "conversationId": s.id, "id": s.id, "title": s.title, "preview": preview, "isPinned": is_pinned, "is_auto_archived": is_auto_archived,
+        "conversationId": s.id, "id": s.id, "title": s.title, "preview": preview, "isPinned": is_pinned, "isArchived": is_archived, "is_archived": is_archived, "is_auto_archived": is_auto_archived,
         "createdAt": ms_to_rfc3339(s.created_at_ms), "updatedAt": ms_to_rfc3339(s.updated_at_ms),
         "lastUserMessageAt": last_user_ms.map(ms_to_rfc3339), "selectedModelSource": s.model_connection.as_deref().unwrap_or(""),
         "selectedModelId": meta.str_non_empty(&["selectedModelId"]).or(s.model_id.as_deref()).unwrap_or(""),
         "permissionProfile": permission_profile, "reasoningEffort": reasoning_effort, "executionBackend": "nola-v2", "revision": revision,
         "configurationRevision": config_rev, "knowledge": knowledge, "workspace_root": s.workspace_root,
         "workspace_display_name": ws_display_name, "created_at_ms": s.created_at_ms, "updated_at_ms": s.updated_at_ms,
-        "last_user_message_at_ms": last_user_ms
+        "last_user_message_at_ms": last_user_ms,
+        "botId": bot_id, "bot_id": bot_id, "botName": bot_name, "bot_name": bot_name,
+        "botAvatarColor": bot_avatar_color, "bot_avatar_color": bot_avatar_color,
+        "botAvatarImage": bot_avatar_image, "bot_avatar_image": bot_avatar_image,
+        "botModelOverride": bot_model_override, "bot_model_override": bot_model_override
     })
 }
 
 /// Alias explicitly returning the conversation configuration snapshot (including `knowledge` and `tokenUsage`).
 pub fn conversation_configuration_json(store: &Store, s: &Session) -> Value { session_to_conversation_json(store, s) }
+
+/// Authoritative remote API model provider presets shared across Web, macOS, iOS, and Android.
+pub fn canonical_model_provider_presets() -> Value {
+    json!([
+        {
+            "id": "openai",
+            "title": "OpenAI",
+            "endpoint": "https://api.openai.com/v1",
+            "wire": "responses",
+            "default_model": "gpt-5.4",
+            "suggested_models": ["gpt-5.4", "gpt-5.4-mini", "o3"]
+        },
+        {
+            "id": "anthropic",
+            "title": "Anthropic",
+            "endpoint": "https://api.anthropic.com/v1",
+            "wire": "anthropic",
+            "default_model": "claude-sonnet-4-5",
+            "suggested_models": ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-3-5"]
+        },
+        {
+            "id": "gemini",
+            "title": "Google Gemini",
+            "endpoint": "https://generativelanguage.googleapis.com/v1beta",
+            "wire": "gemini",
+            "default_model": "gemini-2.5-pro",
+            "suggested_models": ["gemini-2.5-pro", "gemini-2.5-flash"]
+        },
+        {
+            "id": "deepseek",
+            "title": "DeepSeek",
+            "endpoint": "https://api.deepseek.com/v1",
+            "wire": "chat_completions",
+            "default_model": "deepseek-chat",
+            "suggested_models": ["deepseek-chat", "deepseek-reasoner"]
+        },
+        {
+            "id": "openrouter",
+            "title": "OpenRouter",
+            "endpoint": "https://openrouter.ai/api/v1",
+            "wire": "chat_completions",
+            "default_model": "openai/gpt-5.4",
+            "suggested_models": ["openai/gpt-5.4", "anthropic/claude-sonnet-4.5"]
+        },
+        {
+            "id": "ollama",
+            "title": "Ollama",
+            "endpoint": "http://127.0.0.1:11434/v1",
+            "wire": "chat_completions",
+            "default_model": "llama3.2",
+            "suggested_models": ["llama3.2", "qwen2.5-coder:14b"]
+        },
+        {
+            "id": "custom",
+            "title": "Custom",
+            "endpoint": "",
+            "wire": "chat_completions",
+            "default_model": "",
+            "suggested_models": []
+        }
+    ])
+}
 
 /// CLI and expert turns can persist tool events without a rich chat_assistant row.
 /// Preserve start order across parallel finishes. Without a finish the outcome is unknown.
@@ -717,8 +972,9 @@ fn reconstruct_v2_messages_inner(
     include_raw_events: bool,
     hydrate_surfaces: bool,
 ) -> (Vec<Value>, Vec<Value>) {
-    let events = match store.events_after(conversation_id, 0, i64::MAX as usize) { Ok(EventPage::Events(ev)) => ev, _ => Vec::new(), };
-    project_events(store, conversation_id, &events, include_raw_events, hydrate_surfaces)
+    let canonical = crate::daemon::resolve_canonical_session_id(store, conversation_id);
+    let events = match store.events_after(&canonical, 0, i64::MAX as usize) { Ok(EventPage::Events(ev)) => ev, _ => Vec::new(), };
+    project_events(store, &canonical, &events, include_raw_events, hydrate_surfaces)
 }
 
 fn event_message_id(ev: &nola_store::StoredEvent) -> String {

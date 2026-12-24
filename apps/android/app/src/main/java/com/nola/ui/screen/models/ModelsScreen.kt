@@ -398,13 +398,6 @@ fun ModelsScreen(
                                 addApiForm()
                             }
                         }
-                        SubagentRoutingSection(
-                            config = state.subagentRouting, options = subagentRoutingOptions, saving = state.subagentRoutingSaving,
-                            error = state.subagentRoutingError, expanded = subagentRoutingExpanded,
-                            onToggleExpanded = { subagentRoutingExpanded = !subagentRoutingExpanded },
-                            onSelectDefaultSubagent = viewModel::setDefaultSubagentModel, onSelectFastModel = viewModel::setFastModel,
-                            onSelectStrongModel = viewModel::setStrongModel, onRetry = viewModel::reloadSubagentRouting,
-                        )
                         ModelConnectionsSection(
                             state, viewModel::loadConnectionInventory,
                             connectHost = { sourceTab = 2; showWebHostSheet = true }, manageHost = manageHostModels,
@@ -1272,11 +1265,11 @@ private fun discoverRemoteModels(endpoint: String, apiKey: String, protocol: Mod
 private data class ApiProviderPreset(val id: String, val label: String?, val baseUrl: String, val defaultModel: String, val protocol: ModelWireProtocol)
 
 private val API_PROVIDER_PRESETS = listOf(
-    ApiProviderPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-6.2-sol", ModelWireProtocol.Responses),
-    ApiProviderPreset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-5-5", ModelWireProtocol.Anthropic),
+    ApiProviderPreset("openai", "OpenAI", "https://api.openai.com/v1", "gpt-5.4", ModelWireProtocol.Responses),
+    ApiProviderPreset("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4-5", ModelWireProtocol.Anthropic),
     ApiProviderPreset("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro", ModelWireProtocol.Gemini),
-    ApiProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-flash", ModelWireProtocol.ChatCompletions),
-    ApiProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-6.2-sol", ModelWireProtocol.ChatCompletions),
+    ApiProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", ModelWireProtocol.ChatCompletions),
+    ApiProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-5.4", ModelWireProtocol.ChatCompletions),
     ApiProviderPreset("ollama", "Ollama", "http://127.0.0.1:11434/v1", "llama3.2", ModelWireProtocol.ChatCompletions),
     ApiProviderPreset("custom", null, "", "", ModelWireProtocol.ChatCompletions),
 )
@@ -1314,7 +1307,42 @@ private fun EndpointConfigFields(
         onDirtyChange(draft.endpoint != initialEndpoint || draft.key != initialApiKey || draft.model != initialModel || draft.protocol != initialWireProtocol)
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(stringResource(R.string.models_provider_presets), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val isZh = java.util.Locale.getDefault().language.startsWith("zh")
+        val hasValidEndpoint = draft.endpoint.isNotBlank() && !endpointInvalid
+        val hasModel = draft.model.isNotBlank()
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                @Composable
+                fun StepBadge(num: String, label: String, active: Boolean) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.size(18.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(num, style = MaterialTheme.typography.labelSmall, color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                StepBadge("1", if (isZh) "服务商" else "Provider", true)
+                Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                StepBadge("2", if (isZh) "密钥" else "Key", hasValidEndpoint)
+                Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                StepBadge("3", if (isZh) "模型" else "Model", hasModel)
+            }
+        }
+        Text("1. " + stringResource(R.string.models_provider_presets), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             API_PROVIDER_PRESETS.forEach { preset ->
                 NolaChoiceFilterChip(
@@ -1336,6 +1364,7 @@ private fun EndpointConfigFields(
             focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             unfocusedBorderColor = NolaColors.hairlineBorder, focusedBorderColor = MaterialTheme.colorScheme.primary,
         )
+        Text(if (isZh) "2. 填写接口地址与密钥" else "2. Endpoint & API Key", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
         OutlinedTextField(
             draft.endpoint, ::changeEndpoint, label = { Text(stringResource(R.string.models_base_url)) }, placeholder = { Text("https://api.example.com/v1") },
             shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving, isError = endpointInvalid,
@@ -1353,12 +1382,11 @@ private fun EndpointConfigFields(
             keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Next) }),
             modifier = Modifier.fillMaxWidth().testTag("model.setup.key"),
         )
-        OutlinedTextField(
-            draft.model, { draft.model = it }, label = { Text(stringResource(R.string.models_default_model_id)) },
-            shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving,
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }),
-            modifier = Modifier.fillMaxWidth().testTag("model.setup.modelID"),
+        Text(if (isZh) "3. 拉取或选择模型" else "3. Discover or Choose Model", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            if (isZh) "先点击下方按钮自动拉取该接口支持的模型，或直接点选/手动填写模型 ID。" else "Tap Discover to fetch available models from this endpoint, or enter a model ID directly.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         val discoverEmptyMsg = stringResource(R.string.models_discover_empty)
         val discoverFailedMsg = stringResource(R.string.models_discover_failed)
@@ -1405,6 +1433,13 @@ private fun EndpointConfigFields(
                 }
             }
         }
+        OutlinedTextField(
+            draft.model, { draft.model = it }, label = { Text(stringResource(R.string.models_default_model_id)) },
+            shape = RoundedCornerShape(14.dp), colors = fieldColors, singleLine = true, enabled = !saving,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus(); keyboard?.hide() }),
+            modifier = Modifier.fillMaxWidth().testTag("model.setup.modelID"),
+        )
         NolaDisclosureBar(
             title = stringResource(R.string.models_advanced_settings), subtitle = wireProtocolLabel(draft.protocol),
             expanded = showAdvanced, onToggle = { showAdvanced = !showAdvanced }, enabled = !saving, modifier = Modifier.testTag("model.setup.advanced"),

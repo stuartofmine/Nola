@@ -12796,6 +12796,7 @@
       }
     },
     "Save conversation knowledge before sending. Your message draft is retained." : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

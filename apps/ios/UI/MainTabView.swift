@@ -68,7 +68,7 @@ struct MainTabView: View {
         .onReceive(NotificationCenter.default.publisher(for: .nolaOpenChatTab)) { note in
             if let exactID = note.object as? String {
                 guard let id = UUID(uuidString: exactID) else { return }
-                guard id.uuidString == exactID else {
+                guard id.uuidString.caseInsensitiveCompare(exactID) == .orderedSame else {
                     historySelection = .init(id: exactID)
                     return
                 }
@@ -151,7 +151,13 @@ struct MainTabView: View {
             )
         case .settings:
             SettingsView(
-                rootFooter: compact ? AnyView(compactNavigation(for: .settings)) : nil
+                rootFooter: compact ? AnyView(compactNavigation(for: .settings)) : nil,
+                onOpenConversation: { conversationID in
+                    if let uuid = UUID(uuidString: conversationID) {
+                        requestedConversationID = uuid
+                    }
+                    selectedTabBinding.wrappedValue = .chat
+                }
             )
         }
     }
