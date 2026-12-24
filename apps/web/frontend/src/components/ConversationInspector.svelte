@@ -2,7 +2,7 @@
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { onDestroy, tick, untrack } from 'svelte';
     import { locale, localizedToolName, t, type Locale } from '../lib/i18n';
-    import { errorMessage, isAbortError } from '../lib/api';
+    import { api, errorMessage, isAbortError } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
     import {
@@ -67,6 +67,7 @@
 
     let {
         conversationId,
+        hasBot = false,
         messages,
         usage,
         streaming = false,
@@ -86,6 +87,7 @@
         onplanchange,
     }: {
         conversationId: string | null;
+        hasBot?: boolean;
         messages: V2Message[];
         usage: V2TokenUsage;
         streaming?: boolean;
@@ -104,6 +106,36 @@
         oncompacted?: () => void;
         onplanchange: (next: V2ConversationPlan) => void;
     } = $props();
+
+    interface BotContextSnapshot {
+        text: string;
+        estimated_tokens: number;
+        memory_tokens: number;
+        memory_budget: number;
+        truncated: string[];
+        unreadable: string[];
+    }
+    let expandedBot = $state<string | null>(null);
+    let botContext = $state<BotContextSnapshot | null | undefined>();
+    let botReadFailed = $state(false);
+    $effect(() => {
+        const id = conversationId;
+        botContext = undefined;
+        botReadFailed = false;
+        if (!hasBot || !id || expandedBot !== id || activeTab !== 'context') return;
+        // Request again on turn boundaries, never on each streaming delta.
+        const running = streaming;
+        const controller = new AbortController();
+        const { signal } = controller;
+        void api<{context: BotContextSnapshot | null}>(`/api/bots/context/latest?conversation_id=${encodeURIComponent(id)}`, { signal })
+            .then(result => {
+                if (!signal.aborted && running === streaming) botContext = result.context;
+            }).catch(() => {
+                if (!signal.aborted) botReadFailed = true;
+            });
+        return () => controller.abort();
+    });
+
 
     let activeTab = $state<InspectorRegion>('tasks');
     let visitedTabs = $state<Record<InspectorRegion, boolean>>({ tasks: true, artifacts: false, context: false });
@@ -1581,6 +1613,30 @@
         {#if visitedTabs.context}
         <div class="inspector-tab-pane" hidden={activeTab !== 'context'}>
             {@render contextOverview(false)}
+            {#if hasBot && conversationId}
+                {#key conversationId}
+                    <details class="inspector-section bot-context" ontoggle={e => expandedBot = e.currentTarget.open ? conversationId : null}>
+                        <summary>{t($locale, 'chatInspector.bot_context_title')}</summary>
+                        {#if botReadFailed}
+                            <p role="alert">{t($locale, 'chatInspector.bot_context_failed')}</p>
+                        {:else if botContext === null}
+                            <p>{t($locale, 'chatInspector.bot_context_empty')}</p>
+                        {:else if botContext}
+                            <p>{t($locale, 'chatInspector.bot_context_tokens')} · {botContext.estimated_tokens}</p>
+                            <p>memory.md · {botContext.memory_tokens} / {botContext.memory_budget}</p>
+                            {#if botContext.truncated.length}
+                                <p>{t($locale, 'chatInspector.bot_context_trimmed')} · {botContext.truncated.join(', ')}</p>
+                            {/if}
+                            {#if botContext.unreadable.length}
+                                <p role="alert">{t($locale, 'chatInspector.bot_context_failed')} · {botContext.unreadable.join(', ')}</p>
+                            {/if}
+                            <pre>{botContext.text}</pre>
+                        {:else}
+                            <progress></progress>
+                        {/if}
+                    </details>
+                {/key}
+            {/if}
 
             <!-- 2. Conversation Knowledge: Compact 3-Tab Segmented Switcher (Points | Wiki | Recall) -->
             <section class="inspector-section knowledge-segmented-section" data-testid="inspector-knowledge-section">
@@ -1724,6 +1780,10 @@
 </aside>
 
 <style>
+    .bot-context summary { cursor: pointer; font-weight: 600; }
+    .bot-context p { margin: 8px 0; font-size: 12px; }
+    .bot-context pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; user-select: text; }
+
     .inspector-tab-pane { display: contents; }
     .inspector-tab-pane[hidden] { display: none; }
     /* Shared primitives: truncation, vertical stacks, flat lists, and surface cards */

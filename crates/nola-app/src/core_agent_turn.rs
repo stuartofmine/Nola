@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use nola_engine::runtime::ApprovalResolution;
 use nola_engine::{
-    register_planning_tools, AgentEngine, AgentEvent, AgentRunConfig, ApprovalCallback,
+    register_planning_tools, AgentEvent, AgentRunConfig, ApprovalCallback,
     ForceToolSet, ModelCaller, PlanningState, UserInputCallback,
 };
 use nola_llm::{CallParams, LlmError};
@@ -57,6 +57,16 @@ impl CoreAgentTurnPump {
         workspace_root: PathBuf,
         req_json: &Value,
     ) -> Result<Self, String> {
+        Self::start_with_mcp(store, suite, workspace_root, req_json, None)
+    }
+
+    pub(crate) fn start_with_mcp(
+        store: Store,
+        suite: Arc<ModulesSuite>,
+        workspace_root: PathBuf,
+        req_json: &Value,
+        mcp: Option<Arc<nola_mcp::McpManager>>,
+    ) -> Result<Self, String> {
         crate::execution_backends::ensure_external_expert_runner_registered();
         crate::execution_backends::hydrate_external_provider_env_policies(&store);
         let parsed = parse_turn_request(&store, req_json)?;
@@ -76,7 +86,7 @@ impl CoreAgentTurnPump {
             .name(worker_name)
             .spawn(move || {
                 run_agent_turn_worker(
-                    store, suite, workspace_root, parsed, worker_cancel,
+                    store, suite, workspace_root, parsed, mcp, worker_cancel,
                     worker_pending, next_req, worker_prefix, ev_tx,
                 );
             })
@@ -394,7 +404,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         return Err("missing non-empty 'prompt'".into());
     }
     let raw_conversation_id = obj.str_non_empty(&["conversation_id", "session_id"]).map(ToString::to_string).unwrap_or_else(new_id);
-    let conversation_id = crate::daemon::resolve_canonical_session_id(store, &raw_conversation_id);
+    let conversation_id = crate::runtime_state::resolve_canonical_session_id(store, &raw_conversation_id);
     let run_id = obj.str_non_empty(&["run_id"]).map(ToString::to_string).unwrap_or_else(new_id);
     let user_message_id = obj.str_non_empty(&["user_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:user"));
     let assistant_message_id = obj.str_non_empty(&["assistant_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:assistant"));
@@ -430,11 +440,6 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             id: "nola_visual_guidance".into(),
             text: crate::config::VISUAL_DIAGRAM_GUIDANCE.trim_end().to_string(),
         });
-    }
-    if !frozen_system_blocks.iter().any(|b| b.id.starts_with("bot_context:")) {
-        if let Some(block) = crate::web_api::conversation_bot_context_block(store, &conversation_id) {
-            frozen_system_blocks.push(block);
-        }
     }
     if !frozen_system_blocks.iter().any(|b| b.id == "conversation_knowledge") {
         if let Some(block) = crate::web_api::conversation_knowledge_block(store, &conversation_id) {
@@ -559,6 +564,7 @@ fn run_agent_turn_worker(
     suite: Arc<ModulesSuite>,
     workspace_root: PathBuf,
     req: ParsedTurnRequest,
+    mcp: Option<Arc<nola_mcp::McpManager>>,
     cancel: Arc<AtomicBool>,
     pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>>,
     next_req: Arc<AtomicU64>,
@@ -582,7 +588,20 @@ fn run_agent_turn_worker(
         }
     };
 
+    let effective_workspace_root = store.get_session(&req.conversation_id).ok().flatten()
+        .map(|s| s.workspace_root)
+        .filter(|w| !w.trim().is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| workspace_root.clone());
+
+    // Resolve workspace-local skills and plugin servers in the same directory as the turn.
+    let suite = Arc::new(ModulesSuite::new(store.clone(), effective_workspace_root.clone(), suite.user_home.clone()));
     let mut reg = suite.tool_registry();
+    if let Some(manager) = mcp.filter(|_| req.network_allowed && !crate::execution_backends::is_external_backend(req.execution_backend.as_deref())) {
+        let mobile = req.mobile_safe_builtins || cfg!(any(target_os = "android", target_os = "ios"));
+        crate::tool_catalog::register_mcp(&suite, &mut reg, &manager, Some(&cancel), &req.conversation_id, mobile);
+    }
     let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
     crate::orchestrator::tools::register_orchestration_tools(&mut reg, store.clone());
     reg.register(Arc::new(crate::image_gen_tool::ImageGenerationTool::new(Arc::new(store.clone()))));
@@ -613,13 +632,6 @@ fn run_agent_turn_worker(
     }
     let control = crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
     nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &control.active_toolset_ids);
-
-    let effective_workspace_root = store.get_session(&req.conversation_id).ok().flatten()
-        .map(|s| s.workspace_root)
-        .filter(|w| !w.trim().is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .unwrap_or_else(|| workspace_root.clone());
 
     let approval_cb: Option<ApprovalCallback> = req.enable_approval_callback.then(|| {
         let (owner, run, events) = (req.conversation_id.clone(), req.run_id.clone(), ev_tx.clone());
@@ -823,7 +835,7 @@ fn run_agent_turn_worker(
 
     let input = TurnAttachments::prepare(req.media, &req.attachments, req.route.capabilities.native_pdf_input, true);
     let effective_prompt = input.render(&req.prompt, reg.get("read_file").map(|_| &mut ctx));
-    let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller);
+    let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(reg), caller);
     let run_id_ref = req.run_id.clone();
 
     let ui_owner = nola_modules::a2ui::UiSurfaceOwner {

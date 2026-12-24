@@ -869,7 +869,7 @@ impl ExternalAgentOrchestrator {
             let run_res = if item.backend == "nola" {
                 run_nola_native_work_item(store, run_conv_id.as_deref(), &mut item, prompt, &workspace_dir, cancel)
             } else {
-                let enable_mcp_bridge = crate::execution_backends::read_external_agent_mcp_bridge_enabled(store);
+                let enable_mcp_bridge = crate::execution_backends::conversation_mcp_bridge_enabled(store, run_conv_id.as_deref().unwrap_or_default());
                 let db_path = store.database_path().ok().flatten();
                 run_external_agent_turn(
                     &item.backend, prompt, &workspace_dir, db_path.as_deref(), item.model.as_deref(), item.reasoning_effort.as_deref(),

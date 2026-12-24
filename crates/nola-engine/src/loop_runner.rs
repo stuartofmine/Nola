@@ -31,6 +31,7 @@ use crate::compaction::{
     compact_history_budgeted, compact_history_force, compact_history_with_flush,
     head_tail_truncate, CompactionLoopBreaker,
 };
+use crate::bot_context::{BotContextResolver, BotPrompt};
 use crate::hooks::HookRunner;
 use crate::loop_guard::{LoopGuard, LoopGuardVerdict};
 use crate::middleware::{ApprovalCallback, MiddlewareOutcome, ToolExecutionMiddleware};
@@ -623,6 +624,7 @@ pub fn compact_session_now(store: &Store, llm: Option<&LlmClient>, route: Option
 pub type SourceDeliveryCheck = fn(&Store, &str, &str, bool) -> Result<bool, StoreError>;
 
 pub struct AgentEngine {
+    bot_context: Option<BotContextResolver>,
     check_source: Option<SourceDeliveryCheck>,
     atif: Option<Arc<crate::atif::AtifRecorder>>,
     store: Store,
@@ -632,8 +634,9 @@ pub struct AgentEngine {
 
 impl AgentEngine {
     pub fn new(store: Store, registry: Arc<ToolRegistry>, caller: Arc<dyn ModelCaller>) -> Self {
-        Self { store, registry, caller, check_source: None, atif: None }
+        Self { store, registry, caller, bot_context: None, check_source: None, atif: None }
     }
+    pub fn with_bot_context(mut self, resolve: BotContextResolver) -> Self { self.bot_context = Some(resolve); self }
     pub fn with_source_delivery_check(mut self, check: SourceDeliveryCheck) -> Self { self.check_source = Some(check); self }
     pub fn with_atif_recorder(mut self, recorder: Arc<crate::atif::AtifRecorder>) -> Self { self.atif = Some(recorder); self }
     pub fn registry(&self) -> &Arc<ToolRegistry> { &self.registry }
@@ -694,7 +697,7 @@ impl AgentEngine {
 
     #[allow(clippy::too_many_arguments)]
     fn run_session(
-        &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>, cfg: AgentRunConfig,
+        &self, ctx: &ToolContext, user_prompt: &str, user_media: Vec<MediaAttachment>, mut cfg: AgentRunConfig,
         mut on_event: impl FnMut(AgentEvent), session_id: &str, run_id: Option<&str>, now: i64,
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = session_id.to_owned();
@@ -830,6 +833,15 @@ impl AgentEngine {
             }
         }
 
+        // Keep the identity and pinned memory in the stable prefix. Volatile
+        // matches are request-only and never appended to persisted history.
+        let query = if cfg.auto_recall_memory { user_prompt } else { "" };
+        let refresh_bot = |prefix: &mut Vec<FrozenSystemBlock>, tail: &mut Vec<RuntimeReminder>, visible: &[HistoryMessage]| {
+            let Some(resolve) = self.bot_context else { return };
+            BotPrompt::replace(prefix, tail, resolve(&self.store, &session_id, query, visible));
+        };
+        refresh_bot(&mut cfg.frozen_system_blocks, &mut pending_reminders, &history);
+
         let (mut total_usage, mut all_effects, mut final_text) = (TokenUsage::default(), Vec::new(), String::new());
         let (mut accumulated_text_segments, mut prior_step_trailing_newlines): (Vec<String>, Option<usize>) = (Vec::new(), None);
         let (mut steps, mut consecutive_output_limits, mut consecutive_empty_responses, mut consecutive_malformed_tool_calls) = (0usize, 0, 0, 0);
@@ -908,6 +920,9 @@ impl AgentEngine {
                         compaction_breaker.record_attempt(comp.tokens_before, comp.tokens_after);
                     }
                     if comp.saved_tokens() > 0 {
+                        if comp.summary_compacted_messages > 0 {
+                            refresh_bot(&mut cfg.frozen_system_blocks, &mut pending_reminders, &history);
+                        }
                         self.emit_compacted(&session_id, comp.tokens_before, comp.tokens_after, comp.micro_compacted_tools, comp.summary_compacted_messages, None, &mut on_event);
                     }
                 }
@@ -947,7 +962,11 @@ impl AgentEngine {
                         }
                         req.frozen_system_prefix.push(block);
                     }
-                    let groups = nola_store::conversation_access::blocked(&store, &owner)?;
+                    let scope = nola_store::conversation_access::scope(&store, &owner)?;
+                    if !scope.bot.inherits_all() {
+                        req.prefix_stable_tools.retain(|s| reg.bot_allows(&s.name, &scope.bot));
+                    }
+                    let groups = scope.groups;
                     req.ephemeral_tail_reminders.retain(|r| r.tag != "web_disabled");
                     if groups.contains("web") {
                         req.ephemeral_tail_reminders.push(RuntimeReminder { tag: "web_disabled".into(), text: nola_types::conversation_access::WEB_DISABLED_GUIDANCE.into() });
@@ -955,6 +974,7 @@ impl AgentEngine {
                     if !groups.is_empty() {
                         req.prefix_stable_tools.retain(|s| reg.get(&s.name).is_some_and(|h| !nola_types::conversation_access::spec_blocked(&groups, &h.spec())));
                         if groups.contains("memory") {
+                            BotPrompt::remove_memory(&mut req.frozen_system_prefix, &mut req.ephemeral_tail_reminders);
                             req.ephemeral_tail_reminders.retain(|r| !matches!(r.tag.as_str(), "recalled_memory" | "memory_lookup_guidance"));
                         }
                     }
@@ -1095,6 +1115,10 @@ impl AgentEngine {
                         token_calibration = (token_calibration * 1.25).clamp(1.0, 2.5);
                         save_state!();
                         request.history = history.clone();
+                        if total_summary > 0 {
+                            refresh_bot(&mut cfg.frozen_system_blocks, &mut request.ephemeral_tail_reminders, &history);
+                            request.frozen_system_prefix.clone_from(&cfg.frozen_system_blocks);
+                        }
                         restrict(&mut request)?;
                         components = nola_types::request_tokens(&request);
                         request.max_output_tokens = budget.clamp_output_limit_for_input((components.total() as f64 * token_calibration).ceil() as usize);

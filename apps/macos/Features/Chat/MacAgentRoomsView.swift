@@ -1212,6 +1212,10 @@ private enum MacBotL10n {
     static func linesChars(_ l: Locale, lines: Int, chars: Int) -> String { pick(l, zhHans: "\(lines) 行 · \(chars) 字", zhHant: "\(lines) 行 · \(chars) 字", en: "\(lines) L · \(chars) ch", ja: "\(lines) 行・\(chars) 文字", ko: "\(lines)줄 · \(chars)자", de: "\(lines) Z. · \(chars) Zch.", es: "\(lines) lín · \(chars) car", fr: "\(lines) lig · \(chars) car", ru: "\(lines) стр · \(chars) симв") }
 }
 
+extension Notification.Name {
+    static let macBotDidSave = Notification.Name("NolaMacBotDidSave")
+}
+
 /// Dedicated top-level Long-lived Bot center with per-bot workspace (`soul.md` / `agents.md` / `memory.md`),
 /// tags, and host-side mobile client access authorization.
 struct MacBotsCenterView: View {
@@ -1231,6 +1235,7 @@ struct MacBotsCenterView: View {
     @Environment(\.locale) private var locale
     @FocusState private var focusedField: BotFocusField?
     @State private var bots: [MacBotRecord] = []
+    @State private var selectionVersion = 0
     @State private var selectedBot: MacBotRecord?
     @State private var docs = MacBotWorkspaceDocs(soul_md: "", agents_md: "", memory_md: "")
     @State private var docDrafts = MacBotWorkspaceDocs(soul_md: "", agents_md: "", memory_md: "")
@@ -1256,6 +1261,7 @@ struct MacBotsCenterView: View {
     @State private var formPermissionProfile = ""
     @State private var formEnabled = true
     @State private var formMobileAccessible = false
+    @State private var formCapabilities = AppleBotCapabilities()
     @State private var formTags: [String] = []
     @State private var tagInput = ""
     @State private var filterMobileOnly = false
@@ -1325,6 +1331,7 @@ struct MacBotsCenterView: View {
                     formEnabled = true
                     formMobileAccessible = false
                     formTags = []
+                    formCapabilities = AppleBotCapabilities()
                     tagInput = ""
                     showsBotAdvanced = false
                     notice = nil
@@ -1630,7 +1637,18 @@ struct MacBotsCenterView: View {
                                 .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
 
-                                // Card 3: Full-row Clickable Advanced Settings
+                                AppleBotCapabilitiesEditor(value: $formCapabilities) {
+                                    let id = selectedBot?.id
+                                    return try await Task.detached(priority: .utility) {
+                                        try MacApplicationPort.shared.botCapabilityCatalog(botID: id)
+                                    }.value
+                                }
+                                .id(selectedBot?.id)
+                                .padding(16)
+                                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card))
+                                .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card).strokeBorder(MacDesignColor.glassRim))
+
+                                // Advanced settings
                                 VStack(alignment: .leading, spacing: 12) {
                                     Button {
                                         withAnimation(.easeOut(duration: 0.18)) {
@@ -1901,6 +1919,8 @@ struct MacBotsCenterView: View {
     }
 
     private func selectBot(_ id: String) {
+        selectionVersion += 1
+        let version = selectionVersion
         isCreating = false
         errorMessage = nil
         Task {
@@ -1908,7 +1928,7 @@ struct MacBotsCenterView: View {
                 let detail = try await Task.detached(priority: .userInitiated) {
                     try MacApplicationPort.shared.botGet(botID: id)
                 }.value
-                guard !isCreating else { return }
+                guard version == selectionVersion, !isCreating else { return }
                 selectedBot = detail.bot
                 docs = detail.docs
                 docDrafts = detail.docs
@@ -1926,8 +1946,10 @@ struct MacBotsCenterView: View {
                 formEnabled = detail.bot.enabled
                 formMobileAccessible = detail.bot.isMobileAccessible
                 formTags = detail.bot.resolvedTags
+                formCapabilities = detail.bot.capabilities ?? AppleBotCapabilities()
                 tagInput = ""
             } catch {
+                guard version == selectionVersion, !isCreating else { return }
                 errorMessage = error.localizedDescription
             }
         }
@@ -1951,6 +1973,7 @@ struct MacBotsCenterView: View {
         let enabled = formEnabled
         let mobileAccessible = formMobileAccessible
         let tags = formTags
+        let capabilities = formCapabilities
         Task {
             defer { isBusy = false }
             do {
@@ -1968,13 +1991,14 @@ struct MacBotsCenterView: View {
                         permissionProfile: perm.isEmpty ? nil : perm,
                         enabled: enabled,
                         mobileAccessible: mobileAccessible,
-                        tags: tags
+                        tags: tags, capabilities: capabilities
                     )
                 }.value
                 isCreating = false
                 selectedBot = detail.bot
                 docs = detail.docs
                 docDrafts = detail.docs
+                NotificationCenter.default.post(name: .macBotDidSave, object: detail.bot)
                 notice = MacBotL10n.savedBotNotice(locale)
                 loadBots(preferID: detail.bot.id)
             } catch {

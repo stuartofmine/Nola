@@ -2,6 +2,7 @@
 //! Local Models hardware probe, engine runtime process manager, recommendations,
 //! and Harness Plugins / Desktop Plugin Pages catalog.
 
+pub mod bundle;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -2543,9 +2544,18 @@ fn parse_plugin_model_providers(manifest: &Value, plugin_id: &str, errors: &mut 
 
 pub fn list_plugin_model_providers(store: &Store, workspace_root: &Path) -> Vec<PluginModelProviderSpec> {
     let mut providers = reconcile_enabled_plugins(store, workspace_root).providers;
+    if let Ok(records) = store.list_module_records::<PluginRecord>(KIND_PLUGIN) {
+        for rec in records {
+            if let Ok(b) = bundle::Bundle::load(store, &rec.id) {
+                providers.retain(|p| p.plugin_id != rec.id);
+                if rec.enabled { providers.extend(b.providers); }
+            }
+        }
+    }
     let mut seen: std::collections::HashSet<(String, String)> = providers.iter().map(|p| (p.plugin_id.clone(), p.id.clone())).collect();
     if let Ok(records) = store.list_module_records::<PluginRecord>(KIND_PLUGIN) {
         for rec in records.into_iter().filter(|r| r.enabled) {
+            if bundle::Bundle::load(store, &rec.id).is_ok() { continue; }
             if let Some(manifest) = resolve_plugin_dir_for_id(store, workspace_root, &rec.id).and_then(|d| read_json_file(&d.join("nola-plugin.json"))) {
                 let mut errs = Vec::new();
                 for p in parse_plugin_model_providers(&manifest, &rec.id, &mut errs) {
@@ -2816,7 +2826,7 @@ fn normalize_git_shorthand(source: &str) -> Option<String> {
 
 fn install_staged_plugin_dir(
     store: &Store, workspace_root: &Path, rt: &str, prof: &str, src_dir: &Path,
-    explicit_manifest_path: Option<&Path>, origin_source: Option<&str>, fallback_id: Option<&str>,
+    explicit_manifest_path: Option<&Path>, origin_source: Option<&str>, fallback_id: Option<&str>, expected_id: Option<&str>,
 ) -> Result<PluginRecord, String> {
     let nola_manifest_path = explicit_manifest_path.map(Path::to_path_buf).unwrap_or_else(|| src_dir.join("nola-plugin.json"));
     let nola_manifest = read_optional_manifest(&nola_manifest_path, "nola-plugin.json")?;
@@ -2836,6 +2846,7 @@ fn install_staged_plugin_dir(
         .or_else(|| src_dir.file_name().and_then(|s| s.to_str()))
         .unwrap_or("plugin");
     let safe_name = sanitize_plugin_dir_name(raw_id);
+    if expected_id.is_some_and(|id| id != safe_name) { return Err("plugin_scope_mismatch".into()); }
     if safe_name.is_empty() { return Err("could not derive valid plugin directory name".into()); }
 
     if let Some(existing) = store.get_module_record::<PluginRecord>(KIND_PLUGIN, &safe_name).map_err(|e| e.to_string())? {
@@ -2862,11 +2873,21 @@ fn install_staged_plugin_dir(
     let dest_dir = workspace.join(".nola/plugins").join(&safe_name);
     if !path_within_workspace(&workspace, &dest_dir) { return Err("invalid plugin staging directory".into()); }
 
-    let (_file_count, bundle_sha) = stage_plugin_directory(src_dir, &dest_dir)?;
+    let bundle = bundle::Bundle::parse(nola_manifest.as_ref().unwrap_or(&Value::Null), &safe_name, src_dir, &dest_dir)?;
+    bundle::preflight(store, &safe_name, &bundle)?;
+    let previous = store.get_module_record::<PluginRecord>(KIND_PLUGIN, &safe_name).map_err(|e| e.to_string())?;
+    if dest_dir.exists() && !previous.as_ref().is_some_and(|r| Path::new(&r.entry_path).starts_with(&dest_dir)
+        && r.capabilities.iter().any(|cap| cap.starts_with("sha256:"))) {
+        return Err("plugin_directory_conflict".into());
+    }
+    if src_dir.canonicalize().ok().as_ref() == Some(&dest_dir) { return Err("plugin_source_is_destination".into()); }
+    let mut staging = bundle::Staging::new(src_dir, &dest_dir)?;
+    let bundle_sha = staging.digest.clone();
 
     let mut tools = PluginRuntimeSummary::default();
     collect_plugin_tools(primary_manifest, &safe_name, &dest_dir, &mut tools);
     if !tools.errors.is_empty() { return Err(tools.errors.join(", ")); }
+    bundle.validate_servers(&tools.mcp_servers)?;
     let skill_dirs = tools.skill_dirs.clone();
 
     if pkg_manifest.as_ref().and_then(|p| p.get("dependencies")).and_then(Value::as_object).is_some_and(|m| !m.is_empty())
@@ -2891,6 +2912,7 @@ fn install_staged_plugin_dir(
         .to_string();
     let version = primary_manifest["version"].as_str().unwrap_or("0.1.0").to_string();
     let mut capabilities: Vec<String> = nola_manifest.as_ref().map(|m| Args(m).str_list("capabilities")).unwrap_or_default();
+    capabilities.retain(|c| !["source:", "sha256:", "profile:", "runtime:", "harness_registered:", "harness_remove:"].iter().any(|prefix| c.starts_with(prefix)));
     for cap in [format!("runtime:{rt}"), format!("profile:{prof}")] {
         if !capabilities.contains(&cap) { capabilities.push(cap); }
     }
@@ -2928,19 +2950,35 @@ fn install_staged_plugin_dir(
     }.display().to_string();
     let rec = PluginRecord {
         id: safe_name, name, version, entry_path,
-        enabled: nola_manifest.as_ref().and_then(|m| m["enabled"].as_bool()).unwrap_or(true),
+        enabled: previous.map(|r| r.enabled).or_else(|| nola_manifest.as_ref().and_then(|m| m["enabled"].as_bool())).unwrap_or(true),
         capabilities,
     };
-    store.with_write_tx(|tx| {
+    let retired = store.with_write_tx(|tx| {
+        let retired = bundle::install(tx, &rec, &installed_tools, &bundle)?;
         tx.put_module_record(KIND_PLUGIN_TOOLS, &rec.id, &installed_tools)?;
-        tx.put_module_record(KIND_PLUGIN, &rec.id, &rec)
+        tx.put_module_record(KIND_PLUGIN, &rec.id, &rec)?;
+        Ok(retired)
     }).map_err(|e| e.to_string())?;
+    staging.commit();
+    bundle::revoke(store, retired).map_err(|e| e.to_string())?;
     Ok(rec)
 }
 
 pub fn install_plugin_package(
     store: &Store, workspace_root: &Path, runtime: &str, profile: &str, source: &str,
 ) -> Result<PluginRecord, String> {
+    install_checked(store, workspace_root, runtime, profile, source, None)
+}
+
+pub fn update_plugin_package(store: &Store, workspace_root: &Path, id: &str) -> Result<PluginRecord, String> {
+    let rec = store.get_module_record::<PluginRecord>(KIND_PLUGIN, id).map_err(|e| e.to_string())?.ok_or("plugin_not_registered")?;
+    let field = |prefix: &str| rec.capabilities.iter().find_map(|cap| cap.strip_prefix(prefix)).ok_or("plugin_source_missing");
+    let source = field("source:")?;
+    if Path::new(source).is_absolute() && !Path::new(source).exists() { return Err("plugin_source_missing".into()); }
+    install_checked(store, workspace_root, field("runtime:")?, field("profile:")?, source, Some(id))
+}
+
+fn install_checked(store: &Store, workspace_root: &Path, runtime: &str, profile: &str, source: &str, expected_id: Option<&str>) -> Result<PluginRecord,String> {
     let src_trimmed = source.trim();
     if src_trimmed.is_empty() { return Err("plugin source must not be empty".into()); }
     let rt = if runtime.trim().is_empty() { "dsh" } else { runtime.trim() };
@@ -2955,7 +2993,7 @@ pub fn install_plugin_package(
     if src_trimmed.contains("://") || normalized_git.is_some() {
         let git_url = normalized_git.as_deref().unwrap_or(src_trimmed);
         let (cloned_dir, repo_hint) = clone_git_plugin_source(store, workspace_root, git_url)?;
-        let res = install_staged_plugin_dir(store, workspace_root, rt, prof, &cloned_dir, None, Some(src_trimmed), Some(&repo_hint));
+        let res = install_staged_plugin_dir(store, workspace_root, rt, prof, &cloned_dir, None, Some(src_trimmed), Some(&repo_hint), expected_id);
         let _ = fs::remove_dir_all(&cloned_dir);
         return res;
     }
@@ -2963,10 +3001,10 @@ pub fn install_plugin_package(
     let src_path = Path::new(src_trimmed);
     if src_path.is_file() {
         let parent = src_path.parent().ok_or_else(|| "plugin manifest has no parent directory".to_string())?;
-        return install_staged_plugin_dir(store, workspace_root, rt, prof, parent, Some(src_path), Some(src_trimmed), None);
+        return install_staged_plugin_dir(store, workspace_root, rt, prof, parent, Some(src_path), Some(src_trimmed), None, expected_id);
     }
     if src_path.is_dir() {
-        return install_staged_plugin_dir(store, workspace_root, rt, prof, src_path, None, Some(src_trimmed), None);
+        return install_staged_plugin_dir(store, workspace_root, rt, prof, src_path, None, Some(src_trimmed), None, expected_id);
     }
     if src_trimmed.starts_with('-') {
         return Err(format!("invalid plugin source '{src_trimmed}': package source must not start with '-'"));
@@ -2984,6 +3022,7 @@ pub fn install_plugin_package(
                 None,
                 Some(src_trimmed),
                 Some(&pkg_hint),
+                expected_id,
             );
             if let Some(work_root) = unpacked_dir.parent().and_then(|p| p.parent()) {
                 if work_root.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("_npm_")) {
@@ -2993,7 +3032,7 @@ pub fn install_plugin_package(
             return res;
         }
         Err(npm_err) => {
-            if find_binary_on_path(rt).is_some() {
+            if expected_id.is_none() && find_binary_on_path(rt).is_some() {
                 let capabilities = vec![format!("runtime:{rt}"), format!("profile:{prof}"), "harness_registered:true".into()];
                 run_harness_package_manager(store, rt, prof, true, src_trimmed)?;
                 let rec = PluginRecord {
@@ -3011,6 +3050,7 @@ pub fn install_plugin_package(
 /// Remove only the package staged by this workspace's installer. Registered
 /// external entry paths remain owned by their source directory.
 pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nola_store::StoreError> {
+    suite.store.with_write_tx(|tx| bundle::check_remove(tx, id))?;
     if let Some(record) = suite.get_record::<PluginRecord>(KIND_PLUGIN, id)? {
         let scope = |prefix: &str| record.capabilities.iter().find_map(|item| item.strip_prefix(prefix));
         let harness_registered = record.entry_path.is_empty()
@@ -3052,8 +3092,14 @@ pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nol
     });
     let _ = cleanup_plugin_sidebar_prefs(&suite.store, id);
     let _ = nola_tools::RuntimeManager::remove_plugin_environment(id);
-    let _ = suite.store.delete_module_record(KIND_PLUGIN_TOOLS, id);
-    suite.delete_record(KIND_PLUGIN, id)
+    let (removed, retired) = suite.store.with_write_tx(|tx| {
+        bundle::check_remove(tx, id)?;
+        let retired = bundle::discard(tx, id)?;
+        tx.delete_module_record(KIND_PLUGIN_TOOLS, id)?;
+        Ok((tx.delete_module_record(KIND_PLUGIN, id)?, retired))
+    })?;
+    bundle::revoke(&suite.store, retired)?;
+    Ok(removed)
 }
 
 /// Normalize the editor and manifest encodings once, then let the typed
@@ -3228,6 +3274,9 @@ fn active_plugin_tools(store: &Store, workspace: &Path) -> Result<Vec<InstalledP
         let package = install_root.join(".nola/plugins").join(&record.id);
         if !package.is_dir() || !path_within_workspace(&install_root, &package) { continue; }
         tools.skill_dirs.retain(|dir| dir.is_dir() && path_within_workspace(&package, dir));
+        if let Some(bundle) = store.get_module_record::<bundle::Bundle>("plugin_bundle", &record.id)? {
+            if !bundle.configured && !bundle.settings.is_empty() { tools.servers.clear(); }
+        }
         active.push(tools);
     }
     Ok(active)
@@ -4004,7 +4053,8 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 arr.iter().filter_map(|l| l["url"].as_str().map(|url| json!({"title": l["title"].as_str().unwrap_or(url), "url": url}))).collect()
             }).unwrap_or_default();
             let enabled = plugin_enabled_state(&records, &id, &folder_name, primary);
-            let pkg_entry = json!({"id": id, "enabled": enabled, "source": source, "pages": if enabled { pages } else { Vec::new() }, "links": if enabled { links } else { Vec::new() }});
+            let configurable = store.and_then(|s| bundle::Bundle::load(s, &id).ok()).is_some_and(|b| !b.settings.is_empty() || !b.providers.is_empty() || !b.sources.is_empty());
+            let pkg_entry = json!({"id": id, "configurable":configurable, "enabled": enabled, "source": source, "pages": if enabled { pages } else { Vec::new() }, "links": if enabled { links } else { Vec::new() }});
             if runtime == "pi" { pi_packages.push(pkg_entry); } else { dsh_packages.push(pkg_entry); }
             discovered_plugins.push(json!({
                 "id": id, "name": name, "version": version,

@@ -461,6 +461,7 @@ fun AndroidBotSettingsSheet(
     var description by remember(botId) { mutableStateOf("") }
     var avatarColor by remember(botId) { mutableStateOf("teal") }
     var avatarImage by remember(botId) { mutableStateOf<String?>(null) }
+    var capabilities by remember(botId) { mutableStateOf(JsonObject(emptyMap())) }
     var tagsText by remember(botId) { mutableStateOf("") }
     var modelOverride by remember(botId) { mutableStateOf("") }
     var reasoningEffort by remember(botId) { mutableStateOf("auto") }
@@ -554,6 +555,7 @@ fun AndroidBotSettingsSheet(
             description = botObj.str("description").orEmpty()
             avatarColor = botObj.str("avatar_color")?.takeIf { it.isNotBlank() } ?: "teal"
             avatarImage = botObj.str("avatar_image")?.takeIf { it.isNotBlank() }
+            capabilities = botObj["capabilities"] as? JsonObject ?: JsonObject(emptyMap())
             val tagsArr = botObj["tags"] as? JsonArray
             tagsText = tagsArr?.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf { t -> t.isNotEmpty() } }
                 ?.joinToString(", ").orEmpty()
@@ -630,9 +632,10 @@ fun AndroidBotSettingsSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
+        // Keep the expanded anchor stable while the loading indicator becomes a long form.
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -738,6 +741,18 @@ fun AndroidBotSettingsSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+
+                androidx.compose.runtime.key(botId) {
+                    BotCapabilitiesEditor(capabilities, { capabilities = it }) {
+                        withContext(Dispatchers.IO) {
+                            checkNotNull(runtime).execute(buildJsonObject {
+                                put("type", "bot_capability_catalog")
+                                if (botId != null) put("bot_id", botId)
+                            }) as JsonObject
+                        }
+                    }
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
 
                 // Dedicated Model Selection for this Bot
@@ -872,6 +887,7 @@ fun AndroidBotSettingsSheet(
                                         put("avatar_color", avatarColor)
                                         put("avatar_image", avatarImage.orEmpty())
                                         put("mobile_accessible", true)
+                                        put("capabilities", capabilities)
                                         put("tags", JsonArray(tags.map(::JsonPrimitive)))
                                         put("model_override", modelOverride.trim())
                                         put("reasoning_effort", if (reasoningEffort == "auto") "" else reasoningEffort)

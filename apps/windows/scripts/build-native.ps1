@@ -41,6 +41,42 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$CargoMetadata.
 $CargoTargetDirectory = [string]$CargoMetadata.target_directory
 $env:NOLA_WINDOWS_CLI_PATH = Join-Path $CargoTargetDirectory "$RustTarget\release\nola.exe"
 
+# Build the unmodified sandbox helper from a pinned archive. No elevation or machine
+# provisioning during packaging. Use only the helper crate, outside the Nola workspace.
+$NativeLock = Get-Content (Join-Path $WindowsRoot "native-lock.json") -Raw | ConvertFrom-Json
+$Revision = [string]$NativeLock.sandboxRuntime.commit
+$SandboxCache = Join-Path $WindowsRoot ".cache\srt-win"
+$Archive = Join-Path $SandboxCache "$Revision.tar.gz"
+New-Item -ItemType Directory -Force -Path $SandboxCache | Out-Null
+if (-not (Test-Path -LiteralPath $Archive)) {
+    $TempDownload = Join-Path $SandboxCache ([guid]::NewGuid().ToString())
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri "https://codeload.github.com/anthropics/sandbox-runtime/tar.gz/$Revision" -OutFile $TempDownload
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $TempDownload).Hash -ne $NativeLock.sandboxRuntime.archiveSha256) {
+            throw "Sandbox runtime archive hash mismatch"
+        }
+        Move-Item -LiteralPath $TempDownload -Destination $Archive
+    } finally {
+        Remove-Item -LiteralPath $TempDownload -ErrorAction SilentlyContinue
+    }
+}
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -ne $NativeLock.sandboxRuntime.archiveSha256) {
+    throw "Sandbox runtime cache hash mismatch"
+}
+$TempSource = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $TempSource | Out-Null
+try {
+    Invoke-Checked tar.exe -xzf $Archive -C $TempSource "sandbox-runtime-$Revision/vendor/srt-win-src" "sandbox-runtime-$Revision/LICENSE"
+    $SourceRoot = Join-Path $TempSource "sandbox-runtime-$Revision"
+    $Manifest = Join-Path $SourceRoot "vendor\srt-win-src\Cargo.toml"
+    Invoke-Checked cargo build --locked --manifest-path $Manifest --target-dir $SandboxCache --release --target $RustTarget --bin srt-win
+    $env:NOLA_SRT_WIN_PATH = Join-Path $SandboxCache "$RustTarget\release\srt-win.exe"
+    $env:NOLA_SRT_LICENSE = Join-Path $SandboxCache "sandbox-runtime.txt"
+    Copy-Item -LiteralPath (Join-Path $SourceRoot "LICENSE") -Destination $env:NOLA_SRT_LICENSE -Force
+} finally {
+    Remove-Item -LiteralPath $TempSource -Recurse -Force
+}
+
 if (-not $BundleLlama) {
     Remove-Item Env:NOLA_LLAMA_SERVER, Env:NOLA_LLAMA_CPP_SOURCE, Env:NOLA_LLAMA_BACKEND, Env:NOLA_LLAMA_COMMIT -ErrorAction SilentlyContinue
     Write-Host "Skipping build-time llama.cpp bundling (on-demand runtime mode). Pass -BundleLlama to embed llama.cpp."
@@ -49,7 +85,6 @@ if (-not $BundleLlama) {
     exit 0
 }
 
-$NativeLock = Get-Content (Join-Path $WindowsRoot "native-lock.json") -Raw | ConvertFrom-Json
 $LlamaRepository = [string]$NativeLock.llamaCpp.repository
 $LlamaVersion = [string]$NativeLock.llamaCpp.release
 $LlamaCommitPrefix = [string]$NativeLock.llamaCpp.commitPrefix

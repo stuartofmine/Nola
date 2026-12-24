@@ -27,6 +27,16 @@ use crate::security_policy::{
     load_explicit_domain_policies, load_security_policy, SecurityPolicySnapshot, ToolDomainDecision,
 };
 
+/// Every interactive conversation uses the same delivery checks and Bot
+/// resolver. Automation and orchestrator workers have their own scopes.
+pub(crate) fn conversation_engine(
+    store: Store, registry: Arc<nola_tools::ToolRegistry>, caller: Arc<dyn nola_engine::ModelCaller>,
+) -> nola_engine::AgentEngine {
+    nola_engine::AgentEngine::new(store, registry, caller)
+        .with_source_delivery_check(crate::check_source_delivery)
+        .with_bot_context(crate::bot_conversation::engine_bot_context)
+}
+
 /// Canonical per-turn resolved policy derived from `SecurityPolicySnapshot`,
 /// `AppliedConfig`, and per-conversation `runtime_state`.
 #[derive(Debug, Clone)]
@@ -388,6 +398,7 @@ pub(crate) fn run_external_agent_as_engine_turn<F, S>(
     conv_id: &str,
     backend: &str,
     prompt: &str,
+    recall_query: &str,
     workspace: &Path,
     model: Option<&str>,
     reasoning_effort: Option<&str>,
@@ -459,12 +470,12 @@ where
     if let Some(knowledge_block) = crate::web_api::conversation_knowledge_block(store, conv_id) {
         effective_prompt = format!("{}\n\n{effective_prompt}", knowledge_block.text);
     }
-    if let Some(bot_block) = crate::web_api::conversation_bot_context_block(store, conv_id) {
+    if let Some(bot_block) = crate::bot_conversation::external_bot_context(store, conv_id, recall_query, &effective_prompt) {
         effective_prompt = format!("{}\n\n{effective_prompt}", bot_block.text);
     }
 
     let mut reported_model = model.map(ToString::to_string);
-    let enable_mcp_bridge = crate::execution_backends::read_external_agent_mcp_bridge_enabled(store);
+    let enable_mcp_bridge = crate::execution_backends::conversation_mcp_bridge_enabled(store, conv_id);
     if enable_mcp_bridge {
         const NOLA_MCP_HOST_GUIDANCE: &str = "[Nola Host Context]\nYou are running inside Nola with the local `nola` MCP server connected. Because this CLI process exits after the turn, you MUST use the `nola` MCP tools (e.g. `nola.automation_manage` for recurring or one-shot scheduled tasks/reminders, `nola.memory_save`/`nola.memory_search` for long-term memory, `nola.data_source_manage`/`nola.document_search` for data sources, `nola.goal_manage`/`nola.sop_manage` for goals/SOPs, `nola.messaging_manage` for messaging channels) instead of any CLI-local ephemeral automation or memory tools.\n[/Nola Host Context]\n\n";
         effective_prompt = format!("{NOLA_MCP_HOST_GUIDANCE}{effective_prompt}");

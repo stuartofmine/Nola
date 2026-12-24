@@ -9,6 +9,7 @@
 //! - Persists canonical SHA-256 payload-bound idempotent `request_id` receipts.
 //! - Spawns background automation scheduler and drains gracefully on parent-PID exit / signals.
 
+use crate::runtime_state::{get_session_case_insensitive, resolve_canonical_session_id};
 use crate::json_args::{
     pick_bool, pick_i64, pick_str, pick_str_non_empty, pick_u64, pick_val, JsonValueExt, KvExt,
     StorageErrExt,
@@ -1141,6 +1142,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let bots = nola_modules::bots::list_bots_filtered(store, mobile_only, tag);
             Ok(json!({ "bots": bots }))
         }
+        "bot_capability_catalog" => crate::bot_conversation::catalog(store, suite, args),
+        "bot_context_get" => {
+            let raw = args.req_str(&["conversation_id"], "invalid_argument", "missing conversation_id")?;
+            crate::bot_conversation::latest(store, raw, args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false))
+        }
         "bot_get" => {
             let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
             let mobile_client = args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false);
@@ -1155,26 +1161,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             );
             let ws = nola_modules::bots::ensure_writable_bot_workspace(store, &bots_root, &mut bot)
                 .unwrap_or_else(|_| std::path::PathBuf::from(&bot.workspace_path));
-            let docs = nola_modules::bots::read_bot_workspace_docs(&ws);
-            let mut recent_conversations: Vec<Value> = Vec::new();
-            let mut conversation_count: usize = 0;
-            if let Ok(sessions) = store.list_sessions(500) {
-                for s in sessions {
-                    if let Ok(Some(meta)) = store.get_kv(&crate::web_api::session_meta_key(&s.id)) {
-                        if meta.str_non_empty(&["botId", "bot_id"]) == Some(bot.id.as_str()) {
-                            conversation_count += 1;
-                            if recent_conversations.len() < 12 {
-                                recent_conversations.push(json!({
-                                    "conversation_id": s.id,
-                                    "conversationId": s.id,
-                                    "title": s.title,
-                                    "updated_at_ms": s.updated_at_ms,
-                                }));
-                            }
-                        }
-                    }
-                }
-            }
+            let docs = nola_modules::bots::try_read_bot_workspace_docs(&ws).map_err(|e| ("io_error", e))?;
+            let (conversation_count, recent_conversations) =
+                crate::bot_conversation::recent_sessions(store, &bot.id).storage_err()?;
             Ok(json!({
                 "bot": bot,
                 "docs": docs,
@@ -1250,7 +1239,21 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 existing.as_ref().map(|b| b.tags.clone()).unwrap_or_default()
             };
 
+            let mut capabilities = existing.as_ref().map(|b| b.capabilities.clone()).unwrap_or_default();
+            if let Some(patch) = args.get("capabilities") {
+                let invalid = || ("invalid_argument", "invalid_bot_capabilities".to_string());
+                let mut merged = json!(capabilities);
+                for (key, value) in patch.as_object().ok_or_else(invalid)? {
+                    if !value.is_null() && !value.as_array().is_some_and(|ids| ids.len() <= 4096 &&
+                        ids.iter().all(|id| id.as_str().is_some_and(|s| !s.is_empty() && s.trim() == s && s.len() <= 1024))) {
+                        return Err(invalid());
+                    }
+                    merged[key] = value.clone();
+                }
+                capabilities = serde_json::from_value(merged).map_err(|_| invalid())?;
+            }
             let record = nola_modules::bots::BotRecord {
+                capabilities,
                 id,
                 name,
                 description,
@@ -1271,7 +1274,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 .map_err(|e| ("invalid_argument", e))?;
             append_projection_event(store, "__conversations__", json!({"type": "invalidate_projection"}));
             let ws = std::path::PathBuf::from(&saved.workspace_path);
-            let docs = nola_modules::bots::read_bot_workspace_docs(&ws);
+            let docs = nola_modules::bots::try_read_bot_workspace_docs(&ws).map_err(|e| ("io_error", e))?;
             Ok(json!({ "bot": saved, "docs": docs }))
         }
         "bot_delete" => {
@@ -1368,7 +1371,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 created_at_ms: now,
                 updated_at_ms: now,
             };
-            store.upsert_session(&session).map_err(|e| ("storage_error", e.to_string()))?;
             let mut meta = json!({
                 "title": title,
                 "botId": bot.id,
@@ -1392,7 +1394,6 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             if let Some(ref perm) = bot.permission_profile {
                 meta["permissionProfile"] = json!(perm);
             }
-            let _ = store.set_kv(&crate::web_api::session_meta_key(&conv_id), &meta);
             let mut settings = json!({
                 "botId": bot.id,
                 "botName": bot.name,
@@ -1409,7 +1410,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 settings["permissionModeRawValue"] = json!(perm);
                 settings["permissionProfile"] = json!(perm);
             }
-            let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &settings);
+            // Publish the directory revision and its binding in the same commit.
+            store.with_write_tx(|tx| {
+                tx.upsert_session(&session)?;
+                tx.set_kv(&crate::web_api::session_meta_key(&conv_id), &meta)?;
+                tx.set_kv(&format!("conv_settings:{conv_id}"), &settings)
+            }).storage_err()?;
             Ok(json!({
                 "conversation_id": conv_id,
                 "conversationId": conv_id,
@@ -1594,6 +1600,47 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 .map_err(|e| ("invalid_params", e))?;
             Ok(json!({ "ok": true, "plugin_id": plugin_id, "removed": removed }))
         }
+        "plugin_skills_list" => {
+            let skills = nola_modules::skills::discover_skills_detailed(store, &suite.workspace_root, suite.user_home.as_deref());
+            Ok(json!({"skills": skills.into_iter().filter(|s| s["plugin_id"].is_string()).map(|s| json!({
+                "id":s["id"], "plugin_id":s["plugin_id"], "name":s["name"], "description":s["description"],
+                "enabled":s["enabled"], "path":s["path"]
+            })).collect::<Vec<_>>() }))
+        }
+        "plugin_configuration_get" | "plugin_configuration_save" => {
+            use nola_modules::local_models_plugins::bundle::Bundle;
+            let id = args.req_str_non_empty(&["plugin_id"], "invalid_params", "missing plugin_id")?;
+            let invalid = |e| ("invalid_params", e);
+            let mut bundle = Bundle::load(store, id).map_err(invalid)?;
+            if cmd_type == "plugin_configuration_save" {
+                let previous = bundle.clone();
+                bundle.apply(args).map_err(invalid)?;
+                let vault = crate::config::open_vault_for_store(store).map_err(invalid)?;
+                if !bundle.refs.is_empty() && store.get_kv(crate::config::KV_VAULT_PATH).storage_err()?.is_none() {
+                    crate::config::bind_store_vault_path(store, &crate::config::resolve_vault_path_for_store(store)).map_err(invalid)?;
+                }
+                let mut cfg = crate::config::AppliedConfig::default();
+                let mut models = vec![];
+                for spec in &bundle.providers {
+                    let conn = plugin_connection(spec, None);
+                    let extra = cfg.connection_extras.entry(conn.id.clone()).or_default();
+                    extra.name = Some(spec.name.clone());
+                    extra.credential_ref = bundle.bindings.get(&spec.id).and_then(|key| bundle.refs.get(key)).cloned();
+                    let extra = json!(extra);
+                    cfg.llm.connections.push(conn.clone());
+                    let record = crate::model_control::connections::config_connection_to_canonical_record(store, &cfg, &conn);
+                    models.push((json!(conn), extra, record));
+                }
+                if !models.is_empty() { crate::config::validate_config(&cfg).map_err(invalid)?; }
+                // Preserve file-backed connections when the first plugin materializes the applied config.
+                let initial = if !models.is_empty() && store.get_kv(crate::config::KV_APPLIED_CONFIG).storage_err()?.is_none() {
+                    let current = crate::config::load_active_config(store);
+                    Some(crate::config::prepare_config_with_vault(&vault, &current).map_err(invalid)?)
+                } else { None };
+                bundle.commit(store, id, &previous, &models, initial, &vault, args).map_err(invalid)?;
+            }
+            Ok(bundle.view(store, id))
+        }
         "plugin_model_provider_activate" => {
             let provider_id = args.req_str_non_empty(&["provider_id", "id"], "invalid_params", "missing provider_id")?;
             let plugin_filter = args.str_non_empty(&["plugin_id"]);
@@ -1601,22 +1648,14 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let Some(spec) = providers.into_iter().find(|p| {
                 p.id == provider_id && plugin_filter.is_none_or(|pf| p.plugin_id == pf)
             }) else { return Err(("not_found", format!("plugin model provider '{provider_id}' not found"))); };
+            if nola_modules::local_models_plugins::bundle::Bundle::load(store, &spec.plugin_id)
+                .is_ok_and(|b| b.bindings.contains_key(&spec.id)) {
+                return Err(("invalid_params", "plugin_configuration_required".into()));
+            }
             let explicit_key = args.str_non_empty(&["api_key", "apiKey"]).map(ToString::to_string);
             let mut cfg = crate::config::load_active_config(store);
-            let conn_id = format!("plugin:{}:{}", spec.plugin_id, spec.id);
-            let models: Vec<crate::config::ModelEntry> = if spec.models.is_empty() {
-                spec.default_model.iter().map(|mid| crate::config::ModelEntry { id: mid.clone(), ..Default::default() }).collect()
-            } else {
-                spec.models.iter().map(|m| crate::config::ModelEntry {
-                    id: m.id.clone(), context_window: m.context_window, max_output_tokens: m.max_output_tokens,
-                    capabilities: Some(nola_types::ModelCapabilities { reasoning: m.reasoning, tool_calls: m.tool_calls, image_input: m.vision,
-                    ..Default::default() }), ..Default::default()
-                }).collect()
-            };
-            let conn = crate::config::ConnectionConfig {
-                id: conn_id.clone(), endpoint: spec.endpoint.clone(), protocol: Some(spec.protocol.clone()), provider: Some(spec.id.clone()),
-                api_key: explicit_key, api_key_env: spec.api_key_env.clone(), headers: spec.headers.clone(), models,
-            };
+            let conn = plugin_connection(&spec, explicit_key);
+            let conn_id = conn.id.clone();
             if let Some(existing) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) {
                 *existing = conn.clone();
             } else { cfg.llm.connections.push(conn.clone()); }
@@ -1741,7 +1780,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 }
                 let meta = directory.remove(&crate::web_api::session_meta_key(&session.id)).unwrap_or(Value::Null);
                 let settings = directory.remove(&format!("conv_settings:{}", session.id));
-                let settings_json = merge_live_bot_fields_into_settings(
+                let settings_json = crate::bot_conversation::live_settings(
                     store,
                     &meta,
                     settings.and_then(context::settings_json_string),
@@ -1778,11 +1817,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                         overrides.insert(key.to_owned(), json!(nola_modules::source_access::canonical_override(&value).unwrap_or("disabled")));
                     }
                 }
-                let header_settings = merge_live_bot_fields_into_settings(
-                    store,
-                    &meta,
-                    load_conversation_settings_str(store, &sess.id),
-                );
+                let header_settings = context::settings_with_meta(store, &sess.id, &meta);
                 return Ok(json!({
                     "id": sess.id, "title": sess.title, "created_at_ms": sess.created_at_ms, "updated_at_ms": sess.updated_at_ms,
                     "revision": crate::web_api::session_revision(&meta),
@@ -1819,7 +1854,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "load_conversation_settings" => {
             let id = req_conv(args)?;
-            let eff_id = get_session_case_insensitive(store, id).ok().flatten().map(|s| s.id).unwrap_or_else(|| id.to_string());
+            let eff_id = resolve_canonical_session_id(store, id);
             Ok(load_conversation_settings_str(store, &eff_id).map(Value::String).unwrap_or(Value::Null))
         }
         "load_session_projection" => {
@@ -2478,8 +2513,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             append_projection_event(store, "__conversations__", json!({"type": "invalidate_projection", "revision": next_rev}));
             if title.is_none() { return Ok(json!({"title": sess.title, "revision": next_rev, "__committed_revision": next_rev})); }
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
+            let settings = crate::bot_conversation::settings_from_header(store, &conv_json, Some(merged_settings_str));
             if let Some(obj) = conv_json.as_object_mut() {
-                obj.insert("settings_json".into(), json!(merged_settings_str));
+                obj.insert("settings_json".into(), json!(settings));
                 obj.insert("revision".into(), json!(next_rev));
                 obj.insert("__committed_revision".into(), json!(next_rev));
             }
@@ -2627,10 +2663,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 Err(("invalid_permission_profile", message)) => return Err(("invalid_command", message)),
                 Err(error) => return Err(error),
             };
-            let merged_settings_str = load_conversation_settings_str(store, &sess.id).unwrap_or_default();
-            let settings_map = serde_json::from_str::<serde_json::Map<String, Value>>(&merged_settings_str).storage_err()?;
             invalidate_conv_and_list(store, &sess.id, next_cfg);
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
+            let merged_settings_str = context::settings_with_header(store, &sess.id, &conv_json).unwrap_or_default();
+            let settings_map = serde_json::from_str::<serde_json::Map<String, Value>>(&merged_settings_str).storage_err()?;
             if let Some(obj) = conv_json.as_object_mut() {
                 for (k, v) in &settings_map { obj.insert(k.clone(), v.clone()); }
                 obj.insert("settings_json".into(), json!(merged_settings_str));
@@ -2745,8 +2781,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 Err(("revision_conflict", detail)) => return serde_json::from_str(&detail).map_err(|_| ("revision_conflict", detail)),
                 Err(error) => return Err(error),
             };
-            let merged_settings_str = load_conversation_settings_str(store, id).unwrap_or_default();
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
+            let merged_settings_str = context::settings_with_header(store, &sess.id, &conv_json).unwrap_or_default();
             if let Some(obj) = conv_json.as_object_mut() {
                 obj.insert("settings_json".into(), json!(merged_settings_str));
                 obj.insert("configurationRevision".into(), json!(next_cfg));
@@ -3082,42 +3118,14 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let sess_meta = store.get_kv(&crate::web_api::session_meta_key(eff_id)).ok().flatten().unwrap_or_else(|| json!({}));
             let rev = crate::web_api::session_revision(&sess_meta);
             let config_rev = sess_meta.i64_any(&["configurationRevision", "configuration_revision"]).unwrap_or(1).max(1);
-            let mut settings_json = load_conversation_settings_str(store, eff_id);
-            // Mac reads settings_json. Merge authoritative session metadata fields (isPinned + Bot identity).
-            let bot_id = sess_meta.str_non_empty(&["botId", "bot_id"]).map(str::to_string);
-            let resolved_bot = bot_id.as_deref().and_then(|bid| nola_modules::bots::get_bot(store, bid));
-            let bot_name = resolved_bot.as_ref().map(|b| b.name.clone())
-                .or_else(|| sess_meta.str_non_empty(&["botName", "bot_name"]).map(str::to_string));
-            let bot_avatar_color = resolved_bot.as_ref().and_then(|b| b.avatar_color.clone())
-                .or_else(|| sess_meta.str_non_empty(&["botAvatarColor", "bot_avatar_color"]).map(str::to_string));
-            let bot_avatar_image = resolved_bot.as_ref().and_then(|b| b.avatar_image.clone())
-                .or_else(|| sess_meta.str_non_empty(&["botAvatarImage", "bot_avatar_image"]).map(str::to_string));
-            let pin = sess_meta.bool_any(&["isPinned"]);
-            if pin.is_some() || bot_id.is_some() {
-                let raw = settings_json.as_deref().unwrap_or("{}");
-                if let Ok(Value::Object(mut fields)) = serde_json::from_str(raw) {
-                    if let Some(pin) = pin {
-                        fields.insert("isPinned".into(), json!(pin));
-                    }
-                    if let Some(ref bid) = bot_id {
-                        fields.insert("botId".into(), json!(bid));
-                    }
-                    if let Some(ref bname) = bot_name {
-                        fields.insert("botName".into(), json!(bname));
-                    }
-                    if let Some(ref bcolor) = bot_avatar_color {
-                        fields.insert("botAvatarColor".into(), json!(bcolor));
-                    }
-                    if let Some(ref bimg) = bot_avatar_image {
-                        fields.insert("botAvatarImage".into(), json!(bimg));
-                    }
-                    if let Some(ref bmodel) = resolved_bot.as_ref().and_then(|b| b.model_override.clone()).filter(|s| !s.trim().is_empty()) {
-                        fields.insert("botModelOverride".into(), json!(bmodel));
-                    }
+            let conv = crate::web_api::session_to_conversation_json(store, &sess);
+            let mut settings_json = context::settings_with_header(store, eff_id, &conv);
+            if let Some(pin) = sess_meta.bool_any(&["isPinned"]) {
+                if let Ok(Value::Object(mut fields)) = serde_json::from_str(settings_json.as_deref().unwrap_or("{}")) {
+                    fields.insert("isPinned".into(), json!(pin));
                     settings_json = Some(Value::Object(fields).to_string());
                 }
             }
-            let conv = crate::web_api::session_to_conversation_json(store, &sess);
             Ok(json!({
                 "id": eff_id, "conversation_id": eff_id, "metadata": meta, "conversation": conv, "revision": rev,
                 "configuration_revision": config_rev, "settings_json": settings_json
@@ -4350,8 +4358,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let owner = args.get("owner");
             let conv_id = args.str_any(&["conversation_id", "id"]).or_else(|| owner.and_then(|o| o.str_any(&["conversation_id", "id"])))
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let mcp_servers = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
-            let data_sources: Vec<Value> = suite.list_records::<Value>("data_source").unwrap_or_default().into_iter()
+            let conv_id = resolve_canonical_session_id(store, conv_id);
+            let limits = nola_store::conversation_access::bot_capabilities(store, &conv_id).storage_err()?;
+            let mcp_servers: Vec<_> = effective_mcp_servers(store, &suite.workspace_root).storage_err()?
+                .into_iter().filter(|s| limits.allows_mcp(&s.id)).collect();
+            let data_sources: Vec<Value> = suite.list_records::<Value>("data_source").storage_err()?.into_iter()
+                .filter(|d| d["deleted_at_ms"].is_null() && limits.data_sources.as_ref().is_none_or(|ids| ids.contains(d.str_or(&["id"], ""))))
                 .map(|d| crate::web_api::normalize_data_source_record(&d)).collect();
             let bound = store.get_kv(&format!("conv_data_sources:{conv_id}")).ok().flatten().unwrap_or_else(|| json!([]));
             Ok(json!({
@@ -5738,117 +5750,19 @@ fn compute_scheduled_automation_occurrences(def_id: Option<&str>, input: &Value,
     out
 }
 
-fn merge_live_bot_fields_into_settings(
-    store: &Store,
-    sess_meta: &Value,
-    settings_json: Option<String>,
-) -> Option<String> {
-    let raw = settings_json.as_deref().unwrap_or("{}");
-    let mut fields = match serde_json::from_str::<Value>(raw) {
-        Ok(Value::Object(map)) => map,
-        _ => serde_json::Map::new(),
+fn plugin_connection(spec: &nola_modules::local_models_plugins::PluginModelProviderSpec, explicit_key: Option<String>) -> crate::config::ConnectionConfig {
+    let conn_id = format!("plugin:{}:{}", spec.plugin_id, spec.id);
+    let models: Vec<crate::config::ModelEntry> = if spec.models.is_empty() {
+        spec.default_model.iter().map(|mid| crate::config::ModelEntry { id: mid.clone(), ..Default::default() }).collect()
+    } else {
+        spec.models.iter().map(|m| crate::config::ModelEntry {
+            id: m.id.clone(), context_window: m.context_window, max_output_tokens: m.max_output_tokens,
+            capabilities: Some(nola_types::ModelCapabilities { reasoning: m.reasoning, tool_calls: m.tool_calls, image_input: m.vision,
+            ..Default::default() }), ..Default::default()
+        }).collect()
     };
-    let bot_id = sess_meta
-        .str_non_empty(&["botId", "bot_id"])
-        .map(str::to_string)
-        .or_else(|| {
-            fields
-                .get("botId")
-                .or_else(|| fields.get("bot_id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        });
-    let Some(bot_id) = bot_id else {
-        return settings_json;
-    };
-    let resolved_bot = nola_modules::bots::get_bot(store, &bot_id);
-    let (bot_name, bot_avatar_color, bot_avatar_image, bot_model_override) = if let Some(ref b) = resolved_bot {
-        (
-            Some(b.name.clone()),
-            b.avatar_color.clone().filter(|s| !s.trim().is_empty()),
-            b.avatar_image.clone().filter(|s| !s.trim().is_empty()),
-            b.model_override.clone().filter(|s| !s.trim().is_empty()),
-        )
-    } else {
-        (
-            sess_meta.str_non_empty(&["botName", "bot_name"]).map(str::to_string),
-            sess_meta.str_non_empty(&["botAvatarColor", "bot_avatar_color"]).map(str::to_string),
-            sess_meta.str_non_empty(&["botAvatarImage", "bot_avatar_image"]).map(str::to_string),
-            None,
-        )
-    };
-
-    fields.insert("botId".into(), json!(bot_id));
-    if let Some(bname) = bot_name {
-        fields.insert("botName".into(), json!(bname));
-    } else {
-        fields.remove("botName");
+    crate::config::ConnectionConfig {
+        id: conn_id, endpoint: spec.endpoint.clone(), protocol: Some(spec.protocol.clone()), provider: Some(spec.id.clone()),
+        api_key: explicit_key, api_key_env: spec.api_key_env.clone(), headers: spec.headers.clone(), models,
     }
-    if let Some(bcolor) = bot_avatar_color {
-        fields.insert("botAvatarColor".into(), json!(bcolor));
-    } else {
-        fields.remove("botAvatarColor");
-    }
-    if let Some(bimg) = bot_avatar_image {
-        fields.insert("botAvatarImage".into(), json!(bimg));
-    } else {
-        fields.remove("botAvatarImage");
-    }
-    if let Some(bmodel) = bot_model_override {
-        fields.insert("botModelOverride".into(), json!(bmodel));
-    } else {
-        fields.remove("botModelOverride");
-    }
-    Some(Value::Object(fields).to_string())
-}
-
-fn session_has_bot_binding(store: &Store, id: &str) -> bool {
-    if let Ok(Some(meta)) = store.get_kv(&crate::web_api::session_meta_key(id)) {
-        if meta.str_non_empty(&["botId", "bot_id"]).is_some() {
-            return true;
-        }
-    }
-    if let Ok(Some(raw)) = store.get_kv(&format!("conv_settings:{id}")) {
-        if let Some(s) = context::settings_json_string(raw) {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&s) {
-                if map.get("botId").or_else(|| map.get("bot_id")).and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty()) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-pub(crate) fn resolve_canonical_session_id(store: &Store, id: &str) -> String {
-    get_session_case_insensitive(store, id)
-        .ok()
-        .flatten()
-        .map(|s| s.id)
-        .unwrap_or_else(|| id.to_string())
-}
-
-fn get_session_case_insensitive(store: &Store, id: &str) -> Result<Option<Session>, nola_store::StoreError> {
-    let lower = id.to_ascii_lowercase();
-    let upper = id.to_ascii_uppercase();
-    let mut candidates: Vec<Session> = Vec::new();
-    for key in [id, lower.as_str(), upper.as_str()] {
-        if let Some(s) = store.get_session(key)? {
-            if !candidates.iter().any(|c| c.id == s.id) {
-                candidates.push(s);
-            }
-        }
-    }
-    if candidates.len() <= 1 {
-        return Ok(candidates.into_iter().next());
-    }
-    // If both uppercase and lowercase rows exist (e.g. from an earlier iOS shadow),
-    // always prefer the canonical Bot-bound session.
-    if let Some(pos) = candidates.iter().position(|s| session_has_bot_binding(store, &s.id)) {
-        return Ok(Some(candidates.swap_remove(pos)));
-    }
-    candidates.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
-    Ok(candidates.into_iter().next())
 }

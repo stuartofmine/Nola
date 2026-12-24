@@ -2815,3 +2815,22 @@
 "a2ui.table.search" = "篩選列…";
 "a2ui.table.empty" = "沒有相符的列";
 "a2ui.chart.total" = "總計";
+
+"bot_context_title" = "最近一輪 Bot 上下文";
+"bot_context_trimmed" = "已精簡";
+"bot_context_failed" = "讀取失敗";
+"bot_context_empty" = "暫無上下文記錄";
+"bot_context_tokens" = "估算 Token";
+
+"bot_caps_title" = "Bot 能力";
+"bot_caps_sources" = "資料來源";
+"bot_caps_skills" = "技能";
+"bot_caps_inherit" = "跟隨全域";
+"bot_caps_custom" = "自訂";
+"bot_caps_off" = "關閉";
+"bot_caps_search" = "搜尋名稱或 ID";
+"bot_caps_unavailable" = "暫時無法使用";
+"bot_caps_empty" = "沒有符合的項目";
+"bot_caps_none" = "未選取項目，儲存後將關閉此類能力。";
+"bot_caps_retry" = "載入失敗，重試";
+"bot_caps_hint" = "儲存後從此 Bot 所有對話的下一輪生效，仍受全域權限限制。";

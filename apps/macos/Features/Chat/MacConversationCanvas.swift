@@ -138,9 +138,10 @@ struct MacConversationCanvas: View {
                                 }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
                             }
                         }
-                    } else if model.isSelectedConversationLoading
-                        || (model.isSelectedConversationPendingLoad && model.selectedMessages.isEmpty) {
-                        MacConversationLoadingView()
+                    } else if model.isSelectedConversationPendingLoad && model.selectedMessages.isEmpty {
+                        // Only the model's delayed indicator owns the loading animation.
+                        if model.isSelectedConversationLoading { MacConversationLoadingView() }
+                        else { Color.clear }
                     } else if model.selectedMessages.isEmpty {
                         if modelSetupRequired {
                             modelControls.frame(maxWidth: 520).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)

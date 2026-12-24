@@ -393,11 +393,18 @@ pub(super) fn read_permission_state(store: &Store, conv_id: Option<&str>) -> (St
 }
 
 pub(super) fn load_conversation_settings_str(store: &Store, id: &str) -> Option<String> {
-    store
-        .get_kv(&format!("conv_settings:{id}"))
-        .ok()
-        .flatten()
-        .and_then(settings_json_string)
+    let meta = store.get_kv(&crate::web_api::session_meta_key(id)).ok().flatten().unwrap_or_default();
+    settings_with_meta(store, id, &meta)
+}
+
+pub(super) fn settings_with_meta(store: &Store, id: &str, meta: &Value) -> Option<String> {
+    let raw = store.get_kv(&format!("conv_settings:{id}")).ok().flatten().and_then(settings_json_string);
+    crate::bot_conversation::live_settings(store, meta, raw)
+}
+
+pub(super) fn settings_with_header(store: &Store, id: &str, header: &Value) -> Option<String> {
+    let raw = store.get_kv(&format!("conv_settings:{id}")).ok().flatten().and_then(settings_json_string);
+    crate::bot_conversation::settings_from_header(store, header, raw)
 }
 
 pub(super) fn settings_json_string(value: Value) -> Option<String> {
@@ -664,7 +671,6 @@ fn projection_response(
     store: &Store, sess: &Session, offset: usize, limit: Option<usize>,
     before_ordinal: Option<i64>, strict_projection_v1: bool, window_only: bool,
 ) -> Value {
-    let settings_json = load_conversation_settings_str(store, &sess.id);
     // Read the cursor before the transcript so a racing append cannot stamp an
     // older snapshot with a newer cursor. A rewind also advances this cursor.
     let history_cursor = store.latest_event_sequence(&sess.id).unwrap_or(0);
@@ -705,13 +711,20 @@ fn projection_response(
         let len = rows.len();
         (rows, events, 0, len, None)
     };
-    let mut conv = crate::web_api::session_header_json(store, sess);
-    let revision = conv.i64_any(&["revision"])
-        .unwrap_or(1)
-        .max(1);
-    let configuration_revision = conv.i64_any(&["configurationRevision"])
-        .unwrap_or(1)
-        .max(1);
+    // A strict window only carries messages and revisions. Avoid constructing
+    // an unused directory entry (including its avatar and knowledge payload).
+    let mut conv = if window_only {
+        store.get_kv(&crate::web_api::session_meta_key(&sess.id)).ok().flatten().unwrap_or_default()
+    } else {
+        crate::web_api::session_header_json(store, sess)
+    };
+    let revision = crate::web_api::session_revision(&conv);
+    let configuration_revision = conv.i64_any(&["configurationRevision"]).unwrap_or(1).max(1);
+    let settings_json = if window_only {
+        if strict_projection_v1 { None } else { settings_with_meta(store, &sess.id, &conv) }
+    } else {
+        settings_with_header(store, &sess.id, &conv)
+    };
     let context_usage = context_usage_with_history(store, &sess.id, revision, || {
         estimated_tokens.unwrap_or_else(|| estimate_history_tokens(&raw_messages))
     });

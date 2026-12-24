@@ -118,7 +118,7 @@ private enum AppleBotAvatarImageCache {
         guard let dataURL = dataURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               dataURL.hasPrefix("data:image/"),
               let comma = dataURL.firstIndex(of: ",") else { return nil }
-        let key = NSString(string: String(dataURL.prefix(64)) + ":\(dataURL.count)")
+        let key = dataURL as NSString
         if let cached = cache.object(forKey: key) { return cached }
         let b64 = String(dataURL[dataURL.index(after: comma)...])
         guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
@@ -132,7 +132,7 @@ private enum AppleBotAvatarImageCache {
         guard let dataURL = dataURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               dataURL.hasPrefix("data:image/"),
               let comma = dataURL.firstIndex(of: ",") else { return nil }
-        let key = NSString(string: String(dataURL.prefix(64)) + ":\(dataURL.count)")
+        let key = dataURL as NSString
         if let cached = cache.object(forKey: key) { return cached }
         let b64 = String(dataURL[dataURL.index(after: comma)...])
         guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
@@ -526,5 +526,260 @@ struct AppleReplyAttributionAccentContainer<Content: View>: View {
         } else {
             content()
         }
+    }
+}
+
+/// Read on expansion so sensitive Bot documents stay out of the ordinary transcript.
+struct AppleBotContextDisclosure: View {
+    let revision: String
+    let load: @MainActor () async throws -> AppleBotContextResponse
+    @State private var expanded = false
+    @State private var result: AppleBotContextResponse?
+    @State private var failed = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    if failed {
+                        Label("bot_context_failed", systemImage: "exclamationmark.triangle")
+                    } else if let result {
+                        if let snapshot = result.context {
+                            HStack {
+                                Text("bot_context_tokens")
+                                Text(verbatim: String(snapshot.estimated_tokens)).monospacedDigit()
+                            }
+                            Text(verbatim: "memory.md  \(snapshot.memory_tokens) / \(snapshot.memory_budget)")
+                            if !snapshot.truncated.isEmpty {
+                                Text("bot_context_trimmed") + Text(verbatim: " · " + snapshot.truncated.joined(separator: ", "))
+                            }
+                            if !snapshot.unreadable.isEmpty {
+                                (Text("bot_context_failed") + Text(verbatim: " · " + snapshot.unreadable.joined(separator: ", ")))
+                                    .foregroundStyle(.orange)
+                            }
+                            Text(verbatim: snapshot.text)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("bot_context_empty")
+                        }
+                    } else { ProgressView().controlSize(.small) }
+                }
+                .font(.caption)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .task(id: revision) {
+                    failed = false
+                    result = nil
+                    do {
+                        let value = try await load()
+                        if !Task.isCancelled { result = value }
+                    } catch {
+                        if !Task.isCancelled { failed = true }
+                    }
+                }
+            }
+        } label: { Text("bot_context_title") }
+        .onChange(of: expanded) { _, open in
+            if !open { result = nil; failed = false }
+        }
+    }
+}
+
+nonisolated enum BotCapabilityKind: String, CodingKey, CaseIterable, Sendable {
+    case mcp, data_sources, skills
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .mcp: "MCP"
+        case .data_sources: "bot_caps_sources"
+        case .skills: "bot_caps_skills"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .mcp: "cable.connector"
+        case .data_sources: "cylinder.split.1x2"
+        case .skills: "wand.and.stars"
+        }
+    }
+}
+
+nonisolated struct AppleBotCapabilities: Codable, Sendable, Equatable {
+    private var selections: [BotCapabilityKind: [String]] = [:]
+
+    init() {}
+
+    subscript(kind: BotCapabilityKind) -> [String]? {
+        get { selections[kind] }
+        set { selections[kind] = newValue }
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: BotCapabilityKind.self)
+        for kind in BotCapabilityKind.allCases {
+            selections[kind] = try values.decodeIfPresent([String].self, forKey: kind)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: BotCapabilityKind.self)
+        for kind in BotCapabilityKind.allCases {
+            // Explicit null resets a previous allowlist. Omission preserves it.
+            try values.encode(selections[kind], forKey: kind)
+        }
+    }
+}
+
+nonisolated struct AppleBotCapabilityCatalog: Decodable, Sendable {
+    struct Item: Identifiable, Decodable, Sendable {
+        let id: String
+        let name: String
+        let available: Bool
+    }
+    let mcp: [Item]
+    let data_sources: [Item]
+    let skills: [Item]
+
+    subscript(kind: BotCapabilityKind) -> [Item] {
+        switch kind {
+        case .mcp: mcp
+        case .data_sources: data_sources
+        case .skills: skills
+        }
+    }
+}
+
+struct AppleBotCapabilitiesEditor: View {
+    @Binding var value: AppleBotCapabilities
+    @State var expanded: BotCapabilityKind?
+    let load: @MainActor () async throws -> AppleBotCapabilityCatalog
+    @State private var catalog: AppleBotCapabilityCatalog?
+    @State private var remembered = AppleBotCapabilities()
+    @State private var custom: Set<BotCapabilityKind> = []
+    @State private var query = ""
+    @State private var failed = false
+    @State private var retry = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Environment(\.colorScheme) private var colorScheme
+    private var labelColor: Color { colorScheme == .dark ? .white.opacity(0.94) : .black.opacity(0.88) }
+    private var detailColor: Color { colorScheme == .dark ? .white.opacity(0.72) : .black.opacity(0.63) }
+
+    private enum Mode { case inherit, custom, off }
+
+    private func mode(_ kind: BotCapabilityKind) -> Mode {
+        guard let ids = value[kind] else { return .inherit }
+        return ids.isEmpty && !custom.contains(kind) ? .off : .custom
+    }
+
+    private func choose(_ next: Mode, _ kind: BotCapabilityKind) {
+        if mode(kind) == .custom { remembered[kind] = value[kind] }
+        custom.remove(kind)
+        switch next {
+        case .inherit: value[kind] = nil
+        case .off: value[kind] = []
+        case .custom:
+            custom.insert(kind)
+            value[kind] = remembered[kind] ?? []
+        }
+        query = ""
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("bot_caps_title").font(.headline)
+            ForEach(BotCapabilityKind.allCases, id: \.self) { kind in
+                if kind != .mcp { Divider() }
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                        expanded = expanded == kind ? nil : kind
+                        query = ""
+                    }
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: kind.icon).foregroundStyle(Color.accentColor).frame(width: 22)
+                        Text(kind.title).foregroundStyle(labelColor)
+                        Spacer()
+                        Group {
+                            switch mode(kind) {
+                            case .inherit: Text("bot_caps_inherit")
+                            case .off: Text("bot_caps_off")
+                            case .custom:
+                                HStack(spacing: 4) {
+                                    Text("bot_caps_custom")
+                                    Text("· \(value[kind]?.count ?? 0)")
+                                }
+                            }
+                        }.font(.callout).foregroundStyle(detailColor)
+                        Image(systemName: "chevron.right").font(.caption.weight(.medium))
+                            .rotationEffect(.degrees(expanded == kind ? 90 : 0)).foregroundStyle(detailColor)
+                    }
+                    .frame(minHeight: 36).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if expanded == kind {
+                    Picker(kind.title, selection: Binding(get: { mode(kind) }, set: { choose($0, kind) })) {
+                        Text("bot_caps_inherit").tag(Mode.inherit)
+                        Text("bot_caps_custom").tag(Mode.custom)
+                        Text("bot_caps_off").tag(Mode.off)
+                    }.labelsHidden().pickerStyle(.segmented)
+                    if mode(kind) == .custom {
+                        if let catalog {
+                            choices(kind, catalog[kind])
+                        } else if failed {
+                            Button("bot_caps_retry") { retry += 1 }.buttonStyle(.borderless)
+                        } else {
+                            ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+            Text("bot_caps_hint").font(.footnote).foregroundStyle(detailColor).fixedSize(horizontal: false, vertical: true)
+        }
+        .task(id: expanded == nil ? nil : retry) {
+            guard expanded != nil, catalog == nil else { return }
+            failed = false
+            do { catalog = try await load() }
+            catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+
+    @ViewBuilder private func choices(_ kind: BotCapabilityKind, _ items: [AppleBotCapabilityCatalog.Item]) -> some View {
+        let selected = Set(value[kind] ?? [])
+        let missing = selected.subtracting(items.map(\.id)).sorted()
+        let all = items + missing.map { AppleBotCapabilityCatalog.Item(id: $0, name: $0, available: false) }
+        let visible = all.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query) }
+        if all.count > 5 || !query.isEmpty {
+            TextField("bot_caps_search", text: $query).textFieldStyle(.roundedBorder)
+        }
+        if visible.isEmpty { Text("bot_caps_empty").font(.callout).foregroundStyle(detailColor) }
+        else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visible) { item in
+                        let checked = selected.contains(item.id)
+                        Button {
+                            var ids = selected
+                            if checked { ids.remove(item.id) } else { ids.insert(item.id) }
+                            custom.insert(kind)
+                            value[kind] = ids.sorted()
+                        } label: {
+                            HStack {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                                Text(item.name).lineLimit(1).foregroundStyle(labelColor)
+                                Spacer()
+                                if !item.available { Text("bot_caps_unavailable").font(.caption).foregroundStyle(detailColor) }
+                            }.frame(minHeight: 40).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(!item.available && !checked)
+                            .opacity(item.available || checked ? 1 : 0.65)
+                            .accessibilityAddTraits(checked ? .isSelected : [])
+                            .help(item.id)
+                    }
+                }
+            }.frame(height: CGFloat(min(5, visible.count) * 40))
+        }
+        if selected.isEmpty { Text("bot_caps_none").font(.footnote).foregroundStyle(detailColor) }
     }
 }

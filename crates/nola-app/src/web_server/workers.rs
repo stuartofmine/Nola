@@ -12,11 +12,12 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
 use crate::verify_runtime::{
+    pairing,
     apply_audited_worker_patch, authenticate_worker_token, cancel_verify_run, complete_worker_job,
     create_verify_run, decide_verify_approval, dispatch_verify_jobs, get_verify_run_snapshot,
-    issue_worker_token, list_verify_runs_json, parse_dispatch_specs, pull_next_worker_job,
+    issue_scoped_worker_token, list_verify_runs_json, parse_dispatch_specs, pull_worker_job_scoped,
     record_worker_blob, renew_worker_job, resolve_run_blob_path, summarize_nodes_json,
-    upsert_worker_heartbeat, verify_worker_bundle_access, CreateVerifyRunInput,
+    upsert_worker_heartbeat_scoped, WorkerScope, verify_worker_bundle_access, CreateVerifyRunInput,
     VerifyWorkerTokenRecord, WORKER_TOKEN_PREFIX,
 };
 
@@ -36,7 +37,7 @@ pub(super) fn extract_worker_bearer(req: &Request) -> Option<String> {
 fn map_verify_err(code: &str) -> u16 {
     match code {
         "not_found" => 404,
-        "already_decided" | "epoch_mismatch" | "oid_mismatch" => 409,
+        "invalid_phase" | "stale_lease" | "already_decided" | "epoch_mismatch" | "oid_mismatch" => 409,
         "job_ownership_mismatch" | "worker_token_scope_denied" => 403,
         "payload_too_large" => 413,
         "storage_error" | "internal_error" | "io_error" => 500,
@@ -99,15 +100,52 @@ pub(super) fn handle_worker_route(
     method: &Method,
     path: &str,
     raw_body: &[u8],
+    fingerprint:Option<&str>,
 ) {
+    if !req.secure() && !req.remote_addr().is_some_and(|addr|addr.ip().is_loopback()) {
+        let _=respond_json(req,403,&json!({"error":"worker_tls_required"}));
+        return;
+    }
+    if method == &Method::Post {
+        if let Some(id) = path.strip_prefix("/api/workers/jobs/").and_then(|s|s.strip_suffix("/runner")) {
+            let ticket = header_value(&req,"authorization").and_then(|v|v.strip_prefix("Bearer ")).unwrap_or_default();
+            let body:Value = serde_json::from_slice(raw_body).unwrap_or_default();
+            let res=crate::verify_runtime::model::redeem_ticket(store,id,ticket,&body["model_config"],req.secure(),req.remote_addr().is_some_and(|a|a.ip().is_loopback()),body["proof"].as_str());
+            match res {
+                Ok(val) => {
+                    let bytes=zeroize::Zeroizing::new(serde_json::to_vec(&val).unwrap_or_default());
+                    let response=Response::new(StatusCode(200),vec![],bytes.as_slice(),Some(bytes.len()),None)
+                        .with_header(Header::from_bytes("Content-Type","application/json").unwrap())
+                        .with_header(Header::from_bytes("Cache-Control","no-store").unwrap());
+                    let _=req.respond(response);
+                }
+                Err(e)=>respond_verify_result(req,Err(e)),
+            }
+            return;
+        }
+    }
     let Some(token) = extract_worker_bearer(&req) else {
         let _ = respond_json(req, 401, &json!({ "ok": false, "error": "unauthorized_worker" }));
         return;
     };
-    let Some(worker) = authenticate_worker_token(store, &token) else {
+    let (token,session)=token.split_once('.').unwrap_or((&token,""));
+    let Some(worker) = authenticate_worker_token(store, token) else {
         let _ = respond_json(req, 401, &json!({ "ok": false, "error": "invalid_worker_token" }));
         return;
     };
+    if worker.secure_source.is_some() {
+        if req.secure() && method==&Method::Post && path=="/api/workers/session" {
+            let body=serde_json::from_slice(raw_body).unwrap_or(Value::Null);
+            if let Some(response)=fingerprint.and_then(|cert|pairing::session(store,&worker,&body,cert)){
+                let _=respond_json(req,200,&response);
+            }else{let _=respond_json(req,403,&json!({"error":"worker_identity_denied"}));}
+            return;
+        }
+        if !req.secure() || !pairing::authenticated(store,&worker,session) {
+            let _=respond_json(req,403,&json!({"error":"worker_identity_required"}));
+            return;
+        }
+    }
     dispatch_authenticated_worker_route(req, store, &worker, method, path, raw_body);
 }
 
@@ -122,23 +160,50 @@ fn dispatch_authenticated_worker_route(
     let body: Value = serde_json::from_slice(raw_body).unwrap_or_else(|_| json!({}));
 
     match (method, path) {
+        (Method::Post, p) if p.starts_with("/api/workers/jobs/") && p.ends_with("/bind") && req.secure() => {
+            let id=p.trim_start_matches("/api/workers/jobs/").trim_end_matches("/bind");
+            respond_verify_result(req,crate::verify_runtime::model::bind_runner(store,worker,id,&body));
+        }
         (Method::Post, "/api/workers/heartbeat") => {
             let caps = str_vec(&body["capabilities"]);
             let max_slots = body["max_slots"].as_u64().unwrap_or(1) as usize;
             let busy_slots = body["busy_slots"].as_u64().unwrap_or(0) as usize;
             let lockfile_hashes = str_vec(&body["lockfile_hashes"]);
-            let res = upsert_worker_heartbeat(store, worker, caps, max_slots, busy_slots, lockfile_hashes)
+            let res = body.get("task_scope").map(|scope| serde_json::from_value::<WorkerScope>(scope.clone()))
+                .transpose().map_err(|_| ("invalid_params", "Unknown worker task scope".into()))
+                .and_then(|scope| upsert_worker_heartbeat_scoped(store, worker, caps, max_slots,
+                    busy_slots, lockfile_hashes,
+                    if worker.os=="windows" && (body["command_sandbox"]!="srt-win-v1" || max_slots!=1 || worker.secure_source.is_none()) {
+                        WorkerScope::Models
+                    } else { scope.unwrap_or_default() }, body["model_source"].as_str()))
                 .map(|(node, cancel_job_ids)| {
                     json!({ "ok": true, "node": node, "cancel_job_ids": cancel_job_ids })
                 });
             respond_verify_result(req, res);
         }
         (Method::Post, "/api/workers/jobs/pull") => {
+            let source=body["model_source"].as_str();
+            if (source==Some("delegated") && (!req.secure() || worker.secure_source.as_deref()!=source || body["runner_protocol"]!=3 || body["lease_protocol"]!=2))
+                || (worker.secure_source.is_some() && worker.secure_source.as_deref()!=source) {
+                let _=respond_json(req,403,&json!({"error":"worker_token_scope_denied"}));
+                return;
+            }
             let slot_id = body["slot_id"].as_u64().unwrap_or(0) as usize;
             let lockfile_hashes = str_vec(&body["lockfile_hashes"]);
-            let res = pull_next_worker_job(store, worker, slot_id, &lockfile_hashes)
-                .map(|job| json!({ "ok": true, "job": job }));
+            let res = pull_worker_job_scoped(store, worker, slot_id, &lockfile_hashes, body["lease_protocol"] == 2, body["model_source"].as_str(),body["task_scope"].as_str().unwrap_or("all"))
+                .and_then(|job| {
+                    let mut payload=crate::verify_runtime::model::pull_payload(store,job);
+                    if matches!(body["runner_protocol"].as_u64(),Some(1..=3)) {
+                        crate::verify_runtime::model::issue_ticket(store,&mut payload)?;
+                    }
+                    Ok(payload)
+                });
             respond_verify_result(req, res);
+        }
+        (Method::Post, p) if p.starts_with("/api/workers/jobs/") && p.ends_with("/model") => {
+            let job_id = p.trim_start_matches("/api/workers/jobs/").trim_end_matches("/model");
+            let result = crate::verify_runtime::model::host_infer(store, worker, job_id, body["lease_id"].as_str().unwrap_or_default(), &body["model_config"]);
+            respond_verify_result(req, result);
         }
         (Method::Post, p) if p.starts_with("/api/workers/jobs/") && p.ends_with("/renew") => {
             let job_id = percent_decode_path(
@@ -147,7 +212,7 @@ fn dispatch_authenticated_worker_route(
                     .trim_matches('/'),
             );
             let progress = body["progress"].as_str().map(ToString::to_string);
-            let res = renew_worker_job(store, worker, &job_id, progress)
+            let res = renew_worker_job(store, worker, body["lease_id"].as_str(), &job_id, progress)
                 .map(|(job, cancel)| json!({ "ok": true, "job": job, "cancel": cancel }));
             respond_verify_result(req, res);
         }
@@ -181,7 +246,7 @@ fn dispatch_authenticated_worker_route(
                 );
                 return;
             };
-            let res = record_worker_blob(store, worker, &job_id, name, content_type, &bytes)
+            let res = record_worker_blob(store, worker, body["lease_id"].as_str(), &job_id, name, content_type, &bytes)
                 .map(|artifact| json!({ "ok": true, "artifact": artifact }));
             respond_verify_result(req, res);
         }
@@ -191,10 +256,10 @@ fn dispatch_authenticated_worker_route(
                     .trim_end_matches("/complete")
                     .trim_matches('/'),
             );
-            let status = body["status"].as_str().unwrap_or("completed");
-            let exit_code = body["exit_code"].as_i64().map(|v| v as i32);
+            let status = body["status"].as_str().unwrap_or("failed");
+            let exit_code = body["exit_code"].as_i64().and_then(|v| i32::try_from(v).ok());
             let summary = body["summary"].as_str().unwrap_or("").to_string();
-            let res = complete_worker_job(store, worker, &job_id, status, exit_code, summary)
+            let res = complete_worker_job(store, worker, body["lease_id"].as_str(), &job_id, status, exit_code, summary)
                 .map(|(job, run)| json!({ "ok": true, "job": job, "run": run }));
             respond_verify_result(req, res);
         }
@@ -234,6 +299,7 @@ fn respond_verify_result(req: Request, res: Result<Value, (&'static str, String)
 
 pub(super) fn handle_verify_control_route(
     req: Request,
+    tls: &super::worker_tls::Listener,
     store: &Store,
     default_workspace: &PathBuf,
     method: &Method,
@@ -242,12 +308,44 @@ pub(super) fn handle_verify_control_route(
     crypto_tok: Option<&str>,
 ) {
     match (method, path) {
+        (Method::Get,"/api/verify/tokens")=>respond_verify_result_api(req,pairing::list(store),crypto_tok),
+        (Method::Post,p) if p.starts_with("/api/verify/tokens/") && p.ends_with("/revoke")=>{
+            let id=p.trim_start_matches("/api/verify/tokens/").trim_end_matches("/revoke");
+            let result=pairing::revoke(store,id);
+            if result.is_ok() {
+                if let Ok(mut pending)=tls.invite.lock() {
+                    if pending.as_ref().is_some_and(|i|i.id()==id){*pending=None;}
+                }
+            }
+            respond_verify_result_api(req,result,crypto_tok);
+        }
         (Method::Post, "/api/verify/tokens") => {
             let node_id = body["node_id"].as_str().unwrap_or("");
             let os = body["os"].as_str().unwrap_or("");
             let caps = str_vec(&body["allowed_caps"]);
-            let res = issue_worker_token(store, node_id, os, caps)
-                .map(|(token, record)| json!({ "ok": true, "token": token, "record": record }));
+            let secure=body.get("runner_protocol").is_some() || body.get("model_source").is_some();
+            let source=body["model_source"].as_str();
+            let res=(||{
+                let info=if secure {
+                    if body["runner_protocol"]!= (if source==Some("delegated"){3}else{2}) || !matches!(source,Some("worker"|"host"|"delegated")){
+                        return Err(("invalid_params","Unsupported pairing protocol".into()));
+                    }
+                    if !req.secure() && !req.remote_addr().is_some_and(|addr|addr.ip().is_loopback()) && crypto_tok.is_none(){
+                        return Err(("worker_token_scope_denied","Pair on the host or over an encrypted control connection".into()));
+                    }
+                    tls.start(store).map_err(|_|("internal_error","Worker TLS unavailable".into()))?
+                }else{Value::Null};
+                let (token, record)=issue_scoped_worker_token(store,node_id,os,caps,source.map(str::to_owned))?;
+                let mut data=if secure && body["pairing_method"]=="code_v1" {
+                    let invite=crate::verify_runtime::pair_code::Invite::new(token,info["certificate"].as_str().unwrap_or_default(),&record.token_id)
+                        .ok_or(("internal_error","Pairing unavailable".into()))?;
+                    let data=json!({"ok":true,"code":invite.code(),"record":record});
+                    *tls.invite.lock().map_err(|_|("internal_error","Pairing unavailable".into()))?=Some(invite);
+                    data
+                } else {json!({"ok":true,"token":token,"record":record})};
+                if secure{data["tls"]=info;}
+                Ok(data)
+            })();
             respond_verify_result_api(req, res, crypto_tok);
         }
         (Method::Get, "/api/verify/nodes") => {
@@ -342,7 +440,7 @@ pub(super) fn handle_verify_control_route(
             );
             let epoch = body["epoch"].as_u64().unwrap_or(1) as u32;
             let expected_oid = body["oid"].as_str().unwrap_or("");
-            let action = body["action"].as_str().unwrap_or("APPROVE");
+            let action = body["action"].as_str().unwrap_or("");
             let feedback = body["feedback"].as_str().unwrap_or("").to_string();
             let actor = body["actor"].as_str().unwrap_or("client").to_string();
             let res = decide_verify_approval(store, &run_id, epoch, expected_oid, action, feedback, actor)

@@ -340,6 +340,22 @@ impl ToolRegistry {
         self.execute_scoped(name, ctx, args, &BTreeSet::new())
     }
 
+    pub fn bot_allows(&self, name: &str, limits: &nola_types::conversation_access::BotCapabilities) -> bool {
+        if limits.inherits_all() { return true; }
+        if matches!(name, "document_search" | "data_source_manage" | "data_source_query") && limits.data_sources.as_ref().is_some_and(BTreeSet::is_empty) {
+            return false;
+        }
+        if matches!(name, "github_skill" | "device_github_skill_find" | "device_github_skill_install") && limits.skills.is_some() {
+            return false;
+        }
+        if matches!(name, "skill_load" | "skill_skip") && limits.skills.as_ref().is_some_and(BTreeSet::is_empty) {
+            return false;
+        }
+        let server = self.handlers.get(name).and_then(|h| h.mcp_identity()).map(|(id, ..)| id)
+            .or_else(|| name.strip_prefix("mcp__")?.split_once("__").map(|(id, _)| id));
+        server.is_none_or(|id| limits.allows_mcp(id))
+    }
+
     pub fn execute_scoped(
         &self,
         name: &str,
@@ -347,7 +363,14 @@ impl ToolRegistry {
         args: Value,
         groups: &BTreeSet<String>,
     ) -> ToolExecutionResult {
-        if !groups.is_empty()
+        self.execute_with_capabilities(name, ctx, args, groups, &Default::default())
+    }
+
+    pub fn execute_with_capabilities(
+        &self, name: &str, ctx: &ToolContext, args: Value, groups: &BTreeSet<String>,
+        limits: &nola_types::conversation_access::BotCapabilities,
+    ) -> ToolExecutionResult {
+        if !self.bot_allows(name, limits) || !groups.is_empty()
             && self.handlers.get(name).is_some_and(|handler| {
                 nola_types::conversation_access::spec_blocked(groups, &handler.spec())
             })
@@ -369,7 +392,7 @@ impl ToolRegistry {
             let activate = !query.is_empty() && args.get("activate").and_then(Value::as_bool).unwrap_or(true);
             let mut activate_names = Vec::new();
             let matches: Vec<Value> = self.search_specs(query).into_iter()
-                .filter(|spec| !nola_types::conversation_access::spec_blocked(groups, spec))
+                .filter(|spec| self.bot_allows(&spec.schema.name, limits) && !nola_types::conversation_access::spec_blocked(groups, spec))
                 .filter(|spec| spec.tier != ToolTier::InteractiveOnly || ctx.interactive_user_input)
                 .take(limit)
                 .map(|spec| {
@@ -401,9 +424,9 @@ impl ToolRegistry {
                 ),
             );
         }
-        if name == "code_exec" && !groups.is_empty() {
+        if name == "code_exec" && (!groups.is_empty() || !limits.inherits_all()) {
             let mut scoped = ctx.clone();
-            scoped.available_tool_names.retain(|n| {
+            scoped.available_tool_names.retain(|n| self.bot_allows(n, limits) && {
                 self.handlers.get(n).is_some_and(|h| {
                     !nola_types::conversation_access::spec_blocked(groups, &h.spec())
                 })

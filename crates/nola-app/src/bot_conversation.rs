@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Core-owned Bot bindings, live presentation and turn diagnostics.
+use crate::json_args::{JsonValueExt, StorageErrExt};
+use crate::runtime_state::resolve_canonical_session_id;
+use crate::web_api::session_meta_key;
+use nola_engine::bot_context::BotPrompt;
+use nola_modules::bots::{self, BotRecord};
+use nola_store::{Store, StoreError};
+use serde_json::{json, Value};
+
+/// Metadata wins even if the referenced Bot has been deleted. Retain the
+/// published object-valued settings fallback for existing conversations.
+/// Serialized client preferences alone never authorize document access.
+pub(crate) fn binding_id(
+    get: &dyn Fn(&str) -> Result<Option<Value>, StoreError>,
+    id: &str,
+) -> Result<Option<String>, StoreError> {
+    if let Some(meta) = get(&session_meta_key(id))? {
+        if let Some(bot_id) = bots::metadata_bot_id(&meta) {
+            return Ok(Some(bot_id.to_owned()));
+        }
+    }
+    Ok(get(&format!("conv_settings:{id}"))?
+        .as_ref()
+        .and_then(bots::metadata_bot_id)
+        .map(str::to_owned))
+}
+
+pub fn conversation_bot_record(store: &Store, id: &str) -> Option<BotRecord> {
+    let id = resolve_canonical_session_id(store, id);
+    bound_bot(store, &id)
+}
+
+fn bound_bot(store: &Store, canonical: &str) -> Option<BotRecord> {
+    let id = store
+        .with_kv_snapshot(|get| binding_id(get, canonical))
+        .ok()??;
+    bots::get_bot(store, &id)
+}
+
+/// Keep the existing directory and preview limits. Bound each batch because
+/// older metadata rows may include a full inline avatar.
+pub(crate) fn recent_sessions(
+    store: &Store,
+    bot_id: &str,
+) -> Result<(usize, Vec<Value>), StoreError> {
+    let mut count = 0;
+    let mut recent = Vec::new();
+    for batch in store.list_sessions(500)?.chunks(32) {
+        let keys: Vec<_> = batch.iter().map(|s| session_meta_key(&s.id)).collect();
+        let meta = store.get_kv_batch(&keys)?;
+        for (session, key) in batch.iter().zip(keys) {
+            if meta.get(&key).and_then(bots::metadata_bot_id) != Some(bot_id) {
+                continue;
+            }
+            count += 1;
+            if recent.len() < 12 {
+                recent.push(json!({
+                    "conversation_id": session.id, "conversationId": session.id,
+                    "title": session.title, "updated_at_ms": session.updated_at_ms,
+                }));
+            }
+        }
+    }
+    Ok((count, recent))
+}
+
+/// Never restore a deliberately cleared avatar or model from a stale alias.
+/// Missing records keep the historical display metadata of a deleted Bot.
+#[derive(Default)]
+pub(crate) struct BotIdentity {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub image: Option<String>,
+    pub model: Option<String>,
+}
+
+impl BotIdentity {
+    pub fn resolve(store: &Store, meta: &Value, settings: &Value) -> Self {
+        let Some(id) = bots::metadata_bot_id(meta).or_else(|| bots::metadata_bot_id(settings))
+        else {
+            return Self::default();
+        };
+        if let Some(bot) = bots::get_bot(store, id) {
+            let filled = |s: &String| !s.trim().is_empty();
+            Self {
+                id: Some(bot.id),
+                name: Some(bot.name),
+                color: bot.avatar_color.filter(filled),
+                image: bot.avatar_image.filter(filled),
+                model: bot.model_override.filter(filled),
+            }
+        } else {
+            Self {
+                id: Some(id.to_owned()),
+                name: meta
+                    .str_non_empty(&["botName", "bot_name"])
+                    .map(str::to_owned),
+                color: meta
+                    .str_non_empty(&["botAvatarColor", "bot_avatar_color"])
+                    .map(str::to_owned),
+                image: meta
+                    .str_non_empty(&["botAvatarImage", "bot_avatar_image"])
+                    .map(str::to_owned),
+                model: None,
+            }
+        }
+    }
+}
+
+pub(crate) fn live_settings(store: &Store, meta: &Value, raw: Option<String>) -> Option<String> {
+    merge_settings(raw, |fields| BotIdentity::resolve(store, meta, fields))
+}
+
+/// Use the already projected header so a concurrent edit cannot produce a
+/// different name or avatar in the settings of the very same response.
+pub(crate) fn settings_from_header(
+    store: &Store,
+    header: &Value,
+    raw: Option<String>,
+) -> Option<String> {
+    merge_settings(raw, |fields| {
+        if let Some(id) = bots::metadata_bot_id(header) {
+            BotIdentity {
+                id: Some(id.to_owned()),
+                name: header["botName"].as_str().map(str::to_owned),
+                color: header["botAvatarColor"].as_str().map(str::to_owned),
+                image: header["botAvatarImage"].as_str().map(str::to_owned),
+                model: header["botModelOverride"].as_str().map(str::to_owned),
+            }
+        } else {
+            BotIdentity::resolve(store, header, fields)
+        }
+    })
+}
+
+fn merge_settings(
+    raw: Option<String>,
+    resolve: impl FnOnce(&Value) -> BotIdentity,
+) -> Option<String> {
+    let Ok(mut fields @ Value::Object(_)) = serde_json::from_str(raw.as_deref().unwrap_or("{}"))
+    else {
+        return raw;
+    };
+    let identity = resolve(&fields);
+    if identity.id.is_none() {
+        return raw;
+    }
+    let map = fields.as_object_mut()?;
+    for (key, alias, value) in [
+        ("botId", "bot_id", identity.id),
+        ("botName", "bot_name", identity.name),
+        ("botAvatarColor", "bot_avatar_color", identity.color),
+        ("botAvatarImage", "bot_avatar_image", identity.image),
+        ("botModelOverride", "bot_model_override", identity.model),
+    ] {
+        let had_alias = map.remove(alias).is_some();
+        if let Some(s) = value {
+            if had_alias {
+                map.insert(alias.to_owned(), Value::String(s.clone()));
+            }
+            map.insert(key.to_owned(), Value::String(s));
+        } else {
+            map.remove(key);
+        }
+    }
+    Some(fields.to_string())
+}
+
+fn snapshot_key(id: &str) -> String {
+    format!("bot_context:{id}")
+}
+
+pub(crate) fn latest(
+    store: &Store,
+    raw_id: &str,
+    mobile: bool,
+) -> Result<Value, (&'static str, String)> {
+    let id = resolve_canonical_session_id(store, raw_id);
+    let bot =
+        bound_bot(store, &id).ok_or(("not_found", "Bot conversation not found".to_owned()))?;
+    if mobile && (!bot.enabled || !bot.mobile_accessible) {
+        return Err(("forbidden", "Bot unavailable".to_owned()));
+    }
+    let saved = store
+        .get_kv(&snapshot_key(&id))
+        .storage_err()?
+        .filter(|v| v["conversation_id"] == id && v["bot_id"] == bot.id);
+    Ok(json!({"context":saved.map(|v| v["context"].clone())}))
+}
+
+/// Read-only preview uses the same permission checks without replacing the last turn.
+pub fn conversation_bot_context_block(
+    store: &Store,
+    id: &str,
+) -> Option<nola_types::FrozenSystemBlock> {
+    let (_, context) = project(store, id, "", std::iter::empty())?;
+    Some(context.prompt.combined())
+}
+
+pub fn prepare_turn_bot_context(
+    store: &Store,
+    id: &str,
+    prompt: &str,
+) -> Option<nola_types::FrozenSystemBlock> {
+    external_bot_context(store, id, prompt, prompt)
+}
+
+pub(crate) fn external_bot_context(
+    store: &Store,
+    id: &str,
+    prompt: &str,
+    visible: &str,
+) -> Option<nola_types::FrozenSystemBlock> {
+    Some(resolve_bot_context(store, id, prompt, std::iter::once(visible))?.combined())
+}
+
+pub(crate) fn engine_bot_context(
+    store: &Store,
+    id: &str,
+    prompt: &str,
+    history: &[nola_types::HistoryMessage],
+) -> Option<BotPrompt> {
+    use nola_types::HistoryMessage;
+    let visible = history.iter().filter_map(|message| match message {
+        HistoryMessage::User { content, .. } | HistoryMessage::Assistant { content, .. } => {
+            Some(content.as_str())
+        }
+        HistoryMessage::Tool {
+            payload: nola_types::ToolModelPayload::Text(text),
+            ..
+        } => Some(text.as_str()),
+        HistoryMessage::Tool { .. } => None,
+    });
+    let prompt = crate::turn_attachments::prompt_without_attachments(prompt);
+    resolve_bot_context(store, id, prompt, visible)
+}
+
+fn project<'a>(
+    store: &Store,
+    id: &str,
+    prompt: &str,
+    visible: impl Iterator<Item = &'a str>,
+) -> Option<(String, bots::BotContext)> {
+    let canonical = resolve_canonical_session_id(store, id);
+    let bot = bound_bot(store, &canonical)?;
+    let allowed = nola_store::conversation_access::blocked(store, &canonical)
+        .is_ok_and(|groups| !groups.contains("memory"));
+    Some((
+        canonical,
+        bots::prepare_visible_context(&bot, prompt, visible, allowed),
+    ))
+}
+
+/// Save only the projection, never the query or the history used to deduplicate it.
+fn resolve_bot_context<'a>(
+    store: &Store,
+    id: &str,
+    prompt: &str,
+    visible: impl Iterator<Item = &'a str>,
+) -> Option<BotPrompt> {
+    let (canonical, context) = project(store, id, prompt, visible)?;
+    let bot_id = &context.prompt.bot_id;
+    let snapshot = json!({"bot_id": bot_id, "conversation_id": canonical, "context": context});
+    let key = snapshot_key(&canonical);
+    // A deletion or rebind during document I/O invalidates both the snapshot
+    // and the outgoing prompt. Do not publish either to a different owner.
+    match store.with_write_tx(|tx| {
+        if tx.get_session(&canonical)?.is_none()
+            || binding_id(&|k| tx.get_kv(k), &canonical)?.as_deref() != Some(bot_id)
+            || tx
+                .get_module_record::<Value>(bots::KIND_BOT, bot_id)?
+                .is_none()
+        {
+            return Ok(false);
+        }
+        if tx.get_kv(&key)?.as_ref() != Some(&snapshot) {
+            tx.set_kv(&key, &snapshot)?;
+        }
+        Ok(true)
+    }) {
+        Ok(true) => Some(context.prompt),
+        Ok(false) => None,
+        Err(_) => {
+            eprintln!("Could not validate Bot context ownership or save diagnostics");
+            None
+        }
+    }
+}
+
+/// Configuration only. Opening an editor never starts an MCP process or reads source content.
+pub(crate) fn catalog(
+    store: &Store, suite: &nola_modules::ModulesSuite, args: &Value,
+) -> Result<Value, (&'static str, String)> {
+    let workspace = args.str_non_empty(&["bot_id"])
+        .and_then(|id| bots::get_bot(store, id))
+        .map(|b| std::path::PathBuf::from(b.workspace_path))
+        .unwrap_or_else(|| suite.workspace_root.clone());
+    let mut result = json!({});
+    for key in ["mcp", "data_sources", "skills"] {
+        let mut items = std::collections::BTreeMap::new();
+        let mut add = |id: &str, name: &str, available: bool| {
+            if !id.is_empty() {
+                let name = if name.trim().is_empty() { id } else { name };
+                let label = id.strip_prefix("plugin:").and_then(|s| s.split_once(':'))
+                    .map(|(plugin, _)| format!("{name} · {plugin}")).unwrap_or_else(|| name.to_owned());
+                items.insert(id.to_owned(), json!({"id":id,"name":label,"available":available}));
+            }
+        };
+        match key {
+            "mcp" => for server in nola_modules::effective_mcp_servers(store, &workspace).storage_err()? {
+                let supported = !cfg!(any(target_os = "android", target_os = "ios"))
+                    || server.transport != nola_types::McpTransport::Stdio;
+                add(&server.id, &server.name, server.enabled && supported);
+            },
+            "data_sources" => {
+                let access = nola_modules::source_access::SourceAccess::load(store, None, false)?;
+                // Native clients supply localized labels for their built-in device sources.
+                if cfg!(any(target_os = "ios", target_os = "android")) {
+                    for &id in crate::daemon::conversation_access::SYSTEM_SOURCES {
+                        if (cfg!(target_os = "ios") && id == "health:android")
+                            || (cfg!(target_os = "android") && id == "system:health") { continue; }
+                        add(id, id, true);
+                    }
+                }
+                for source in store.list_module_records::<Value>("data_source").storage_err()? {
+                    if source["deleted_at_ms"].is_null() {
+                        add(source.str_or(&["id"], ""), source.str_or(&["title","name"], ""), nola_modules::source_access::source_validation_ready(&source) && access.selection(&source)?.1);
+                    }
+                }
+            }
+            _ => for skill in nola_modules::skills::discover_skills_detailed(store, &workspace, suite.user_home.as_deref()) {
+                let name = skill.str_or(&["name"], "");
+                let label = skill["plugin_id"].as_str().map(|id| format!("{name} · {id}")).unwrap_or_else(|| name.to_owned());
+                add(skill.str_or(&["id"], ""), &label, skill["enabled"].as_bool().unwrap_or(true));
+            },
+        }
+        let mut rows: Vec<_> = items.into_values().collect();
+        rows.sort_by_cached_key(|row| row["name"].as_str().unwrap_or_default().to_lowercase());
+        result[key] = Value::Array(rows);
+    }
+    Ok(result)
+}

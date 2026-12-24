@@ -3027,3 +3027,22 @@
 "a2ui.table.search" = "行を絞り込み…";
 "a2ui.table.empty" = "一致する行がありません";
 "a2ui.chart.total" = "合計";
+
+"bot_context_title" = "直近の Bot コンテキスト";
+"bot_context_trimmed" = "要約済み";
+"bot_context_failed" = "読み込み失敗";
+"bot_context_empty" = "記録されたコンテキストはありません";
+"bot_context_tokens" = "推定トークン数";
+
+"bot_caps_title" = "Bot の機能";
+"bot_caps_sources" = "データソース";
+"bot_caps_skills" = "スキル";
+"bot_caps_inherit" = "共通設定";
+"bot_caps_custom" = "カスタム";
+"bot_caps_off" = "オフ";
+"bot_caps_search" = "名前または ID で検索";
+"bot_caps_unavailable" = "利用不可";
+"bot_caps_empty" = "該当項目なし";
+"bot_caps_none" = "未選択で保存すると、この機能はオフになります。";
+"bot_caps_retry" = "読み込み失敗。再試行";
+"bot_caps_hint" = "保存後、この Bot の全チャットで次のターンから適用されます。共通の権限制限は維持されます。";

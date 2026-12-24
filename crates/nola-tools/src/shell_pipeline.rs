@@ -789,10 +789,11 @@ impl ToolHandler for BashTool {
         let t_err = child.stderr.take().map(|mut s| { let b = Arc::clone(&err_buf); thread::spawn(move || drain_head_tail(&mut s, &b)) });
 
         let deadline = started + Duration::from_secs(timeout_secs);
-        let (mut timed_out, mut cancelled, mut reaped, mut exit_code) = (false, false, false, None::<i32>);
+        let (mut timed_out, mut cancelled, mut reaped) = (false, false, false);
+        let mut exit_code: Option<i32>;
         loop {
             #[cfg(unix)]
-            if child_exited_without_reap(&child) { break; }
+            if child_exited_without_reap(&child) { exit_code = None; break; }
             #[cfg(not(unix))]
             match child.try_wait() {
                 Ok(Some(st)) => { reaped = true; exit_code = Some(st.code().unwrap_or(-1)); break; }

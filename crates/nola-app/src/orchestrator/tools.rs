@@ -40,6 +40,7 @@ fn ensure_work_owned_by_session(store: &Store, ctx: &ToolContext, work_id: &str)
 }
 
 pub fn register_orchestration_tools(registry: &mut ToolRegistry, store: Store) {
+    crate::verify_runtime::register_verification_tool(registry, store.clone());
     registry.register(Arc::new(DispatchExternalWorkTool { store: store.clone() }));
     registry.register(Arc::new(AwaitExternalWorkTool { store: store.clone() }));
     registry.register(Arc::new(SendExternalFollowupTool { store: store.clone() }));

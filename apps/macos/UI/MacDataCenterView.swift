@@ -852,6 +852,7 @@ private struct MacCanonicalDataSourceCard: View {
                 status: statusTitle, diagnostic: contract?.errorMessage ?? source.validation.diagnostic, diagnosticTint: .red
             ) {
                 HStack(spacing: 6) {
+                    MacPluginOrigin(resourceID: source.id)
                     MacDataSourcePolicyMenu(policy: policy, setPolicy: setPolicy)
                     Button(action: openEditor) { Image(systemName: "square.and.pencil").font(.system(size: 11, weight: .medium)) }
                         .macToolbarIcon()

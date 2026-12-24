@@ -261,6 +261,12 @@ struct MacChatInspector: View {
             MacInspectorReviewView(model: model, openReview: openReview)
         case .context:
             MacInspectorContextSummaryView(model: model)
+            if let owner = model.selectedConversationID, model.selectedConversation?.botId != nil {
+                inspectorDivider
+                AppleBotContextDisclosure(revision: String(describing: model.selectedTerminalTranscriptRevision)) {
+                    try await model.botContext(owner)
+                }.id(owner)
+            }
             inspectorDivider
             MacInspectorKnowledgeView(model: model, navigation: navigation)
             inspectorDivider

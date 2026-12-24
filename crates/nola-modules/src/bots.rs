@@ -9,7 +9,8 @@
 //! - **Expert**: Ephemeral on-demand specialist invoked via `@Expert` or subagents.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,13 +24,19 @@ use serde_json::{json, Value};
 use crate::tool_helpers::{deferred_spec, err_tool, ok_json};
 use crate::ModulesSuite;
 
+mod context;
+mod memory;
+pub use context::{
+    prepare_visible_context, read_bot_workspace_docs, render_bot_context_block,
+    try_read_bot_workspace_docs, BotContext,
+};
+
 pub const KIND_BOT: &str = "bot";
 pub const BOT_DOC_SOUL: &str = "soul.md";
 pub const BOT_DOC_AGENTS: &str = "agents.md";
 pub const BOT_DOC_MEMORY: &str = "memory.md";
 
 const MAX_BOT_DOC_BYTES: usize = 256 * 1024;
-const MAX_BOT_CONTEXT_DOC_CHARS: usize = 12_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +93,8 @@ pub struct BotRecord {
     /// User-defined organizational tags for filtering and categorizing Bots.
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub capabilities: nola_types::conversation_access::BotCapabilities,
     #[serde(default)]
     pub created_at_ms: i64,
     #[serde(default)]
@@ -268,14 +277,15 @@ pub fn ensure_bot_workspace_files(
 pub fn read_bot_doc(workspace: &Path, kind: BotDocKind) -> Result<String, String> {
     let path = workspace.join(kind.filename());
     ensure_regular_or_missing(&path)?;
-    match fs::read(&path) {
-        Ok(bytes) => {
-            let capped = if bytes.len() > MAX_BOT_DOC_BYTES {
-                &bytes[..MAX_BOT_DOC_BYTES]
-            } else {
-                &bytes[..]
-            };
-            Ok(String::from_utf8_lossy(capped).into_owned())
+    match fs::File::open(&path) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(MAX_BOT_DOC_BYTES as u64 + 1)
+                .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() > MAX_BOT_DOC_BYTES {
+                return Err(format!("{} exceeds maximum size", kind.filename()));
+            }
+            String::from_utf8(bytes).map_err(|e| e.to_string())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(e) => Err(format!("failed to read {}: {e}", path.display())),
@@ -314,46 +324,6 @@ pub fn append_bot_memory(workspace: &Path, entry: &str) -> Result<String, String
     Ok(updated)
 }
 
-pub fn read_bot_workspace_docs(workspace: &Path) -> BotWorkspaceDocs {
-    BotWorkspaceDocs {
-        soul_md: read_bot_doc(workspace, BotDocKind::Soul).unwrap_or_default(),
-        agents_md: read_bot_doc(workspace, BotDocKind::Agents).unwrap_or_default(),
-        memory_md: read_bot_doc(workspace, BotDocKind::Memory).unwrap_or_default(),
-    }
-}
-
-fn truncate_doc(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.chars().count() <= MAX_BOT_CONTEXT_DOC_CHARS {
-        return trimmed.to_string();
-    }
-    let mut out: String = trimmed.chars().take(MAX_BOT_CONTEXT_DOC_CHARS).collect();
-    out.push_str("\n...[truncated]");
-    out
-}
-
-/// Render the authoritative system-context block injected into every turn of a Bot conversation.
-pub fn render_bot_context_block(bot: &BotRecord, docs: &BotWorkspaceDocs) -> String {
-    let mut sections = Vec::new();
-    sections.push(format!(
-        "You are operating as long-lived Bot **{}** (id: `{}`).\nDedicated Bot workspace: `{}`.\nYour identity (`soul.md`), operating rules (`agents.md`), and durable memory (`memory.md`) live in this workspace. When you learn durable facts, preferences, or decisions worth remembering across sessions, update `memory.md` (via `bot_memory_write` or workspace file tools).",
-        bot.name, bot.id, bot.workspace_path
-    ));
-    let soul = truncate_doc(&docs.soul_md);
-    if !soul.is_empty() {
-        sections.push(format!("<bot_soul file=\"soul.md\">\n{soul}\n</bot_soul>"));
-    }
-    let agents = truncate_doc(&docs.agents_md);
-    if !agents.is_empty() {
-        sections.push(format!("<bot_agents file=\"agents.md\">\n{agents}\n</bot_agents>"));
-    }
-    let memory = truncate_doc(&docs.memory_md);
-    if !memory.is_empty() {
-        sections.push(format!("<bot_memory file=\"memory.md\">\n{memory}\n</bot_memory>"));
-    }
-    format!("<bot_context>\n{}\n</bot_context>", sections.join("\n\n"))
-}
-
 pub fn normalize_bot_tags(raw: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -390,6 +360,14 @@ pub fn list_bots_filtered(store: &Store, mobile_only: bool, tag: Option<&str>) -
         .collect();
     bots.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.name.cmp(&b.name)));
     bots
+}
+
+/// The durable binding lives in conversation metadata. Settings alone must
+/// never grant the workspace tool access to a different Bot.
+pub fn metadata_bot_id(meta: &Value) -> Option<&str> {
+    ["botId", "bot_id"].into_iter().find_map(|key| {
+        meta.get(key)?.as_str().map(str::trim).filter(|id| !id.is_empty())
+    })
 }
 
 pub fn get_bot(store: &Store, bot_id: &str) -> Option<BotRecord> {
@@ -455,9 +433,10 @@ pub fn upsert_bot(
 }
 
 pub fn delete_bot(store: &Store, bot_id: &str) -> Result<bool, String> {
-    store
-        .delete_module_record(KIND_BOT, bot_id)
-        .map_err(|e| e.to_string())
+    store.with_write_tx(|tx| {
+        tx.clear_bot_contexts(bot_id)?;
+        tx.delete_module_record(KIND_BOT, bot_id)
+    }).map_err(|e| e.to_string())
 }
 
 /// Deferred tool allowing a Bot to persist durable notes into its own `memory.md`.
@@ -519,22 +498,8 @@ impl ToolHandler for BotMemoryWriteTool {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let session_bound_bot_id = {
-            let meta_key = format!("conv_meta:{}", ctx.session_id);
-            self.suite
-                .store
-                .get_kv(&meta_key)
-                .ok()
-                .flatten()
-                .and_then(|v| {
-                    v.get("botId")
-                        .or_else(|| v.get("bot_id"))
-                        .and_then(|s| s.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-        };
+        let session_bound_bot_id = self.suite.store.get_kv(&format!("conv_meta:{}", ctx.session_id))
+            .ok().flatten().and_then(|v| metadata_bot_id(&v).map(str::to_owned));
 
         if let Some(ref requested) = explicit_bot_id {
             match session_bound_bot_id.as_deref() {

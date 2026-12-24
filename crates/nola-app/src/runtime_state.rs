@@ -17,6 +17,42 @@ use serde_json::{json, Value};
 
 use crate::web_api::session_meta_key;
 
+fn session_id_variants(id: &str) -> Vec<String> {
+    let mut variants = vec![id.to_owned()];
+    for variant in [id.to_ascii_lowercase(), id.to_ascii_uppercase()] {
+        if !variants.contains(&variant) { variants.push(variant); }
+    }
+    variants
+}
+
+/// Native UUID casing varies. Inspect each distinct candidate once within
+/// the same WAL snapshot, including the Bot binding used to resolve shadows.
+pub(crate) fn get_session_case_insensitive(
+    store: &Store, id: &str,
+) -> Result<Option<nola_types::Session>, nola_store::StoreError> {
+    store.with_read_snapshot(|view| {
+        let mut candidates = Vec::new();
+        for key in session_id_variants(id) {
+            if let Some(session) = view.get_session(&key)? {
+                candidates.push(session);
+            }
+        }
+        if candidates.len() > 1 {
+            for i in 0..candidates.len() {
+                if crate::bot_conversation::binding_id(&|k| view.get_kv(k), &candidates[i].id)?.is_some() {
+                    return Ok(Some(candidates.swap_remove(i)));
+                }
+            }
+            candidates.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
+        }
+        Ok(candidates.into_iter().next())
+    })
+}
+
+pub(crate) fn resolve_canonical_session_id(store: &Store, id: &str) -> String {
+    get_session_case_insensitive(store, id).ok().flatten().map(|s| s.id).unwrap_or_else(|| id.to_owned())
+}
+
 pub(crate) fn parse_execution_backend(value: &Value) -> Option<&'static str> {
     match value.as_str()?.trim() {
         "nola-v2" => Some("nola"),
@@ -50,7 +86,7 @@ pub(crate) fn permission_profile_for_turn(
     conversation_id: &str,
     initial: PermissionProfile,
 ) -> Result<PermissionProfile, nola_store::StoreError> {
-    let conversation_id_owned = crate::daemon::resolve_canonical_session_id(store, conversation_id);
+    let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
     let key = session_meta_key(conversation_id);
     store.with_write_tx(|tx| {
@@ -81,7 +117,7 @@ pub(crate) fn override_permission_profile_for_turn(
     conversation_id: &str,
     profile: PermissionProfile,
 ) -> Result<PermissionProfile, nola_store::StoreError> {
-    let conversation_id_owned = crate::daemon::resolve_canonical_session_id(store, conversation_id);
+    let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
     let key = session_meta_key(conversation_id);
     store.with_write_tx(|tx| {
@@ -108,7 +144,7 @@ pub fn load_conversation_control_state(
     store: &Store,
     conversation_id: &str,
 ) -> ConversationControlState {
-    let conversation_id_owned = crate::daemon::resolve_canonical_session_id(store, conversation_id);
+    let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
     store.with_read_snapshot(|snapshot| read_control(snapshot, conversation_id))
         .unwrap_or_else(|_| ConversationControlState {
@@ -205,7 +241,7 @@ pub fn load_conversation_background_tasks(
     store: &Store,
     conversation_id: &str,
 ) -> Vec<BackgroundTaskSummary> {
-    let conversation_id_owned = crate::daemon::resolve_canonical_session_id(store, conversation_id);
+    let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
     if store.get_session(conversation_id).ok().flatten().is_none() {
         return Vec::new();
@@ -300,6 +336,7 @@ pub fn load_conversation_background_tasks(
             updated_at_ms,
         });
     }
+    tasks.extend(crate::verify_runtime::background_tasks(store, conversation_id));
     tasks.extend(crate::orchestrator::list_background_task_summaries(
         store,
         conversation_id,
@@ -323,7 +360,7 @@ pub fn hydrated_conversation_snapshot(
     runtime: &ConversationRuntime,
     conversation_id: &str,
 ) -> ConversationSnapshot {
-    let conversation_id_owned = crate::daemon::resolve_canonical_session_id(store, conversation_id);
+    let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
     let control = load_conversation_control_state(store, conversation_id);
     let mut snapshot = runtime.snapshot_with_control(conversation_id, control);
@@ -352,7 +389,7 @@ pub(crate) fn patch_control_with_commit(
     patch: &Value,
     commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
-    let conversation_id_owned = crate::daemon::resolve_canonical_session_id(store, conversation_id);
+    let conversation_id_owned = resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
     let field = |snake: &str, camel: &str| patch.get(snake).or_else(|| patch.get(camel));
     let permission = field("permission_profile", "permissionProfile")
@@ -548,33 +585,10 @@ pub(crate) fn configure_with_settings(
     native: Option<&mut dyn FnMut(&mut serde_json::Map<String, Value>)>,
     mut rename: Option<&mut TitleEdit<'_>>,
 ) -> Result<(nola_types::Session, i64), ControlError> {
-    let resolved_id: String = if create.is_none() {
-        let lower = id.to_ascii_lowercase();
-        let upper = id.to_ascii_uppercase();
-        let mut found: Vec<String> = Vec::new();
-        for key in [id, lower.as_str(), upper.as_str()] {
-            if store.get_session(key).ok().flatten().is_some() && !found.iter().any(|k| k == key) {
-                found.push(key.to_string());
-            }
-        }
-        if found.len() > 1 {
-            found
-                .iter()
-                .find(|k| {
-                    store
-                        .get_kv(&session_meta_key(k))
-                        .ok()
-                        .flatten()
-                        .and_then(|m| m.str_non_empty(&["botId", "bot_id"]).map(str::to_string))
-                        .is_some()
-                })
-                .cloned()
-                .unwrap_or_else(|| found.remove(0))
-        } else {
-            found.into_iter().next().unwrap_or_else(|| id.to_string())
-        }
+    let resolved_id = if create.is_none() {
+        resolve_canonical_session_id(store, id)
     } else {
-        id.to_string()
+        id.to_owned()
     };
     let id = resolved_id.as_str();
     let is_native = native.is_some();
@@ -871,16 +885,8 @@ pub fn delete_conversation_control_state(
     conversation_id: &str,
 ) -> Result<(), nola_store::StoreError> {
     let _guard = conversation_commit_guard();
-    let lower = conversation_id.to_ascii_lowercase();
-    let upper = conversation_id.to_ascii_uppercase();
-    let mut seen = Vec::new();
-    for key in [conversation_id, lower.as_str(), upper.as_str()] {
-        if !seen.iter().any(|k| k == key) {
-            seen.push(key.to_string());
-        }
-    }
-    for key in &seen {
-        for owner in store.delete_session_tree(key)? {
+    for key in session_id_variants(conversation_id) {
+        for owner in store.delete_session_tree(&key)? {
             runtime.delete_conversation(&owner);
         }
     }
@@ -893,7 +899,7 @@ pub(crate) fn change_plan(
     change: nola_engine::planning::PlanChange<'_>,
 ) -> Result<Value, (&'static str, String)> {
     let _guard = conversation_commit_guard();
-    let id_owned = crate::daemon::resolve_canonical_session_id(store, id);
+    let id_owned = resolve_canonical_session_id(store, id);
     let id = id_owned.as_str();
     let plan = nola_engine::planning::commit_session_plan(store, id, change)?;
     crate::shared_conversation_runtime()

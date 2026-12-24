@@ -7,6 +7,7 @@
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { navigateWorkspace } from '../lib/workspaceNavigation';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
+    import BotCapabilities, { type Capabilities } from './BotCapabilities.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
 
     const pageLocation = workspacePageLocation();
@@ -27,6 +28,7 @@
         enabled: boolean;
         mobile_accessible?: boolean;
         tags?: string[];
+        capabilities?: Capabilities;
         created_at_ms: number;
         updated_at_ms: number;
     }
@@ -85,6 +87,7 @@
     let formPermissionProfile = $state('');
     let formEnabled = $state(true);
     let formMobileAccessible = $state(false);
+    let formCapabilities = $state<Capabilities>({});
     let formTags = $state<string[]>([]);
     let tagInput = $state('');
     let filterMobileOnly = $state(false);
@@ -155,6 +158,7 @@
             formPermissionProfile = '';
             formEnabled = true;
             formMobileAccessible = false;
+            formCapabilities = {};
             formTags = [];
             return;
         }
@@ -169,6 +173,7 @@
         formPermissionProfile = bot.permission_profile ?? '';
         formEnabled = bot.enabled !== false;
         formMobileAccessible = Boolean(bot.mobile_accessible);
+        formCapabilities = { ...bot.capabilities };
         formTags = [...(bot.tags ?? [])];
     }
 
@@ -238,6 +243,7 @@
     }
 
     function startCreate() {
+        ++selectRequestSeq;
         creating = true;
         selectedBot = null;
         activeTab = 'overview';
@@ -356,6 +362,7 @@
                 enabled: formEnabled,
                 mobile_accessible: formMobileAccessible,
                 tags: formTags,
+                capabilities: formCapabilities,
             };
             const res = await api<{ bot: BotRecord; docs: BotWorkspaceDocs }>('/api/bots', {
                 method: 'POST',
@@ -366,8 +373,8 @@
             docs = res.docs ?? { soul_md: '', agents_md: '', memory_md: '' };
             docDrafts = { ...docs };
             hydrateForm(res.bot);
-            notice = isZh ? 'Bot 已保存，独立工作区与三份核心文档已就绪。' : 'Bot saved and dedicated workspace docs initialized.';
             await loadBots(res.bot.id);
+            notice = isZh ? 'Bot 已保存，独立工作区与三份核心文档已就绪。' : 'Bot saved and dedicated workspace docs initialized.';
         } catch (cause) {
             error = errorMessage(cause);
         } finally {
@@ -683,6 +690,9 @@
                                 <small>{isZh ? '开启后，配对的 iOS / Android 客户端可发现并与此 Bot 对话。' : 'When enabled, paired iOS / Android clients can discover and chat with this Bot.'}</small>
                             </span>
                         </label>
+                        {#key selectedBot?.id}
+                            <BotCapabilities bind:value={formCapabilities} botId={selectedBot?.id} {saving} />
+                        {/key}
                         <details class="bot-advanced" bind:open={advancedOpen}>
                             <summary class="bot-advanced-summary">
                                 <span>{isZh ? '高级设置' : 'Advanced Settings'}</span>

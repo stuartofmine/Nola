@@ -157,10 +157,15 @@ fn tui_launch_opts(db_path: &Path, opts: &CliOptions) -> TuiLaunchOptions {
 
 pub fn run_with_args(args: &[String]) -> Result<u8, String> {
     if let Some(result) = crate::web_server::tailcat_client::run_if_requested(args) { return result.map(|_| 0); }
+    if args == ["--internal-verification-runner"] {
+        return worker_cmd::runner_main();
+    }
     if args.first().map(String::as_str) == Some("worker") {
         let rest = &args[1..];
         if rest.iter().any(|a| a == "--help" || a == "-h") {
             print_command_help("worker");
+            println!("  nola worker [install] --pair IP:PORT --model-source host|worker|delegated\n  nola worker install <pairing flags> [--tasks all|models|commands] [--slots 1..32]\n  nola worker start|stop|status|uninstall\n  nola worker preview --stdin | install --stdin (pairing JSON on stdin)\n  Windows service install requires --account <domain\\user> and an interactive logon password.");
+            println!("  --model-source host    Use the host model via the active job lease (default).\n  --model-source worker  Use the worker model from --config or ~/.nola/config.jsonc (.json).\n  --model-source delegated  Use the host API key in a trusted single-job Runner. Requires --trust from pairing.\n  Only goal-based agent tasks call a model. Commands always run directly.");
             return Ok(0);
         }
         return worker_cmd::handle_worker_cmd(rest);
@@ -766,7 +771,7 @@ const CLI_USAGE: &str = "Nola v2 — Local-First Personal AI Assistant\n\n\
          Usage:\n  \
            nola [--resume] [--session <id>] [-m <model>] [--permission-profile <profile>] [--lang <locale>] [--project <dir>] [--db <path>]\n  \
            nola web [--host 127.0.0.1] [--port 5001] [--web-root <dir>] [--json]\n  \
-           nola worker --host <url> --token <nola_wrk_...> [--os <os>] [--cap <cap>] [--slots <n>] [--work-dir <dir>] [--once]\n  \
+           nola worker --host <url> --token <nola_wrk_...> [--trust <certificate>] [--os <os>] [--cap <cap>] [--slots <n>] [--model-source host|worker|delegated] [--config <file>] [--work-dir <dir>] [--once]\n  \
            nola channel [list | add <telegram|feishu|weixin> ... | approve <id> <code> | remove <id> | run]\n  \
            nola config [init [--force] | check [path] | apply [path] [--dry-run] | example | edit [path]]\n  \
            nola sessions [list | show <id> | delete <id> | backup <dest>]\n  \

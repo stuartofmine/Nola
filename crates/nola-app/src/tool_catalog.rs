@@ -14,11 +14,12 @@ pub(crate) fn local_mcp(
     suite: &ModulesSuite,
     registry: &mut ToolRegistry,
     db: &Path,
+    session: &str,
 ) -> Vec<Arc<dyn ToolHandler>> {
     let vault = nola_store::Vault::open(crate::config::default_vault_path(db))
         .ok()
         .map(Arc::new);
-    register_mcp(suite, registry, &Arc::new(McpManager::new(vault)), None)
+    register_mcp(suite, registry, &Arc::new(McpManager::new(vault)), None, session, false)
 }
 
 /// Return the exact same handlers to the child factory, preserving the server discovery order.
@@ -27,12 +28,22 @@ pub(crate) fn register_mcp(
     registry: &mut ToolRegistry,
     manager: &Arc<McpManager>,
     streaming_cancel: Option<&AtomicBool>,
+    session: &str,
+    mobile: bool,
 ) -> Vec<Arc<dyn ToolHandler>> {
     let mut discovered = Vec::new();
+    let Ok(limits) = nola_store::conversation_access::bot_capabilities(&suite.store, session) else {
+        return discovered;
+    };
     let enabled: Vec<_> = effective_mcp_servers(&suite.store, &suite.workspace_root)
         .unwrap_or_default()
         .into_iter()
-        .filter(|server| server.enabled)
+        .filter(|server| server.enabled && limits.allows_mcp(&server.id))
+        .filter(|server| !mobile || server.transport != nola_types::McpTransport::Stdio)
+        .filter_map(|mut server| {
+            nola_modules::local_models_plugins::bundle::resolve_server(&suite.store, &mut server, || crate::config::open_vault_for_store(&suite.store)).ok()?;
+            Some(server)
+        })
         .collect();
     if enabled.is_empty() {
         return discovered;

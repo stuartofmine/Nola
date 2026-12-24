@@ -3177,3 +3177,22 @@
 "a2ui.table.search" = "Filter rows…";
 "a2ui.table.empty" = "No matching rows";
 "a2ui.chart.total" = "Total";
+
+"bot_context_title" = "Latest Bot context";
+"bot_context_trimmed" = "Condensed";
+"bot_context_failed" = "Read failed";
+"bot_context_empty" = "No context recorded yet";
+"bot_context_tokens" = "Estimated tokens";
+
+"bot_caps_title" = "Bot capabilities";
+"bot_caps_sources" = "Data sources";
+"bot_caps_skills" = "Skills";
+"bot_caps_inherit" = "Use global";
+"bot_caps_custom" = "Custom";
+"bot_caps_off" = "Off";
+"bot_caps_search" = "Search by name or ID";
+"bot_caps_unavailable" = "Unavailable";
+"bot_caps_empty" = "No matching items";
+"bot_caps_none" = "No items selected. Saving will turn this category off.";
+"bot_caps_retry" = "Couldn’t load. Retry";
+"bot_caps_hint" = "Applies from the next turn in all chats with this bot. Global permissions still apply.";

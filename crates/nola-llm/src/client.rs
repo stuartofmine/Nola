@@ -4,6 +4,7 @@
 //! resample, streaming SSE, and optional audit request logging.
 
 use std::fmt;
+use zeroize::Zeroize;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -302,6 +303,37 @@ fn is_io_cancelled(err: &std::io::Error) -> bool {
         .is_some_and(|w| matches!(w, WaitError::Cancelled))
 }
 
+enum RouteAccess<'a> {
+    Shared(&'a ModelRouteConfig),
+    Once(&'a mut ModelRouteConfig),
+}
+
+impl RouteAccess<'_> {
+    fn get(&self) -> &ModelRouteConfig {
+        match self {
+            Self::Shared(route) => route,
+            Self::Once(route) => route,
+        }
+    }
+
+    fn wipe_once(&mut self) {
+        if let Self::Once(route) = self {
+            route.api_key.zeroize();
+        }
+    }
+}
+
+// HTTP header clones share this allocation. Wipe it when the transport releases its last copy.
+struct SensitiveHeader(Vec<u8>);
+
+impl AsRef<[u8]> for SensitiveHeader {
+    fn as_ref(&self) -> &[u8] { &self.0 }
+}
+
+impl Drop for SensitiveHeader {
+    fn drop(&mut self) { self.0.zeroize(); }
+}
+
 impl LlmClient {
     pub fn new(timeout_secs: u64) -> Result<Self, LlmError> {
         let request_timeout = Duration::from_secs(timeout_secs.max(10));
@@ -509,7 +541,7 @@ impl LlmClient {
                 on_delta(delta);
             };
             match self.complete_single_route(
-                candidate,
+                RouteAccess::Shared(candidate),
                 req,
                 call_params,
                 stream,
@@ -549,9 +581,29 @@ impl LlmClient {
         Err(last_err.unwrap_or_else(|| LlmError::Http("unknown llm request failure".into())))
     }
 
+    /// A single HTTP request without retries or fallback. Wipe the caller's key
+    /// as soon as the provider adapter has constructed the authorization headers.
+    pub fn complete_once_with_ephemeral_key(
+        &self,
+        route: &mut ModelRouteConfig,
+        req: &StructuredModelRequest,
+    ) -> Result<NormalizedModelResponse, LlmError> {
+        if self.max_retries != 0 || self.max_timeout_retries != 0 ||
+            matches!(route.protocol, ModelProtocol::SiwcResponses | ModelProtocol::AntigravityAcp)
+        {
+            route.api_key.zeroize();
+            return Err(LlmError::Wire("Ephemeral credentials require a single HTTP attempt".into()));
+        }
+        let result = self.complete_single_route(
+            RouteAccess::Once(route), req, &CallParams::default(), false, &mut |_| {},
+        );
+        route.api_key.zeroize();
+        result
+    }
+
     fn complete_single_route(
         &self,
-        route: &ModelRouteConfig,
+        mut access: RouteAccess<'_>,
         req: &StructuredModelRequest,
         call_params: &CallParams,
         stream: bool,
@@ -560,6 +612,7 @@ impl LlmClient {
         let cancel = call_params.cancel.as_ref();
         check_cancelled(cancel)?;
 
+        let route = access.get();
         let plan = route.connection_id.starts_with("chatgpt-plan:");
         if plan && route.protocol != ModelProtocol::OpenAiResponses {
             return Err(LlmError::Wire("Invalid ChatGPT plan protocol".into()));
@@ -572,6 +625,7 @@ impl LlmClient {
         let mut timeout_retries_used = 0usize;
         for attempt in 0..=self.max_retries {
             check_cancelled(cancel)?;
+            let route = access.get();
             let mut checked;
             let req = if let Some(check) = &call_params.before_send {
                 checked = req.clone();
@@ -618,6 +672,8 @@ impl LlmClient {
                 }
             }
             inject_opencode_routing_headers(&built.url, route, &mut built.headers);
+            access.wipe_once();
+            let route = access.get();
             self.write_audit_snapshot(&built.url, &built.body);
 
             let http = if is_loopback_url(&built.url) {
@@ -633,11 +689,18 @@ impl LlmClient {
                 reqwest::header::CONTENT_TYPE,
                 reqwest::header::HeaderValue::from_static("application/json"),
             );
-            for (k, v) in &built.headers {
+            for (k, v) in std::mem::take(&mut built.headers) {
                 let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
                     .map_err(|e| LlmError::Http(format!("invalid header name '{k}': {e}")))?;
-                let value = reqwest::header::HeaderValue::from_str(v)
+                let sensitive = matches!(name.as_str(), "authorization" | "x-api-key" | "x-goog-api-key");
+                let mut value = if sensitive {
+                    let bytes = bytes::Bytes::from_owner(SensitiveHeader(v.into_bytes()));
+                    reqwest::header::HeaderValue::from_maybe_shared(bytes)
+                } else {
+                    reqwest::header::HeaderValue::from_str(&v)
+                }
                     .map_err(|e| LlmError::Http(format!("invalid header value for '{k}': {e}")))?;
+                value.set_sensitive(sensitive);
                 header_map.insert(name, value);
             }
 

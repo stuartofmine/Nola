@@ -11,7 +11,7 @@ final class MacModelTestRunCancellationCoordinator {
     private let cancelRuntime: @Sendable (String) async -> Void
 
     init(cancelRuntime: @escaping @Sendable (String) async -> Void = { conversationID in
-        await MacAgentHostRuntime.shared.cancel(conversationID: conversationID)
+        MacAgentHostRuntime.shared.cancel(conversationID: conversationID)
     }) {
         self.cancelRuntime = cancelRuntime
     }

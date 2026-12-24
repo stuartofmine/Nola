@@ -1690,4 +1690,21 @@
     <string name="activity_tag_automation">Auto</string>
     <string name="activity_tag_highlight">Fokus</string>
     <string name="chat_queue_error">Warteschlange konnte nicht aktualisiert werden. Bitte neu laden und erneut versuchen.</string>
+    <string name="bot_context_title">Letzter Bot-Kontext</string>
+    <string name="bot_context_trimmed">Gekürzt</string>
+    <string name="bot_context_failed">Lesefehler</string>
+    <string name="bot_context_empty">Noch kein Kontext erfasst</string>
+    <string name="bot_context_tokens">Geschätzte Token</string>
+    <string name="bot_caps_title">Bot-Funktionen</string>
+    <string name="bot_caps_sources">Datenquellen</string>
+    <string name="bot_caps_skills">Skills</string>
+    <string name="bot_caps_inherit">Global</string>
+    <string name="bot_caps_custom">Eigene</string>
+    <string name="bot_caps_off">Aus</string>
+    <string name="bot_caps_search">Name oder ID suchen</string>
+    <string name="bot_caps_unavailable">Nicht verfügbar</string>
+    <string name="bot_caps_empty">Keine passenden Einträge</string>
+    <string name="bot_caps_none">Keine Auswahl. Beim Speichern wird diese Kategorie deaktiviert.</string>
+    <string name="bot_caps_retry">Laden fehlgeschlagen. Erneut versuchen</string>
+    <string name="bot_caps_hint">Gilt ab der nächsten Nachricht in allen Chats dieses Bots. Globale Berechtigungen gelten weiterhin.</string>
 </resources>

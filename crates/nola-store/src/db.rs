@@ -188,6 +188,10 @@ pub struct StoreTx<'a> {
 pub struct StoreSnapshot<'a>(StoreTx<'a>);
 
 impl StoreSnapshot<'_> {
+    pub fn conversation_scope(&self, id: &str) -> Result<crate::conversation_access::Scope, StoreError> {
+        self.0.conversation_scope(id)
+    }
+
     pub fn get_kv(&self, key: &str) -> Result<Option<Value>, StoreError> {
         self.0.get_kv(key)
     }
@@ -609,6 +613,20 @@ fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<McpRecord>, StoreErr
 }
 
 impl StoreTx<'_> {
+    pub(crate) fn bot_capabilities(&self, owner: &str) -> Result<Option<nola_types::conversation_access::BotCapabilities>, StoreError> {
+        query_json_opt(self.tx, "
+            SELECT COALESCE(json_extract(json, '$.capabilities'), '{}')
+            FROM module_records
+            WHERE kind = 'bot' AND id = (
+                SELECT binding FROM (
+                    SELECT key, COALESCE(
+                        CASE WHEN json_type(value_json, '$.botId') = 'text' THEN NULLIF(trim(json_extract(value_json, '$.botId')), '') END,
+                        CASE WHEN json_type(value_json, '$.bot_id') = 'text' THEN NULLIF(trim(json_extract(value_json, '$.bot_id')), '') END
+                    ) AS binding FROM kv WHERE key IN (?1, ?2)
+                ) WHERE binding IS NOT NULL ORDER BY key = ?1 DESC LIMIT 1
+            )", params![format!("conv_meta:{owner}"), format!("conv_settings:{owner}")])
+    }
+
     pub fn upsert_session(&self, session: &Session) -> Result<(), StoreError> {
         let ts = now_ms();
         self.tx.execute(
@@ -851,6 +869,14 @@ impl StoreTx<'_> {
     }
 
     pub fn delete_source_chunks(&self, id: &str) -> Result<usize, StoreError> { delete_source_chunks_tx(self.tx, id) }
+    pub fn clear_bot_contexts(&self, bot_id: &str) -> Result<(), StoreError> {
+        self.tx.execute(
+            "DELETE FROM kv WHERE key >= 'bot_context:' AND key < 'bot_context;'
+             AND json_extract(value_json, '$.bot_id') = ?1", [bot_id],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_module_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
         exec_affected(self.tx, "DELETE FROM module_records WHERE kind = ?1 AND id = ?2", params![kind, id])
     }
@@ -1273,7 +1299,7 @@ impl Store {
             "session_state:", "todos:", "plan:", "product_setting:web_host_chat_session/",
             "current_run:", "embedded_turn:", "prepared_in_place_resend:", "prepared_edited_resend:",
             "session_draft:", "session_meta:", "conv_meta:", "conv_knowledge:",
-            "plan_mode:", "conv_perm:", "conv_settings:",
+            "plan_mode:", "conv_perm:", "conv_settings:", "bot_context:",
         ].iter().map(|prefix| format!("{prefix}{id}")).collect();
         let ts = now_ms();
         let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
@@ -1291,7 +1317,7 @@ impl Store {
             tx.execute(sql, params![id, proj_scope])?;
         }
         tx.execute(
-            "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params_from_iter(kv_keys.iter()),
         )?;
         tx.execute(

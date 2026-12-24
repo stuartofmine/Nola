@@ -1,0 +1,716 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Single-job subprocess. Anonymous stdin carries one framed request and acts as a liveness pipe.
+use super::*;
+use crate::verify_runtime::envelope::{Grant, Recipient};
+use std::io::Write;
+use zeroize::Zeroize;
+
+fn spawn_bounded_pipe_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    sink: Arc<Mutex<Vec<u8>>>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut buf = sink.lock().unwrap();
+                    if buf.len() < MAX_CAPTURED_OUTPUT_BYTES {
+                        let remain = MAX_CAPTURED_OUTPUT_BYTES - buf.len();
+                        buf.extend_from_slice(&chunk[..n.min(remain)]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+// The host supplies the command, never the local sandbox policy.
+fn verification_command(
+    command: &str,
+    repo: &Path,
+    home: &Path,
+    job: &Value,
+    #[cfg(windows)] env: &std::collections::BTreeMap<String, String>,
+    #[cfg(windows)] guard: &mut Option<windows_sandbox::Session>,
+) -> Result<Command, String> {
+    let repo = repo.canonicalize().map_err(|e| e.to_string())?;
+    let home = home.canonicalize().map_err(|e| e.to_string())?;
+    let mut writable = vec![home.clone()];
+    if job["access"] == "read_write" && job["mode"] == "agent_loop" {
+        for path in job["touch_paths"].as_array().ok_or("missing touch paths")? {
+            let rel = nola_engine::normalize_rel_path(path.as_str().ok_or("invalid touch path")?)?;
+            let full = repo.join(&rel);
+            if full.canonicalize().map_err(|e| e.to_string())? != full
+                || nola_engine::verify_gate::is_hard_protected_rel_path(&rel)
+            {
+                return Err("unsafe touch path".into());
+            }
+            writable.push(full);
+        }
+    } else if job["access"] != "read_only" {
+        return Err("unsupported access mode".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut profile = String::from(
+            r#"(version 1)
+(allow default)
+(deny network* file-write* file-read-data)
+(allow file-read-data (literal "/") (subpath "/System") (subpath "/usr") (subpath "/bin")
+ (subpath "/sbin") (subpath "/Library/Developer") (subpath "/Applications/Xcode.app")
+ (subpath "/opt/homebrew") (subpath "/dev") (subpath "/private/etc") (subpath "/private/var/db/dyld"))
+(allow file-write* (literal "/dev/null"))
+"#,
+        );
+        profile.push_str(&format!(
+            "(allow file-read-data (subpath {}))\n",
+            json!(repo)
+        ));
+        for path in writable {
+            profile.push_str(&format!(
+                "(allow file-read-data file-write* (subpath {}))\n",
+                json!(path)
+            ));
+        }
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        cmd.args(["-p", &profile, "/bin/sh", "-c", command]);
+        Ok(cmd)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut cmd = Command::new("bwrap");
+        cmd.args([
+            "--unshare-all",
+            "--die-with-parent",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--tmpfs",
+            "/tmp",
+        ]);
+        for path in [
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/etc/alternatives",
+            "/etc/ld.so.cache",
+        ] {
+            cmd.args(["--ro-bind-try", path, path]);
+        }
+        cmd.arg("--ro-bind").arg(&repo).arg(&repo);
+        for path in writable {
+            cmd.arg("--bind").arg(&path).arg(&path);
+        }
+        cmd.arg("--chdir")
+            .arg(&repo)
+            .args(["--", "/bin/sh", "-c", command]);
+        Ok(cmd)
+    }
+    #[cfg(windows)]
+    {
+        let session = windows_sandbox::Session::open(&repo, writable)?;
+        let cmd = session.command(command, env)?;
+        *guard = Some(session);
+        Ok(cmd)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = command;
+        Err("No supported worker isolation backend on this platform".into())
+    }
+}
+
+use crate::verify_runtime::{model, VerifyJobRecord};
+use nola_tools::process_util::{
+    configure_process_group, kill_process_group, try_wait_process_group,
+};
+
+const MAX_REQUEST: usize = 256 * 1024;
+const MAX_PATCH: usize = 4 * 1024 * 1024;
+const MAX_RESULT: usize = MAX_CAPTURED_OUTPUT_BYTES + MAX_PATCH + 8192;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Request {
+    pin: Option<identity::Pin>,
+    job: Option<Value>,
+    repo: PathBuf,
+    home: PathBuf,
+    host: String,
+    config: Option<PathBuf>,
+}
+
+pub(super) struct Outcome {
+    pub(super) code: Option<i32>,
+    pub(super) summary: String,
+    log: Vec<u8>,
+    patch: Vec<u8>,
+    review: bool,
+}
+
+impl Outcome {
+    pub(super) fn artifacts(&self, slot: usize, os: &str) -> Vec<(String, &'static str, &[u8])> {
+        let mut result = Vec::new();
+        if !self.log.is_empty() {
+            result.push((
+                if self.review {
+                    "review.log".into()
+                } else {
+                    format!("{os}-{slot}.log")
+                },
+                "text/plain",
+                self.log.as_slice(),
+            ));
+        }
+        if !self.patch.is_empty() {
+            result.push(("fix.patch".into(), "text/x-diff", self.patch.as_slice()));
+        }
+        result
+    }
+    fn write(self) -> std::io::Result<()> {
+        let mut stdout = std::io::stdout().lock();
+        let header = serde_json::to_vec(&(self.code, self.summary, self.log.len(), self.review))?;
+        stdout.write_all(&(header.len() as u32).to_be_bytes())?;
+        stdout.write_all(&header)?;
+        stdout.write_all(&self.log)?;
+        stdout.write_all(&self.patch)?;
+        stdout.flush()
+    }
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let n = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        if n > 8188 {
+            return None;
+        }
+        let (code, summary, len, review): (Option<i32>, String, usize, bool) =
+            serde_json::from_slice(bytes.get(4..4 + n)?).ok()?;
+        let rest = &bytes[4 + n..];
+        if len > MAX_CAPTURED_OUTPUT_BYTES || len > rest.len() || rest.len() - len > MAX_PATCH {
+            return None;
+        }
+        Some(Self {
+            code,
+            summary,
+            log: rest[..len].to_vec(),
+            patch: rest[len..].to_vec(),
+            review,
+        })
+    }
+}
+
+pub(super) fn validate_config(cfg: &WorkerCliConfig) -> Result<(), String> {
+    let result = spawn(
+        cfg,
+        None,
+        Path::new(""),
+        Path::new(""),
+        Duration::from_secs(30),
+        &AtomicBool::new(false),
+        &AtomicBool::new(false),
+    )?;
+    if result.code != Some(0) {
+        return Err(result.summary);
+    }
+    Ok(())
+}
+
+pub(super) fn run(
+    cfg: &WorkerCliConfig,
+    job: &Value,
+    repo: &Path,
+    home: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    stop: &AtomicBool,
+) -> Result<Outcome, String> {
+    if let Some(source) = job["model_source"].as_str() {
+        if source != cfg.model_source {
+            return Err("Worker model source mismatch".into());
+        }
+    }
+    let mut task = job.clone();
+    let fields = task.as_object_mut().ok_or("Invalid job")?;
+    for key in ["lease_id", "claimed_token_id", "claimed_by_node_id"] {
+        fields.remove(key);
+    }
+    spawn(cfg, Some(task), repo, home, timeout, cancel, stop)
+}
+
+fn spawn(
+    cfg: &WorkerCliConfig,
+    job: Option<Value>,
+    repo: &Path,
+    home: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    stop: &AtomicBool,
+) -> Result<Outcome, String> {
+    let local = job.as_ref().is_none_or(|j| j["model_source"] == "worker");
+    let req = Request {
+        pin: cfg.pin.clone(),
+        job,
+        repo: repo.into(),
+        home: home.into(),
+        host: cfg.host.clone(),
+        config: if local { cfg.config_path.clone() } else { None },
+    };
+    let mut bytes = serde_json::to_vec(&req).map_err(|_| "Cannot encode runner request")?;
+    if bytes.len() > MAX_REQUEST {
+        return Err("Runner request too large".into());
+    }
+    let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    cmd.arg("--internal-verification-runner")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if local {
+        // The local model configuration can reference provider environment variables.
+        cmd.env_remove("NOLA_WORKER_TOKEN")
+            .env_remove("NOLA_WEB_ACCESS_TOKEN");
+    } else {
+        cmd.env_clear().envs(clean_subprocess_env(home));
+    }
+    configure_process_group(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Cannot launch runner: {e}"))?;
+    let mut pipe = child.stdin.take().unwrap();
+    let started = Instant::now();
+    let mut stdout = child.stdout.take().unwrap();
+    let delegated = req
+        .job
+        .as_ref()
+        .is_some_and(|job| job["model_source"] == "delegated");
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::spawn(move || {
+        if delegated {
+            let mut key = [0; 64];
+            stdout.read_exact(&mut key)?;
+            let _ = tx.send(key);
+        }
+        let mut out = Vec::new();
+        stdout
+            .take((MAX_RESULT + 1) as u64)
+            .read_to_end(&mut out)
+            .map(|_| out)
+    });
+    let sent = pipe
+        .write_all(&(bytes.len() as u32).to_be_bytes())
+        .and_then(|_| pipe.write_all(&bytes));
+    bytes.zeroize();
+    if delegated && sent.is_ok() {
+        // Bind the ticket to the public key returned by this exact child before releasing it.
+        let bound = (|| -> Option<()> {
+            let key = rx.recv_timeout(Duration::from_secs(5)).ok()?;
+            let task = req.job.as_ref()?;
+            let id = task["job_id"].as_str()?;
+            let client = identity::client(Some(cfg.pin.as_ref()?), Duration::from_secs(5)).ok()?;
+            client
+                .post(format!("{}/api/workers/jobs/{id}/bind", cfg.host))
+                .bearer_auth(&cfg.token)
+                .json(&json!({"key":hex::encode(&key[..32]),"recipient":hex::encode(&key[32..]),"ticket":task["runner_ticket"]}))
+                .send()
+                .ok()?
+                .error_for_status()
+                .ok()?;
+            if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                return None;
+            }
+            pipe.write_all(&[1]).ok()
+        })();
+        if bound.is_none() {
+            kill_process_group(&mut child, Duration::ZERO);
+            return Err("Failed to bind trusted runner".into());
+        }
+    }
+    loop {
+        let reason = if sent.is_err() {
+            Some("Runner IPC failed")
+        } else if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+            Some("Runner cancelled")
+        } else if started.elapsed() >= timeout {
+            Some("Verification timed out")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            kill_process_group(&mut child, Duration::from_millis(300));
+            return Err(reason.into());
+        }
+        match try_wait_process_group(&mut child) {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return Err("Runner exited unexpectedly".into()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => {
+                kill_process_group(&mut child, Duration::ZERO);
+                return Err("Runner wait failed".into());
+            }
+        }
+    }
+    drop(pipe);
+    let data = reader
+        .join()
+        .map_err(|_| "Runner IPC failed")?
+        .map_err(|_| "Runner IPC failed")?;
+    Outcome::decode(&data).ok_or_else(|| "Invalid runner result".into())
+}
+
+pub(crate) fn runner_main() -> Result<u8, String> {
+    #[cfg(unix)]
+    unsafe {
+        if libc::getpid() != libc::getpgrp() {
+            return Err("Runner requires a private process group".into());
+        }
+        let limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::setrlimit(libc::RLIMIT_CORE, &limit) != 0 {
+            return Err("Cannot disable runner core dumps".into());
+        }
+    }
+    let mut stdin = std::io::stdin();
+    let mut header = [0; 4];
+    stdin.read_exact(&mut header).map_err(|_| "No supervisor")?;
+    let size = u32::from_be_bytes(header) as usize;
+    if size > MAX_REQUEST {
+        return Err("Invalid frame".into());
+    }
+    let mut buffer = zeroize::Zeroizing::new(vec![0; size]);
+    stdin
+        .read_exact(&mut buffer)
+        .map_err(|_| "Missing request")?;
+    let mut req: Request = serde_json::from_slice(&buffer).map_err(|_| "Invalid request")?;
+    drop(buffer);
+    let mut recipient = None;
+    if let Some(job) = req
+        .job
+        .as_mut()
+        .filter(|job| job["model_source"] == "delegated")
+    {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let id = job["job_id"].as_str().ok_or("Missing job")?;
+        let ticket = job["runner_ticket"].as_str().ok_or("Missing ticket")?;
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::getrandom(&mut *seed).map_err(|_| "Runner randomness unavailable")?;
+        let signer = Ed25519KeyPair::from_seed_unchecked(seed.as_ref())
+            .map_err(|_| "Cannot create runner identity")?;
+        drop(seed);
+        let seed = Recipient::new()?;
+        let public = seed.public();
+        recipient = Some(seed);
+        let mut output = std::io::stdout().lock();
+        output
+            .write_all(signer.public_key().as_ref())
+            .and_then(|_| output.write_all(&public))
+            .and_then(|_| output.flush())
+            .map_err(|_| "No supervisor")?;
+        let mut bound = [0u8; 1];
+        stdin
+            .read_exact(&mut bound)
+            .map_err(|_| "Missing runner binding")?;
+        if bound != [1] {
+            return Err("Runner binding denied".into());
+        }
+        job["proof"] = json!(hex::encode(signer.sign(
+            format!("nola-runner-v3/{id}/{ticket}/{}", hex::encode(public)).as_bytes()
+        )));
+    }
+    std::thread::spawn(move || {
+        // Parent death closes the sole writer. Kill the isolated group, including tool children.
+        let _ = stdin.read(&mut [0; 1]);
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(0, libc::SIGKILL);
+        }
+        std::process::exit(1);
+    });
+    let outcome = execute(req, recipient).unwrap_or_else(|e| Outcome {
+        code: Some(-1),
+        summary: e.chars().take(1024).collect(),
+        log: vec![],
+        patch: vec![],
+        review: false,
+    });
+    outcome.write().map_err(|_| "Cannot return runner result")?;
+    Ok(0)
+}
+
+struct SecretRoute(nola_types::ModelRouteConfig);
+impl Drop for SecretRoute {
+    fn drop(&mut self) {
+        self.0.api_key.zeroize();
+        for value in self.0.headers.values_mut() {
+            value.zeroize();
+        }
+    }
+}
+
+fn execute(req: Request, recipient: Option<Recipient>) -> Result<Outcome, String> {
+    let Some(value) = req.job.as_ref() else {
+        let _route = SecretRoute(model::worker_route(req.config)?);
+        return Ok(Outcome {
+            code: Some(0),
+            summary: String::new(),
+            log: vec![],
+            patch: vec![],
+            review: false,
+        });
+    };
+    let job: VerifyJobRecord = serde_json::from_value(value.clone()).map_err(|_| "Invalid job")?;
+    if job.model_source.is_some() {
+        if job.mode != nola_engine::VerifyTaskMode::AgentLoop || job.command.is_some() {
+            return Err("Invalid model job".into());
+        }
+        return model_job(&req, &job, value, recipient);
+    }
+    let command = job
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !matches!(*s, "" | "true"))
+        .ok_or("Missing verification command")?;
+    let mut env = clean_subprocess_env(&req.home);
+    for key in [
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "CARGO_HOME",
+        "CARGO_TARGET_DIR",
+        "UV_CACHE_DIR",
+    ] {
+        let path = req.home.join(key);
+        fs::create_dir_all(&path).map_err(|_| "Cannot prepare scratch space")?;
+        env.insert(key.into(), path.to_string_lossy().into_owned());
+    }
+    #[cfg(windows)]
+    let mut session = None;
+    let mut cmd = verification_command(
+        command,
+        &req.repo,
+        &req.home,
+        value,
+        #[cfg(windows)]
+        &env,
+        #[cfg(windows)]
+        &mut session,
+    )?;
+    // Inherit the runner PGID. The supervisor reaps the whole group even if this process crashes.
+    let mut child = cmd
+        .current_dir(&req.repo)
+        .stdin(Stdio::null())
+        .env_clear()
+        .envs(env)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Sandbox launch failed: {e}"))?;
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let stdout = spawn_bounded_pipe_reader(child.stdout.take().unwrap(), buf.clone());
+    let stderr = spawn_bounded_pipe_reader(child.stderr.take().unwrap(), buf.clone());
+    let code = child.wait().map_err(|_| "Tool wait failed")?.code();
+    #[cfg(windows)]
+    if let Some(mut guard) = session {
+        guard.close()?;
+    }
+    // A background descendant can keep the pipe open. Never block completion on it.
+    let drain = Instant::now();
+    while !(stdout.is_finished() && stderr.is_finished())
+        && drain.elapsed() < Duration::from_millis(200)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let log = std::mem::take(&mut *buf.lock().unwrap());
+    let summary = String::from_utf8_lossy(&log)
+        .trim()
+        .chars()
+        .take(1024)
+        .collect();
+    let mut patch = Vec::new();
+    if job.access == nola_engine::VerifyAccessMode::ReadWrite && code == Some(0) {
+        let mut diff = Command::new("git")
+            .current_dir(&req.repo)
+            .env_clear()
+            .envs(clean_subprocess_env(&req.home))
+            .args(["diff", "--no-ext-diff", "HEAD"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Cannot launch git diff")?;
+        diff.stdout
+            .take()
+            .unwrap()
+            .take(MAX_PATCH as u64 + 1)
+            .read_to_end(&mut patch)
+            .map_err(|_| "Patch read failed")?;
+        if patch.len() > MAX_PATCH {
+            let _ = diff.kill();
+        }
+        if !diff.wait().is_ok_and(|s| s.success()) || patch.is_empty() || patch.len() > MAX_PATCH {
+            return Err("Invalid fixer patch".into());
+        }
+        nola_engine::audit_git_patch(
+            std::str::from_utf8(&patch).map_err(|_| "Non-text patch")?,
+            &job.touch_paths,
+        )?;
+    }
+    Ok(Outcome {
+        code,
+        summary,
+        log,
+        patch,
+        review: false,
+    })
+}
+
+fn model_job(
+    req: &Request,
+    job: &VerifyJobRecord,
+    value: &Value,
+    recipient: Option<Recipient>,
+) -> Result<Outcome, String> {
+    let source = job.model_source.as_deref().ok_or("Missing model source")?;
+    let mut remote = None;
+    if matches!(source, "host" | "delegated") {
+        if source == "delegated" && (req.pin.is_none() || !model::secure_endpoint(&req.host)) {
+            return Err("Insecure grant transport".into());
+        }
+        let ticket = value["runner_ticket"]
+            .as_str()
+            .ok_or("Host does not support runner tickets")?;
+        let response = identity::client(
+            req.pin.as_ref(),
+            Duration::from_secs(job.hard_timeout_sec.clamp(1, 310)),
+        )?
+        .post(format!(
+            "{}/api/workers/jobs/{}/runner",
+            req.host, job.job_id
+        ))
+        .bearer_auth(ticket)
+        .json(&json!({"model_config":value["model_config"],"proof":value["proof"]}))
+        .send()
+        .map_err(|_| "Runner authorization failed")?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Runner authorization failed ({})",
+                response.status()
+            ));
+        }
+        remote = Some(response);
+    }
+    let (name, output) = if source == "host" {
+        let reply: Value = remote
+            .unwrap()
+            .json()
+            .map_err(|_| "Invalid host model reply")?;
+        let name = value["model_config"]["model"]
+            .as_str()
+            .ok_or("Missing host model")?;
+        if reply["model"] != name {
+            return Err("Unexpected host model".into());
+        }
+        (
+            name.to_owned(),
+            reply["output"]
+                .as_str()
+                .ok_or("Missing host output")?
+                .to_owned(),
+        )
+    } else {
+        let prepared = model::prepare(job, &req.repo, "HEAD")?;
+        match source {
+            "worker" => {
+                let local = SecretRoute(model::worker_route(req.config.clone())?);
+                let output =
+                    model::infer_prepared(&local.0, prepared, Arc::new(AtomicBool::new(false)))?;
+                if !local.0.api_key.is_empty() && output.contains(&local.0.api_key) {
+                    return Err("Model response contains credentials".into());
+                }
+                (local.0.model.clone(), output)
+            }
+            "delegated" => {
+                #[derive(serde::Deserialize)]
+                struct Reply {
+                    grant: Grant,
+                }
+                let mut bytes = Vec::new();
+                remote
+                    .ok_or("Missing grant")?
+                    .take(65537)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| "Cannot receive grant")?;
+                if bytes.len() > 65536 {
+                    return Err("Grant too large".into());
+                }
+                let Reply { grant } =
+                    serde_json::from_slice(&bytes).map_err(|_| "Invalid encrypted grant")?;
+                let seed = recipient.ok_or("Missing runner identity")?;
+                let ticket = value["runner_ticket"].as_str().ok_or("Missing ticket")?;
+                let (mut request, client) = prepared;
+                let output = {
+                    let mut unlocked = grant.open(&seed, &job.job_id, ticket)?;
+                    let route = unlocked.route();
+                    request.max_output_tokens =
+                        route.max_output_tokens.unwrap_or(2048).clamp(1, 4096);
+                    client
+                        .complete_once_with_ephemeral_key(route, &request)
+                        .map_err(|_| "Verification model call failed")?
+                        .content
+                };
+                if output.trim().is_empty() || output.len() > 128 * 1024 {
+                    return Err("Empty or oversized verification model reply".into());
+                }
+                // Reopen only for the exact credential leak check; the key was wiped
+                // before the network wait. Never retain it while processing the reply.
+                let mut check = grant.open(&seed, &job.job_id, ticket)?;
+                if output.contains(&check.route().api_key) {
+                    return Err("Model response contains credentials".into());
+                }
+                (check.route().model.clone(), output)
+            }
+            _ => return Err("Unsupported model source".into()),
+        }
+    };
+    let mut result = Outcome {
+        code: Some(0),
+        summary: format!("{source} · {name} · "),
+        review: true,
+        log: vec![],
+        patch: vec![],
+    };
+    if job.access == nola_engine::VerifyAccessMode::ReadWrite {
+        let mut patch = output
+            .trim()
+            .trim_start_matches("```diff")
+            .trim_end_matches("```")
+            .trim()
+            .to_owned();
+        patch.push('\n');
+        nola_engine::audit_git_patch(&patch, &job.touch_paths)
+            .map_err(|_| "Model patch failed scope audit")?;
+        let mut file =
+            tempfile::NamedTempFile::new_in(&req.home).map_err(|_| "Cannot stage patch")?;
+        file.write_all(patch.as_bytes())
+            .map_err(|_| "Cannot stage patch")?;
+        run_git_local(
+            &req.repo,
+            &[
+                "apply",
+                "--check",
+                file.path().to_str().ok_or("Invalid path")?,
+            ],
+        )
+        .map_err(|_| "Model patch does not apply")?;
+        result.summary.push_str("fix.patch");
+        result.patch = patch.into_bytes();
+    } else {
+        result.summary.extend(output.chars().take(900));
+        result.log = output.into_bytes();
+    }
+    Ok(result)
+}

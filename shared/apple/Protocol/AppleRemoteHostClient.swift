@@ -405,3 +405,23 @@ nonisolated enum AppleSSEFrameParser {
         _ = try await flush()
     }
 }
+
+nonisolated struct AppleBotContextRead: Encodable, Sendable {
+    let type = "bot_context_get"
+    let conversation_id: String
+}
+
+nonisolated struct AppleBotContextResponse: Decodable, Sendable {
+    struct Snapshot: Decodable, Sendable {
+        let text: String
+        let estimated_tokens, memory_tokens, memory_budget: Int
+        let truncated, unreadable: [String]
+    }
+    let context: Snapshot?
+
+    static func remote(_ endpoint: AppleRemoteHostEndpoint, conversationID: String) async throws -> Self {
+        let url = endpoint.url(path: "bots/context/latest", useMobilePrefix: false)
+            .appending(queryItems: [URLQueryItem(name: "conversation_id", value: conversationID)])
+        return try await AppleRemoteHostHTTP.sendDecodable(Self.self, endpoint: endpoint, url: url, timeout: 20)
+    }
+}

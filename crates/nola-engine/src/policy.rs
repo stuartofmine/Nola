@@ -2989,6 +2989,7 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
         ("pty_exec", &["list", "read", "screenshot", "resize", "status", "wait", "poll", "get"]),
         ("workspace_checkpoint", &["list", "diff", "status", "show", "get"]),
         ("task_control", &["", "list", "read", "status", "get", "wait"]),
+        ("verify_work", &["nodes", "status", "wait"]),
         ("agent_message", &["inbox", "wait"]),
         ("cluster_blackboard", &["get", "list"]),
         ("bot_memory_write", &["read"]),

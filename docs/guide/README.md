@@ -1,6 +1,6 @@
 # Nola 使用指南
 
-[English](README.en.md) · [返回首页](../../README.zh-CN.md) · [平台说明](../platforms/README.md)
+[English](README.en.md) · [返回首页](../../README.zh-CN.md) · [平台说明](../platforms/README.md) · [插件包与配置](plugin-bundles.md)
 
 ## 先选任务在哪里运行
 

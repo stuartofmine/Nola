@@ -1690,4 +1690,21 @@
     <string name="activity_tag_automation">Auto</string>
     <string name="activity_tag_highlight">Focus</string>
     <string name="chat_queue_error">Échec de la mise à jour de la file. Actualisez et réessayez.</string>
+    <string name="bot_context_title">Dernier contexte du bot</string>
+    <string name="bot_context_trimmed">Abrégé</string>
+    <string name="bot_context_failed">Échec de lecture</string>
+    <string name="bot_context_empty">Aucun contexte enregistré</string>
+    <string name="bot_context_tokens">Tokens estimés</string>
+    <string name="bot_caps_title">Capacités du bot</string>
+    <string name="bot_caps_sources">Sources de données</string>
+    <string name="bot_caps_skills">Compétences</string>
+    <string name="bot_caps_inherit">Global</string>
+    <string name="bot_caps_custom">Personnaliser</string>
+    <string name="bot_caps_off">Désactiver</string>
+    <string name="bot_caps_search">Rechercher un nom ou ID</string>
+    <string name="bot_caps_unavailable">Indisponible</string>
+    <string name="bot_caps_empty">Aucun résultat</string>
+    <string name="bot_caps_none">Sans sélection, cette catégorie sera désactivée à la sauvegarde.</string>
+    <string name="bot_caps_retry">Échec du chargement. Réessayer</string>
+    <string name="bot_caps_hint">Actif dès le prochain tour dans toutes les discussions de ce bot. Les autorisations globales restent en vigueur.</string>
 </resources>

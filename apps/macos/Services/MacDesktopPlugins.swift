@@ -24,7 +24,14 @@ nonisolated struct MacDesktopPluginLibrary: Decodable, Sendable {
         let source: String
         let pages: [Page]
         let links: [ExternalLink]?
-        var id: String { source }
+        let pluginID: String?
+        let configurable: Bool?
+        let enabled: Bool?
+        enum CodingKeys: String, CodingKey {
+            case source, pages, links, enabled, configurable
+            case pluginID = "id"
+        }
+        var id: String { pluginID ?? source }
     }
     struct Profile: Decodable, Identifiable {
         let runtime: String

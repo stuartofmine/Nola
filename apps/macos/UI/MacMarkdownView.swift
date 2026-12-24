@@ -13,7 +13,7 @@ enum MacMarkdownTypography {
     })
     static var secondaryFont: Font { proseFont(size: secondaryBodySize) }
 
-    private enum Script: CaseIterable {
+    private nonisolated enum Script: CaseIterable {
         case simplified, traditional, japanese, korean
 
         static func resolve(_ text: String) -> Script {
@@ -53,7 +53,7 @@ enum MacMarkdownTypography {
         }
     }
 
-    private struct SerifProseCacheKey: Hashable {
+    private nonisolated struct SerifProseCacheKey: Hashable {
         let sizeTenths: Int
         let bold: Bool
         let script: Script

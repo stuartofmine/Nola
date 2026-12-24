@@ -99,7 +99,7 @@ nonisolated struct MacExtensionItem: Identifiable, Hashable, Sendable {
     }
 
     var isLocallyEditable: Bool {
-        (path != nil || installedSkillID != nil || id.hasPrefix("managed-mcp:")) && source != .connectedHost
+        !id.hasPrefix("plugin:") && !id.hasPrefix("managed-mcp:plugin:") && (path != nil || installedSkillID != nil || id.hasPrefix("managed-mcp:")) && source != .connectedHost
     }
 }
 
@@ -499,9 +499,11 @@ actor MacExtensionsService {
     private let maximumDocumentBytes = 2 * 1_024 * 1_024
     private let fileManager = FileManager.default
 
-    func localExtensions(workspaceURL: URL?, store: MacApplicationPort = .shared) throws -> [MacExtensionItem] {
-        let skills = try store.listSkills()
-        let mcpServers = (try? store.listMCPServers()) ?? []
+    func localExtensions(workspaceURL: URL?, store: MacApplicationPort = .shared,
+                         kinds: Set<MacExtensionItem.Kind> = Set(MacExtensionItem.Kind.allCases)) throws -> [MacExtensionItem] {
+        let includeSkills = kinds.contains(.skill)
+        let skills = includeSkills ? try store.listSkills() : []
+        let mcpServers = kinds.contains(.mcp) ? try store.listMCPServers() : []
         var skillEnabledByID: [String: Bool] = [:]
         for skill in skills {
             skillEnabledByID[skill.id] = skill.enabled
@@ -513,22 +515,30 @@ actor MacExtensionsService {
             let normalized = macExtensionStrippingLegacyDigest(server.id)
             if mcpEnabledByNormalizedID[normalized] == nil { mcpEnabledByNormalizedID[normalized] = server.enabled }
         }
-        var items = try MacBuiltInSkillRegistry.extensionItems(store: store, skills: skills)
+        var items = includeSkills ? try MacBuiltInSkillRegistry.extensionItems(store: store, skills: skills) : []
         if let workspaceURL {
-            items.append(contentsOf: scanSkills(root: workspaceURL, source: .workspace, limit: 120, skillEnabledByID: skillEnabledByID))
-            items.append(contentsOf: scanKnownExtensions(root: workspaceURL, source: .workspace, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID))
+            if includeSkills {
+                items.append(contentsOf: scanSkills(root: workspaceURL, source: .workspace, limit: 120, skillEnabledByID: skillEnabledByID))
+            }
+            items.append(contentsOf: scanKnownExtensions(root: workspaceURL, source: .workspace, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID, kinds: kinds))
         }
         let globalSkills = MacAppEnvironment.shared.skillsDirectory
-        if fileManager.fileExists(atPath: globalSkills.path) {
+        if includeSkills, fileManager.fileExists(atPath: globalSkills.path) {
             items.append(contentsOf: scanSkills(root: globalSkills, source: .global, limit: 80, skillEnabledByID: skillEnabledByID))
         }
-        items.append(contentsOf: scanKnownExtensions(root: fileManager.homeDirectoryForCurrentUser, source: .global, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID))
+        items.append(contentsOf: scanKnownExtensions(root: fileManager.homeDirectoryForCurrentUser, source: .global, mcpEnabledByNormalizedID: mcpEnabledByNormalizedID, kinds: kinds))
         items.append(contentsOf: skills.compactMap { skill in
             guard let source = skill.gitHubSourceURL else { return nil }
             return MacExtensionItem(id: "managed-skill:" + skill.id, kind: .skill, source: .global, title: skill.displayName,
                                     detail: skill.summary.isEmpty ? source.absoluteString : skill.summary, path: nil, isEnabled: skill.enabled)
         })
-        items.append(contentsOf: managedMCPItems(store: store))
+        if includeSkills {
+            items.append(contentsOf: try store.pluginSkills().map { skill in
+                MacExtensionItem(id: "plugin:\(skill.plugin_id):skill:\(skill.id)", kind: .skill, source: .global,
+                                 title: skill.name, detail: skill.description, path: skill.path, isEnabled: skill.enabled)
+            })
+        }
+        items.append(contentsOf: managedMCPItems(mcpServers))
         return deduplicated(items).sorted {
             $0.kind != $1.kind ? $0.kind.rawValue < $1.kind.rawValue : $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
         }
@@ -656,8 +666,8 @@ actor MacExtensionsService {
         return MacExtensionDocument(content: content, url: url, format: documentFormat(for: url, kind: item.kind), isEditable: true)
     }
 
-    private func managedMCPItems(store: MacApplicationPort) -> [MacExtensionItem] {
-        ((try? store.listMCPServers()) ?? []).filter { $0.deletedAtMs == nil && !$0.id.contains(":mcp:") }.map { server in
+    private func managedMCPItems(_ servers: [MacCanonicalMCPServer]) -> [MacExtensionItem] {
+        servers.filter { $0.deletedAtMs == nil && !$0.id.contains(":mcp:") }.map { server in
             MacExtensionItem(id: "managed-mcp:\(server.id)", kind: .mcp, source: .global, title: server.displayName,
                              detail: managedMCPDetail(server), path: nil, isEnabled: server.enabled, mcpSummary: .configured)
         }
@@ -709,13 +719,14 @@ actor MacExtensionsService {
         }
     }
 
-    private func scanKnownExtensions(root: URL, source: MacExtensionItem.Source, mcpEnabledByNormalizedID: [String: Bool]) -> [MacExtensionItem] {
+    private func scanKnownExtensions(root: URL, source: MacExtensionItem.Source, mcpEnabledByNormalizedID: [String: Bool], kinds: Set<MacExtensionItem.Kind>) -> [MacExtensionItem] {
         var items: [MacExtensionItem] = []
-        for relativePath in MacLocalMCPActivationStore.configurationPaths {
+        for relativePath in MacLocalMCPActivationStore.configurationPaths where kinds.contains(.mcp) || kinds.contains(.configuration) {
             let url = root.appendingPathComponent(relativePath)
             guard fileManager.fileExists(atPath: url.path) else { continue }
             let mcpNames = MacLocalMCPActivationStore.serverNames(in: url)
             if !mcpNames.isEmpty {
+                guard kinds.contains(.mcp) else { continue }
                 for name in mcpNames {
                     let itemID = MacLocalMCPActivationStore.itemID(source: source, configurationURL: url, serverName: name)
                     let isEnabled = macExtensionTrustedItemID(itemID) ? (mcpEnabledByNormalizedID[macExtensionStrippingLegacyDigest(itemID)] ?? false) : false
@@ -723,7 +734,7 @@ actor MacExtensionsService {
                                                   detail: String(localized: "mac.extensions.state.discovered_configuration") + " · " + relativePath,
                                                   path: url.path, isEnabled: isEnabled, mcpSummary: .configured))
                 }
-            } else {
+            } else if kinds.contains(.configuration) {
                 items.append(MacExtensionItem(id: "\(source.rawValue):config:\(url.path)", kind: .configuration, source: source,
                                               title: url.lastPathComponent, detail: relativePath, path: url.path, isEnabled: true))
             }
@@ -733,7 +744,7 @@ actor MacExtensionsService {
             (".claude/commands", .command), (".opencode/command", .command), (".opencode/commands", .command), ("commands", .command),
             (".opencode/plugin", .plugin), (".opencode/plugins", .plugin), (".claude/plugins", .plugin),
         ]
-        for (relativeDirectory, kind) in directories {
+        for (relativeDirectory, kind) in directories where kinds.contains(kind) {
             let directory = root.appendingPathComponent(relativeDirectory, isDirectory: true)
             guard let enumerator = fileManager.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             var count = 0

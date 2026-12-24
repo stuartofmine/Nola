@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use nola_engine::{
-    AgentEngine, AgentEvent, AgentRunConfig, ForceToolSet, HookRunner,
+    AgentEvent, AgentRunConfig, ForceToolSet, HookRunner,
 };
 use nola_llm::PrivacyRedactor;
 use nola_mcp::{McpError, McpManager};
@@ -1123,7 +1123,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                     if let (Some(route), false) = (resolved_route, force_host_exchange) {
                         match crate::config::http_model_caller(120) {
                             Ok(caller) => {
-                                let engine = AgentEngine::new(store.clone(), Arc::new(suite.tool_registry()), Arc::new(caller));
+                                let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(suite.tool_registry()), Arc::new(caller));
                                 let sys_prompt = req.str_or(&["system_prompt"], "You are a helpful Nola child assistant.");
                                 let max_steps = req.u64_any(&["max_steps"]).unwrap_or(12) as usize;
                                 let (ev_a, pend_a, tick_a, cancel_a) = (ev_tx_w.clone(), Arc::clone(&pending_w), Arc::clone(&ticket_c), Arc::clone(&cancel_w));
@@ -1200,10 +1200,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     turn_policy.network_allowed,
                                     control_state.plan_mode,
                                 );
-                                let mut frozen_blocks = vec![FrozenSystemBlock { id: "child_system".into(), text: sys_prompt.into() }];
-                                if let Some(bot_block) = crate::web_api::conversation_bot_context_block(&store, &conv_id) {
-                                    frozen_blocks.push(bot_block);
-                                }
+                                let frozen_blocks = vec![FrozenSystemBlock { id: "child_system".into(), text: sys_prompt.into() }];
                                 let run_cfg = AgentRunConfig {
                                     session_id: Some(conv_id.clone()), resume: true, route,
                                     frozen_system_blocks: frozen_blocks,
@@ -1472,15 +1469,27 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
             return ffi_err("null_application", "null application handle");
         }
         let app_ref = unsafe { &*app };
-        let load_servers = || effective_mcp_servers(&app_ref.inner.store, &app_ref.inner.suite.workspace_root).unwrap_or_default();
+        let store = &app_ref.inner.store;
+        let session = req.ptr_str_non_empty(&["/conversation_id", "/session_id", "/request/conversation_id", "/request/session_id"])
+            .map(|id| crate::runtime_state::resolve_canonical_session_id(store, id)).unwrap_or_default();
+        let Ok(limits) = nola_store::conversation_access::bot_capabilities(store, &session) else {
+            return ffi_err("conversation_access_unavailable", "conversation_access_unavailable");
+        };
+        let load_servers = || effective_mcp_servers(store, &app_ref.inner.suite.workspace_root)
+            .unwrap_or_default().into_iter().filter(|s| limits.allows_mcp(&s.id)).collect::<Vec<_>>();
+
+        let execution_servers = || load_servers().into_iter().filter_map(|mut server| {
+            nola_modules::local_models_plugins::bundle::resolve_server(store, &mut server, || crate::config::open_vault_for_store(store)).ok()?;
+            Some(server)
+        });
 
         match op {
             "list" | "list_servers" => ffi_ok(json!({"servers": load_servers()})),
             "list_tools" => {
                 let target_id = req.str_non_empty(&["server_id", "id"]);
                 let candidates: Vec<_> = match target_id {
-                    Some(sid) => load_servers().into_iter().filter(|s| s.id == sid).collect(),
-                    None => load_servers().into_iter().filter(|s| s.enabled).collect(),
+                    Some(sid) => execution_servers().filter(|s| s.id == sid).collect(),
+                    None => execution_servers().filter(|s| s.enabled).collect(),
                 };
                 if let Some(sid) = target_id.filter(|_| candidates.is_empty()) {
                     return ffi_err("not_found", format!("MCP server '{sid}' not found"));
@@ -1503,7 +1512,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
             "prepare" => {
                 if let (Some(server_id), Some(tool_name)) = (req.str_non_empty(&["server_id", "id"]), req.str_non_empty(&["tool_name", "name"])) {
                     let arguments = req.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    let Some(srv) = load_servers().into_iter().find(|s| s.id == server_id) else {
+                    let Some(srv) = execution_servers().find(|s| s.id == server_id) else {
                         return ffi_err("not_found", format!("MCP server '{server_id}' not found"));
                     };
                     let tool_schema = app_ref.inner.mcp.connect(&srv).and_then(|c| c.list_tools()).ok()
@@ -1523,7 +1532,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                     .unwrap_or_default();
                 let allowed_server_ids: Option<BTreeSet<String>> = req.arr_any(&["allowed_server_ids"])
                     .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect());
-                let enabled_servers: Vec<_> = load_servers().into_iter()
+                let enabled_servers: Vec<_> = execution_servers()
                     .filter(|s| s.enabled && allowed_server_ids.as_ref().is_none_or(|ids| ids.contains(&s.id)))
                     .collect();
 
@@ -1618,7 +1627,7 @@ pub unsafe extern "C" fn nola_core_mobile_mcp_host(
                 if cancel_flag.load(Ordering::SeqCst) {
                     return make_err("cancelled", "MCP tool call was cancelled before execution", "not_started");
                 }
-                let Some(srv) = load_servers().into_iter().find(|s| s.id == server_id) else {
+                let Some(srv) = execution_servers().find(|s| s.id == server_id) else {
                     return make_err("not_found", &format!("MCP server '{server_id}' not found"), "not_started");
                 };
                 if let Err(e) = app_ref.inner.mcp.connect(&srv) {
@@ -1946,8 +1955,9 @@ pub unsafe extern "C" fn nola_core_agent_turn_start(
             let req = parse_json_slice(json_ptr, json_len).ok_or_else(|| "invalid agent turn JSON request".to_string())?;
             let inner_app = &(&*app).inner;
             Ok(NolaCoreAgentTurn {
-                inner: crate::core_agent_turn::CoreAgentTurnPump::start(
+                inner: crate::core_agent_turn::CoreAgentTurnPump::start_with_mcp(
                     inner_app.store.clone(), Arc::new(inner_app.suite.clone()), inner_app.suite.workspace_root.clone(), &req,
+                    Some(Arc::clone(&inner_app.mcp)),
                 )?,
             })
         })

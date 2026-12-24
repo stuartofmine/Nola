@@ -435,7 +435,7 @@ pub fn apply_config_file(store: &Store, path: &Path) -> Result<AppliedConfig, St
 
 fn lookup_vault_credential_ref(vault: &Vault, cred_ref: &str) -> Option<String> {
     let trimmed = cred_ref.trim();
-    if trimmed.is_empty() { return None; }
+    if trimmed.is_empty() || trimmed.starts_with("plugin_setting:") { return None; }
     if trimmed.starts_with("env:") { return Some(trimmed.to_string()); }
     [trimmed.to_string(), format!("credential:{trimmed}")].into_iter()
         .find_map(|k| vault.get_secret(&k).ok().flatten().filter(|s| !s.trim().is_empty()))
@@ -456,6 +456,15 @@ fn hydrate_runtime_config(store: &Store, cfg: &mut AppliedConfig) {
     for conn in &mut cfg.llm.connections {
         if conn.api_key.as_deref().is_some_and(|v| !v.trim().is_empty()) { continue; }
         conn.api_key = match cfg.connection_extras.get(&conn.id).and_then(|ex| ex.credential_ref.as_deref()) {
+            Some(reference) if reference.starts_with("plugin_setting:") => {
+                let grant = conn.id.strip_prefix("plugin:").and_then(|s| s.split_once(':')).is_some_and(|(id, provider)| {
+                    nola_modules::local_models_plugins::bundle::Bundle::load(store, id).is_ok_and(|bundle| {
+                        bundle.bindings.get(provider).and_then(|k| bundle.refs.get(k)).is_some_and(|v| v == reference)
+                            && bundle.providers.iter().any(|p| p.id == provider && p.endpoint == conn.endpoint)
+                    })
+                });
+                grant.then(|| vault.get_secret(reference).ok().flatten()).flatten()
+            }
             Some(reference) => lookup_vault_credential_ref(&vault, reference),
             None => vault.get_secret(&vault_secret_key(&conn.id)).ok().flatten(),
         };

@@ -3058,3 +3058,22 @@
 "a2ui.table.search" = "Filtrer les lignes…";
 "a2ui.table.empty" = "Aucune ligne correspondante";
 "a2ui.chart.total" = "Total";
+
+"bot_context_title" = "Dernier contexte du bot";
+"bot_context_trimmed" = "Abrégé";
+"bot_context_failed" = "Échec de lecture";
+"bot_context_empty" = "Aucun contexte enregistré";
+"bot_context_tokens" = "Tokens estimés";
+
+"bot_caps_title" = "Capacités du bot";
+"bot_caps_sources" = "Sources de données";
+"bot_caps_skills" = "Compétences";
+"bot_caps_inherit" = "Global";
+"bot_caps_custom" = "Personnaliser";
+"bot_caps_off" = "Désactiver";
+"bot_caps_search" = "Rechercher un nom ou ID";
+"bot_caps_unavailable" = "Indisponible";
+"bot_caps_empty" = "Aucun résultat";
+"bot_caps_none" = "Sans sélection, cette catégorie sera désactivée à la sauvegarde.";
+"bot_caps_retry" = "Échec du chargement. Réessayer";
+"bot_caps_hint" = "Actif dès le prochain tour dans toutes les discussions de ce bot. Les autorisations globales restent en vigueur.";

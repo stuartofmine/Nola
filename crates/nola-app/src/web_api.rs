@@ -269,57 +269,12 @@ pub fn conversation_knowledge_block(store: &Store, id: &str) -> Option<nola_type
     })
 }
 
-/// Resolve the long-lived Bot bound to a conversation (if any) via `conv_meta:{id}.botId`
-/// (case-insensitive on conversation ID for iOS/macOS UUID casing parity).
-pub fn conversation_bot_record(store: &Store, id: &str) -> Option<nola_modules::bots::BotRecord> {
-    let mut candidates = vec![id.to_string()];
-    let lower = id.to_ascii_lowercase();
-    if lower != id {
-        candidates.push(lower);
-    }
-    if let Ok(sessions) = store.list_sessions(2000) {
-        for s in sessions {
-            if s.id.eq_ignore_ascii_case(id) && !candidates.iter().any(|c| c == &s.id) {
-                candidates.push(s.id);
-            }
-        }
-    }
-    for cand in &candidates {
-        if let Some(meta) = store.get_kv(&session_meta_key(cand)).ok().flatten() {
-            if let Some(bot_id) = meta.str_non_empty(&["botId", "bot_id"]) {
-                if let Some(bot) = nola_modules::bots::get_bot(store, bot_id) {
-                    return Some(bot);
-                }
-            }
-        }
-        if let Some(settings) = store.get_kv(&format!("conv_settings:{cand}")).ok().flatten() {
-            if let Some(bot_id) = settings.str_non_empty(&["botId", "bot_id"]) {
-                if let Some(bot) = nola_modules::bots::get_bot(store, bot_id) {
-                    return Some(bot);
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Build the authoritative `<bot_context>` system block containing the Bot's dedicated
-/// workspace `soul.md`, `agents.md`, and `memory.md` for every turn in a Bot conversation.
-pub fn conversation_bot_context_block(store: &Store, id: &str) -> Option<nola_types::FrozenSystemBlock> {
-    let bot = conversation_bot_record(store, id)?;
-    let ws = PathBuf::from(&bot.workspace_path);
-    let _ = nola_modules::bots::ensure_bot_workspace_files(&ws, &bot.name, &bot.description);
-    let docs = nola_modules::bots::read_bot_workspace_docs(&ws);
-    let text = nola_modules::bots::render_bot_context_block(&bot, &docs);
-    Some(nola_types::FrozenSystemBlock {
-        id: format!("bot_context:{}", bot.id),
-        text,
-    })
-}
+// Keep the published Rust entry points while all transports share one implementation.
+pub use crate::bot_conversation::{conversation_bot_context_block, conversation_bot_record, prepare_turn_bot_context};
 
 /// Build the `[Conversation Goal]` system block when a conversation has an active bound goal.
 pub fn conversation_goal_block(store: &Store, id: &str) -> Option<nola_types::FrozenSystemBlock> {
-    let canonical = crate::daemon::resolve_canonical_session_id(store, id);
+    let canonical = crate::runtime_state::resolve_canonical_session_id(store, id);
     let binding = store.get_kv(&format!("conv_goal:{canonical}")).ok().flatten()?;
     let goal_id = binding["id"].as_str()?.trim();
     if goal_id.is_empty() || binding["cancelled"] == true {
@@ -827,24 +782,7 @@ fn session_header_json_inner(
             cached_conversation_preview(store, &s.id, preloaded_stamp)
         }).unwrap_or_default();
 
-    let bot_id = meta.str_non_empty(&["botId", "bot_id"]);
-    let resolved_bot = bot_id.and_then(|id| nola_modules::bots::get_bot(store, id));
-    let (bot_name, bot_avatar_color, bot_avatar_image, bot_model_override) = if let Some(ref b) = resolved_bot {
-        (
-            Some(b.name.as_str()),
-            b.avatar_color.clone().filter(|s| !s.trim().is_empty()),
-            b.avatar_image.clone().filter(|s| !s.trim().is_empty()),
-            b.model_override.clone().filter(|s| !s.trim().is_empty()),
-        )
-    } else {
-        (
-            meta.str_non_empty(&["botName", "bot_name"]),
-            meta.str_non_empty(&["botAvatarColor", "bot_avatar_color"]).map(str::to_string),
-            meta.str_non_empty(&["botAvatarImage", "bot_avatar_image"]).map(str::to_string),
-            None,
-        )
-    };
-
+    let bot = crate::bot_conversation::BotIdentity::resolve(store, meta, &Value::Null);
     json!({
         "conversationId": s.id, "id": s.id, "title": s.title, "preview": preview, "isPinned": is_pinned, "isArchived": is_archived, "is_archived": is_archived, "is_auto_archived": is_auto_archived,
         "createdAt": ms_to_rfc3339(s.created_at_ms), "updatedAt": ms_to_rfc3339(s.updated_at_ms),
@@ -854,10 +792,10 @@ fn session_header_json_inner(
         "configurationRevision": config_rev, "knowledge": knowledge, "workspace_root": s.workspace_root,
         "workspace_display_name": ws_display_name, "created_at_ms": s.created_at_ms, "updated_at_ms": s.updated_at_ms,
         "last_user_message_at_ms": last_user_ms,
-        "botId": bot_id, "bot_id": bot_id, "botName": bot_name, "bot_name": bot_name,
-        "botAvatarColor": bot_avatar_color, "bot_avatar_color": bot_avatar_color,
-        "botAvatarImage": bot_avatar_image, "bot_avatar_image": bot_avatar_image,
-        "botModelOverride": bot_model_override, "bot_model_override": bot_model_override
+        "botId": bot.id, "bot_id": bot.id, "botName": bot.name, "bot_name": bot.name,
+        "botAvatarColor": bot.color, "bot_avatar_color": bot.color,
+        "botAvatarImage": bot.image, "bot_avatar_image": bot.image,
+        "botModelOverride": bot.model, "bot_model_override": bot.model
     })
 }
 
@@ -976,7 +914,7 @@ fn reconstruct_v2_messages_inner(
     include_raw_events: bool,
     hydrate_surfaces: bool,
 ) -> (Vec<Value>, Vec<Value>) {
-    let canonical = crate::daemon::resolve_canonical_session_id(store, conversation_id);
+    let canonical = crate::runtime_state::resolve_canonical_session_id(store, conversation_id);
     let events = match store.events_after(&canonical, 0, i64::MAX as usize) { Ok(EventPage::Events(ev)) => ev, _ => Vec::new(), };
     project_events(store, &canonical, &events, include_raw_events, hydrate_surfaces)
 }
@@ -1517,7 +1455,8 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         .or_else(|| env_non_empty("HOSTNAME")).or_else(|| env_non_empty("COMPUTERNAME")).unwrap_or_else(|| "Nola Host".into());
     let allowed_dirs = saved.arr_any(&["allowed_dirs"]).cloned().unwrap_or_else(|| vec![json!(suite.workspace_root.display().to_string())]);
     let skills = host_skills(store, suite);
-    let mcp_servers: Vec<_> = store.mcp_records().unwrap_or_default().iter().map(project_store_mcp_server).collect();
+    let mcp_servers: Vec<_> = nola_modules::local_models_plugins::effective_mcp_records(store, &suite.workspace_root)
+        .unwrap_or_default().iter().map(project_store_mcp_server).collect();
     let worker_saved = store.kv_opt("messaging_channel_worker").unwrap_or_else(|| json!({}));
     let messaging_worker = json!({
         "enabled": worker_saved.bool_any(&["enabled"]).unwrap_or(false), "backend_url": worker_saved.str_or(&["backend_url", "url"], ""),

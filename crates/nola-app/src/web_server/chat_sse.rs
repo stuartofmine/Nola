@@ -10,7 +10,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use nola_engine::{
-    register_planning_tools, register_subagent_tools, AgentEngine, AgentEvent, AgentRunConfig,
+    register_planning_tools, register_subagent_tools, AgentEvent, AgentRunConfig,
     ApprovalCallback, ConversationRuntime, ForceToolSet, ModelCaller, PlanningState,
     SubagentManager, UserInputCallback,
 };
@@ -218,7 +218,7 @@ pub(super) fn handle_sse_chat_turn(
     paired_mobile: bool,
     local_trust: bool,
 ) {
-    let conversation_id = crate::daemon::resolve_canonical_session_id(&store, &conversation_id);
+    let conversation_id = crate::runtime_state::resolve_canonical_session_id(&store, &conversation_id);
     let cancel = Arc::new(AtomicBool::new(false));
     if !runtime.try_reserve_turn_wait_if_cancelling(&conversation_id, Arc::clone(&cancel), Duration::from_secs(3)) {
         let _ = respond_api_json(req, 409, &json!({
@@ -679,10 +679,11 @@ pub(super) fn handle_sse_chat_turn(
             }
         };
 
+        let suite = Arc::new(ModulesSuite::new(store.clone(), effective_workspace_root.clone(), suite.user_home.clone()));
         let mut registry = suite.tool_registry();
         let active_toolsets = crate::runtime_state::load_conversation_control_state(&store, &conv_id_c).active_toolset_ids;
         crate::orchestrator::tools::register_orchestration_tools(&mut registry, store.clone());
-        let discovered_mcp_tools = crate::tool_catalog::register_mcp(&suite, &mut registry, &mcp_manager, Some(&cancel));
+        let discovered_mcp_tools = crate::tool_catalog::register_mcp(&suite, &mut registry, &mcp_manager, Some(&cancel), &conversation_id, false);
         let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
         for (spec, capability) in hybrid_device_tools {
             registry.register(Arc::new(DeviceToolProxy {
@@ -729,8 +730,7 @@ pub(super) fn handle_sse_chat_turn(
         let allow_read = !is_external_turn && registry.get("read_file").is_some();
         let prompt = turn_attachments.render(&prompt, allow_read.then_some(&mut ctx));
         let user_media = turn_attachments.media;
-        let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
-            .with_source_delivery_check(crate::check_source_delivery);
+        let engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(registry), caller);
         ctx.locale = tool_locale;
         ctx.shell = shell_pipeline;
         ctx.pty = pty_manager;
@@ -860,7 +860,8 @@ pub(super) fn handle_sse_chat_turn(
         let run_res = if is_external_turn {
             let ext_backend = turn_execution_backend.as_deref().unwrap_or("codex");
             crate::turn_context::run_external_agent_as_engine_turn(
-                &store, &conv_id_c, ext_backend, &prompt, &effective_workspace_root,
+                &store, &conv_id_c, ext_backend, &prompt,
+                if auto_recall_memory { &raw_prompt } else { "" }, &effective_workspace_root,
                 turn_execution_model.as_deref(), turn_reasoning_effort.as_deref(),
                 turn_external_session_id.as_deref(), &cancel, true, on_sse_event,
                 |sid| send_sse(&tx, &json!({

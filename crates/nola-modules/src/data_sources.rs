@@ -132,6 +132,16 @@ fn build_pinned_http_client(host: &str, addrs: &[std::net::SocketAddr], timeout_
         .map_err(|e| e.to_string())
 }
 
+// A packaged source can be replaced between installation and a later validation
+// or index pass. Recheck its canonical location before either read.
+fn packaged_file_allowed(record: &Value, path: &Path) -> bool {
+    let Some(owner) = record["plugin_id"].as_str() else { return true };
+    let root = Path::new(".nola/plugins").join(owner);
+    path.ancestors().skip(1).any(|base| base.ends_with(&root))
+        && path.canonicalize().is_ok_and(|actual| actual == path)
+        && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 pub fn test_data_source_connection(record: &Value) -> Value { test_data_source_connection_with_secret(record, None) }
 
 pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&str>) -> Value {
@@ -148,7 +158,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
     match kind {
         "localFile" => {
             let path = Path::new(location);
-            if is_sensitive_local_path(path) { return fail(format!("refused to access sensitive local path: {location}")); }
+            if !packaged_file_allowed(record, path) || is_sensitive_local_path(path) { return fail(format!("refused to access sensitive local path: {location}")); }
             if !path.exists() { return fail(format!("file does not exist: {location}")); }
             if !path.is_file() { return fail(format!("path is not a regular file: {location}")); }
             let size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -523,6 +533,9 @@ pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u6
         return Err("invalid_source_location".to_owned());
     }
     let location = Path::new(location_str);
+    if is_local_source_kind(kind_norm) && !packaged_file_allowed(&raw, location) {
+        return Err("invalid_source_location".into());
+    }
     let (ts, mut chunks, mut indexed_files) = (now_ms(), Vec::new(), 0usize);
 
     let mut push_doc_chunks = |rel_path: String, text: &str| {

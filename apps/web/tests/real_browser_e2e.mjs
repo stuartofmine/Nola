@@ -757,6 +757,62 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         })()`);
         assert.ok(toggledDrawers >= 2, `Expected Checkpoints & Worktrees drawer toggles, found ${toggledDrawers}`);
 
+        const verifyRepo = path.join(tmpDir, 'verify-repo');
+        execFileSync('git', ['clone', '--quiet', wsDir, verifyRepo]);
+        const draft = await fetch(`${baseUrl}/api/verify/runs`, {
+            method: 'POST', headers: { Origin: baseUrl, 'Content-Type': 'application/json' },
+            body: JSON.stringify({conversation_id: activeConversationId, repo_root: verifyRepo, specs: []}),
+        });
+        assert.equal(draft.status, 200, await draft.clone().text());
+        await cdp.navigate(`${baseUrl}/workspace-review?conversation=${encodeURIComponent(activeConversationId)}&verify=1`);
+        await cdp.waitFor("!!document.querySelector('.verify-retry')", Boolean, 10000);
+        assert.equal(await cdp.evalJson("!!document.querySelector('.v-btn-approve')"), false);
+        await cdp.evalJson("document.querySelector('.verify-header-actions button').click(); true");
+        await cdp.waitFor("document.querySelector('.model-source')?.value", v => v === 'host');
+        const selectSource = async source => cdp.evalJson(`(() => {
+            const select = document.querySelector('.model-source');
+            select.value = ${JSON.stringify(source)};
+            select.dispatchEvent(new Event('change', {bubbles:true}));
+            return true;
+        })()`);
+        await selectSource('delegated');
+        if (process.env.NOLA_E2E_EVIDENCE_DIR) {
+            const dir = path.join(process.env.NOLA_E2E_EVIDENCE_DIR, 'web');
+            fs.mkdirSync(dir, {recursive:true});
+            for (const theme of ['light','dark']) {
+                await cdp.evalJson(`(() => {document.documentElement.dataset.appearance='${theme}'; document.querySelector('.verify-workbench').scrollIntoView({block:'center'}); return true;})()`);
+                await new Promise(resolve => setTimeout(resolve, 300));
+                const shot = await cdp.send('Page.captureScreenshot', {format:'png'});
+                fs.writeFileSync(path.join(dir, `verification-${theme}.png`), Buffer.from(shot.data,'base64'));
+            }
+        }
+
+        for (const mode of ['delegated', 'worker', 'host']) {
+            await selectSource(mode);
+            await cdp.waitFor("!document.querySelector('.pair-output')", Boolean);
+            await cdp.evalJson("document.querySelector('.pair-form button').click(); true");
+            await cdp.waitFor(`document.querySelector('.pair-output code')?.textContent.includes('--model-source ${mode} ')`, Boolean);
+        }
+
+        // Use the displayed address and code with a real isolated CLI. Keep the PIN off argv.
+        const invite=await cdp.evalJson(`({address:document.querySelector('.pair-address').textContent, code:document.querySelector('.worker-code').textContent})`);
+        assert.ok(/^[0-9]{8}$/.test(invite.code));
+        assert.ok(await cdp.evalJson("!document.querySelector('.pair-output code').textContent.includes(document.querySelector('.worker-code').textContent)"));
+        if (process.platform === 'darwin') {
+            const preview = JSON.parse(execFileSync(findNolaBin(), ['worker','preview','--desktop','--stdin'], {
+                input: JSON.stringify(invite), encoding:'utf8'
+            }));
+            assert.equal(preview.source, 'host');
+            assert.ok(/^[0-9a-f]{64}$/.test(preview.fingerprint));
+            assert.ok(!JSON.stringify(preview).includes('nola_wrk_'));
+        }
+        await cdp.waitFor("document.querySelectorAll('.revoke-pair').length", n => n === 3);
+        assert.equal(await cdp.evalJson("document.querySelector('.pair-output code').textContent.includes('nola_wrk_')"), false);
+        for (let click = 0; click < 2; click++) {
+            await cdp.evalJson("document.querySelector('.revoke-pair').click(); true");
+        }
+        await cdp.waitFor("document.querySelectorAll('.revoke-pair').length", n => n === 2);
+
         // =========================================================================
         // 3. Desktop Model Center (/models, /models?tab=local, /models?tab=external):
         //    - Remote Connections (/models): .models-content maxWidth >= 1180px
@@ -1649,7 +1705,11 @@ async function startLoopbackOpenAiSseServer(replyText, options = {}) {
             req.on('end', () => {
                 let body = {};
                 try { body = JSON.parse(rawBody || '{}'); } catch {}
-                requests.push({ url: urlPath, stream: body.stream !== false, model: body.model });
+                requests.push({
+                    url: urlPath, stream: body.stream !== false, model: body.model,
+                    tail: (body.messages ?? []).at(-1)?.content,
+                    system: (body.messages ?? []).filter(m => ['system', 'developer'].includes(m.role)).map(m => m.content),
+                });
                 const model = body.model || 'nola-e2e-stream-model';
                 if (body.stream === false) {
                     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1760,6 +1820,7 @@ test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reloa
         {
             env: {
                 ...process.env,
+                HOME: tmpDir,
                 NOLA_DB_PATH: dbPath,
                 NOLA_PROJECT_ROOT: wsDir,
                 NOLA_CLI_PROJECT_ROOT: wsDir,
@@ -2078,6 +2139,156 @@ test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reloa
         const selected = await (await fetch(`${baseUrl}/api/chat/conversations/${opened.id}/runtime-snapshot`)).json();
         assert.equal(selected.control.model_override, restored.selectedModelId);
         assert.equal(selected.control.draft_text, editing);
+
+        // Verify the host's actual Bot system block is visible after a turn and
+        // remains stable when the workspace changes before opening the inspector.
+        const postBot = async (suffix, data) => {
+            const response = await fetch(baseUrl + '/api/bots' + suffix, {
+                method: 'POST',
+                headers: mutatingHeaders,
+                body: JSON.stringify(data),
+            });
+            assert.equal(response.status, 200, 'Bot request failed ' + suffix);
+            return response.json();
+        };
+        const { bot } = await postBot('', {
+            name: 'Review Bot', description: 'Review deployment plans', workspace_path: path.join(tmpDir, 'review-bot'),
+        });
+        const botPath = '/' + encodeURIComponent(bot.id);
+        await postBot(botPath + '/docs/memory.md', { content: '## Core\nKeep deployment notes concise.\n## History\n- Quartz uses cobalt.' });
+        const { conversation_id: botConv } = await postBot(botPath + '/conversations', {});
+        await cdp.navigate(baseUrl + '/chat?conversation=' + encodeURIComponent(botConv));
+        await cdp.waitFor(`!!document.querySelector('#chat-composer:not(:disabled)')`, Boolean, 8000);
+        await cdp.evalJson(`document.querySelector('#chat-composer').focus(); true`);
+        await cdp.send('Input.insertText', { text: 'Review the deployment plan' });
+        await cdp.waitFor(`!!document.querySelector('.composer-send-btn:not(:disabled)')`, Boolean, 5000);
+        await cdp.evalJson(`document.querySelector('.composer-send-btn').click(); true`);
+        await cdp.waitFor(`document.querySelector('.transcript')?.innerText.includes(${JSON.stringify(expectedReply)})`, Boolean, 15000);
+        await postBot(botPath + '/docs/memory.md', { content: 'Amended after turn.' });
+        const report = await (await fetch(baseUrl + '/api/bots/context/latest?conversation_id=' + encodeURIComponent(botConv))).json();
+        assert.ok(report.context?.text.includes('Keep deployment notes concise.'));
+        assert.equal(report.context.memory_budget, 1400);
+        assert.ok(!report.context.text.includes('cobalt'));
+        assert.ok(report.context.estimated_tokens <= 1300);
+        const system = JSON.stringify(loopbackLlm.requests.at(-1).system);
+        assert.ok(system.includes(JSON.stringify(report.context.text).slice(1, -1)), 'Inspector must match the actual system message');
+        assert.equal(system.split('<bot_context>').length, 2, 'Inject Bot context exactly once');
+        await cdp.evalJson(`document.querySelector('[data-testid="inspector-toggle-context"]:not([aria-pressed="true"])')?.click(); true`);
+        await cdp.waitFor(`!!document.querySelector('.bot-context summary')`, Boolean, 5000);
+        await cdp.evalJson(`document.querySelector('.bot-context summary').click(); true`);
+        await cdp.waitFor(`document.querySelector('.bot-context pre')?.textContent`, v => v === report.context.text, 5000);
+        if (process.env.NOLA_E2E_EVIDENCE_DIR) {
+            const dir = path.join(process.env.NOLA_E2E_EVIDENCE_DIR, 'web');
+            fs.mkdirSync(dir, { recursive: true });
+            for (const mode of ['dark', 'light']) {
+                await cdp.evalJson(`document.documentElement.dataset.appearance = '${mode}'; document.querySelector('.bot-context').scrollIntoView(); true`);
+                await new Promise(resolve => setTimeout(resolve, 350));
+                const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+                fs.writeFileSync(path.join(dir, 'bot-context-' + mode + '.png'), Buffer.from(shot.data, 'base64'));
+            }
+        }
+
+        // Only the request tail should change when non-pinned memory changes.
+        await postBot(botPath + '/docs/memory.md', {
+            content: '## Core\nKeep deployment notes concise.\n## History\n- Quartz uses cobalt.\n- Review the deployment plan\n- Unrelated private note',
+        });
+        await cdp.evalJson(`document.querySelector('#chat-composer').focus(); true`);
+        await cdp.send('Input.insertText', { text: 'Check Quartz deployment' });
+        await cdp.waitFor(`!!document.querySelector('.composer-send-btn:not(:disabled)')`, Boolean, 5000);
+        await cdp.evalJson(`document.querySelector('.composer-send-btn').click(); true`);
+        await cdp.waitFor(`document.querySelector('.bot-context pre')?.textContent`, v => v?.includes('Quartz uses cobalt.'), 12000);
+        const followup = loopbackLlm.requests.at(-1);
+        assert.equal(JSON.stringify(followup.system), system, 'Memory recall must leave the system prefix stable');
+        const tail = JSON.stringify(followup.tail);
+        assert.ok(tail.includes('Quartz uses cobalt.'));
+        assert.ok(!tail.includes('Unrelated private note'));
+        assert.ok(!tail.includes('Review the deployment plan'), 'Do not recall a note already in history');
+
+        await cdp.navigate(baseUrl + '/bots');
+        const clickCapability = async selector => {
+            assert.ok(await cdp.waitFor(`!!document.querySelector('${selector}')`, Boolean, 5000),
+                selector + ' ' + await cdp.evalJson(`document.querySelector('.bot-caps')?.innerText`));
+            await cdp.evalJson(`document.querySelector('${selector}').click(); true`);
+        };
+        await clickCapability('.bot-caps [data-kind=mcp]');
+        await clickCapability('.bot-caps [data-mode=off]');
+        await clickCapability('.bot-caps [data-kind=skills]');
+        await clickCapability('.bot-caps [data-mode=custom]');
+        await clickCapability('.bot-caps input[type=checkbox]:enabled');
+        if (process.env.NOLA_E2E_EVIDENCE_DIR) {
+            const dir = path.join(process.env.NOLA_E2E_EVIDENCE_DIR, 'web');
+            fs.mkdirSync(dir, { recursive: true });
+            for (const mode of ['dark', 'light']) {
+                await cdp.evalJson(`document.documentElement.dataset.appearance = '${mode}'; document.querySelector('.bot-caps').scrollIntoView({block:'center'}); true`);
+                await new Promise(resolve => setTimeout(resolve, 350));
+                const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+                fs.writeFileSync(path.join(dir, 'bot-capabilities-' + mode + '.png'), Buffer.from(shot.data, 'base64'));
+            }
+        }
+
+        await clickCapability('.bot-form-actions button[type=submit]');
+        assert.ok(await cdp.waitFor(`!!document.querySelector('.bot-notice')`, Boolean, 5000));
+        const savedBot = await (await fetch(baseUrl + '/api/bots' + botPath)).json();
+        assert.deepEqual(savedBot.bot.capabilities.mcp, []);
+        assert.equal(savedBot.bot.capabilities.skills.length, 1);
+        assert.equal(savedBot.bot.capabilities.data_sources, null);
+        await cdp.navigate(baseUrl + '/bots');
+        await clickCapability('.bot-caps [data-kind=skills]');
+        assert.equal(await cdp.waitFor(`document.querySelectorAll('.bot-caps input:checked').length`, n => n === 1, 5000), 1);
+
+        // The selection survives a mode change in the draft. Reset just skills,
+        // keep MCP off, and confirm a different Bot still inherits every category.
+        await clickCapability('.bot-caps [data-mode=off]');
+        await clickCapability('.bot-caps [data-mode=custom]');
+        assert.equal(await cdp.evalJson(`document.querySelectorAll('.bot-caps input:checked').length`), 1);
+        await clickCapability('.bot-caps [data-mode=inherit]');
+        await clickCapability('.bot-form-actions button[type=submit]');
+        assert.ok(await cdp.waitFor(`!!document.querySelector('.bot-notice')`, Boolean, 5000));
+        const reset = await (await fetch(baseUrl + '/api/bots' + botPath)).json();
+        assert.deepEqual(reset.bot.capabilities, { mcp: [], skills: null, data_sources: null });
+        const separate = await postBot('', { name: 'Separate Bot', workspace_path: path.join(tmpDir, 'separate-bot') });
+        assert.deepEqual(separate.bot.capabilities, { mcp: null, skills: null, data_sources: null });
+
+        const bundleDir = path.join(tmpDir, 'field-guide');
+        fs.mkdirSync(bundleDir);
+        fs.writeFileSync(path.join(bundleDir,'reference.md'), 'Reference guide for the installed plugin');
+        fs.writeFileSync(path.join(bundleDir,'nola-plugin.json'), JSON.stringify({
+            id:'field-guide', name:'Field Guide', settings:[
+                {key:'region',type:'select',options:['Europe','Asia'],default:'Asia',label:'Region'},
+                {key:'token',type:'secret',label:'Access token',required:true},
+                {key:'compact',type:'boolean',default:true,label:'Compact results'}
+            ],
+            data_sources:[{id:'reference',name:'Reference',kind:'localFile',location:'reference.md'}],
+            providers:[{id:'guide',name:'Field Guide AI',protocol:'chat_completions',models:['guide'],endpoint:'https://example.org/v1',api_key_setting:'token'}]
+        }));
+        const pluginAction = async action => {
+            const response = await fetch(baseUrl + '/api/harness-plugins', { method:'POST', headers:mutatingHeaders, body:JSON.stringify({action,source:bundleDir,id:'field-guide'}) });
+            assert.ok(response.ok, await response.text());
+        };
+        await pluginAction('install');
+        await cdp.navigate(baseUrl + '/capabilities?tab=plugins');
+        await clickCapability('.library .configure');
+        await clickCapability('.library dialog input[type=password]');
+        await cdp.evalJson(`document.querySelector('.library dialog input[type=password]').focus(); true`);
+        await cdp.send('Input.insertText', { text:'private-browser-grant' });
+        if (process.env.NOLA_E2E_EVIDENCE_DIR) {
+            for (const mode of ['dark','light']) {
+                await cdp.evalJson(`document.documentElement.dataset.appearance = '${mode}'; true`);
+                await new Promise(resolve => setTimeout(resolve, 350));
+                const shot = await cdp.send('Page.captureScreenshot', {format:'png'});
+                fs.writeFileSync(path.join(process.env.NOLA_E2E_EVIDENCE_DIR,'web','plugin-' + mode + '.png'),Buffer.from(shot.data,'base64'));
+            }
+        }
+        await clickCapability('.library dialog button[type=submit]');
+        assert.ok(await cdp.waitFor(`!document.querySelector('.library dialog[open]')`, Boolean, 5000), await cdp.evalJson('document.body.innerText'));
+        const savedConfig = await (await fetch(baseUrl + '/api/plugins/configuration?plugin_id=field-guide')).json();
+        assert.deepEqual(savedConfig.stored,['token']);
+        assert.ok(!JSON.stringify(savedConfig).includes('private-browser-grant'));
+        await cdp.navigate(baseUrl + '/capabilities?tab=plugins&plugin=field-guide');
+        assert.ok(await cdp.waitFor(`!!document.querySelector('.library dialog[open] input[type=password]')`, Boolean, 5000), await cdp.evalJson(`location.href + ' ' + document.body.innerText`));
+        assert.equal(await cdp.evalJson(`document.querySelector('.library dialog input[type=password]').value.length`), 0);
+        await pluginAction('update');
+        await pluginAction('remove');
 
         // 2b. Model Center (/models & External Agents tab)
         await cdp.navigate(`${baseUrl}/models`);

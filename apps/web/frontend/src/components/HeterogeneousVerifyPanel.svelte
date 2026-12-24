@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onDestroy, onMount } from 'svelte';
-    import { api, errorMessage } from '../lib/api';
+    import { api, ApiError, errorMessage } from '../lib/api';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { locale, t } from '../lib/i18n';
@@ -13,6 +13,7 @@
         node_id: string;
         os: string;
         capabilities: string[];
+        task_scope?: 'all' | 'commands' | 'models';
         max_slots: number;
         busy_slots: number;
         online: boolean;
@@ -99,11 +100,17 @@
 
     // Pairing drawer state
     let showPair = $state(false);
-    let pairNodeId = $state('win11-verify-1');
-    let pairOs = $state<'windows' | 'linux' | 'macos'>('windows');
-    let pairCap = $state('gui');
+    let pairNodeId = $state('mac-verify-1');
+    let pairOs = $state<'windows' | 'linux' | 'macos'>('macos');
+    let pairCap = $state('headless');
+    let modelSource = $state<'host' | 'worker' | 'delegated'>('host');
     let minting = $state(false);
-    let mintedToken = $state('');
+    type Pairing = {token_id: string; node_id: string; os: string; source: 'host' | 'worker' | 'delegated'; bound: boolean};
+    let pairings = $state<Pairing[]>([]);
+    let confirming = $state('');
+    let pairCode = $state('');
+    let paired = $state<{id: string; host: string; scope: string} | null>(null);
+    const scope = $derived(JSON.stringify([pairNodeId.trim(), pairOs, pairCap, modelSource]));
     let copiedCmd = $state(false);
 
     // Launch run state
@@ -130,7 +137,7 @@
         const list: { key: string; os: string; cap: string; nodeId: string }[] = [];
         const seen = new Set<string>();
         for (const n of nodes) {
-            if (!n.online) continue;
+            if (!n.online || n.task_scope === 'models' || (!n.task_scope && n.os === 'windows')) continue;
             for (const cap of n.capabilities) {
                 const key = `${n.os}:${cap}`;
                 if (!seen.has(key)) {
@@ -143,9 +150,8 @@
     });
 
     const pairCommand = $derived.by(() => {
-        if (!mintedToken) return '';
-        const origin = typeof window !== 'undefined' ? window.location.origin : 'https://<mac-tailnet-host>';
-        return `nola worker --host ${origin} --token ${mintedToken} --os ${pairOs} --cap ${pairCap} --slots ${pairCap === 'gui' ? 1 : 2}`;
+        if (!pairCode || !paired || paired.scope !== scope) return '';
+        return `nola worker --pair ${paired.host} --model-source ${modelSource}`;
     });
 
     function phaseLabel(phase: string): string {
@@ -219,12 +225,13 @@
             if (!selectedRunId && runs.length) {
                 selectedRunId = runs[0].run.run_id;
             }
+            selectedTargets = selectedTargets.filter(key => onlineTargets.some(target => target.key === key));
             if (!selectedTargets.length && onlineTargets.length) {
                 selectedTargets = onlineTargets.map(x => x.key);
             }
-            errorBanner = '';
+            if (!silent) errorBanner = '';
         } catch (err) {
-            if (!silent) errorBanner = errorMessage(err);
+            if (!silent) errorBanner = verificationError(err);
         } finally {
             if (!silent) loading = false;
         }
@@ -238,26 +245,91 @@
         }
     }
 
+    let pairRevision = 0;
+    async function loadPairings() {
+        const revision = ++pairRevision;
+        try {
+            const data = await api<{pairings: Pairing[]}>('/api/verify/tokens');
+            if (revision === pairRevision) {
+                pairings = data.pairings;
+                if (paired && pairings.some(p => p.token_id === paired?.id && p.bound)) { paired = null; pairCode = ''; }
+            }
+        } catch (err) {
+            if (revision === pairRevision) errorBanner = verificationError(err);
+        }
+    }
+
+    function togglePairing() {
+        showPair = !showPair;
+        confirming = '';
+        if (showPair) void loadPairings();
+        else { pairCode = ''; paired = null; }
+    }
+
+    async function revoke(id: string) {
+        if (confirming !== id) {
+            confirming = id;
+            return;
+        }
+        minting = true;
+        try {
+            await api(`/api/verify/tokens/${encodeURIComponent(id)}/revoke`, {method: 'POST', body: '{}'});
+            pairRevision++;
+            pairings = pairings.filter(p => p.token_id !== id);
+            if (paired?.id === id) {
+                pairCode = '';
+                paired = null;
+            }
+        } catch (err) {
+            errorBanner = verificationError(err);
+        } finally {
+            confirming = '';
+            minting = false;
+        }
+    }
+
     async function mintWorkerToken() {
         if (!pairNodeId.trim() || minting) return;
         minting = true;
         errorBanner = '';
         try {
-            const res = await api<{ ok: boolean; token: string }>('/api/verify/tokens', {
+            const requestedScope = scope;
+            const res = await api<{ ok: boolean; code: string; record: {token_id: string}; tls: {host?: string; port: number} }>('/api/verify/tokens', {
                 method: 'POST',
                 body: JSON.stringify({
+                    pairing_method: 'code_v1',
+                    runner_protocol: modelSource === 'delegated' ? 3 : 2,
+                    model_source: modelSource,
                     node_id: pairNodeId.trim(),
                     os: pairOs,
                     allowed_caps: [pairCap.trim() || 'default'],
                 }),
             });
-            mintedToken = res.token;
+            const hostname = res.tls.host || window.location.hostname;
+            const ip = hostname === 'localhost' ? '127.0.0.1' : hostname;
+            const host = `${ip.includes(':') && !ip.startsWith('[') ? '['+ip+']' : ip}:${res.tls.port}`;
+            if (!/^[0-9]{8}$/.test(res.code)) throw new Error('pairing_unavailable');
+            paired = {id: res.record.token_id, host, scope: requestedScope};
+            pairCode = res.code;
+            confirming = '';
+            copiedCmd = false;
+            await loadPairings();
         } catch (err) {
-            errorBanner = errorMessage(err);
+            errorBanner = verificationError(err);
         } finally {
             minting = false;
         }
     }
+
+    $effect(() => {
+        const id = paired?.id;
+        if (!id) return;
+        const timer = setTimeout(() => {
+            if (paired?.id === id) { pairCode = ''; paired = null; void loadPairings(); }
+        }, 300000);
+        const poll = setInterval(() => { if (!document.hidden) void loadPairings(); }, 5000);
+        return () => { clearTimeout(timer); clearInterval(poll); };
+    });
 
     async function copyPairCommand() {
         if (!pairCommand) return;
@@ -268,8 +340,16 @@
         }
     }
 
-    async function startVerifyRun() {
-        if (startingRun) return;
+    function verificationError(err: unknown): string {
+        if (err instanceof ApiError) {
+            if (err.code === 'dirty_workspace') return t($locale, 'verifyRuntime.dirty');
+            if (err.status === 409) return t($locale, 'verifyRuntime.stale');
+        }
+        return errorMessage(err);
+    }
+
+    async function startVerifyRun(retryId?: string) {
+        if (startingRun || !selectedTargets.length || !verifyCommand.trim()) return;
         startingRun = true;
         errorBanner = '';
         try {
@@ -281,7 +361,7 @@
                     access: 'read_only',
                     target_os,
                     target_cap: target_cap || 'default',
-                    command: verifyCommand.trim() || 'true',
+                    command: verifyCommand.trim(),
                 };
             });
             const payload: Record<string, unknown> = {
@@ -289,14 +369,15 @@
                 specs,
             };
             if (repoRoot) payload.repo_root = repoRoot;
-            const res = await api<{ ok: boolean; run: VerifyRun }>('/api/verify/runs', {
+            const path = retryId ? `/api/verify/runs/${encodeURIComponent(retryId)}/dispatch` : '/api/verify/runs';
+            const res = await api<{ ok: boolean; run: VerifyRun }>(path, {
                 method: 'POST',
                 body: JSON.stringify(payload),
             });
             selectedRunId = res.run.run_id;
             await refresh(true);
         } catch (err) {
-            errorBanner = errorMessage(err);
+            errorBanner = verificationError(err);
         } finally {
             startingRun = false;
         }
@@ -321,7 +402,7 @@
             if (action === 'REQUEST_CHANGES') feedbackText = '';
             await refresh(true);
         } catch (err) {
-            errorBanner = errorMessage(err);
+            errorBanner = verificationError(err);
         } finally {
             actionBusy = false;
         }
@@ -339,7 +420,7 @@
             });
             await refresh(true);
         } catch (err) {
-            errorBanner = errorMessage(err);
+            errorBanner = verificationError(err);
         } finally {
             actionBusy = false;
         }
@@ -359,7 +440,7 @@
             const text = await res.text();
             expandedLogs = { ...expandedLogs, [key]: text };
         } catch (err) {
-            errorBanner = errorMessage(err);
+            errorBanner = verificationError(err);
         } finally {
             loadingLogId = '';
         }
@@ -377,7 +458,7 @@
             pushToast(t($locale, 'verifyRuntime.patchApplied', { count: res.touched_paths.length }), 'info');
             await refresh(true);
         } catch (err) {
-            errorBanner = errorMessage(err);
+            errorBanner = verificationError(err);
         } finally {
             actionBusy = false;
         }
@@ -426,7 +507,7 @@
             <p class="verify-subtitle">{t($locale, 'verifyRuntime.subtitle')}</p>
         </div>
         <div class="verify-header-actions">
-            <button type="button" class="v-btn v-btn-ghost" onclick={() => (showPair = !showPair)}>
+            <button type="button" class="v-btn v-btn-ghost" onclick={togglePairing}>
                 {showPair ? t($locale, 'verifyRuntime.closePair') : t($locale, 'verifyRuntime.pairWorker')}
             </button>
             <button type="button" class="v-btn v-btn-ghost" disabled={loading} onclick={() => void refresh()}>
@@ -445,7 +526,7 @@
             <div class="pair-form">
                 <label class="pair-field">
                     <span>{t($locale, 'verifyRuntime.nodeIdLabel')}</span>
-                    <input type="text" bind:value={pairNodeId} placeholder="win11-verify-1" />
+                    <input type="text" bind:value={pairNodeId} placeholder="mac-verify-1" />
                 </label>
                 <label class="pair-field">
                     <span>{t($locale, 'verifyRuntime.osLabel')}</span>
@@ -463,19 +544,52 @@
                         <option value="default">default</option>
                     </select>
                 </label>
+                <label class="pair-field">
+                    <span>{t($locale, 'verifyRuntime.modelSource')}</span>
+                    <select class="model-source" bind:value={modelSource}>
+                        <option value="host">{t($locale, 'verifyRuntime.hostModel')}</option>
+                        <option value="worker">{t($locale, 'verifyRuntime.workerModel')}</option>
+                        <option value="delegated">{t($locale, 'verifyRuntime.delegatedModel')}</option>
+                    </select>
+                </label>
                 <button type="button" class="v-btn v-btn-primary" disabled={minting} onclick={() => void mintWorkerToken()}>
                     {t($locale, 'verifyRuntime.mintToken')}
                 </button>
             </div>
-            {#if pairCommand}
+            {#if modelSource === 'delegated'}
+                <p class="pair-note">{t($locale, 'verifyRuntime.delegatedNote')}</p>
+            {:else}
+                <p class="pair-note">{modelSource === 'worker' ? t($locale, 'verifyRuntime.workerNote') : t($locale, 'verifyRuntime.hostNote')}</p>
+            {/if}
+            {#if pairOs === 'windows'}<p class="pair-note">{t($locale,'verifyRuntime.sandboxNote')}</p>{/if}
+            {#if pairCommand && paired}
+                <div class="worker-invite">
+                    <span>{t($locale,'verifyRuntime.workerHost')} <b class="pair-address">{paired.host}</b></span>
+                    <span>{t($locale,'verifyRuntime.codeLabel')} <strong class="worker-code">{pairCode}</strong></span>
+                    <span class="pair-note">{t($locale, 'verifyRuntime.tokenScopeNote')}</span>
+                </div>
                 <div class="pair-output">
                     <code>{pairCommand}</code>
                     <button type="button" class="v-btn v-btn-ghost" onclick={() => void copyPairCommand()}>
                         {copiedCmd ? t($locale, 'verifyRuntime.copied') : t($locale, 'verifyRuntime.copyCmd')}
                     </button>
                 </div>
-                <p class="pair-note">{t($locale, 'verifyRuntime.tokenScopeNote')}</p>
             {/if}
+            {#each pairings as pairing (pairing.token_id)}
+                <div class="pair-access">
+                    <span>{pairing.node_id} · {pairing.os} · {t($locale, `verifyRuntime.${pairing.source}Model`)} · {pairing.token_id.slice(-8)}</span>
+                    {#if !pairing.bound}<span class="pair-note">{t($locale, 'verifyRuntime.awaitingPair')}</span>{/if}
+                    {#if confirming === pairing.token_id}
+                        <button type="button" class="v-btn v-btn-ghost" onclick={() => confirming = ''}>{t($locale, 'verifyRuntime.keepPair')}</button>
+                    {/if}
+                    <button type="button" class="v-btn v-btn-danger-ghost revoke-pair" disabled={minting} onclick={() => void revoke(pairing.token_id)}>
+                        {t($locale, confirming === pairing.token_id ? 'verifyRuntime.confirmRevoke' : 'verifyRuntime.revokePair')}
+                    </button>
+                </div>
+                {#if confirming === pairing.token_id && pairing.source === 'delegated'}
+                    <p class="pair-note">{t($locale, 'verifyRuntime.revokeNotice')}</p>
+                {/if}
+            {/each}
         </div>
     {/if}
 
@@ -490,14 +604,15 @@
                     {#each nodes as node (node.node_id)}
                         {#each node.capabilities as cap (`${node.node_id}:${cap}`)}
                             {@const targetKey = `${node.os}:${cap}`}
-                            {@const selected = selectedTargets.includes(targetKey)}
+                             {@const modelsOnly = node.task_scope === 'models' || (!node.task_scope && node.os === 'windows')}
+                            {@const selected = !modelsOnly && selectedTargets.includes(targetKey)}
                             <button
                                 type="button"
                                 class="node-chip"
                                 class:selected={selected && node.online}
                                 class:invoked={node.invoked}
                                 class:offline={!node.online}
-                                disabled={!node.online}
+                                disabled={!node.online || modelsOnly}
                                 onclick={() => toggleTarget(targetKey)}
                             >
                                 {#if node.invoked}
@@ -519,7 +634,7 @@
                                     {/if}
                                 </span>
                                 <span class="node-os">{osDisplay(node.os)}</span>
-                                <span class="node-cap">{cap}</span>
+                                <span class="node-cap">{cap}{modelsOnly ? ' · ' + t($locale, 'verifyRuntime.modelsOnly') : ''}</span>
                                 <span class="node-slots">{t($locale, 'verifyRuntime.slots', { busy: node.busy_slots, max: node.max_slots })}</span>
                             </button>
                         {/each}
@@ -545,7 +660,7 @@
             <button
                 type="button"
                 class="v-btn v-btn-primary"
-                disabled={startingRun || selectedTargets.length === 0}
+                disabled={startingRun || !verifyCommand.trim() || selectedTargets.length === 0}
                 onclick={() => void startVerifyRun()}
             >
                 {startingRun ? t($locale, 'verifyRuntime.startingRun') : t($locale, 'verifyRuntime.startRun')}
@@ -582,7 +697,13 @@
                     <span class="meta-chip">{t($locale, 'verifyRuntime.epoch', { epoch: activeRun.epoch })}</span>
                     <code class="meta-chip">{t($locale, 'verifyRuntime.snapshot', { oid: activeRun.snapshot_oid.slice(0, 8) })}</code>
                 </div>
-                {#if activeRun.phase === 'VERIFYING'}
+                {#if activeRun.phase === 'FAILED' || activeRun.phase === 'CODING'}
+                    <button type="button" class="v-btn v-btn-primary verify-retry"
+                        disabled={actionBusy || startingRun || !verifyCommand.trim() || !selectedTargets.length}
+                        onclick={() => void startVerifyRun(activeRun.run_id)}>
+                        {t($locale, 'verifyRuntime.recheck')}
+                    </button>
+                {:else if activeRun.phase === 'VERIFYING'}
                     <button type="button" class="v-btn v-btn-danger-ghost" disabled={actionBusy} onclick={() => void cancelActiveRun()}>
                         {t($locale, 'verifyRuntime.cancelRun')}
                     </button>
@@ -591,7 +712,7 @@
 
             <!-- Per-Node Job Grid -->
             <div class="jobs-grid">
-                {#each selectedEntry.jobs as job (job.job_id)}
+                {#each selectedEntry.jobs.filter(j => j.epoch === activeRun.epoch) as job (job.job_id)}
                     <article class="job-card">
                         <div class="job-head">
                             <div class="job-title">
@@ -647,7 +768,7 @@
                                             ? t($locale, 'verifyRuntime.hideLog')
                                             : `${t($locale, 'verifyRuntime.viewLog')} (${art.name})`}
                                     </button>
-                                    {#if isPatchArtifact(art)}
+                                    {#if isPatchArtifact(art) && activeRun.phase === 'FAILED' && job.status === 'completed' && job.access === 'read_write'}
                                         <button
                                             type="button"
                                             class="v-btn v-btn-primary v-btn-sm"
@@ -676,7 +797,7 @@
                     <span class="verified-check" aria-hidden="true">✓</span>
                     <span>{t($locale, 'verifyRuntime.verifiedBranchReady', { ref: approvedRecord.verified_ref })}</span>
                 </div>
-            {:else if activeRun.phase === 'AWAITING_APPROVAL' || activeRun.phase === 'CODING'}
+            {:else if activeRun.phase === 'AWAITING_APPROVAL'}
                 <div class="approval-bar">
                     <input
                         type="text"
@@ -821,6 +942,8 @@
     .feedback-input::placeholder {
         color: var(--muted);
     }
+    .pair-access { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+    .pair-access span:first-child { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
     .pair-output {
         display: flex;
         align-items: center;
@@ -1327,4 +1450,8 @@
         :global(:root:not([data-appearance='light'])) .verified-banner { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border-color: rgba(52, 211, 153, 0.38); }
         :global(:root:not([data-appearance='light'])) .v-btn-danger-ghost { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); }
     }
+    .worker-invite { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 22px; padding: 10px 0; font-size: 12px; }
+    .worker-invite .pair-note { flex-basis: 100%; }
+    .worker-code { font: 650 21px ui-monospace, monospace; letter-spacing: .14em; user-select: all; }
+    .pair-address { user-select: all; overflow-wrap: anywhere; }
 </style>

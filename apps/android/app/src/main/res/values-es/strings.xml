@@ -1690,4 +1690,21 @@
     <string name="activity_tag_automation">Auto</string>
     <string name="activity_tag_highlight">Foco</string>
     <string name="chat_queue_error">No se pudo actualizar la cola. Recarga e inténtalo de nuevo.</string>
+    <string name="bot_context_title">Último contexto del bot</string>
+    <string name="bot_context_trimmed">Abreviado</string>
+    <string name="bot_context_failed">Error de lectura</string>
+    <string name="bot_context_empty">Aún no hay contexto registrado</string>
+    <string name="bot_context_tokens">Tokens estimados</string>
+    <string name="bot_caps_title">Capacidades del bot</string>
+    <string name="bot_caps_sources">Fuentes de datos</string>
+    <string name="bot_caps_skills">Habilidades</string>
+    <string name="bot_caps_inherit">Global</string>
+    <string name="bot_caps_custom">Personalizar</string>
+    <string name="bot_caps_off">Desactivar</string>
+    <string name="bot_caps_search">Buscar nombre o ID</string>
+    <string name="bot_caps_unavailable">No disponible</string>
+    <string name="bot_caps_empty">Sin coincidencias</string>
+    <string name="bot_caps_none">Sin selección. Al guardar se desactivará esta categoría.</string>
+    <string name="bot_caps_retry">Error al cargar. Reintentar</string>
+    <string name="bot_caps_hint">Se aplica desde el próximo turno en todos los chats del bot. Se respetan los permisos globales.</string>
 </resources>

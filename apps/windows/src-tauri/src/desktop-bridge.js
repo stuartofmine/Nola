@@ -13,6 +13,7 @@ if (window.top === window && location.protocol === "http:" && location.hostname 
     Object.defineProperty(window, "NolaDesktop", {value: Object.freeze({
         platform: "windows",
         nativeRuntime: () => invoke("native_runtime"),
+        workerService: (action, payload) => invoke("worker_service", {action, payload: payload ?? null}),
         loginItem: () => invoke("login_item", {locale: currentLocale()}),
         setLoginItem: enabled => invoke("set_login_item", {enabled, locale: currentLocale()}),
         setTheme: theme => invoke("set_theme", {theme}),

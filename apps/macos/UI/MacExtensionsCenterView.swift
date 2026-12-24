@@ -107,7 +107,7 @@ struct MacExtensionsCenterView: View {
     @State private var isGitHubSkillInstallPresented = false
     private var hasRemovedBuiltInSkills: Bool { catalog.hasRemovedBuiltInSkills }
     @State private var workspaceURL: URL?
-    @State private var chromeSnapshot = MacChromeMessagingService.shared.snapshot()
+    @State private var chromeSnapshot: MacChromeBridgeSnapshot?
     @State private var isChromeManagerPresented = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let store: MacApplicationPort
@@ -127,20 +127,21 @@ struct MacExtensionsCenterView: View {
         store: MacApplicationPort = .shared
     ) {
         self.store = store
-        let resolvedWorkspace = activeWorkspaceURL ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()
+        let requestedKinds = Set(kinds)
         _catalog = StateObject(wrappedValue: catalog ?? MacExtensionsCatalogLoader(
-            local: { try await MacExtensionsService.shared.localExtensions(workspaceURL: $0, store: store) },
+            local: { try await MacExtensionsService.shared.localExtensions(workspaceURL: $0, store: store, kinds: requestedKinds) },
             host: {
                 guard await remoteHost.isConfigured() else { return [] }
                 return try await remoteHost.fetchExtensions()
             },
-            removedSkills: { try MacBuiltInSkillRegistry.hasRemovedSkills(store: store) },
-            useSharedCache: true,
+            removedSkills: { requestedKinds.contains(.skill) ? try MacBuiltInSkillRegistry.hasRemovedSkills(store: store) : false },
+            kinds: requestedKinds,
+            useSharedCache: store === MacApplicationPort.shared,
             initialIncludeHost: navigation.sourceFilter != .thisMac,
-            initialWorkspaceURL: resolvedWorkspace
+            initialWorkspaceURL: activeWorkspaceURL
         ))
         self.activeWorkspaceURL = activeWorkspaceURL
-        _workspaceURL = State(initialValue: resolvedWorkspace)
+        _workspaceURL = State(initialValue: activeWorkspaceURL)
         visibleKinds = kinds
         self.showsPageHeader = showsPageHeader
         self.navigationAction = navigationAction
@@ -156,12 +157,20 @@ struct MacExtensionsCenterView: View {
             } else { catalogContent }
         }
         .toolbar(removing: .sidebarToggle)
-        .task { await load(includeHost: sourceFilter != .thisMac) }
-        .onChange(of: activeWorkspaceURL) { _, updatedURL in
-            let resolved = updatedURL ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()
-            if workspaceURL != resolved { workspaceURL = resolved; refresh() }
+        .task(id: activeWorkspaceURL) {
+            let resolved: URL?
+            if let activeWorkspaceURL { resolved = activeWorkspaceURL }
+            else { resolved = await MacSecurityScopedBookmarkStore.shared.restoreWorkspaceAsync() }
+            guard !Task.isCancelled else { return }
+            workspaceURL = resolved
+            await load(includeHost: sourceFilter != .thisMac)
+        }
+        .task {
+            guard showsPageHeader, showsBrowserIntegration else { return }
+            chromeSnapshot = await Task.detached { MacChromeMessagingService.shared.snapshot() }.value
         }
         .onReceive(NotificationCenter.default.publisher(for: .macChromeBridgeStatusDidChange).receive(on: RunLoop.main)) { _ in
+            guard showsPageHeader, showsBrowserIntegration else { return }
             chromeSnapshot = MacChromeMessagingService.shared.snapshot()
         }
         .onChange(of: sourceFilter) { _, source in Task { await load(includeHost: source != .thisMac) } }
@@ -198,7 +207,7 @@ struct MacExtensionsCenterView: View {
                         Button { isChromeManagerPresented = true } label: {
                             ZStack(alignment: .topTrailing) {
                                 Image(systemName: "globe")
-                                Circle().fill(chromeSnapshot.isExtensionConnected ? MacDesignColor.success : MacDesignColor.warning).frame(width: 7, height: 7).offset(x: 4, y: -3)
+                                Circle().fill(chromeSnapshot?.isExtensionConnected == true ? MacDesignColor.success : MacDesignColor.warning).frame(width: 7, height: 7).offset(x: 4, y: -3)
                             }
                         }.macToolbarIcon().help(chromeConnectionDescription)
                             .accessibilityLabel(macExtensionsText("mac.extensions.chrome.title", "Chrome Extension")).accessibilityValue(chromeConnectionDescription)
@@ -393,10 +402,10 @@ struct MacExtensionsCenterView: View {
     }
 
     private var chromeConnectionDescription: String {
-        if chromeSnapshot.isExtensionConnected {
+        if chromeSnapshot?.isExtensionConnected == true {
             return macExtensionsText("mac.extensions.chrome.connected", "Connected to Chrome")
         }
-        if !chromeSnapshot.isExtensionPrepared {
+        if chromeSnapshot?.isExtensionPrepared == false {
             return macExtensionsText("mac.extensions.chrome.unavailable", "Extension files are unavailable")
         }
         return macExtensionsText("mac.extensions.chrome.ready", "Ready to connect")
@@ -736,7 +745,9 @@ private struct MacExtensionGalleryCard: View {
             .accessibilityLabel("\(item.title), \(item.source.title)")
             .accessibilityHint(macExtensionsText("mac.extensions.action.open_details", "Open details"))
             .accessibilityIdentifier("mac.extensions.details.\(item.id)")
-            if let onEnabledChange {
+            if item.id.hasPrefix("plugin:") || item.id.hasPrefix("managed-mcp:plugin:") {
+                MacPluginOrigin(resourceID: item.id).padding(14)
+            } else if let onEnabledChange {
                 Toggle(macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
                        isOn: Binding(get: { item.isEnabled }, set: onEnabledChange))
                     .toggleStyle(.macSwitchControl)

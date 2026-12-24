@@ -140,7 +140,7 @@ pub(crate) fn command(store: &Store, args: &Value, write: bool) -> Result<Value,
     )
 }
 
-const SYSTEM_SOURCES: &[&str] = &[
+pub(crate) const SYSTEM_SOURCES: &[&str] = &[
     "system:contacts",
     "system:calendars",
     "system:reminders",
@@ -230,15 +230,18 @@ struct SystemSources {
 }
 
 impl SystemSources {
-    fn load(get: &ReadSetting<'_>, owner: &str) -> Result<Self, StoreError> {
-        let groups = inherited(get, owner)?;
-        let scopes = nola_store::conversation_access::owner_chain(get, owner)?
+    fn load(get: &ReadSetting<'_>, owner: &str, scope: nola_store::conversation_access::Scope) -> Result<Self, StoreError> {
+        let groups = scope.groups;
+        let scopes = scope.owners
             .iter()
             .map(|id| decode_settings(get(&format!("conv_settings:{id}"))?))
             .collect::<Result<Vec<_>, _>>()?;
         let mut allowed = Vec::new();
         let mut selectable = Vec::new();
         for &source in SYSTEM_SOURCES {
+            if scope.bot.data_sources.as_ref().is_some_and(|ids| !ids.contains(source)) {
+                continue;
+            }
             if matches!(source, "system:calendars" | "system:reminders")
                 && groups.contains("calendar")
             {
@@ -258,8 +261,9 @@ impl SystemSources {
                 }
                 _ => continue,
             };
-            let permits =
-                |s: &Value| crate::source_policy_gate(policy, source_selection(s, source)).is_ok();
+            let permits = |s: &Value| nola_modules::source_access::source_policy_with_bot(
+                policy, source_selection(s, source), scope.bot.data_sources.is_some()
+            ).is_ok();
             if crate::source_policy_gate(policy, Some(true)).is_err()
                 || !scopes.iter().skip(1).all(permits)
             {
@@ -294,7 +298,7 @@ pub(crate) fn conversation_system_source_allowed(
     source: &str,
 ) -> Result<bool, Failure> {
     store
-        .with_kv_snapshot(|get| Ok(SystemSources::load(get, owner)?.allowed.contains(&source)))
+        .with_read_snapshot(|view| Ok(SystemSources::load(&|k| view.get_kv(k), owner, view.conversation_scope(owner)?)?.allowed.contains(&source)))
         .map_err(storage_error)
 }
 
@@ -304,9 +308,11 @@ pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or(("invalid_argument", "A conversation ID is required".into()))?;
+    let canonical = super::resolve_canonical_session_id(store, owner);
+    let owner = canonical.as_str();
     if !write {
         return store
-            .with_kv_snapshot(|get| Ok(SystemSources::load(get, owner)?.projection(owner)))
+            .with_read_snapshot(|view| Ok(SystemSources::load(&|k| view.get_kv(k), owner, view.conversation_scope(owner)?)?.projection(owner)))
             .map_err(storage_error);
     }
     let source = input["source"]
@@ -321,7 +327,7 @@ pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result
     let result = store
         .with_write_tx(|tx| {
             let get = |key: &str| tx.get_kv(key);
-            let before = SystemSources::load(&get, owner)?;
+            let before = SystemSources::load(&get, owner, tx.conversation_scope(owner)?)?;
             if allowed && !before.selectable.contains(&source) {
                 return Ok(None);
             }
@@ -341,7 +347,7 @@ pub(super) fn system_sources(store: &Store, args: &Value, write: bool) -> Result
                 .insert("configurationRevision".into(), json!(revision));
             tx.set_kv(&meta_key, &meta)?;
             Ok(Some((
-                SystemSources::load(&get, owner)?.projection(owner),
+                SystemSources::load(&get, owner, tx.conversation_scope(owner)?)?.projection(owner),
                 Some(revision),
             )))
         })

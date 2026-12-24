@@ -80,6 +80,7 @@ mod interactions;
 mod model_inventory;
 mod network_guard;
 mod workers;
+mod worker_tls;
 fn paired_ui_queue_key(conversation: &str, client: &str) -> String { format!("ui_queue:{}", json!([conversation, client])) }
 
 /// Dispatch a canonical daemon command over HTTP, mapping daemon error codes to HTTP status codes.
@@ -241,6 +242,7 @@ const MAX_CONCURRENT_API_REQUESTS: usize = 64;
 const MAX_CONCURRENT_CONTROL_REQUESTS: usize = 32;
 
 struct WebServerState {
+    worker_tls: worker_tls::Listener,
     store: Store,
     suite: Arc<ModulesSuite>,
     ui_dir: PathBuf,
@@ -605,6 +607,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     let _ = std::io::stdout().flush();
 
     let state = Arc::new(WebServerState {
+        worker_tls: worker_tls::Listener::new(server.server_addr().to_ip().ok_or("No web address")?, self_lan_host.as_ref().map(|h|h.host.clone()), shutdown_flag.clone(), &store),
         store,
         suite,
         ui_dir,
@@ -751,7 +754,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     };
 
     if is_worker_route {
-        workers::handle_worker_route(req, &store, &method, path, &raw_body);
+        workers::handle_worker_route(req, &store, &method, path, &raw_body,None);
         return;
     }
     let is_public_api = matches!(
@@ -824,7 +827,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
     // --- RFC-001 Heterogeneous Verification Control Plane (/api/verify/*) ---
     if is_verify_control_route {
-        workers::handle_verify_control_route(req, &store, &suite.workspace_root, &method, path, &body, crypto_tok);
+        workers::handle_verify_control_route(req, &state.worker_tls, &store, &suite.workspace_root, &method, path, &body, crypto_tok);
         return;
     }
 
@@ -865,7 +868,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     };
     let conv_path_id = |p: &str, suffix: &str| {
         let raw = conv_path_id(p, suffix);
-        crate::daemon::resolve_canonical_session_id(&store, &raw)
+        crate::runtime_state::resolve_canonical_session_id(&store, &raw)
     };
 
     match (method.clone(), path) {
@@ -1073,6 +1076,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Post, "/api/harness-plugins") => {
             let action = body.str_or(&["action"], "library").trim();
             match action {
+                "update" => {
+                    let id = body.str_or(&["id"], "");
+                    let previous = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
+                    match nola_modules::local_models_plugins::update_plugin_package(&store, &suite.workspace_root, id) {
+                        Ok(rec) => {
+                            let prefix = format!("plugin:{id}:");
+                            for server in previous { if server.id.starts_with(&prefix) { mcp_manager.evict(&server.id); } }
+                            crate::web_api::invalidate_read_caches(store.instance_id());
+                            reply_ok(req, &json!({"ok":true,"installed":rec}), crypto_tok)
+                        }
+                        Err(e) => reply(req, 400, &json!({"ok":false,"error":e})),
+                    }
+                }
                 "install" => {
                     let source = body.str_any(&["source", "path", "name"]).map(str::trim).unwrap_or("");
                     if source.is_empty() {
@@ -1081,6 +1097,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let (runtime, profile) = (body.str_or(&["runtime"], "dsh"), body.str_or(&["profile"], "web"));
                     match install_plugin_package(&store, &suite.workspace_root, runtime, profile, source) {
                         Ok(rec) => {
+                            crate::web_api::invalidate_read_caches(store.instance_id());
                             let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
                             let mut catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
                             if let Some(obj) = catalog.as_object_mut() {
@@ -1105,6 +1122,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         return reply(req, if matches.is_empty() { 404 } else { 409 }, &json!({"error": "plugin_scope_mismatch"}));
                     };
                     let id = package["id"].as_str().unwrap_or("");
+                    let active_servers = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
                     let mut now_disabled = action == "remove";
                     let outcome = if action == "remove" {
                         nola_modules::local_models_plugins::remove_plugin_package(&suite, id)
@@ -1124,7 +1142,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 _ => body["enabled"].as_bool().unwrap_or(!rec.enabled),
                             };
                             now_disabled = !rec.enabled;
-                            tx.put_module_record("plugin", id, &rec)?;
+                            nola_modules::local_models_plugins::bundle::set_enabled(tx, &rec)?;
                             Ok(true)
                         })
                     };
@@ -1133,23 +1151,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         Ok(false) => return reply_err(req, 404, "plugin_not_registered", crypto_tok),
                         Err(error) => return reply(req, 500, &json!({"error": error.to_string()})),
                     }
+                    crate::web_api::invalidate_read_caches(store.instance_id());
                     if now_disabled && !id.is_empty() {
-                        // Clean up orphaned model provider connections registered by this plugin.
                         let prefix = format!("plugin:{id}:");
-                        let mut cfg = crate::config::load_active_config(&store);
-                        let removed_ids: Vec<String> = cfg.llm.connections.iter().filter(|c| c.id.starts_with(&prefix))
-                            .map(|c| c.id.clone()).collect();
-                        if !removed_ids.is_empty() {
-                            cfg.llm.connections.retain(|c| !c.id.starts_with(&prefix));
-                            if let Ok(applied) = crate::config::prepare_applied_config(&store, &cfg) {
-                                let _ = store.set_kv(crate::config::KV_APPLIED_CONFIG, &applied);
-                            }
-                            for cid in removed_ids { let _ = store.delete_module_record("model_connection", &cid); }
-                        }
-                        // Disconnect any live MCP servers owned by this disabled/removed plugin.
-                        if let Ok(servers) = store.mcp_records() {
-                            for srv in servers { if srv.config.id.starts_with(&prefix) { mcp_manager.disconnect(&srv.config.id); } }
-                        }
+                        for srv in active_servers { if srv.id.starts_with(&prefix) { mcp_manager.disconnect(&srv.id); } }
                     }
                     let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
                     let mut catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
@@ -1169,6 +1174,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             } else { core_command(req, "plugin_pages_list", json!({})); }
         }
+        (Method::Get, "/api/plugins/skills") => { core_command(req, "plugin_skills_list", json!({})); }
+        (Method::Get, "/api/plugins/configuration") => { core_command(req, "plugin_configuration_get", json!({"plugin_id":parse_query_str(query, "plugin_id")})); }
+        (Method::Post, "/api/plugins/configuration") => { core_err_msg(req, "plugin_configuration_save", body); }
         (Method::Get, "/api/plugins/model-providers") => { core_command(req, "plugin_model_providers_list", json!({})); }
         (Method::Post, "/api/plugins/model-providers/activate") => { core_err_msg(req, "plugin_model_provider_activate", body); }
         (Method::Get, p) if p.starts_with("/api/plugins/") && p.contains("/pages/") && p.contains("/asset/") => {
@@ -1759,6 +1767,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let merged = with_body_field(&body, "fanout_id", json!(fid));
             core_err_msg(req, "worktree_fanout_cleanup", merged);
+        }
+        (Method::Get, "/api/bots/capabilities/catalog") => {
+            if header_value(&req, "x-nola-mobile-auth").is_some() {
+                return reply_err(req, 403, "mobile_bot_mutation_forbidden", crypto_tok);
+            }
+            core_command(req, "bot_capability_catalog", json!({"bot_id":parse_query_str(query,"bot_id")}));
+        }
+        (Method::Get, "/api/bots/context/latest") => {
+            let mobile = header_value(&req, "x-nola-mobile-auth").is_some()
+                || header_value(&req, "x-nola-client-platform").is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "ios" | "android" | "mobile"))
+                || header_value(&req, "x-nola-mobile-client").is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"));
+            core_command(req, "bot_context_get", json!({
+                "conversation_id": parse_query_str(query, "conversation_id"), "mobile_client": mobile
+            }));
         }
         (Method::Get, "/api/bots") => {
             let is_paired_mobile = req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some();

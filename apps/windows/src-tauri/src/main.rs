@@ -393,6 +393,7 @@ fn start_host(app: &AppHandle, startup: Url, generation: u64) -> Result<(), Stri
                     .remote(format!("{}*", origin.as_str()))
                     .permission("allow-native-runtime")
                     .permission("allow-login-item")
+                    .permission("allow-worker-service")
                     .permission("allow-set-login-item")
                     .permission("allow-set-theme")
                     .permission("allow-set-locale")
@@ -479,6 +480,7 @@ fn main() {
             open_diagnostics,
             native::native_runtime,
             native::login_item,
+            native::worker_service,
             native::set_login_item,
             native::set_theme,
             native::set_locale,
