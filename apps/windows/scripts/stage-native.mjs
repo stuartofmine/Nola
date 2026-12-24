@@ -48,6 +48,12 @@ copyFileSync(cli, path.join(destination, "nola.exe"));
 
 const licenseDirectory = path.join(resourcesRoot, "licenses");
 mkdirSync(licenseDirectory, { recursive: true });
+if (process.env.NOLA_SRT_WIN_PATH) {
+    const helper = firstFile("srt-win.exe", "NOLA_SRT_WIN_PATH", process.env.NOLA_SRT_WIN_PATH, []);
+    const license = firstFile("sandbox-runtime license", "NOLA_SRT_LICENSE", process.env.NOLA_SRT_LICENSE, []);
+    copyFileSync(helper, path.join(destination, "srt-win.exe"));
+    copyFileSync(license, path.join(licenseDirectory, "sandbox-runtime.txt"));
+}
 const rootLicense = path.join(repoRoot, "LICENSE");
 if (existsSync(rootLicense)) {
     copyFileSync(rootLicense, path.join(licenseDirectory, "LICENSE.txt"));

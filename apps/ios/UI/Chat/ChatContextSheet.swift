@@ -184,6 +184,8 @@ struct ChatContextSheet: View {
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
 
+    let botTurnActive: Bool
+    let botContextLoad: (@MainActor @Sendable () async throws -> AppleBotContextResponse)?
     let displayMode: DisplayMode
     let conversationID: UUID?
     let conversationTitle: String
@@ -243,6 +245,8 @@ struct ChatContextSheet: View {
 
     init(
         displayMode: DisplayMode, conversationID: UUID?, conversationTitle: String,
+        botTurnActive: Bool = false,
+        botContextLoad: (@MainActor @Sendable () async throws -> AppleBotContextResponse)? = nil,
         contextUsage: ConversationContextUsage?, sessionMemory: Binding<String>,
         knowledgePoints: Binding<String>, conversationWiki: Binding<String>,
         longTermMemory: Binding<String>, userPreferences: Binding<String>,
@@ -259,6 +263,8 @@ struct ChatContextSheet: View {
         initialContextPane: ContextPane = .overview, embeddedInNavigationStack: Bool = false
     ) {
         self.displayMode = displayMode; self.conversationID = conversationID; self.conversationTitle = conversationTitle
+        self.botTurnActive = botTurnActive
+        self.botContextLoad = botContextLoad
         self.contextUsage = contextUsage; _sessionMemory = sessionMemory; _knowledgePoints = knowledgePoints
         _conversationWiki = conversationWiki; _longTermMemory = longTermMemory; _userPreferences = userPreferences
         _mcpServers = mcpServers; _uploadedSkills = uploadedSkills; self.hostUploadedSkills = hostUploadedSkills
@@ -392,6 +398,13 @@ struct ChatContextSheet: View {
     @ViewBuilder
     private var overviewPaneSections: some View {
         focusAndDelegationOverviewSection
+        if let botContextLoad, let conversationID {
+            Section {
+                AppleBotContextDisclosure(revision: String(botTurnActive)) {
+                    try await botContextLoad()
+                }.id(conversationID)
+            }
+        }
         Section {
             if let contextUsage {
                 let ring = IOSContextRingModel.build(from: contextUsage)

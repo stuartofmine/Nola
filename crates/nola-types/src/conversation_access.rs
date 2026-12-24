@@ -74,3 +74,41 @@ pub fn spec_blocked(groups: &BTreeSet<String>, spec: &ToolSpec) -> bool {
     };
     group.is_some_and(|g| groups.contains(g)) || tool_blocked(groups, &spec.schema.name)
 }
+
+/// None inherits the global catalog. An explicit empty set disables the category.
+/// IDs, never labels or native tool aliases, survive renames and temporary outages.
+#[derive(Clone, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BotCapabilities {
+    pub mcp: Option<BTreeSet<String>>,
+    pub data_sources: Option<BTreeSet<String>>,
+    pub skills: Option<BTreeSet<String>>,
+}
+
+impl BotCapabilities {
+    pub fn inherits_all(&self) -> bool {
+        self.mcp.is_none() && self.skills.is_none() && self.data_sources.is_none()
+    }
+
+    pub fn intersect(&mut self, parent: Self) {
+        fn narrow(current: &mut Option<BTreeSet<String>>, limit: Option<BTreeSet<String>>) {
+            if let Some(ids) = limit {
+                match current {
+                    Some(set) => set.retain(|id| ids.contains(id)),
+                    None => *current = Some(ids),
+                }
+            }
+        }
+        narrow(&mut self.mcp, parent.mcp);
+        narrow(&mut self.skills, parent.skills);
+        narrow(&mut self.data_sources, parent.data_sources);
+    }
+
+    pub fn allows_mcp(&self, server: &str) -> bool {
+        self.mcp.as_ref().is_none_or(|ids| ids.contains(server))
+    }
+
+    pub fn allows_skill(&self, id: &str) -> bool {
+        self.skills.as_ref().is_none_or(|ids| ids.contains(id))
+    }
+}

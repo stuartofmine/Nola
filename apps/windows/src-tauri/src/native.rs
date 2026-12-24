@@ -878,3 +878,33 @@ mod tests {
         assert!(!should_soft_navigate_to_host(None, &host_origin));
     }
 }
+
+/// Only the local desktop settings can invoke the bundled worker manager. The
+/// pairing command travels over stdin, never through a command interpreter.
+#[tauri::command]
+pub async fn worker_service(window: WebviewWindow, action: String, payload: Option<Value>) -> Result<Value, String> {
+    require_host(&window)?;
+    if !matches!(action.as_str(),"preview"|"install"|"start"|"stop"|"status"|"uninstall")
+        || matches!(action.as_str(),"preview"|"install")!=payload.is_some(){
+        return Err("worker_invalid_action".into());
+    }
+    let binary=window.app_handle().path().resource_dir().map_err(|_|"worker_runtime")?.join("bin/nola.exe");
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value,String>{
+        use std::process::{Command,Stdio};
+        let mut command=Command::new(binary);
+        command.args(["worker",&action,"--desktop"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command,0x08000000);
+        let input=payload.map(|p|p.to_string());
+        if input.as_ref().is_some_and(|s|s.len()>16384){return Err("worker_invalid_input".into());}
+        if input.is_some(){command.arg("--stdin").stdin(Stdio::piped());}
+        let mut child=command.spawn().map_err(|_|"worker_runtime")?;
+        if let Some(data)=input{
+            let mut pipe=child.stdin.take().ok_or("worker_pipe")?;
+            if pipe.write_all(data.as_bytes()).is_err(){drop(pipe);let _=child.wait();return Err("worker_pipe".into());}
+        }
+        let result=child.wait_with_output().map_err(|_|"worker_runtime")?;
+        if !result.status.success(){return Err("worker_action_failed".into());}
+        serde_json::from_slice(&result.stdout).map_err(|_|"worker_response".to_owned())
+    }).await.map_err(|_|"worker_runtime".to_owned())?
+}

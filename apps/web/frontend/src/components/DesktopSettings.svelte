@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+    import DesktopWorker from './DesktopWorker.svelte';
     import { onMount, untrack } from 'svelte';
     import { locale, t } from '../lib/i18n';
     type Desktop = { platform: string; loginItem?: () => Promise<LoginItem | null>; setLoginItem?: (enabled: boolean) => Promise<{ available: boolean; enabled: boolean } | null> };
@@ -65,5 +66,6 @@
     {#if busy && !loginState}<p role="status">{t($locale, 'rooms.loading')}</p>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, 'settings.desktop.failed')}</p><button type="button" disabled={busy} onclick={load}>{t($locale, 'models.reload')}</button>{/if}
 </section>
+<DesktopWorker />
 {/if}
 <style>.toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; cursor: pointer; }</style>

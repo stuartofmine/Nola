@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `nola worker` CLI subcommand — RFC-001 Heterogeneous Verification Worker:
 //! Pulls jobs from `nola server` over authenticated HTTPS, isolates each slot under
-//! `<work-dir>/slots/slot-<id>/repo`, scrubs subprocess secrets via `clean_subprocess_env`,
+//! `<work-dir>/slots/slot-<id>/<attempt>/repo`, scrubs subprocess secrets via `clean_subprocess_env`,
 //! renews leases & handles remote cancellation, and uploads artifacts & results.
 
 use std::fs;
@@ -17,12 +17,25 @@ use nola_engine::clean_subprocess_env;
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
 
+mod identity;
+mod runner;
+mod service;
+mod code;
+#[cfg(windows)]
+mod windows_sandbox;
+pub(super) use runner::runner_main;
+
 const MAX_CAPTURED_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const HEARTBEAT_INTERVAL_MS: u64 = 10_000;
 const JOB_RENEW_INTERVAL_MS: u64 = 3_000;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct WorkerCliConfig {
+    tasks: String,
+    health: Option<PathBuf>,
+    pin: Option<identity::Pin>,
+    model_source: String,
+    config_path: Option<PathBuf>,
     host: String,
     token: String,
     os: String,
@@ -44,6 +57,8 @@ fn default_os_name() -> &'static str {
 }
 
 fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
+    let mut tasks = if cfg!(windows) { "models" } else { "all" }.to_string();
+    let mut cert = None;
     let mut host = std::env::var("NOLA_WORKER_HOST").unwrap_or_default();
     let mut token = std::env::var("NOLA_WORKER_TOKEN").unwrap_or_default();
     let mut os = default_os_name().to_string();
@@ -51,6 +66,8 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
     let mut slots: usize = 1;
     let mut work_dir = std::env::temp_dir().join("nola-worker");
     let mut once = false;
+    let mut model_source = "host".to_string();
+    let mut config_path = None;
     let mut poll_ms: u64 = 1500;
 
     let mut i = 0;
@@ -63,6 +80,16 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
                 .ok_or_else(|| format!("missing value for {arg}"))
         };
         match arg {
+            "--model-source" => model_source = next_val(&mut i)?,
+            "--tasks" => tasks = next_val(&mut i)?,
+            "--config" => config_path = Some(PathBuf::from(next_val(&mut i)?)),
+            other if other.starts_with("--model-source=") => {
+                model_source = other["--model-source=".len()..].into()
+            }
+            other if other.starts_with("--config=") => {
+                config_path = Some(PathBuf::from(&other["--config=".len()..]))
+            }
+            "--trust" => cert = Some(next_val(&mut i)?),
             "--host" => host = next_val(&mut i)?,
             "--token" => token = next_val(&mut i)?,
             "--os" => os = next_val(&mut i)?.to_ascii_lowercase(),
@@ -70,8 +97,7 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
             "--slots" => {
                 slots = next_val(&mut i)?
                     .parse::<usize>()
-                    .map_err(|_| "invalid --slots".to_string())?
-                    .max(1);
+                    .map_err(|_| "invalid --slots".to_string())?;
             }
             "--work-dir" => work_dir = PathBuf::from(next_val(&mut i)?),
             "--once" => once = true,
@@ -95,17 +121,47 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
         i += 1;
     }
 
-    let host = host.trim().trim_end_matches('/').to_string();
+    let mut host = host.trim().trim_end_matches('/').to_string();
     if host.is_empty() {
         return Err("missing --host <url> (or NOLA_WORKER_HOST)".into());
+    }
+    if !crate::verify_runtime::model::secure_endpoint(&host) {
+        return Err("Remote workers require HTTPS. Generate a pairing command on the host.".into());
     }
     if token.trim().is_empty() {
         return Err("missing --token <nola_wrk_...> (or NOLA_WORKER_TOKEN)".into());
     }
+    if os != default_os_name() {
+        return Err("Worker OS must match the local platform".into());
+    }
     if caps.is_empty() {
         caps.push("default".to_string());
     }
+    if !matches!(tasks.as_str(), "models" | "commands" | "all")
+        || (cfg!(windows) && tasks != "models" && slots != 1)
+    {
+        return Err("Unsupported worker task permission".into());
+    }
+    if !(1..=32).contains(&slots) {
+        return Err("Worker slots must be between 1 and 32".into());
+    }
+    match model_source.as_str() {
+        "host" | "delegated" if config_path.is_some() => {
+            return Err("--config requires --model-source worker".into())
+        }
+        "delegated" if cert.is_none() => {
+            return Err("Delegation requires a new pairing command with --trust".into());
+        }
+        "worker" | "host" | "delegated" => {}
+        _ => return Err("--model-source must be host, worker or delegated".into()),
+    }
+    let pin = cert.map(|der| identity::pin(&mut host, der)).transpose()?;
     Ok(WorkerCliConfig {
+        tasks,
+        health: None,
+        pin,
+        model_source,
+        config_path,
         host,
         token: token.trim().to_string(),
         os,
@@ -131,15 +187,40 @@ impl Drop for BusySlotGuard {
 }
 
 pub(crate) fn handle_worker_cmd(args: &[String]) -> Result<u8, String> {
+    if args.first().is_some_and(|s| !s.starts_with('-')) {
+        return service::handle(args);
+    }
+    let paired;
+    let args=if args.first().is_some_and(|s|s=="--pair"){
+        paired=code::interactive(args)?;
+        &paired[..]
+    }else{args};
     let cfg = parse_worker_args(args)?;
-    fs::create_dir_all(&cfg.work_dir).map_err(|e| format!("failed to create work-dir: {e}"))?;
-    let client = Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("failed to build http client: {e}"))?;
+    run_supervisor(cfg, Arc::new(AtomicBool::new(false)))
+}
 
+fn run_supervisor(mut cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Result<u8, String> {
+    #[cfg(windows)]
+    if cfg.tasks != "models" { windows_sandbox::check()?; }
+    if cfg.model_source == "worker" && cfg.tasks != "commands" {
+        runner::validate_config(&cfg)?;
+    }
+    fs::create_dir_all(&cfg.work_dir).map_err(|e| format!("failed to create work-dir: {e}"))?;
+    let client = identity::client(cfg.pin.as_ref(), Duration::from_secs(60))?;
+    if cfg.pin.is_some() {
+        identity::authenticate(&client, &mut cfg)?;
+    }
+    #[cfg(unix)]
+    reap_abandoned_attempts(&cfg.work_dir);
     let active_slots = Arc::new(AtomicUsize::new(0));
-    let stop_flag = Arc::new(AtomicBool::new(false));
+
+    #[cfg(unix)]
+    if cfg.health.is_none() {
+        for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+            signal_hook::flag::register(signal, Arc::clone(&stop_flag))
+                .map_err(|e| e.to_string())?;
+        }
+    }
     send_heartbeat(&client, &cfg, 0)?;
 
     // Keep node heartbeat alive during long builds so the node never appears
@@ -211,27 +292,46 @@ fn run_slot_loop(
     stop_flag: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     while !stop_flag.load(Ordering::Acquire) {
-        if let Some(job) = pull_job(client, cfg, slot_id)? {
-            execute_slot_job(client, cfg, slot_id, &job, active_slots)?;
-            if cfg.once {
-                return Ok(());
+        let result = pull_job(client, cfg, slot_id).and_then(|job| {
+            if let Some(job) = job {
+                execute_slot_job(client, cfg, slot_id, &job, active_slots, stop_flag)?;
+                Ok(true)
+            } else {
+                Ok(false)
             }
-        } else if cfg.once {
-            return Ok(());
-        } else {
-            std::thread::sleep(Duration::from_millis(cfg.poll_ms));
+        });
+        if cfg.once {
+            return result.map(|_| ());
+        }
+        match result {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => eprintln!("Worker slot {slot_id}: {error}"),
+        }
+        let mut remaining = cfg.poll_ms;
+        while remaining > 0 && !stop_flag.load(Ordering::Acquire) {
+            let step = remaining.min(250);
+            std::thread::sleep(Duration::from_millis(step));
+            remaining -= step;
         }
     }
     Ok(())
 }
 
-fn send_heartbeat(client: &Client, cfg: &WorkerCliConfig, busy_slots: usize) -> Result<Value, String> {
+fn send_heartbeat(
+    client: &Client,
+    cfg: &WorkerCliConfig,
+    busy_slots: usize,
+) -> Result<Value, String> {
     let url = format!("{}/api/workers/heartbeat", cfg.host);
     let resp = client
         .post(&url)
         .bearer_auth(&cfg.token)
         .json(&json!({
             "capabilities": cfg.caps,
+            "task_scope": cfg.tasks,
+            "command_sandbox": if cfg!(windows) && cfg.tasks!="models" {Some("srt-win-v1")}else{None},
+            "model_source": cfg.model_source,
             "max_slots": cfg.slots,
             "busy_slots": busy_slots,
             "lockfile_hashes": [],
@@ -243,16 +343,33 @@ fn send_heartbeat(client: &Client, cfg: &WorkerCliConfig, busy_slots: usize) -> 
     if !status.is_success() {
         return Err(format!("heartbeat rejected ({status}): {val}"));
     }
+    if val["node"]["os"] != cfg.os {
+        return Err("Worker token is registered for a different operating system".into());
+    }
+    if let Some(path) = &cfg.health {
+        let _ = nola_store::atomic_write_restricted(
+            path,
+            &serde_json::to_vec(&json!({"at":nola_types::now_ms(),"busy":busy_slots})).unwrap(),
+        );
+    }
     Ok(val)
 }
 
-fn pull_job(client: &Client, cfg: &WorkerCliConfig, slot_id: usize) -> Result<Option<Value>, String> {
+fn pull_job(
+    client: &Client,
+    cfg: &WorkerCliConfig,
+    slot_id: usize,
+) -> Result<Option<Value>, String> {
     let url = format!("{}/api/workers/jobs/pull", cfg.host);
     let resp = client
         .post(&url)
         .bearer_auth(&cfg.token)
         .json(&json!({
             "slot_id": slot_id,
+            "lease_protocol": 2,
+            "runner_protocol": if cfg.model_source=="delegated"{3}else if cfg.pin.is_some(){2}else{1},
+            "model_source": cfg.model_source,
+            "task_scope":cfg.tasks,
             "lockfile_hashes": [],
         }))
         .send()
@@ -285,7 +402,9 @@ fn download_and_checkout_bundle(
     if !resp.status().is_success() {
         return Err(format!("bundle fetch returned {}", resp.status()));
     }
-    let bytes = resp.bytes().map_err(|e| format!("bundle read failed: {e}"))?;
+    let bytes = resp
+        .bytes()
+        .map_err(|e| format!("bundle read failed: {e}"))?;
     fs::write(&bundle_path, &bytes).map_err(|e| format!("bundle write failed: {e}"))?;
 
     if !repo_dir.join(".git").exists() {
@@ -301,18 +420,30 @@ fn download_and_checkout_bundle(
     }
 
     let bundle_str = bundle_path.to_string_lossy().to_string();
-    let fetch_ref = resolve_bundle_head_ref(&repo_dir, &bundle_str).unwrap_or_else(|| "HEAD".to_string());
+    let fetch_ref =
+        resolve_bundle_head_ref(&repo_dir, &bundle_str).unwrap_or_else(|| "HEAD".to_string());
     run_git_local(&repo_dir, &["fetch", "--force", &bundle_str, &fetch_ref])?;
     run_git_local(&repo_dir, &["checkout", "--force", "FETCH_HEAD"])?;
-    // Clean untracked source files while preserving hot build caches (target/, node_modules/).
-    run_git_local(&repo_dir, &["clean", "-fd", "-e", "target/", "-e", "node_modules/"])?;
     Ok(repo_dir)
 }
 
 fn resolve_bundle_head_ref(dir: &Path, bundle_path: &str) -> Option<String> {
     let mut cmd = Command::new("git");
+    cmd.env_clear()
+        .envs(clean_subprocess_env(dir))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .stdin(Stdio::null());
     nola_tools::process_util::hide_console_window(&mut cmd);
-    let out = cmd.arg("-C").arg(dir).args(["bundle", "list-heads", bundle_path]).output().ok()?;
+    let out = cmd
+        .arg("-C")
+        .arg(dir)
+        .args(["bundle", "list-heads", bundle_path])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -333,30 +464,16 @@ fn resolve_bundle_head_ref(dir: &Path, bundle_path: &str) -> Option<String> {
     first_ref
 }
 
-fn spawn_bounded_pipe_reader<R: Read + Send + 'static>(
-    mut reader: R,
-    sink: Arc<Mutex<Vec<u8>>>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut chunk = [0u8; 8192];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let mut buf = sink.lock().unwrap();
-                    if buf.len() < MAX_CAPTURED_OUTPUT_BYTES {
-                        let remain = MAX_CAPTURED_OUTPUT_BYTES - buf.len();
-                        buf.extend_from_slice(&chunk[..n.min(remain)]);
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    })
-}
-
 fn run_git_local(dir: &Path, args: &[&str]) -> Result<(), String> {
     let mut cmd = Command::new("git");
+    cmd.env_clear()
+        .envs(clean_subprocess_env(dir))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .stdin(Stdio::null());
     nola_tools::process_util::hide_console_window(&mut cmd);
     let out = cmd
         .arg("-C")
@@ -374,64 +491,17 @@ fn run_git_local(dir: &Path, args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn execute_slot_job(
+fn renew_during_job(
     client: &Client,
     cfg: &WorkerCliConfig,
-    slot_id: usize,
-    job: &Value,
-    active_slots: &Arc<AtomicUsize>,
-) -> Result<(), String> {
-    let _busy_guard = BusySlotGuard::acquire(active_slots);
-    let _ = send_heartbeat(client, cfg, active_slots.load(Ordering::Acquire));
-
-    let job_id = job["job_id"].as_str().ok_or("missing job_id")?;
-    let run_id = job["run_id"].as_str().ok_or("missing run_id")?;
-    let epoch = job["epoch"].as_u64().unwrap_or(1);
-    let mode = job["mode"].as_str().unwrap_or("verifier");
-    let command_str = job["command"].as_str().unwrap_or("true");
-
-    let slot_dir = cfg.work_dir.join("slots").join(format!("slot-{slot_id}"));
-    let sandbox_home = slot_dir.join("home");
-    fs::create_dir_all(&sandbox_home).map_err(|e| e.to_string())?;
-
-    let repo_dir = match download_and_checkout_bundle(client, cfg, run_id, epoch, &slot_dir) {
-        Ok(dir) => dir,
-        Err(err) => {
-            complete_job(client, cfg, job_id, "failed", Some(-1), &err)?;
-            return Ok(());
-        }
-    };
-
-    let clean_env = clean_subprocess_env(&sandbox_home);
-    let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("cmd");
-        c.args(["/C", command_str]);
-        c
-    } else {
-        let mut c = Command::new("/bin/sh");
-        c.args(["-c", command_str]);
-        c
-    };
-    nola_tools::process_util::hide_console_window(&mut cmd);
-    cmd.current_dir(&repo_dir)
-        .env_clear()
-        .envs(&clean_env)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            complete_job(client, cfg, job_id, "failed", Some(-1), &format!("spawn failed: {e}"))?;
-            return Ok(());
-        }
-    };
-
-    // Drain stdout and stderr concurrently so verbose builds (>64 KiB) never deadlock on full OS pipes.
-    let output_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let stdout_handle = child.stdout.take().map(|r| spawn_bounded_pipe_reader(r, Arc::clone(&output_buf)));
-    let stderr_handle = child.stderr.take().map(|r| spawn_bounded_pipe_reader(r, Arc::clone(&output_buf)));
-
+    job_id: &str,
+    lease: Option<&str>,
+    timeout: Duration,
+) -> (
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
     let done = Arc::new(AtomicBool::new(false));
     let cancelled = Arc::new(AtomicBool::new(false));
     let renew_done = Arc::clone(&done);
@@ -440,11 +510,17 @@ fn execute_slot_job(
     let renew_cfg = cfg.clone();
     let renew_job_id = job_id.to_string();
 
+    let renew_lease = lease.map(str::to_owned);
     let renew_handle = std::thread::spawn(move || {
-        let mut last_renew = Instant::now();
+        let start = Instant::now();
+        let mut last_renew = start;
         while !renew_done.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(250));
             if renew_done.load(Ordering::Acquire) {
+                break;
+            }
+            if start.elapsed() >= timeout + Duration::from_secs(1) {
+                renew_cancelled.store(true, Ordering::Release);
                 break;
             }
             if last_renew.elapsed() < Duration::from_millis(JOB_RENEW_INTERVAL_MS) {
@@ -452,82 +528,210 @@ fn execute_slot_job(
             }
             last_renew = Instant::now();
             let url = format!("{}/api/workers/jobs/{renew_job_id}/renew", renew_cfg.host);
-            if let Ok(resp) = renew_client
+            let active = renew_client
                 .post(&url)
+                .timeout(Duration::from_secs(5))
                 .bearer_auth(&renew_cfg.token)
-                .json(&json!({ "progress": "running" }))
+                .json(&json!({ "progress": "running", "lease_id": renew_lease }))
                 .send()
-            {
-                if let Ok(v) = resp.json::<Value>() {
-                    if v["cancel"].as_bool() == Some(true) {
-                        renew_cancelled.store(true, Ordering::Release);
-                        break;
-                    }
-                }
+                .and_then(|r| r.error_for_status())
+                .and_then(|r| r.json::<Value>())
+                .is_ok_and(|v| v["cancel"] == false);
+            if !active {
+                renew_cancelled.store(true, Ordering::Release);
+                break;
             }
         }
     });
 
-    let mut exit_code: Option<i32> = None;
-    loop {
-        if cancelled.load(Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            break;
+    (done, cancelled, renew_handle)
+}
+
+const ATTEMPT_PREFIX: &str = "nola-attempt-v1-";
+const ATTEMPT_LOCK: &str = ".nola-runner-v1.lock";
+
+#[cfg(unix)]
+fn reap_abandoned_attempts(root: &Path) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let owned = |path: &Path| {
+        path.symlink_metadata().is_ok_and(|m| {
+            m.is_dir() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o022 == 0
+        })
+    };
+    let slots = root.join("slots");
+    if !owned(root) || !owned(&slots) {
+        return;
+    }
+    for i in 0..32 {
+        let slot = slots.join(format!("slot-{i}"));
+        if !owned(&slot) {
+            continue;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                exit_code = status.code();
-                break;
+        let Ok(entries) = fs::read_dir(slot) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !name.strip_prefix(ATTEMPT_PREFIX).is_some_and(|suffix| {
+                suffix.len() == 16 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+            }) {
+                continue;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(_) => break,
+            let path = entry.path();
+            if !owned(&path) {
+                continue;
+            }
+            let marker = path.join(ATTEMPT_LOCK);
+            if !marker.symlink_metadata().is_ok_and(|m| {
+                m.is_file() && m.nlink() == 1 && m.uid() == unsafe { libc::geteuid() }
+            }) {
+                continue;
+            }
+            let Ok(lock) = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(marker)
+            else {
+                continue;
+            };
+            if lock.try_lock().is_err() {
+                continue;
+            }
+            let mut tag = String::new();
+            if (&lock).take(128).read_to_string(&mut tag).is_ok()
+                && tag == format!("nola worker scratch v1 {name}")
+            {
+                if let Err(error) = fs::remove_dir_all(path) {
+                    eprintln!("Worker cleanup failed: {error}");
+                }
+            }
         }
     }
+}
+
+fn execute_slot_job(
+    client: &Client,
+    cfg: &WorkerCliConfig,
+    slot_id: usize,
+    job: &Value,
+    active_slots: &Arc<AtomicUsize>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let _busy = BusySlotGuard::acquire(active_slots);
+    let is_model = job["command"].is_null() && job["model_source"].is_string();
+    if (cfg.tasks == "models" && !is_model) || (cfg.tasks == "commands" && is_model) {
+        return Err("Task exceeds local worker permissions".into());
+    }
+    let id = job["job_id"].as_str().ok_or("Missing job ID")?;
+    let lease = job["lease_id"]
+        .as_str()
+        .ok_or("A fenced lease is required")?;
+    let timeout = Duration::from_secs(
+        job["hard_timeout_sec"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .unwrap_or(600)
+            .min(3600),
+    );
+    let (done, cancelled, renewal) = renew_during_job(
+        client,
+        cfg,
+        id,
+        Some(lease),
+        timeout + Duration::from_secs(120),
+    );
+    let result = (|| {
+        if job["target_os"] != "any" && job["target_os"] != cfg.os {
+            return Err("Worker OS mismatch".to_owned());
+        }
+        let dir = cfg.work_dir.join("slots").join(format!("slot-{slot_id}"));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(ATTEMPT_PREFIX).rand_bytes(16);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let scratch = builder.tempdir_in(&dir).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        let mut lock =
+            fs::File::create_new(scratch.path().join(ATTEMPT_LOCK)).map_err(|e| e.to_string())?;
+        lock.try_lock().map_err(|e| e.to_string())?;
+        let name = scratch.path().file_name().unwrap().to_string_lossy();
+        write!(lock, "nola worker scratch v1 {name}").map_err(|e| e.to_string())?;
+        let home = scratch.path().join("home");
+        fs::create_dir(&home).map_err(|e| e.to_string())?;
+        let run = job["run_id"].as_str().ok_or("Missing run ID")?;
+        let epoch = job["epoch"].as_u64().ok_or("Missing epoch")?;
+        let repo = download_and_checkout_bundle(client, cfg, run, epoch, scratch.path())?;
+        if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+            return Err("Worker stopped".into());
+        }
+        let renewal = client
+            .post(format!("{}/api/workers/jobs/{id}/renew", cfg.host))
+            .timeout(Duration::from_secs(5))
+            .bearer_auth(&cfg.token)
+            .json(&json!({"lease_id":lease}))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.json::<Value>())
+            .map_err(|_| "Lease renewal failed")?;
+        if renewal["cancel"] != false {
+            cancelled.store(true, Ordering::Release);
+            return Err("Cancelled".into());
+        }
+        let result = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop)?;
+        for (name, mime, data) in result.artifacts(slot_id, &cfg.os) {
+            if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                return Err("Worker stopped".into());
+            }
+            upload_blob(client, cfg, id, Some(lease), &name, mime, data)?;
+        }
+        Ok(result)
+    })();
     done.store(true, Ordering::Release);
-    let _ = renew_handle.join();
-    if let Some(h) = stdout_handle {
-        let _ = h.join();
+    let _ = renewal.join();
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(());
     }
-    if let Some(h) = stderr_handle {
-        let _ = h.join();
+    if stop.load(Ordering::Acquire) {
+        return complete_job(
+            client,
+            cfg,
+            id,
+            Some(lease),
+            "cancelled",
+            None,
+            "Worker stopping",
+        );
     }
-
-    let out = {
-        let bytes = output_buf.lock().unwrap();
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-
-    let log_name = format!("{}-{}.log", cfg.os, slot_id);
-    let _ = upload_blob(client, cfg, job_id, &log_name, "text/plain", out.as_bytes());
-
-    // In fixer mode, automatically capture and upload `git diff HEAD` as `fix.patch`
-    // so the Host can run five-point `audit_git_patch` + `git apply`.
-    if mode.eq_ignore_ascii_case("fixer") && !cancelled.load(Ordering::Acquire) && exit_code == Some(0) {
-        let mut diff_cmd = Command::new("git");
-        nola_tools::process_util::hide_console_window(&mut diff_cmd);
-        if let Ok(diff_out) = diff_cmd.arg("-C").arg(&repo_dir).args(["diff", "HEAD"]).output() {
-            if diff_out.status.success() && !diff_out.stdout.is_empty() {
-                let _ = upload_blob(client, cfg, job_id, "fix.patch", "text/x-diff", &diff_out.stdout);
-            }
-        }
+    match result {
+        Ok(out) => complete_job(
+            client,
+            cfg,
+            id,
+            Some(lease),
+            if out.code == Some(0) {
+                "completed"
+            } else {
+                "failed"
+            },
+            out.code,
+            &out.summary,
+        ),
+        Err(e) => complete_job(client, cfg, id, Some(lease), "failed", Some(-1), &e),
     }
-
-    let (status, summary) = if cancelled.load(Ordering::Acquire) {
-        ("cancelled", "cancelled by host".to_string())
-    } else if exit_code == Some(0) {
-        ("completed", out.trim().chars().take(1024).collect())
-    } else {
-        ("failed", out.trim().chars().take(1024).collect())
-    };
-    complete_job(client, cfg, job_id, status, exit_code, &summary)?;
-    Ok(())
 }
 
 fn upload_blob(
     client: &Client,
     cfg: &WorkerCliConfig,
     job_id: &str,
+    lease: Option<&str>,
     name: &str,
     content_type: &str,
     bytes: &[u8],
@@ -538,6 +742,7 @@ fn upload_blob(
         .post(&url)
         .bearer_auth(&cfg.token)
         .json(&json!({
+            "lease_id": lease,
             "name": name,
             "content_type": content_type,
             "data_base64": b64,
@@ -554,6 +759,7 @@ fn complete_job(
     client: &Client,
     cfg: &WorkerCliConfig,
     job_id: &str,
+    lease: Option<&str>,
     status: &str,
     exit_code: Option<i32>,
     summary: &str,
@@ -563,6 +769,7 @@ fn complete_job(
         .post(&url)
         .bearer_auth(&cfg.token)
         .json(&json!({
+            "lease_id": lease,
             "status": status,
             "exit_code": exit_code,
             "summary": summary,

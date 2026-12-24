@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PluginOrigin from '../components/PluginOrigin.svelte';
     import { untrack, tick, getContext } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { anchoredPopover } from '../lib/anchoredPopover';
@@ -236,6 +237,7 @@
                 <span class="endpoint-summary-meta"><span class="endpoint-pill">{protocolTitle(group.endpoint.wireProtocol)}</span><span class="endpoint-pill" class:active={group.endpoint.enabled && enabledCount > 0}>{enabledCount}/{group.models.length}</span></span>
             </summary>
             <header class="row between endpoint-head">
+                <PluginOrigin id={group.endpoint.id}/>
                 {#if hasEditable}<label class="inline-toggle"><input type="checkbox" role="switch" checked={group.endpoint.enabled} disabled={busy} aria-label={t($locale, 'remote.enable_endpoint')} onchange={e => setEndpointEnabled(group.endpoint.id, e.currentTarget.checked)} />{t($locale, 'remote.enable_endpoint')}</label>{/if}
                 <div class="actions wide-actions">
                     <button type="button" aria-label={t($locale, 'remote.credentials')} disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined} onclick={() => credentialEditor.open(group.endpoint.id, group.endpoint.name || '')}>{t($locale, 'remote.credentials')}</button>

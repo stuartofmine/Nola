@@ -27,6 +27,7 @@ apps/cli/target
 !/.github/pull_request_template.md
 !/.github/ISSUE_TEMPLATE/*.md
 !/docs/**/*.md
+!/crates/nola-modules/src/skills/*.md
 !/apps/web/README.md
 !/third_party/a2ui/svelte/README.md
 !/apps/web/frontend/src/vendor/a2ui-svelte/ADAPTATION.md

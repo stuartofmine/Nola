@@ -88,6 +88,11 @@ pub(crate) fn mutate(
         .or(path_id)
         .ok_or(("invalid_argument", "missing 'id'".into()))?
         .to_owned();
+    if let Some((owner, _)) = id.strip_prefix("plugin:").and_then(|s| s.split_once(':')) {
+        if nola_modules::local_models_plugins::bundle::Bundle::load(store, owner).is_ok() {
+            return Err(("mcp_identity_conflict", format!("plugin:{owner}")));
+        }
+    }
     let plugin = plugin_mcp_servers(store, &suite.workspace_root)
         .storage_err()?
         .any(|cfg| cfg.id == id);

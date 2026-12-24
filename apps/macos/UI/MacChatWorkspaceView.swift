@@ -572,7 +572,12 @@ struct MacChatWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
             model.remoteObservationForegroundChanged(false)
         }
-        .background(MacDesignColor.canvas.ignoresSafeArea())
+        .background {
+            MacDesignColor.canvas.ignoresSafeArea()
+                .onReceive(NotificationCenter.default.publisher(for: .macBotDidSave)) { notification in
+                    if let bot = notification.object as? MacBotRecord { model.applySavedBot(bot) }
+                }
+        }
     }
 
     private var mentionProfile: AppleMentionProfileActions {

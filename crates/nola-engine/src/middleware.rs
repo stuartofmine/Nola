@@ -80,17 +80,10 @@ impl ToolExecutionMiddleware {
         self
     }
 
-    fn blocked_groups(&self) -> Result<std::collections::BTreeSet<String>, ToolExecutionResult> {
+    fn scope(&self) -> Result<nola_store::conversation_access::Scope, ToolExecutionResult> {
         match (&self.store, &self.session_id) {
-            (Some(store), Some(id)) => {
-                nola_store::conversation_access::blocked(store, id).map_err(|e| {
-                    ToolExecutionResult::err_structured(
-                        "conversation_access_unavailable",
-                        e.to_string(),
-                        None,
-                    )
-                })
-            }
+            (Some(store), Some(id)) => nola_store::conversation_access::scope(store, id)
+                .map_err(|e| ToolExecutionResult::err_structured("conversation_access_unavailable", e.to_string(), None)),
             _ => Ok(Default::default()),
         }
     }
@@ -124,7 +117,7 @@ impl ToolExecutionMiddleware {
 
         let mut approved_decision = None;
         // Stage 2: EffectivePolicy evaluation
-        if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root, &mut approved_decision) {
+        if let Some(blocked) = self.enforce_policy(registry, &spec, &args, &ctx.workspace_root, &mut approved_decision) {
             return MiddlewareOutcome {
                 result: blocked,
                 reminders,
@@ -160,7 +153,7 @@ impl ToolExecutionMiddleware {
                             modified_this_round = true;
                         }
                         // Security invariant: a hook-modified input MUST pass EffectivePolicy again!
-                        if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root, &mut approved_decision)
+                        if let Some(blocked) = self.enforce_policy(registry, &spec, &args, &ctx.workspace_root, &mut approved_decision)
                         {
                             return MiddlewareOutcome {
                                 result: blocked,
@@ -181,7 +174,7 @@ impl ToolExecutionMiddleware {
             }
             if round == 2 {
                 // Final policy guard after maximum modification rounds
-                if let Some(blocked) = self.enforce_policy(&spec, &args, &ctx.workspace_root, &mut approved_decision) {
+                if let Some(blocked) = self.enforce_policy(registry, &spec, &args, &ctx.workspace_root, &mut approved_decision) {
                     return MiddlewareOutcome {
                         result: blocked,
                         reminders,
@@ -259,8 +252,8 @@ impl ToolExecutionMiddleware {
                 effective_ctx.sandbox_mode,
                 effective_ctx.permission_profile,
             );
-        let exec_scoped = |ctx_ref: &ToolContext| match self.blocked_groups() {
-            Ok(groups) => registry.execute_scoped(tool_name, ctx_ref, args.clone(), &groups),
+        let exec_scoped = |ctx_ref: &ToolContext| match self.scope() {
+            Ok(scope) => registry.execute_with_capabilities(tool_name, ctx_ref, args.clone(), &scope.groups, &scope.bot),
             Err(error) => error,
         };
         let mut result = exec_scoped(&effective_ctx);
@@ -530,14 +523,16 @@ impl ToolExecutionMiddleware {
 
     fn enforce_policy(
         &self,
+        registry: &ToolRegistry,
         spec: &ToolSpec,
         args: &Value,
         workspace_root: &std::path::Path,
         approved_decision: &mut Option<nola_types::PermissionDecision>,
     ) -> Option<ToolExecutionResult> {
         *approved_decision = None;
-        match self.blocked_groups() {
-            Ok(groups) if nola_types::conversation_access::spec_blocked(&groups, spec) => {
+        match self.scope() {
+            Ok(scope) if !registry.bot_allows(&spec.schema.name, &scope.bot)
+                || nola_types::conversation_access::spec_blocked(&scope.groups, spec) => {
                 return Some(ToolExecutionResult::err_structured(
                     "conversation_access_denied",
                     "This tool is disabled for this conversation.",

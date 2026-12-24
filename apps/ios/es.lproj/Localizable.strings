@@ -3039,3 +3039,22 @@
 "a2ui.table.search" = "Filtrar filas…";
 "a2ui.table.empty" = "No hay filas coincidentes";
 "a2ui.chart.total" = "Total";
+
+"bot_context_title" = "Último contexto del bot";
+"bot_context_trimmed" = "Abreviado";
+"bot_context_failed" = "Error de lectura";
+"bot_context_empty" = "Aún no hay contexto registrado";
+"bot_context_tokens" = "Tokens estimados";
+
+"bot_caps_title" = "Capacidades del bot";
+"bot_caps_sources" = "Fuentes de datos";
+"bot_caps_skills" = "Habilidades";
+"bot_caps_inherit" = "Global";
+"bot_caps_custom" = "Personalizar";
+"bot_caps_off" = "Desactivar";
+"bot_caps_search" = "Buscar nombre o ID";
+"bot_caps_unavailable" = "No disponible";
+"bot_caps_empty" = "Sin coincidencias";
+"bot_caps_none" = "Sin selección. Al guardar se desactivará esta categoría.";
+"bot_caps_retry" = "Error al cargar. Reintentar";
+"bot_caps_hint" = "Se aplica desde el próximo turno en todos los chats del bot. Se respetan los permisos globales.";

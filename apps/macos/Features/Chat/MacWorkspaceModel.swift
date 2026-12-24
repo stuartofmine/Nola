@@ -2337,6 +2337,17 @@ final class MacWorkspaceModel {
         selectedConversationID.map(isRemoteConversation) ?? false
     }
 
+    func botContext(_ id: String) async throws -> AppleBotContextResponse {
+        guard selectedConversationID == id else { throw CancellationError() }
+        if isRemoteConversation(id) {
+            let config = try remoteHost.captureSubmissionTarget().configuration
+            let endpoint = AppleRemoteHostEndpoint(baseURL: config.baseURL, token: config.token, clientName: "nola-macos", useMobilePrefix: false)
+            return try await .remote(endpoint, conversationID: id)
+        }
+        let port = modelApplication
+        return try await Task.detached(priority: .utility) { try port.botContext(id) }.value
+    }
+
     func composerQueue() -> AppleConversationQueue {
         guard composerQueueIsRemote else { return .local(modelApplication) }
         guard let config = try? remoteHost.captureSubmissionTarget().configuration else { return .unavailable }
@@ -3462,6 +3473,21 @@ final class MacWorkspaceModel {
         conversations.insert(conversation, at: 0)
         hydrateBookmarkedWorkspaceRoots(in: &conversations)
         messagesByConversation[conversation.id] = stored.messages
+    }
+
+    // Apply only the fields returned by Core. Reloading the entire sidebar
+    // here also replaces live transcripts and can disturb an active draft.
+    func applySavedBot(_ bot: MacBotRecord) {
+        var updated = conversations
+        var changed = false
+        for index in updated.indices where updated[index].botId == bot.id {
+            updated[index].botName = bot.name
+            updated[index].botAvatarColor = bot.avatar_color
+            updated[index].botAvatarImage = bot.avatar_image
+            updated[index].botModelOverride = bot.model_override
+            changed = true
+        }
+        if changed { conversations = updated }
     }
 
     func reloadPersistentData() {

@@ -174,6 +174,9 @@ class WebHostApiService @Inject constructor(
         requestV2Json(HttpMethod.Delete, hostBaseUrl, token, "chat/conversations/$conversationId", pinnedCertificateSha256 = pinnedCertificateSha256, allowNotFound = true)
     }
 
+    suspend fun botContext(hostBaseUrl: String, token: String, id: String, pin: String): JsonObject =
+        getV2Json(hostBaseUrl, token, "bots/context/latest?conversation_id=" + URLEncoder.encode(id, "UTF-8"), pin)
+
     suspend fun v2ListBots(hostBaseUrl: String, token: String, pinnedCertificateSha256: String = ""): JsonObject =
         getV2Json(hostBaseUrl, token, "bots", pinnedCertificateSha256)
 

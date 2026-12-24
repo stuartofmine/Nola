@@ -141,10 +141,7 @@ impl ModulesSuite {
 
     pub fn delete_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
         if kind == local_models_plugins::KIND_PLUGIN {
-            return self.store.with_write_tx(|tx| {
-                tx.delete_module_record(local_models_plugins::KIND_PLUGIN_TOOLS, id)?;
-                tx.delete_module_record(kind, id)
-            });
+            return local_models_plugins::remove_plugin_package(self, id);
         }
         self.store.delete_module_record(kind, id)
     }

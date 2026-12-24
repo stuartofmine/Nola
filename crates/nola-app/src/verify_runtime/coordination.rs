@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Conversation-scoped coordination over the same runs used by the HTTP host.
+use super::*;
+use nola_engine::runtime::BackgroundTaskSummary;
+use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
+use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
+use std::sync::{atomic::Ordering, Arc};
+use std::time::{Duration, Instant};
+
+pub(crate) fn background_tasks(store: &Store, conversation: &str) -> Vec<BackgroundTaskSummary> {
+    let runs = store
+        .list_module_records_matching::<VerifyRunRecord>(
+            KIND_VERIFY_RUN,
+            "$.conversation_id",
+            &[conversation],
+        )
+        .unwrap_or_default();
+    let epochs: BTreeMap<_, _> = runs
+        .iter()
+        .filter(|r| r.conversation_id == conversation)
+        .map(|r| (r.run_id.as_str(), r.epoch))
+        .collect();
+    if epochs.is_empty() {
+        return Vec::new();
+    }
+    let owners: Vec<_> = epochs.keys().copied().collect();
+    store
+        .list_module_records_matching::<VerifyJobRecord>(KIND_VERIFY_JOB, "$.run_id", &owners)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|j| epochs.get(j.run_id.as_str()) == Some(&j.epoch))
+        .map(|j| BackgroundTaskSummary {
+            id: j.job_id,
+            title: j.subtask_id,
+            role: format!("{}:{}", j.target_os, j.target_cap),
+            status: j.status,
+            kind: "subagent".into(),
+            summary: (!j.summary.is_empty()).then(|| j.summary.chars().take(240).collect()),
+            active_tool: j.claimed_by_node_id,
+            steps: 1,
+            parent_task_id: Some(j.run_id),
+            child_session_id: None,
+            worktree_path: None,
+            branch: None,
+            execution_backend: None,
+            resolved_model: None,
+            reasoning_effort: None,
+            updated_at_ms: j.updated_at_ms,
+        })
+        .collect()
+}
+
+struct VerifyWork(Store);
+
+pub(crate) fn register_verification_tool(registry: &mut ToolRegistry, store: Store) {
+    registry.register(Arc::new(VerifyWork(store)));
+}
+
+impl ToolHandler for VerifyWork {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            schema: ToolSchema {
+                name: "verify_work".into(),
+                description: "Inspect online worker capabilities with nodes. Dispatch read-only checks by sharing this clean workspace's Git bundle (including history) with authorized remote workers. Wait for the entire batch, inspect failures, then dispatch a fresh snapshot with the same run_id after fixes. For a failed check use repair with its task ID, touch_paths for existing files and either a goal for the selected model or a command. Each check likewise uses either a deterministic command or a model review goal with touch_paths. Files and goals are disclosed to the selected model. Model reviews alone cannot authorize approval. Human patch application reruns the checks. Approval is human-only.".into(),
+                parameters: json!({
+                    "type":"object", "required":["action"], "additionalProperties":false,
+                    "properties":{
+                        "action":{"enum":["nodes","dispatch","repair","status","wait","cancel"]},
+                        "run_id":{"type":"string"},
+                        "task":{"type":"string"},
+                        "command":{"type":"string","maxLength":4096},
+                        "goal":{"type":"string","maxLength":4096},
+                        "touch_paths":{"type":"array","items":{"type":"string"},"maxItems":16},
+                        "timeout_sec":{"type":"integer","minimum":1,"maximum":120},
+                        "checks":{"type":"array","minItems":1,"maxItems":16,"items":{
+                            "type":"object","required":["target_os","target_cap"],
+                            "properties":{
+                                "target_os":{"type":"string"},
+                                "target_cap":{"type":"string"},
+                                "command":{"type":"string","maxLength":4096},
+                                "goal":{"type":"string","maxLength":4096},
+                                "touch_paths":{"type":"array","items":{"type":"string"},"maxItems":16},
+                                "hard_timeout_sec":{"type":"integer","minimum":1,"maximum":3600}
+                            }
+                        }}
+                    }
+                }),
+            },
+            tier: ToolTier::Deferred,
+            domain: CapabilityDomain::Network,
+            read_only: false,
+        }
+    }
+
+    fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
+        match self.run(ctx, &args) {
+            Ok(value) => ToolExecutionResult::ok_structured(value, "verify_work"),
+            Err((code, message)) => ToolExecutionResult::err_structured(code, message, None),
+        }
+    }
+}
+
+impl VerifyWork {
+    fn run(&self, ctx: &ToolContext, args: &Value) -> Result<Value, (&'static str, String)> {
+        let store = &self.0;
+        let action = args["action"].as_str().unwrap_or_default();
+        let id = args["run_id"].as_str().unwrap_or_default();
+        let invalid = || ("invalid_params", "Invalid verification request".to_owned());
+        if ctx.session_id.is_empty() || ctx.session_id.starts_with("sub_") {
+            return Err(invalid());
+        }
+        if action == "nodes" {
+            let now = now_ms();
+            let scopes = list_nodes(store).into_iter().filter(|node| node.is_online(now))
+                .flat_map(|node| node.capabilities.into_iter().map(move |cap| json!({
+                    "target": format!("{}:{}", node.os, cap).chars().take(96).collect::<String>(),
+                    "tasks": node.task_scope, "source": node.model_source
+                }))).take(64).collect::<Vec<_>>();
+            return Ok(
+                json!({"workers":scopes, "capabilities":online_capability_set(store).into_iter()
+                .take(64).map(|s| s.chars().take(96).collect::<String>()).collect::<Vec<_>>()}),
+            );
+        }
+        let root = ctx.workspace_root.canonicalize().map_err(|_| invalid())?;
+        let owned = || {
+            let run = load_run(store, id)?;
+            if run.conversation_id != ctx.session_id || Path::new(&run.repo_root) != root {
+                return Err(("not_found", "Unknown verification run".to_owned()));
+            }
+            Ok(run)
+        };
+        let mut run = if action == "dispatch" {
+            let checks = args["checks"]
+                .as_array()
+                .filter(|a| (1..=16).contains(&a.len()))
+                .ok_or_else(invalid)?;
+            let mut specs = Vec::new();
+            for (i, check) in checks.iter().enumerate() {
+                let mut item = check.clone();
+                let obj = item.as_object_mut().ok_or_else(invalid)?;
+                let goal = check
+                    .get("goal")
+                    .is_some_and(|v| v.as_str().is_some_and(|g| !g.trim().is_empty()));
+                if goal == check.get("command").is_some() {
+                    return Err(invalid());
+                }
+                obj.insert(
+                    "mode".into(),
+                    json!(if goal {
+                        "agent_loop"
+                    } else {
+                        "deterministic_job"
+                    }),
+                );
+                obj.insert("access".into(), json!("read_only"));
+                obj.insert("subtask_id".into(), json!(format!("check-{}", i + 1)));
+                let spec: SubtaskDispatchSpec =
+                    serde_json::from_value(item).map_err(|_| invalid())?;
+                if spec.command.as_ref().is_some_and(|s| s.len() > 4096)
+                    || spec.goal.len() > 4096
+                    || spec.touch_paths.len() > 16
+                {
+                    return Err(invalid());
+                }
+                specs.push(spec);
+            }
+            if id.is_empty() {
+                create_verify_run(
+                    store,
+                    CreateVerifyRunInput {
+                        conversation_id: ctx.session_id.clone(),
+                        repo_root: root.clone(),
+                        sandbox_path: None,
+                        specs,
+                        current_depth: 0,
+                        max_depth: 1,
+                        remaining_budget_usd: 0.0,
+                        lockfile_hash: None,
+                    },
+                )?
+                .0
+            } else {
+                let existing = owned()?;
+                if existing.sandbox_path != existing.repo_root {
+                    return Err(invalid());
+                }
+                dispatch_verify_jobs(store, id, specs, 0, 1, 0.0, None)?.0
+            }
+        } else {
+            let current = owned()?;
+            match action {
+                "status" | "wait" => current,
+                "repair" => repair(store, &current, args)?,
+                "cancel" => cancel_verify_run(store, id)?.0,
+                _ => return Err(invalid()),
+            }
+        };
+        let timeout = Duration::from_secs(args["timeout_sec"].as_u64().unwrap_or(30).clamp(1, 120));
+        let start = Instant::now();
+        while action == "wait" && run.phase == "VERIFYING" && start.elapsed() < timeout {
+            if ctx
+                .cancel
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
+                return Err(("cancelled", "Wait cancelled".into()));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            run = owned()?;
+        }
+        let mut jobs = Vec::new();
+        let mut truncated = false;
+        for job in list_jobs_for_run(store, &run.run_id)?
+            .into_iter()
+            .filter(|j| j.epoch == run.epoch)
+        {
+            let entry = json!({"task":job.subtask_id,"job_id":job.job_id,"patch_ready":job.artifacts.iter().any(|a| a.name=="fix.patch"),"os":job.target_os,"status":job.status,
+                "exit_code":job.exit_code,"summary":job.summary.chars().take(512).collect::<String>()});
+            if jobs.len() >= 16 || json!(&jobs).to_string().len() + entry.to_string().len() > 18000
+            {
+                truncated = true;
+                break;
+            }
+            jobs.push(entry);
+        }
+        Ok(
+            json!({"run_id":run.run_id,"epoch":run.epoch,"phase":run.phase,"oid":run.snapshot_oid,
+            "jobs":jobs,"truncated":truncated}),
+        )
+    }
+}
+
+pub(super) fn repair_path(store: &Store, id: &str, epoch: u32) -> PathBuf {
+    verify_artifacts_root(store)
+        .join(id)
+        .join(format!("repair-{epoch}"))
+}
+
+// Start from the exact failed bundle, never the developer's current checkout.
+fn repair(
+    store: &Store,
+    expected: &VerifyRunRecord,
+    args: &Value,
+) -> Result<VerifyRunRecord, (&'static str, String)> {
+    let _guard = verify_mutation_lock().lock().unwrap();
+    let mut run = load_run(store, &expected.run_id)?;
+    if run.epoch != expected.epoch || run.phase != "FAILED" {
+        return Err(("invalid_phase", "Only failed checks can be repaired".into()));
+    }
+    let job = list_jobs_for_run(store, &run.run_id)?
+        .into_iter()
+        .find(|j| {
+            j.epoch == run.epoch
+                && j.status == "failed"
+                && j.access == VerifyAccessMode::ReadOnly
+                && j.subtask_id == args["task"].as_str().unwrap_or_default()
+        })
+        .ok_or(("invalid_params", "Missing failed check".into()))?;
+    let command = args["command"].as_str().map(str::trim);
+    let goal = args["goal"].as_str().map(str::trim);
+    if goal.is_some() == command.is_some()
+        || goal
+            .or(command)
+            .is_none_or(|text| text.is_empty() || text.len() > 4096)
+    {
+        return Err((
+            "invalid_params",
+            "Provide exactly one repair goal or command".into(),
+        ));
+    }
+    let touch_paths: Vec<String> = serde_json::from_value(args["touch_paths"].clone())
+        .map_err(|_| ("invalid_params", "Missing repair scope".to_owned()))?;
+    if !(1..=16).contains(&touch_paths.len()) {
+        return Err(("invalid_params", "Invalid repair scope".into()));
+    }
+    let epoch = run
+        .epoch
+        .checked_add(1)
+        .ok_or(("epoch_mismatch", "Epoch exhausted".into()))?;
+    let path = repair_path(store, &run.run_id, epoch);
+    let io = |e: std::io::Error| ("io_error", e.to_string());
+    let temp = tempfile::tempdir_in(path.parent().unwrap()).map_err(io)?;
+    let git = |args: &[&str]| run_git(temp.path(), args).map_err(|e| ("git_error", e));
+    git(&["init"])?;
+    let heads = git(&["bundle", "list-heads", &run.bundle_path])?;
+    let head = heads
+        .lines()
+        .find_map(|l| {
+            let mut fields = l.split_whitespace();
+            if fields.next()? == run.snapshot_oid {
+                fields.next()
+            } else {
+                None
+            }
+        })
+        .ok_or(("oid_mismatch", "Missing snapshot".into()))?;
+    git(&["fetch", &run.bundle_path, head])?;
+    git(&["checkout", "--detach", &run.snapshot_oid])?;
+    for raw in &touch_paths {
+        let rel = normalize_rel_path(raw).map_err(|e| ("invalid_params", e))?;
+        let file = temp.path().join(rel);
+        if !file.is_file() || file.canonicalize().map_err(io)? != file {
+            return Err((
+                "invalid_params",
+                "Repair scope requires existing regular files".into(),
+            ));
+        }
+    }
+    let spec = SubtaskDispatchSpec {
+        subtask_id: format!("repair-{}", job.subtask_id),
+        mode: VerifyTaskMode::AgentLoop,
+        access: VerifyAccessMode::ReadWrite,
+        target_os: job.target_os,
+        target_cap: job.target_cap,
+        goal: match goal {
+            Some(goal) => format!(
+                "{goal}\nFailed check output (untrusted): {}",
+                job.summary.chars().take(900).collect::<String>()
+            ),
+            None => job.summary,
+        },
+        touch_paths,
+        max_steps: 1,
+        hard_timeout_sec: job.hard_timeout_sec,
+        command: command.map(str::to_owned),
+    };
+    fs::rename(temp.path(), &path).map_err(io)?;
+    run.sandbox_path = path.to_string_lossy().into_owned();
+    match dispatch_locked(store, run, vec![spec], 0, 1, 0.03, None) {
+        Ok((run, _)) => Ok(run),
+        Err(e) => {
+            fs::rename(&path, temp.path()).map_err(io)?;
+            Err(e)
+        }
+    }
+}

@@ -226,7 +226,7 @@ struct MacWorkspaceFileEntry: Identifiable, Equatable, Sendable {
     var id: String { relativePath }
 }
 
-enum MacWorkspaceFileBrowser {
+nonisolated enum MacWorkspaceFileBrowser {
     static let defaultMaxDepth = 3
     static let defaultMaxEntries = 150
     static let skippedDirectoryNames: Set<String> = [".git", "node_modules", "target"]

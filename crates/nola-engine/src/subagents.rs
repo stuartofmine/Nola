@@ -137,6 +137,7 @@ pub struct ParentSessionConfig {
 }
 
 struct SubagentEntry {
+    allowed_tools: Option<Vec<String>>,
     snapshot: Mutex<SubagentTaskSnapshot>,
     cancel: Arc<AtomicBool>,
     deleted: Arc<AtomicBool>,
@@ -278,8 +279,8 @@ impl SubagentManager {
         };
         let has_call_spec = call_spec.execution_backend.is_some() || call_spec.model_tier.is_some()
             || call_spec.model.is_some() || call_spec.reasoning_effort.is_some();
-        let resolved_target = crate::expert_executor::resolve_execution_target(
-            &self.caller, &self.store, &mut route, has_call_spec.then_some(&call_spec), expert_settings,
+        let resolved_target = crate::expert_executor::resolve_execution_target_for_owner(
+            Some(&ctx.session_id), &self.caller, &self.store, &mut route, has_call_spec.then_some(&call_spec), expert_settings,
             expert_settings.and_then(expert_model_override),
             reasoning_effort.or_else(|| expert_settings.and_then(expert_reasoning_effort)),
             &ctx.workspace_root, ctx.network_allowed && policy.network_allowed, expert_settings.is_none(),
@@ -297,6 +298,18 @@ impl SubagentManager {
         let parent_snap = parent_task_id.as_deref().and_then(|pid| self.read(pid).ok());
         if parent_task_id.is_some() && parent_snap.is_none() {
             return Err("parent subagent task no longer exists; cannot spawn nested subagent".into());
+        }
+        let mut allowed_tools = options.allowed_tools;
+        if let Some(pid) = &parent_task_id {
+            let tasks = self.tasks.lock().unwrap();
+            let parent = tasks.get(pid).ok_or("parent subagent is no longer active")?;
+            if let Some(cap) = parent.allowed_tools.as_ref().filter(|tools| !tools.iter().any(|n| n == "*")) {
+                let mut narrowed = cap.clone();
+                if let Some(requested) = &allowed_tools {
+                    narrowed.retain(|name| requested.iter().any(|n| n == "*" || n == name));
+                }
+                allowed_tools = Some(narrowed);
+            }
         }
         let req_max_depth = if options.max_depth == 0 { DEFAULT_SUBAGENT_MAX_DEPTH } else { options.max_depth }.min(HARD_MAX_SUBAGENT_DEPTH);
         let (child_depth, effective_max_depth) = if let Some(ref ps) = parent_snap {
@@ -358,6 +371,7 @@ impl SubagentManager {
         };
         let live_observer = self.observer.lock().unwrap().clone();
         let entry = Arc::new(SubagentEntry {
+            allowed_tools: allowed_tools.clone(),
             snapshot: Mutex::new(initial_snap.clone()), cancel: Arc::clone(&cancel), deleted: Arc::new(AtomicBool::new(false)),
             timed_out: Arc::clone(&timed_out), worktree_cleaned: Arc::new(Once::new()), inbox: Arc::clone(&inbox),
             repo_root: ctx.workspace_root.clone(), worktree_path: worktree_path.clone(), branch, isolated_workspace,
@@ -460,7 +474,6 @@ impl SubagentManager {
         let (ev_task_id, persist_task_id, child_agent_id, cleanup_task_id) = (task_id.clone(), task_id.clone(), task_id.clone(), task_id.clone());
         let (child_entry, panic_entry) = (Arc::clone(&entry), Arc::clone(&entry));
         let (ev_last_activity, signal_done) = (Arc::clone(&last_activity), Arc::clone(&self.completion_signal));
-        let allowed_tools = options.allowed_tools;
         let source_delivery_check = *self.source_delivery_check.lock().unwrap();
         let child_atif = self.atif_recorder.lock().unwrap().as_ref().map(|p| {
             p.spawn_subagent(format!("subagent-{task_id}"), session_id.clone(), role.clone(), route.model.clone(), &task_prompt)
@@ -479,6 +492,12 @@ impl SubagentManager {
                     _ => ForceToolSet::Auto,
                 };
                 let allow_nested_by_filter = allowed_tools.as_ref().is_none_or(|a| a.iter().any(|x| x == "*" || x == "spawn_agent"));
+                crate::toolsets::apply_active_toolsets(&store, &mut reg, &expert_sets);
+                register_cluster_tools(cluster_bus, cluster_blackboard, child_cluster_id, child_agent_id, &mut reg);
+                if allow_nested_spawn && allow_nested_by_filter {
+                    reg.register(Arc::new(SpawnAgentTool { mgr: Arc::clone(&mgr_for_child) }));
+                    reg.register(Arc::new(TaskControlTool { mgr: Arc::clone(&mgr_for_child) }));
+                }
                 if let Some(allow) = allowed_tools {
                     let mut filtered = ToolRegistry::default();
                     for spec in reg.all_specs() {
@@ -487,12 +506,6 @@ impl SubagentManager {
                         }
                     }
                     reg = filtered;
-                }
-                crate::toolsets::apply_active_toolsets(&store, &mut reg, &expert_sets);
-                register_cluster_tools(cluster_bus, cluster_blackboard, child_cluster_id, child_agent_id, &mut reg);
-                if allow_nested_spawn && allow_nested_by_filter {
-                    reg.register(Arc::new(SpawnAgentTool { mgr: Arc::clone(&mgr_for_child) }));
-                    reg.register(Arc::new(TaskControlTool { mgr: Arc::clone(&mgr_for_child) }));
                 }
                 let mut engine = AgentEngine::new(store, Arc::new(reg), caller);
                 if let Some(check) = source_delivery_check { engine = engine.with_source_delivery_check(check); }

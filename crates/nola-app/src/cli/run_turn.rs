@@ -462,7 +462,7 @@ pub(super) fn execute_agent_turn(
 
     if !opts.no_tools {
         register_planning_tools(store.clone(), &planning, &mut registry);
-        let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path);
+        let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path, &effective_session_id);
         crate::execution_backends::ensure_external_expert_runner_registered();
         let mut sb = SubagentManager::new(store.clone(), Arc::clone(&caller)).with_source_delivery_check(crate::check_source_delivery);
         if let Some(ref rec) = atif_recorder { sb = sb.with_atif_recorder(Arc::clone(rec)); }
@@ -490,7 +490,7 @@ pub(super) fn execute_agent_turn(
     let cloud = caller.discloses_externally(&route);
     nola_modules::custom_tools::apply_active_toolsets(store, &mut registry, &active_toolsets);
     let attachment_reads = !is_external_backend_override && registry.get("read_file").is_some();
-    let mut engine = AgentEngine::new(store.clone(), Arc::new(registry), caller).with_source_delivery_check(crate::check_source_delivery);
+    let mut engine = crate::turn_context::conversation_engine(store.clone(), Arc::new(registry), caller);
     if let Some(ref rec) = atif_recorder { engine = engine.with_atif_recorder(Arc::clone(rec)); }
 
     let json_schema: Option<Value> = opts.json_schema.as_ref().map(|raw| {
@@ -499,9 +499,6 @@ pub(super) fn execute_agent_turn(
     }).transpose()?;
 
     let mut frozen_blocks = crate::config::frozen_system_blocks_with_options(workspace, &cfg, !opts.no_tools, opts.host_request_stdin);
-    if let Some(block) = crate::web_api::conversation_bot_context_block(store, &effective_session_id) {
-        frozen_blocks.push(block);
-    }
     if let Some(block) = crate::web_api::conversation_goal_block(store, &effective_session_id) {
         frozen_blocks.push(block);
     }
@@ -992,7 +989,8 @@ fn run_canonical_mac_host_turn(
         let ext_backend = turn_execution_backend.unwrap_or("codex");
         let norm_effort = run_cfg.route.reasoning_effort.as_deref().and_then(normalize_reasoning_effort);
         crate::turn_context::run_external_agent_as_engine_turn(
-            store, conv_id, ext_backend, &effective_prompt, workspace, ov.execution_model.as_deref(),
+            store, conv_id, ext_backend, &effective_prompt,
+            if run_cfg.auto_recall_memory { prompt } else { "" }, workspace, ov.execution_model.as_deref(),
             norm_effort.as_deref(), ov.external_session_id.as_deref(), &cancel, false, on_event,
             |sid| emit_line(&json!({"type": "status", "title": ext_backend, "detail": "external_session_started", "text": sid, "session_id": conv_id})),
         ).map(|(res, model)| { if model.is_some() { external_reported_model = model; } res })

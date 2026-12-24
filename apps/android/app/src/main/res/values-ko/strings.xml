@@ -1681,4 +1681,21 @@
     <string name="activity_tag_automation">자동화</string>
     <string name="activity_tag_highlight">관심</string>
     <string name="chat_queue_error">대기열을 업데이트하지 못했습니다. 새로 고친 후 다시 시도하세요.</string>
+    <string name="bot_context_title">최근 봇 컨텍스트</string>
+    <string name="bot_context_trimmed">요약됨</string>
+    <string name="bot_context_failed">읽기 실패</string>
+    <string name="bot_context_empty">기록된 컨텍스트가 없습니다</string>
+    <string name="bot_context_tokens">예상 토큰 수</string>
+    <string name="bot_caps_title">봇 기능</string>
+    <string name="bot_caps_sources">데이터 소스</string>
+    <string name="bot_caps_skills">스킬</string>
+    <string name="bot_caps_inherit">전역 설정</string>
+    <string name="bot_caps_custom">사용자 지정</string>
+    <string name="bot_caps_off">끄기</string>
+    <string name="bot_caps_search">이름 또는 ID 검색</string>
+    <string name="bot_caps_unavailable">사용 불가</string>
+    <string name="bot_caps_empty">일치하는 항목 없음</string>
+    <string name="bot_caps_none">선택한 항목이 없어 저장하면 이 기능이 꺼집니다.</string>
+    <string name="bot_caps_retry">로드 실패. 다시 시도</string>
+    <string name="bot_caps_hint">저장하면 이 봇의 모든 채팅에서 다음 턴부터 적용됩니다. 전역 권한 제한은 유지됩니다.</string>
 </resources>

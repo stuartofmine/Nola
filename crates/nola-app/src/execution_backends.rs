@@ -3852,6 +3852,12 @@ pub(crate) fn set_cached_external_mcp_bridge_enabled(enabled: bool) {
     LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED.store(enabled, std::sync::atomic::Ordering::Release);
 }
 
+pub(crate) fn conversation_mcp_bridge_enabled(store: &nola_store::Store, owner: &str) -> bool {
+    // The standalone MCP bridge runs without a conversation identity.
+    read_external_agent_mcp_bridge_enabled(store)
+        && nola_store::conversation_access::bot_capabilities(store, owner).is_ok_and(|c| c.inherits_all())
+}
+
 pub(crate) fn read_external_agent_mcp_bridge_enabled(store: &nola_store::Store) -> bool {
     if std::env::var("NOLA_DISABLE_EXTERNAL_MCP_BRIDGE")
         .ok()
@@ -4555,12 +4561,14 @@ pub(crate) fn ensure_external_expert_runner_registered() {
     use std::sync::{Arc, Once};
     static REGISTER: Once = Once::new();
     REGISTER.call_once(|| {
-        nola_engine::expert_executor::register_external_runner(Arc::new(
-            |req: nola_engine::expert_executor::ExternalExpertTurnRequest,
+        nola_engine::expert_executor::register_scoped_external_runner(Arc::new(
+            |owner, req: nola_engine::expert_executor::ExternalExpertTurnRequest,
              on_delta: &mut dyn FnMut(nola_types::ModelStreamDelta)| {
                 let mut acc_reasoning = String::new();
-                let enable_mcp_bridge = LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED
-                    .load(std::sync::atomic::Ordering::Acquire);
+                let enable_mcp_bridge = match owner {
+                    Some((store, id)) => conversation_mcp_bridge_enabled(store, id),
+                    None => LAST_KNOWN_EXTERNAL_MCP_BRIDGE_ENABLED.load(std::sync::atomic::Ordering::Acquire),
+                };
                 let res = run_external_agent_turn(
                     &req.backend,
                     &req.prompt,

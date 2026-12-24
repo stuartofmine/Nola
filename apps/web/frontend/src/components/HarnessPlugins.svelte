@@ -1,5 +1,5 @@
 <script module lang="ts">
-    type Plugin = {id?: string; source: string; enabled?: boolean; pages: {id:string; title:string}[]; links: {title:string; url:string}[]};
+    type Plugin = {id?: string; configurable?: boolean; source: string; enabled?: boolean; pages: {id:string; title:string}[]; links: {title:string; url:string}[]};
     type ListedPlugin = {id: string; name?: string; version?: string; entry_path?: string; enabled?: boolean};
     type Profile = {runtime:string; profile:string; available:boolean; packages:Plugin[]; error?:string};
 
@@ -14,7 +14,7 @@
     import { locale, t } from '../lib/i18n';
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
     import { safeExternalHttpUrl } from '../lib/safeUrl';
-    import { workspacePageApi } from '../lib/workspacePageLocation';
+    import { workspacePageApi, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -33,6 +33,38 @@
     const host = window.location.host;
     let profiles = $state<Profile[] | undefined>(cachedProfiles);
     let listedPlugins = $state<ListedPlugin[]>(cachedListedPlugins);
+    type Field = {key:string; label?:string; type:'secret'|'text'|'select'|'boolean'; required?:boolean; options?:string[]};
+    type Configuration = {
+        revision:string; settings:Field[]; values:Record<string,string|boolean>; stored:string[];
+        providers:{name:string;endpoint:string}[]; data_sources:{name:string;location:string}[];
+        mcp_servers:{name:string;target:string}[]; requires:string[];
+    };
+    let configuration = $state<Configuration>();
+    let editing = $state('');
+    let dialog: HTMLDialogElement;
+    let setupError = $state('');
+    async function configure(id:string) {
+        busy = true;
+        setupError = error = '';
+        try {
+            configuration = await api<Configuration>('/api/plugins/configuration?plugin_id=' + encodeURIComponent(id));
+            editing = id;
+            dialog.showModal();
+        } catch (cause) { error = errorMessage(cause); }
+        finally { busy = false; }
+    }
+    async function applyConfiguration() {
+        if (!configuration || busy) return;
+        busy = true;
+        setupError = '';
+        try {
+            const {revision,values} = configuration;
+            await api('/api/plugins/configuration', {method:'POST',body:JSON.stringify({plugin_id:editing,revision,values})});
+            dialog.close();
+            window.dispatchEvent(new Event(desktopPluginsChanged));
+        } catch (cause) { setupError = errorMessage(cause); }
+        finally { busy = false; }
+    }
     let chosen = $state('');
     let draft = $state('');
     let adding = $state(false);
@@ -146,19 +178,19 @@
         adding = false; draft = '';
         await tick(); if (!disposed) addButton?.focus();
     }
-    async function change(action:'install'|'remove', profile:Profile, source:string) {
+    async function change(action:'install'|'remove'|'update', profile:Profile, source:string, id?:string) {
         if (disposed || busy || !!readError || !profile.available || profile.error || !source) return;
-        const verb = t($locale,action === 'install' ? 'plugin.install' : 'plugin.remove');
+        const verb = t($locale,action === 'update' ? 'chatInspector.plugin_bundle_update' : action === 'install' ? 'plugin.install' : 'plugin.remove');
         const accepted = await gate.ask({
             title: verb + ' · ' + source,
-            description: [label(profile), host, action === 'install' ? t($locale,'plugin.trust') : undefined].filter(Boolean).join(' · '),
+            description: [label(profile), host, action === 'update' ? t($locale,'chatInspector.plugin_bundle_reauthorize') : action === 'install' ? t($locale,'plugin.trust') : undefined].filter(Boolean).join(' · '),
             confirmLabel:verb, destructive:action === 'remove',
         });
         if (!accepted || disposed) return;
         const previous = new Set(profile.packages.map(plugin => plugin.source));
         busy = true; error = '';
         try {
-            await api('/api/harness-plugins',{method:'POST', body:JSON.stringify({runtime:profile.runtime, profile:profile.profile, action, source})});
+            await api('/api/harness-plugins',{method:'POST', body:JSON.stringify({runtime:profile.runtime, profile:profile.profile, action, source, id})});
             if (disposed) return;
             if (action === 'install') adding = false;
         } catch (cause) { if (!disposed) error = errorMessage(cause); }
@@ -183,10 +215,60 @@
             }
         }
     }
+    const pageLocation = workspacePageLocation();
+    const ownedDialog = workspaceDialog();
+    let requested = '';
     onMount(() => { void refresh(); return () => { disposed = true; }; });
+    $effect(() => {
+        const url = pageLocation.read();
+        const id = url.searchParams.get('tab') === 'plugins' ? url.searchParams.get('plugin') : null;
+        if (!id) { requested = ''; return; }
+        if (!pageLocation.active() || busy || refreshing || requested === id) return;
+        const match = entries.find(row => row.plugin.id === id);
+        if (!match || match.plugin.enabled === false) return;
+        requested = id;
+        void configure(id);
+    });
 </script>
 <ConfirmationDialog bind:this={gate}/>
 <section class="library" aria-label={t($locale,'plugin.title')}>
+    <dialog use:ownedDialog bind:this={dialog} aria-labelledby="bundle-title" onclose={() => configuration = undefined} oncancel={e => { if (busy) e.preventDefault(); }}>
+        {#if configuration}
+            <form onsubmit={e => {e.preventDefault(); void applyConfiguration();}}>
+                <h2 id="bundle-title">{t($locale,'chatInspector.plugin_bundle_setup')} · {editing}</h2>
+                <div class="targets">
+                    {#each configuration.providers as item}<strong>{item.name}</strong><small>{item.endpoint}</small>{/each}
+                    {#each configuration.data_sources as item}<strong>{item.name}</strong><small>{item.location}</small>{/each}
+                    {#each configuration.mcp_servers ?? [] as item}<strong>MCP · {item.name}</strong><small>{item.target}</small>{/each}
+                    {#if configuration.requires.length}<small>{configuration.requires.join(' · ')}</small>{/if}
+                </div>
+                {#each configuration.settings as f (f.key)}
+                    {@const saved = configuration.stored.includes(f.key)}
+                    <label class:flag={f.type === 'boolean'}>
+                        {f.label || f.key}{f.required ? ' *' : ''}
+                        {#if f.type === 'boolean'}
+                            <input type="checkbox" checked={configuration.values[f.key] === true} onchange={e => {if(configuration) configuration.values[f.key] = e.currentTarget.checked}}/>
+                        {:else if f.type === 'select'}
+                            <select required={f.required} bind:value={configuration.values[f.key]}>
+                                <option value={undefined}>—</option>
+                                {#each f.options ?? [] as option}<option>{option}</option>{/each}
+                            </select>
+                        {:else}
+                            <input type={f.type === 'secret' ? 'password' : 'text'} autocomplete="off" spellcheck="false"
+                                placeholder={saved ? t($locale,'chatInspector.plugin_bundle_stored') : ''}
+                                required={f.required && !saved} bind:value={configuration.values[f.key]}/>
+                        {/if}
+                    </label>
+                {/each}
+                <small>{t($locale,'chatInspector.plugin_bundle_notice')}</small>
+                {#if setupError}<div role="alert">{setupError}</div>{/if}
+                <div class="form-actions">
+                    <button type="button" disabled={busy} onclick={() => dialog.close()}>{t($locale,'shell.cancel')}</button>
+                    <button type="submit" class="primary" disabled={busy}>{t($locale,'chatInspector.plugin_bundle_apply')}</button>
+                </div>
+            </form>
+        {/if}
+    </dialog>
     <header>
         <h2>{t($locale,adding ? 'plugin.add' : 'plugin.title')}</h2>
         {#if !adding && profiles && !readError && !error && usable && !profileErrors.length}
@@ -226,6 +308,9 @@
                             <small class="metadata">{label(profile)}{#if (plugin.pages.length || plugin.links.length) && ![...plugin.pages,...plugin.links].some(page => page.title === info.name)}{' · '}{info.name}{/if}{#if info.version}{' · '}{info.version}{/if}{#if !profile.available}{' · '}{t($locale,'plugin.runtimeMissing')}{/if}</small>
                         </div>
                         <div class="plugin-controls">
+                            {#if plugin.configurable && plugin.id}
+                                <button class="configure" disabled={busy || !enabled} onclick={() => configure(plugin.id!)}>{t($locale,'chatInspector.plugin_bundle_setup')}</button>
+                            {/if}
                             <label class="plugin-toggle">
                                 <input type="checkbox" role="switch" aria-label={t($locale, 'plugin.toggle', { name: info.name })} checked={enabled} disabled={busy || !!readError || !profile.available || !!profile.error} onchange={event => {
                                     event.currentTarget.checked = enabled;
@@ -234,7 +319,14 @@
                             </label>
                             <details class="row-actions" use:dismissibleDisclosure>
                                 <summary aria-label={t($locale,'plugin.more',{name:plugin.pages[0]?.title ?? plugin.links[0]?.title ?? info.name})}><PrototypeIcon name="more" size={18}/></summary>
-                                <div class="menu"><button type="button" class="danger" aria-label={`${t($locale,'plugin.remove')}: ${info.name}`} disabled={busy || !!readError || !profile.available || !!profile.error} onclick={event => {
+                                <div class="menu">
+                                    {#if plugin.configurable && plugin.id}
+                                        <button type="button" disabled={busy} onclick={event => {
+                                            event.currentTarget.closest('details')?.removeAttribute('open');
+                                            void change('update',profile,plugin.source,plugin.id);
+                                        }}>{t($locale,'chatInspector.plugin_bundle_update')}</button>
+                                    {/if}
+                                    <button type="button" class="danger" aria-label={`${t($locale,'plugin.remove')}: ${info.name}`} disabled={busy || !!readError || !profile.available || !!profile.error} onclick={event => {
                                     const details = event.currentTarget.closest('details');
                                     if (details) { details.open = false; details.querySelector('summary')?.focus(); }
                                     void change('remove',profile,plugin.source);
@@ -259,6 +351,17 @@
     {/if}
 </section>
 <style>
+    dialog { color:var(--content); background:var(--dialog-bg,var(--surface)); border:1px solid var(--border); border-radius:20px; padding:24px; width:min(32rem,calc(100vw - 2rem)); margin:auto; overflow-wrap:anywhere; }
+    dialog::backdrop { background:rgb(0 0 0 / .38); }
+    dialog small { color:var(--muted); line-height:1.5; }
+    dialog input,dialog select,dialog label { min-width:0; }
+    .targets { display:grid; gap:4px; padding:12px 16px; border-radius:12px; background:var(--accent-subtle); }
+    .targets:empty { display:none; }
+    .targets strong:not(:first-child) { margin-top:6px; }
+    label.flag { display:flex; align-items:center; justify-content:space-between; }
+    label.flag input { width:auto; }
+    @media(max-width:580px){ li:has(.configure){flex-wrap:wrap} }
+
     .library-refresh { margin-inline-start: auto; }
     header { flex-wrap: wrap; }
     .library { max-width: none; padding: 0; }

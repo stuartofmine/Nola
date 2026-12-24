@@ -7,6 +7,7 @@
 </script>
 
 <script lang="ts">
+    import PluginOrigin from '../components/PluginOrigin.svelte';
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { conversationHref } from '../lib/conversations';
@@ -526,7 +527,7 @@
                 <article class="source">
                     <div class="source-heading">
                         <span class="source-icon"><PrototypeIcon name={source.kind === 'localFile' ? 'file' : 'folder'} size={18} /></span>
-                        <div class="source-copy"><h2>{source.name}</h2><p class="muted location">{source.location}</p></div>
+                        <div class="source-copy"><h2>{source.name}</h2><PluginOrigin id={source.id}/><p class="muted location">{source.location}</p></div>
                         <span class="source-state">{t($locale, `data_sources.state.${sourceState(source)}`)}</span>
                     </div>
                     <p>{Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy} · {sourceKindLabel(source.kind, $locale)}</p>

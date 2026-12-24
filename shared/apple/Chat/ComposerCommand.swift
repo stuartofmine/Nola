@@ -2,7 +2,7 @@
 // Core-converged CLI-style slash commands shared by macOS and iOS composers.
 import Foundation
 
-struct CoreSlashCommandResult: Decodable, Sendable {
+nonisolated struct CoreSlashCommandResult: Decodable, Sendable {
     let ok: Bool
     let command: String?
     let kind: String
@@ -29,7 +29,7 @@ enum ComposerCommand: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var acceptsArgument: Bool {
+    nonisolated var acceptsArgument: Bool {
         switch self {
         case .plan, .goal, .search, .model, .thinking, .allow, .now, .guide,
              .continue, .history, .agent, .memory, .tools, .diff:

@@ -1789,8 +1789,7 @@ impl TuiApp {
             self.workspace = target.clone();
             self.suite = Arc::new(ModulesSuite::new(self.store.clone(), target.clone(), self.suite.user_home.clone()));
             self.registry = workspace_registry(&self.suite, &self.db_path, &self.subagents, &self.planning, &self.session_id);
-            self.engine = Arc::new(AgentEngine::new(self.store.clone(), self.registry.clone(), self.caller.clone())
-                .with_source_delivery_check(crate::check_source_delivery));
+            self.engine = Arc::new(crate::turn_context::conversation_engine(self.store.clone(), self.registry.clone(), self.caller.clone()));
             (self.git_root, self.git_branch) = (detect_git_root(&target), detect_git_branch(&target));
             self.ctx = ToolContext::new(target);
             self.ctx.interactive_user_input = true;
@@ -4779,8 +4778,9 @@ fn workspace_registry(
     suite: &Arc<ModulesSuite>, db_path: &Path, subagents: &Arc<SubagentManager>, planning: &Arc<PlanningState>, _session_id: &str,
 ) -> Arc<ToolRegistry> {
     let mut registry = suite.tool_registry();
-    let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path);
+    let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path, _session_id);
     subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(suite, discovered_mcp_tools, Vec::new())));
+    crate::verify_runtime::register_verification_tool(&mut registry, suite.store.clone());
     register_subagent_tools(subagents, &mut registry);
     let mut img_tool = crate::image_gen_tool::ImageGenerationTool::new(Arc::new(suite.store.clone()));
     if let Some(dir) = db_path.parent() { img_tool = img_tool.with_store_dir(dir.to_path_buf()); }
@@ -4884,7 +4884,7 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         })));
     }
     let registry = workspace_registry(&suite, &launch.db_path, &subagents, &planning, &session_id);
-    let engine = Arc::new(AgentEngine::new(store.clone(), Arc::clone(&registry), Arc::clone(&caller)).with_source_delivery_check(crate::check_source_delivery));
+    let engine = Arc::new(crate::turn_context::conversation_engine(store.clone(), Arc::clone(&registry), Arc::clone(&caller)));
 
     let mut ctx = ToolContext::new(workspace);
     ctx.interactive_user_input = true;

@@ -1690,4 +1690,21 @@
     <string name="activity_tag_automation">Авто</string>
     <string name="activity_tag_highlight">Важное</string>
     <string name="chat_queue_error">Не удалось обновить очередь. Обновите страницу и повторите попытку.</string>
+    <string name="bot_context_title">Последний контекст бота</string>
+    <string name="bot_context_trimmed">Сокращено</string>
+    <string name="bot_context_failed">Ошибка чтения</string>
+    <string name="bot_context_empty">Контекст пока не записан</string>
+    <string name="bot_context_tokens">Оценка токенов</string>
+    <string name="bot_caps_title">Возможности бота</string>
+    <string name="bot_caps_sources">Источники данных</string>
+    <string name="bot_caps_skills">Навыки</string>
+    <string name="bot_caps_inherit">Общие</string>
+    <string name="bot_caps_custom">Свой выбор</string>
+    <string name="bot_caps_off">Выкл.</string>
+    <string name="bot_caps_search">Поиск по имени или ID</string>
+    <string name="bot_caps_unavailable">Недоступно</string>
+    <string name="bot_caps_empty">Нет совпадений</string>
+    <string name="bot_caps_none">Без выбора эта категория отключится при сохранении.</string>
+    <string name="bot_caps_retry">Ошибка загрузки. Повторить</string>
+    <string name="bot_caps_hint">Действует со следующего сообщения во всех чатах бота. Общие ограничения сохраняются.</string>
 </resources>

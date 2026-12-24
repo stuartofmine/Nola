@@ -135,9 +135,6 @@ pub(super) fn collect_conversation_context_blocks(
             }
         }
     }
-    if let Some(block) = crate::web_api::conversation_bot_context_block(store, conversation_id) {
-        extra.push(block);
-    }
     if let Some(block) = crate::web_api::conversation_knowledge_block(store, conversation_id) {
         extra.push(block);
     }

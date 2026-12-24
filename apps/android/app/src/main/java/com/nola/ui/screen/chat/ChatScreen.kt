@@ -943,6 +943,8 @@ internal fun ChatScreen(
                         val convTitle = ConversationTitlePresentationPolicy.displayTitle(conv?.title, conv?.id ?: state.conversationId, stringResource(R.string.chat_new_chat))
                         ChatContextScreen(
                             displayMode = showContextSheet, conversationId = state.conversationId.orEmpty(), conversationTitle = convTitle,
+                            loadBotContext = if (activeBotConversation != null) viewModel::botContext else null,
+                            botStreaming = state.processingState.isGenerating,
                             contextUsage = state.contextUsageDetail, sessionMemory = state.sessionMemory, knowledgePoints = state.knowledgePoints,
                             conversationWiki = state.conversationWiki, longTermMemory = state.longTermMemory, userPreferences = state.userPreferences,
                             mcpServers = state.mcpServers, uploadedSkills = state.uploadedSkills, hostUploadedSkills = state.hostUploadedSkills,

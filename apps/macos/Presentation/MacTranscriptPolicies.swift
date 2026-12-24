@@ -277,6 +277,20 @@ final class MacTranscriptScrollController {
         if latestAnchor === view { latestAnchor = nil }
     }
 
+    var initialViewportReady: Bool {
+        guard let scrollView, scrollView.contentView.bounds.height > 0,
+              let document = scrollView.documentView, document.bounds.height > 0 else { return false }
+        switch intent {
+        case .latest:
+            return latestAnchor?.isDescendant(of: document) == true && distanceFromLatest() <= 1
+        case .reading:
+            guard let readingAnchor, let view = markers[readingAnchor.messageID]?.view else { return false }
+            return view.isDescendant(of: document) && view.bounds.height > 0
+        case .locating:
+            return true
+        }
+    }
+
     func distanceFromLatest() -> CGFloat {
         guard let scrollView, let document = scrollView.documentView else { return .infinity }
         let visible = scrollView.documentVisibleRect

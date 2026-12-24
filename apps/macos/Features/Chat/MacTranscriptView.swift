@@ -213,12 +213,9 @@ struct MacTranscriptView: View {
                     .frame(width: 0, height: 0)
                 }
             }
-            .opacity(revealedConversationID == conversationID ? 1 : 0)
-            .overlay {
-                if revealedConversationID != conversationID && !messages.isEmpty {
-                    MacConversationLoadingView()
-                        .allowsHitTesting(false)
-                }
+            .allowsHitTesting(revealedConversationID == conversationID)
+            .animation(revealedConversationID == conversationID ? .easeOut(duration: 0.16) : nil) { view in
+                view.opacity(revealedConversationID == conversationID ? 1 : 0)
             }
             .onReceive(NotificationCenter.default.publisher(for: .macCompactionSourceRequested)) {
                 notification in
@@ -268,12 +265,16 @@ struct MacTranscriptView: View {
                     scrollController.validateReadingAnchor(in: transcriptWindow.messages.map(\.id))
                 }
                 if revealedConversationID != conversationID {
-                    try? await Task.sleep(for: .milliseconds(45))
-                    guard !Task.isCancelled else { return }
-                    scrollController.reconcileLayout()
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        revealedConversationID = conversationID
+                    // Wait for the actual AppKit viewport, not a fixed reveal delay.
+                    // Bound the wait for hidden windows and missing anchors.
+                    for _ in 0..<8 {
+                        guard !Task.isCancelled else { return }
+                        scrollController.reconcileLayout()
+                        if scrollController.initialViewportReady { break }
+                        do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                     }
+                    guard !Task.isCancelled, trackedConversationID == conversationID else { return }
+                    revealedConversationID = conversationID
                 }
             }
             .onChange(of: transcriptWindow.messages.map(\.id)) { _, ids in

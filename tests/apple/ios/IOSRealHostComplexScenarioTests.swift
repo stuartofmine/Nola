@@ -272,6 +272,57 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     }
 
     @MainActor
+    func testBotDeviceSourceSelection() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("bot.db"))
+        let contact = DataSourceType.contacts.conversationSourceKey
+        var limits = AppleBotCapabilities()
+        limits[.mcp] = []
+        limits[.data_sources] = [contact]
+        nonisolated struct Save: Encodable, Sendable {
+            let type = "bot_upsert"
+            let name = "Research"
+            let capabilities: AppleBotCapabilities
+        }
+        nonisolated struct Saved: Decodable, Sendable {
+            nonisolated struct Bot: Decodable, Sendable { let id: String; let capabilities: AppleBotCapabilities }
+            let bot: Bot
+        }
+        let saved: Saved = try await runtime.executeMutationAsync(Save(capabilities: limits))
+        XCTAssertEqual(saved.bot.capabilities, limits)
+        let catalog = try await AppleBotCapabilityCatalog.deviceCatalog(runtime: runtime, botID: saved.bot.id)
+        XCTAssertEqual(catalog.data_sources.first { $0.id == contact }?.name, DataSourceType.contacts.displayName)
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
+        let previous = window.rootViewController
+        let style = window.overrideUserInterfaceStyle
+        defer {
+            window.rootViewController = previous
+            window.overrideUserInterfaceStyle = style
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            let page = Form {
+                Section {
+                    AppleBotCapabilitiesEditor(value: .constant(limits), expanded: .data_sources) {
+                        try await AppleBotCapabilityCatalog.deviceCatalog(runtime: runtime, botID: saved.bot.id)
+                    }
+                }
+            }.environment(\.colorScheme, scheme)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.rootViewController = UIHostingController(rootView: page)
+            try await Task.sleep(for: .milliseconds(550))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = "bot-sources-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    @MainActor
     func testExpandedToolPayloads() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let events: [HostAgentToolEvent] = [

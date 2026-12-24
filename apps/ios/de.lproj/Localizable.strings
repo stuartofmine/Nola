@@ -3040,3 +3040,22 @@
 "a2ui.table.search" = "Zeilen filtern…";
 "a2ui.table.empty" = "Keine passenden Zeilen";
 "a2ui.chart.total" = "Gesamt";
+
+"bot_context_title" = "Letzter Bot-Kontext";
+"bot_context_trimmed" = "Gekürzt";
+"bot_context_failed" = "Lesefehler";
+"bot_context_empty" = "Noch kein Kontext erfasst";
+"bot_context_tokens" = "Geschätzte Token";
+
+"bot_caps_title" = "Bot-Funktionen";
+"bot_caps_sources" = "Datenquellen";
+"bot_caps_skills" = "Skills";
+"bot_caps_inherit" = "Global";
+"bot_caps_custom" = "Eigene";
+"bot_caps_off" = "Aus";
+"bot_caps_search" = "Name oder ID suchen";
+"bot_caps_unavailable" = "Nicht verfügbar";
+"bot_caps_empty" = "Keine passenden Einträge";
+"bot_caps_none" = "Keine Auswahl. Beim Speichern wird diese Kategorie deaktiviert.";
+"bot_caps_retry" = "Laden fehlgeschlagen. Erneut versuchen";
+"bot_caps_hint" = "Gilt ab der nächsten Nachricht in allen Chats dieses Bots. Globale Berechtigungen gelten weiterhin.";

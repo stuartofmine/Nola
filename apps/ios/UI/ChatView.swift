@@ -2197,11 +2197,27 @@ struct ChatView: View {
         }
     }
 
+    private var botContextReader: (@MainActor @Sendable () async throws -> AppleBotContextResponse)? {
+        guard activeBotIdentity != nil, let owner = container.chatManager.currentConversationId else { return nil }
+        let id = owner.uuidString.lowercased()
+        let route = conversationQueue
+        return {
+            switch route {
+            case .remote(let endpoint): return try await .remote(endpoint, conversationID: id)
+            case .local:
+                return try await container.applicationRuntime.executeQueryAsync(AppleBotContextRead(conversation_id: id))
+            case .unavailable: throw AppleRemoteHostClientError.invalidURL
+            }
+        }
+    }
+
     private func contextSheetContent(embeddedInNavigationStack: Bool) -> some View {
         ChatContextSheet(
             displayMode: .context,
             conversationID: container.chatManager.currentConversationId,
             conversationTitle: currentConversationTitle,
+            botTurnActive: processingState.blocksInput,
+            botContextLoad: botContextReader,
             contextUsage: currentContextUsage,
             sessionMemory: $currentSessionMemory,
             knowledgePoints: $currentKnowledgePoints,

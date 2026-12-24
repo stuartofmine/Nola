@@ -6,6 +6,7 @@ resources/bin/*.dll
 resources/bin/*.pdb
 .cache/
 resources/licenses/llama.cpp.txt
+resources/licenses/sandbox-runtime.txt
 test-results/
 resources/native-runtime.json
 

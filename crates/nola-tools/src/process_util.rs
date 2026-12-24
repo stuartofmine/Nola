@@ -82,6 +82,22 @@ pub(crate) fn child_exited_without_reap(child: &Child) -> bool {
     rc == 0 && exited_pid == pid
 }
 
+/// Reap a group leader only after closing any remaining descendants' inherited pipes.
+/// The caller must use configure_process_group before spawning.
+pub fn try_wait_process_group(child: &mut Child) -> std::io::Result<Option<std::process::ExitStatus>> {
+    #[cfg(unix)]
+    {
+        if !child_exited_without_reap(child) {
+            return Ok(None);
+        }
+        // The unreaped zombie reserves this PGID until wait() returns.
+        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL); }
+        child.wait().map(Some)
+    }
+    #[cfg(not(unix))]
+    child.try_wait()
+}
+
 /// Terminate a process-group leader and all descendants with `SIGTERM` followed by
 /// `SIGKILL` after `grace`, keeping the leader unreaped until `SIGKILL` is sent so
 /// the PGID cannot be recycled while grandchildren are still alive.

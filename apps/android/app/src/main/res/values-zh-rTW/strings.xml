@@ -1681,4 +1681,21 @@
     <string name="activity_tag_automation">自動化</string>
     <string name="activity_tag_highlight">關注</string>
     <string name="chat_queue_error">佇列更新失敗，請重新整理後再試。</string>
+    <string name="bot_context_title">最近一輪 Bot 上下文</string>
+    <string name="bot_context_trimmed">已精簡</string>
+    <string name="bot_context_failed">讀取失敗</string>
+    <string name="bot_context_empty">暫無上下文記錄</string>
+    <string name="bot_context_tokens">估算 Token</string>
+    <string name="bot_caps_title">Bot 能力</string>
+    <string name="bot_caps_sources">資料來源</string>
+    <string name="bot_caps_skills">技能</string>
+    <string name="bot_caps_inherit">跟隨全域</string>
+    <string name="bot_caps_custom">自訂</string>
+    <string name="bot_caps_off">關閉</string>
+    <string name="bot_caps_search">搜尋名稱或 ID</string>
+    <string name="bot_caps_unavailable">暫時無法使用</string>
+    <string name="bot_caps_empty">沒有符合的項目</string>
+    <string name="bot_caps_none">未選取項目，儲存後將關閉此類能力。</string>
+    <string name="bot_caps_retry">載入失敗，重試</string>
+    <string name="bot_caps_hint">儲存後從此 Bot 所有對話的下一輪生效，仍受全域權限限制。</string>
 </resources>

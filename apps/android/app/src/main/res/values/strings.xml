@@ -1701,4 +1701,21 @@
     <string name="activity_tag_automation">Auto</string>
     <string name="activity_tag_highlight">Focus</string>
     <string name="chat_queue_error">Could not update the queue. Refresh and try again.</string>
+    <string name="bot_context_title">Latest Bot context</string>
+    <string name="bot_context_trimmed">Condensed</string>
+    <string name="bot_context_failed">Read failed</string>
+    <string name="bot_context_empty">No context recorded yet</string>
+    <string name="bot_context_tokens">Estimated tokens</string>
+    <string name="bot_caps_title">Bot capabilities</string>
+    <string name="bot_caps_sources">Data sources</string>
+    <string name="bot_caps_skills">Skills</string>
+    <string name="bot_caps_inherit">Use global</string>
+    <string name="bot_caps_custom">Custom</string>
+    <string name="bot_caps_off">Off</string>
+    <string name="bot_caps_search">Search by name or ID</string>
+    <string name="bot_caps_unavailable">Unavailable</string>
+    <string name="bot_caps_empty">No matching items</string>
+    <string name="bot_caps_none">No items selected. Saving will turn this category off.</string>
+    <string name="bot_caps_retry">Couldn’t load. Retry</string>
+    <string name="bot_caps_hint">Applies from the next turn in all chats with this bot. Global permissions still apply.</string>
 </resources>

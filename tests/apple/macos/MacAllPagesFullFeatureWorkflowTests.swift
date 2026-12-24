@@ -6,6 +6,7 @@
 //   Local Models / Backup & Restore / Onboarding against strictly isolated temp SQLite stores.
 
 import AppKit
+import os
 import SQLite3
 import Foundation
 import SwiftUI
@@ -288,6 +289,35 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let port = try MacApplicationPort(databaseURL: dbURL)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
 
+        let plugin = root.appendingPathComponent("field-guide")
+        try FileManager.default.createDirectory(at: plugin, withIntermediateDirectories: true)
+        try "Reference content".write(to: plugin.appendingPathComponent("guide.md"), atomically: true, encoding: .utf8)
+        let skillDirectory = plugin.appendingPathComponent("skills/guide")
+        try FileManager.default.createDirectory(at: skillDirectory, withIntermediateDirectories: true)
+        try "---\nname: field-guide\ndescription: Read the guide\n---\nRead the guide.".write(to: skillDirectory.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        try #"{"id":"field-guide","name":"Field Guide","data_sources":[{"id":"reference","name":"Reference","kind":"localFile","location":"guide.md"}],"providers":[{"id":"guide","name":"Guide AI","endpoint":"https://example.org/v1","protocol":"chat_completions","api_key_setting":"token","models":["guide"]}],"settings":[{"key":"region","label":"Region","type":"select","options":["Asia","Europe"],"default":"Asia"},{"key":"token","type":"secret","label":"Access token","required":true},{"key":"compact","label":"Compact results","type":"boolean","default":true}]}"#
+            .write(to: plugin.appendingPathComponent("nola-plugin.json"), atomically: true, encoding: .utf8)
+        let process = Process()
+        process.executableURL = try XCTUnwrap(MacAgentHostExecutableLocator.resolve())
+        process.currentDirectoryURL = root
+        process.arguments = ["--db", dbURL.path, "--project", root.path, "plugin", "desktop-manage", "dsh", "web", "install", plugin.path]
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let pluginConfig = try port.pluginConfiguration("field-guide")
+        XCTAssertEqual(pluginConfig.settings.count, 3)
+        for scheme in [ColorScheme.light, .dark] {
+            let sheet = MacPluginConfigurationSheet(pluginID: "field-guide", port: port, saved: {})
+            _ = try await renderHostedView(sheet.background(MacDesignColor.panel),
+                label: "plugin-\(scheme)", size: NSSize(width: 500, height: 520), colorScheme: scheme)
+        }
+        let savedConfig = try port.pluginConfiguration("field-guide", revision: pluginConfig.revision, values: ["token": .string("private-test-value")])
+        XCTAssertEqual(savedConfig.stored, ["token"])
+        XCTAssertNil(savedConfig.values["token"])
+        XCTAssertTrue(try port.listDataSources().contains { $0.id == "plugin:field-guide:reference" && $0.kind == .localFile })
+        XCTAssertTrue(try port.pluginSkills().contains { $0.plugin_id == "field-guide" })
+
         // 1a. Built-in skills discovery & canonical synchronization
         let overridesRoot = root.appendingPathComponent("builtin-overrides", isDirectory: true)
         let builtInDescriptors = MacBuiltInSkillRegistry.descriptors(overridesRootURL: overridesRoot)
@@ -432,6 +462,13 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertTrue(reloadedHTTP.enabled)
         XCTAssertEqual(reloadedHTTP.displayName, "Remote HTTP Docs v2")
 
+        let catalogStart = ContinuousClock.now
+        let servers = try await MacExtensionsService.shared.localExtensions(workspaceURL: root, store: reopenedPort2, kinds: [.mcp])
+        print("mac_mcp_local_catalog", catalogStart.duration(to: .now))
+        XCTAssertTrue(servers.allSatisfy { $0.kind == .mcp })
+        XCTAssertTrue(servers.contains { $0.id == "managed-mcp:" + stdioID })
+        XCTAssertTrue(servers.contains { $0.id == "managed-mcp:" + httpID })
+
         // 1d. Render REAL Capabilities, Extensions (Skills & MCP), and Experts+Skills+Plugins Center UI views
         let roomService = MacAgentRoomService(runtime: reopenedPort2)
         let roomWorkspace = MacAgentRoomWorkspace(service: roomService)
@@ -444,11 +481,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             label: "MacExtensionsCenterView.skill",
             colorScheme: .dark
         )
-        try await renderHostedView(
-            MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.mcp], store: reopenedPort2),
-            label: "MacExtensionsCenterView.mcp",
-            colorScheme: .light
-        )
+        for scheme in [ColorScheme.light, .dark] {
+            try await renderHostedView(
+                MacExtensionsCenterView(remoteHost: remoteHost, kinds: [.mcp], store: reopenedPort2),
+                label: "MacExtensionsCenterView.mcp",
+                colorScheme: scheme,
+                expectedText: "Inspector"
+            )
+        }
         for tab in MacExpertsAndSkillsCenterView.Tab.allCases {
             skillsNav.centerTab = tab
             for scheme in (["experts", "tools"].contains(tab.rawValue) ? [ColorScheme.light, .dark] : [.dark]) {
@@ -1272,7 +1312,17 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 if let scroll = findTranscript(root), let doc = scroll.documentView {
                     let visible = scroll.documentVisibleRect
                     let gap = doc.isFlipped ? doc.bounds.maxY - visible.maxY : visible.minY - doc.bounds.minY
-                    if abs(gap) <= 2 { return }
+                    if abs(gap) <= 2 {
+                        // Keep sampling through the fade and any late layout pass.
+                        for _ in 0..<12 {
+                            try await Task.sleep(for: .milliseconds(20))
+                            XCTAssertTrue(scroll.window === root.window)
+                            let rect = scroll.documentVisibleRect
+                            let remaining = doc.isFlipped ? doc.bounds.maxY - rect.maxY : rect.minY - doc.bounds.minY
+                            XCTAssertEqual(remaining, 0, accuracy: 2)
+                        }
+                        return
+                    }
                 }
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -1988,6 +2038,13 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 colorScheme: category == "general" ? .light : .dark
             )
         }
+
+        try await renderHostedView(
+            MacSettingsView(snapshotHostState: .notConfigured, initialCategory: "connections"),
+            label: "MacSettingsView.connections",
+            size: NSSize(width: 860, height: 640),
+            colorScheme: .light
+        )
 
         let modelCenterNav = MacModelCenterNavigationState(selectedTab: .local)
         let modelPref = MacDefaultChatModelPresentation(store: .init(application: coldVerifyPort))
@@ -3001,7 +3058,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertFalse(store.automations.contains(where: { $0.id == coreID }))
 
         // Verify MacNotificationCenterStore merges Core notifications and syncs markRead / markAllRead.
-        var markedReadIDs: [String?] = []
+        let markedReadIDs = OSAllocatedUnfairLock(initialState: [String?]())
         let syntheticCoreItem = MacNotificationInboxItem(
             identifier: "core-notif-e2e-notif-1",
             title: "Automation completed",
@@ -3017,7 +3074,7 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 return [syntheticCoreItem]
             },
             coreNotificationReadMarker: { id in
-                markedReadIDs.append(id)
+                markedReadIDs.withLock { $0.append(id) }
                 try port.markCoreNotificationRead(id: id)
             }
         )
@@ -3025,10 +3082,10 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let mergedItem = try XCTUnwrap(notifStore.items.first(where: { $0.identifier == "core-notif-e2e-notif-1" }))
         XCTAssertFalse(mergedItem.isRead)
         await notifStore.markRead(mergedItem)
-        XCTAssertEqual(markedReadIDs.first ?? nil, "e2e-notif-1")
+        XCTAssertEqual(markedReadIDs.withLock { $0.first ?? nil }, "e2e-notif-1")
         XCTAssertEqual(notifStore.items.first(where: { $0.identifier == "core-notif-e2e-notif-1" })?.isRead, true)
         await notifStore.markAllRead()
-        XCTAssertTrue(markedReadIDs.contains(where: { $0 == nil }))
+        XCTAssertTrue(markedReadIDs.withLock { $0.contains(where: { $0 == nil }) })
     }
 
     func testBotCreateStartConversationAndComposerDraftInput() async throws {
@@ -3056,6 +3113,17 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(created.bot.avatar_image, sampleAvatar)
         XCTAssertTrue(created.bot.isMobileAccessible)
         XCTAssertEqual(created.bot.resolvedTags, ["研发", "长期"])
+        let catalog = try port.botCapabilityCatalog(botID: created.bot.id)
+        var limits = AppleBotCapabilities()
+        limits[.skills] = [try XCTUnwrap(catalog.skills.first(where: { $0.available })).id]
+        limits[.mcp] = []
+        for scheme in [ColorScheme.light, .dark] {
+            let editor = AppleBotCapabilitiesEditor(value: .constant(limits), expanded: .skills) {
+                try port.botCapabilityCatalog(botID: created.bot.id)
+            }
+            _ = try await renderHostedView(editor.padding(20).background(MacDesignColor.panel),
+                label: "bot-capabilities-\(scheme)", size: NSSize(width: 520, height: 540), colorScheme: scheme)
+        }
         XCTAssertTrue(FileManager.default.fileExists(atPath: botWorkspace.appendingPathComponent("soul.md").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: botWorkspace.appendingPathComponent("agents.md").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: botWorkspace.appendingPathComponent("memory.md").path))
@@ -3080,5 +3148,17 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         XCTAssertEqual(model.draft, "你好 Bot，测试从 Bot 页面进入对话后的真实输入")
         model.setDraft("二次输入确认", conversationID: started.conversation_id)
         XCTAssertEqual(model.draft, "二次输入确认")
+        let edited = try port.botUpsert(id: created.bot.id, name: "架构师", description: "评审架构",
+            avatarColor: "purple", avatarImage: nil, workspacePath: botWorkspace.path,
+            executionBackend: nil, modelOverride: nil, capabilities: limits)
+        XCTAssertEqual(try port.botGet(botID: created.bot.id).bot.capabilities, limits)
+        model.applySavedBot(edited.bot)
+        XCTAssertEqual(model.selectedConversation?.botReplyIdentity?.name, "架构师")
+        XCTAssertEqual(model.selectedConversation?.botReplyIdentity?.avatarColor, "purple")
+        XCTAssertNil(model.selectedConversation?.botReplyIdentity?.avatarImage)
+        XCTAssertEqual(model.draft, "二次输入确认")
+        XCTAssertEqual(model.selectedConversationID, started.conversation_id)
+        model.reloadPersistentData()
+        XCTAssertNil(model.selectedConversation?.botReplyIdentity?.avatarImage)
     }
 }

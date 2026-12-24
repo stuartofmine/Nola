@@ -8,6 +8,7 @@
 
 mod attachment_history;
 pub mod atif;
+pub mod bot_context;
 pub mod catalog;
 pub mod cluster_bus;
 pub mod compaction;

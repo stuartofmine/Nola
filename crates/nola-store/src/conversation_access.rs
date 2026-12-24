@@ -2,6 +2,7 @@
 //! Stored conversation ownership and inherited restrictions.
 
 use crate::{Store, StoreError};
+use nola_types::conversation_access::BotCapabilities;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -73,4 +74,39 @@ pub fn owner_chain(
             }
         }
     }
+}
+
+/// Read the binding and conversation restrictions from the same WAL snapshot.
+#[derive(Default)]
+pub struct Scope {
+    pub owners: Vec<String>,
+    pub groups: BTreeSet<String>,
+    pub bot: BotCapabilities,
+}
+
+pub fn scope(store: &Store, id: &str) -> Result<Scope, StoreError> {
+    store.with_read_snapshot(|view| view.conversation_scope(id))
+}
+
+impl crate::db::StoreTx<'_> {
+    pub fn conversation_scope(&self, id: &str) -> Result<Scope, StoreError> {
+        let owners = owner_chain(&|k| self.get_kv(k), id)?;
+        let mut groups = BTreeSet::new();
+        let mut bot = BotCapabilities::default();
+        for owner in &owners {
+            if let Some(value) = self.get_kv(&format!("conversation_access:{owner}"))? {
+                groups.extend(serde_json::from_value::<BTreeSet<String>>(value)?);
+            }
+            // Project only the limits, never deserialize avatars for every tool.
+            if let Some(limits) = self.bot_capabilities(owner)? {
+                bot.intersect(limits);
+            }
+        }
+        Ok(Scope { owners, groups, bot })
+    }
+}
+
+pub fn bot_capabilities(store: &Store, id: &str) -> Result<BotCapabilities, StoreError> {
+    if id.is_empty() { return Ok(BotCapabilities::default()); }
+    Ok(scope(store, id)?.bot)
 }

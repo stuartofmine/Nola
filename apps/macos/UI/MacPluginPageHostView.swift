@@ -393,7 +393,8 @@ private struct MacPluginWebView: NSViewRepresentable {
                 resolveBridge(requestID: requestID, ok: true, payload: true)
             case "storage.get":
                 runStorageBridge(requestID: requestID, params: params) { port, pluginID, key in
-                    try port.pluginStorageGet(pluginID: pluginID, key: key) ?? NSNull()
+                    if let value = try port.pluginStorageGet(pluginID: pluginID, key: key) { return value }
+                    return NSNull()
                 }
             case "storage.set":
                 let raw = params["value"]
@@ -422,9 +423,9 @@ private struct MacPluginWebView: NSViewRepresentable {
             Task.detached(priority: .userInitiated) { [weak self] in
                 do {
                     let result = try operation(port, pluginID, key)
-                    await MainActor.run { self?.resolveBridge(requestID: requestID, ok: true, payload: result) }
+                    await MainActor.run { [weak self] in self?.resolveBridge(requestID: requestID, ok: true, payload: result) }
                 } catch {
-                    await MainActor.run { self?.resolveBridge(requestID: requestID, ok: false, payload: error.localizedDescription) }
+                    await MainActor.run { [weak self] in self?.resolveBridge(requestID: requestID, ok: false, payload: error.localizedDescription) }
                 }
             }
         }

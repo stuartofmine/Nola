@@ -121,6 +121,8 @@ fun ChatContextScreen(
     displayMode: ContextDisplayMode = ContextDisplayMode.Context,
     conversationId: String,
     conversationTitle: String,
+    loadBotContext: (suspend (String) -> BotContextSnapshot?)? = null,
+    botStreaming: Boolean = false,
     contextUsage: ContextUsage?,
     sessionMemory: String,
     knowledgePoints: String,
@@ -331,6 +333,9 @@ fun ChatContextScreen(
                 }
 
                 if (selectedContextPane == ContextPane.Overview) {
+                    if (loadBotContext != null) {
+                        BotContextDisclosure(conversationId, botStreaming, loadBotContext)
+                    }
                     if (contextUsage != null) {
                         NolaSectionTitle(title = stringResource(R.string.chat_context_usage_section))
                         NolaCard {
@@ -1005,5 +1010,55 @@ private fun PromptCacheHitRateBanner(contextUsage: ContextUsage) {
         }
         Text(rateLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = accentColor,
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(accentColor.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 4.dp))
+    }
+}
+
+@kotlinx.serialization.Serializable
+data class BotContextSnapshot(
+    val text: String,
+    val estimated_tokens: Int,
+    val memory_tokens: Int,
+    val memory_budget: Int,
+    val truncated: List<String>,
+    val unreadable: List<String>,
+)
+
+@Composable
+private fun BotContextDisclosure(id: String, streaming: Boolean, load: suspend (String) -> BotContextSnapshot?) {
+    var expanded by remember(id) { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }) {
+        Text(stringResource(R.string.bot_context_title))
+    }
+    if (!expanded) return
+    var result by remember(id, streaming) { mutableStateOf<BotContextSnapshot?>(null) }
+    var failed by remember(id, streaming) { mutableStateOf(false) }
+    var pending by remember(id, streaming) { mutableStateOf(true) }
+    LaunchedEffect(id, streaming) {
+        try { result = load(id) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { failed = true }
+        finally { pending = false }
+    }
+    val snapshot = result
+    NolaCard {
+        when {
+            pending -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+            failed -> Text(stringResource(R.string.bot_context_failed))
+            snapshot == null -> Text(stringResource(R.string.bot_context_empty))
+            else -> {
+                Text(stringResource(R.string.bot_context_tokens) + " · " + snapshot.estimated_tokens)
+                Text("memory.md · ${snapshot.memory_tokens} / ${snapshot.memory_budget}")
+                if (snapshot.truncated.isNotEmpty()) {
+                    Text(stringResource(R.string.bot_context_trimmed) + " · " + snapshot.truncated.joinToString())
+                }
+                if (snapshot.unreadable.isNotEmpty()) {
+                    Text(stringResource(R.string.bot_context_failed) + " · " + snapshot.unreadable.joinToString(),
+                        color = MaterialTheme.colorScheme.error)
+                }
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(snapshot.text, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
 }

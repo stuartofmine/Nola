@@ -289,6 +289,7 @@ impl SpawnGatekeeper {
         specs: &[SubtaskDispatchSpec],
         cluster: &ClusterGateSnapshot,
     ) -> Result<(), String> {
+        if specs.len() > 64 { return Err("Too many checks in one batch".into()); }
         if specs.is_empty() {
             return Err("empty subtask batch".into());
         }
@@ -313,7 +314,19 @@ impl SpawnGatekeeper {
         }
 
         let mut normalized_rw: Vec<(&str, Vec<String>)> = Vec::new();
+        let mut task_ids = BTreeSet::new();
         for s in specs {
+            if !task_ids.insert(s.subtask_id.trim()) {
+                return Err("Duplicate subtask_id".into());
+            }
+            if !(1..=3600).contains(&s.hard_timeout_sec) {
+                return Err("hard_timeout_sec must be between 1 and 3600".into());
+            }
+            if s.mode == VerifyTaskMode::DeterministicJob &&
+                (s.access != VerifyAccessMode::ReadOnly ||
+                s.command.as_deref().is_none_or(|c| matches!(c.trim(), "" | "true"))) {
+                return Err("Verification requires a read-only job with an explicit command".into());
+            }
             if s.subtask_id.trim().is_empty() {
                 return Err("subtask_id must be non-empty".into());
             }

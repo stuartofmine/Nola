@@ -201,6 +201,27 @@ class ChatViewModel @Inject constructor(
     fun currentVerifyHostConfig(): Pair<String, String>? =
         webAgentProvider.config?.takeIf { it.hostBaseUrl.isNotBlank() }?.let { it.hostBaseUrl to it.token }
 
+    internal suspend fun botContext(id: String): BotContextSnapshot? = withContext(Dispatchers.IO) {
+        val conversation = requireNotNull(conversationRepo.getConversation(id))
+        val source = applicationRuntime.conversationSourceOwner(id)
+        val result = if (conversation.selectedModelInfo?.source == ModelInfo.ModelSource.WebHost ||
+            source is com.nola.data.local.ConversationSourceOwner.Remote) {
+            val config = resolveBoundHost(requireNotNull(conversation.executionHostBinding))
+            if (source is com.nola.data.local.ConversationSourceOwner.Remote) require(source.hostId == config.expectedHostId)
+            val remoteId = _uiState.value.takeIf { it.conversationId == id }?.v2SessionId?.takeIf(String::isNotBlank)
+                ?: readHostSession(config.expectedHostId, id) ?: id
+            webAgentProvider.botContext(remoteId, config)
+        } else {
+            require(source == com.nola.data.local.ConversationSourceOwner.Local)
+            applicationRuntime.execute(buildJsonObject {
+                put("type", "bot_context_get")
+                put("conversation_id", id)
+            }).jsonObject
+        }
+        val snapshot = result.getValue("context")
+        if (snapshot == JsonNull) null else Json { ignoreUnknownKeys = true }.decodeFromJsonElement<BotContextSnapshot>(snapshot)
+    }
+
     private suspend fun mutateQueue(id: String, action: QueueAction, value: String): com.nola.data.local.ConversationQueueResponse? {
         val owner = runRegistry.find(composerDrafts.ownerKey(id))?.state ?: _uiState
         if (owner.value.conversationId != id) return null

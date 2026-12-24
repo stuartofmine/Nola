@@ -33,6 +33,14 @@ pub fn source_policy_gate(policy: &str, selection: Option<bool>) -> Result<(), &
     }
 }
 
+/// A Bot can opt in only to opt-in sources. Explicit consent and exclusions win.
+pub fn source_policy_with_bot(policy: &str, selection: Option<bool>, selected: bool) -> Result<(), &'static str> {
+    match source_policy_gate(policy, selection) {
+        Err("conversation_opt_in_required") if selected => Ok(()),
+        result => result,
+    }
+}
+
 type Failure = (&'static str, String);
 
 pub struct SourceAccess<'a> {
@@ -40,6 +48,7 @@ pub struct SourceAccess<'a> {
     scopes: Vec<(String, HashMap<String, bool>)>,
     groups: BTreeSet<String>,
     cloud: bool,
+    bot_sources: Option<BTreeSet<String>>,
 }
 
 impl<'a> SourceAccess<'a> {
@@ -53,13 +62,14 @@ impl<'a> SourceAccess<'a> {
             scopes: Vec::new(),
             groups: BTreeSet::new(),
             cloud,
+            bot_sources: None,
         };
         if let Some(id) = conversation {
-            access.groups = conversation_access::blocked(store, id)
+            let scope = conversation_access::scope(store, id)
                 .map_err(|e| ("storage_error", e.to_string()))?;
-            for owner in conversation_access::lineage(store, id)
-                .map_err(|e| ("storage_error", e.to_string()))?
-            {
+            access.bot_sources = scope.bot.data_sources;
+            access.groups = scope.groups;
+            for owner in scope.owners {
                 let mut selections = HashMap::new();
                 if let Some(bindings) = store
                     .get_kv(&format!("conv_data_sources:{owner}"))
@@ -110,7 +120,7 @@ impl<'a> SourceAccess<'a> {
         if record.get("deleted_at_ms").is_some_and(|v| !v.is_null()) {
             return Ok(Some("blocked"));
         }
-        if source_group_blocked(record, &self.groups) {
+        if self.bot_sources.as_ref().is_some_and(|ids| !ids.contains(id)) || source_group_blocked(record, &self.groups) {
             return Ok(Some("conversation_access_denied"));
         }
         if self.cloud
@@ -163,7 +173,7 @@ impl<'a> SourceAccess<'a> {
             } else {
                 explicit.or(bound)
             };
-            let reason = source_policy_gate(policy, selection).err();
+            let reason = source_policy_with_bot(policy, selection, self.bot_sources.is_some()).err();
             if depth == 0 {
                 current = reason;
             } else if reason.is_some() {

@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+    import PluginOrigin from '../components/PluginOrigin.svelte';
     import { onMount, tick, untrack } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { builtin, capabilitySnapshot, capabilityName, capabilityDraft, capabilityMutation, updatedCapability, capabilityCatalog, capabilitySections, restoredSkill, stdioMcp, CapabilityValidationError, type Capability, type CapabilityMode } from '../lib/capabilities';
@@ -290,6 +291,9 @@
                                 {#if item.category_name}<span class="capability-category muted">{item.category_name}</span>{/if}
                             </button>
                             <div class="capability-footer">
+                                {#if item.plugin_id || String(item.id).startsWith('plugin:')}
+                                    <PluginOrigin id={item.id} owner={item.plugin_id}/>
+                                {:else}
                                 <span class="capability-badge">
                                     <svg class="capability-badge-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         {#if isBuiltIn(item)}<path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z" /><path d="M12 22V12M12 12 3 7M12 12l9-5" />{:else}<path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />{/if}
@@ -297,6 +301,7 @@
                                     <span>{t($locale, isBuiltIn(item) ? 'capability.builtin' : 'capability.custom')}</span>
                                 </span>
                                 <label class="capability-switch"><input type="checkbox" role="switch" aria-label={displayName(item)} checked={item.enabled !== false} disabled={busy} onchange={event => { const next = event.currentTarget.checked; event.currentTarget.checked = item.enabled !== false; void persist({ ...item, enabled: next }, index); }} /></label>
+                                {/if}
                             </div>
                         </div></div>
                     {/each}</div>

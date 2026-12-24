@@ -2227,8 +2227,16 @@ extension MacApplicationPort {
         return resp.bots
     }
 
+    func botContext(_ id: String) throws -> AppleBotContextResponse {
+        try executeRPC("bot_context_get", ["conversation_id": id])
+    }
+
     func botGet(botID: String) throws -> MacBotDetailResponse {
         try executeRPC("bot_get", ["bot_id": botID])
+    }
+
+    func botCapabilityCatalog(botID: String?) throws -> AppleBotCapabilityCatalog {
+        try executeRPC("bot_capability_catalog", ["bot_id": botID])
     }
 
     func botUpsert(
@@ -2244,7 +2252,8 @@ extension MacApplicationPort {
         permissionProfile: String? = nil,
         enabled: Bool = true,
         mobileAccessible: Bool = false,
-        tags: [String] = []
+        tags: [String] = [],
+        capabilities: AppleBotCapabilities? = nil
     ) throws -> MacBotDetailResponse {
         var params: [String: (any Encodable)?] = [
             "name": name,
@@ -2261,6 +2270,7 @@ extension MacApplicationPort {
         ]
         if let id, !id.isEmpty { params["id"] = id }
         if let workspacePath, !workspacePath.isEmpty { params["workspace_path"] = workspacePath }
+        if let capabilities { params["capabilities"] = capabilities }
         return try executeRPC("bot_upsert", params)
     }
 
@@ -2295,6 +2305,7 @@ nonisolated struct MacBotRecord: Decodable, Identifiable, Equatable, Sendable {
     let enabled: Bool
     let mobile_accessible: Bool?
     let tags: [String]?
+    let capabilities: AppleBotCapabilities?
     let created_at_ms: Int64
     let updated_at_ms: Int64
 
@@ -2329,4 +2340,50 @@ nonisolated struct MacBotDetailResponse: Decodable, Sendable {
 nonisolated struct MacBotConversationResponse: Decodable, Sendable {
     let conversation_id: String
     let workspace_root: String
+}
+
+nonisolated struct MacPluginConfiguration: Decodable, Sendable {
+    struct Field: Decodable, Sendable {
+        let key: String
+        let type: String
+        let label: String?
+        let options: [String]?
+        let required: Bool?
+    }
+    struct Target: Decodable, Sendable {
+        let name: String
+        let endpoint: String?
+        let location: String?
+        let target: String?
+    }
+    let settings: [Field]
+    let stored: [String]
+    let values: [String: AppleCoreJSONValue]
+    let revision: String
+    let providers: [Target]
+    let data_sources: [Target]
+    let mcp_servers: [Target]?
+    let requires: [String]
+}
+
+extension MacApplicationPort {
+    struct PluginSkills: Decodable, Sendable {
+        struct Item: Decodable, Sendable {
+            let id, name, plugin_id, description, path: String
+            let enabled: Bool
+        }
+        let skills: [Item]
+    }
+
+    func pluginSkills() throws -> [PluginSkills.Item] {
+        let list: PluginSkills = try executeRPC("plugin_skills_list")
+        return list.skills
+    }
+
+    func pluginConfiguration(_ id: String, revision: String? = nil, values: [String: AppleCoreJSONValue] = [:]) throws -> MacPluginConfiguration {
+        if let revision {
+            return try executeRPC("plugin_configuration_save", ["plugin_id": id, "revision": revision, "values": values])
+        }
+        return try executeRPC("plugin_configuration_get", ["plugin_id": id])
+    }
 }

@@ -1526,6 +1526,7 @@
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = A611CA700000000000000001 /* transport/tailcat/Tailcat.xcconfig */;
 			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;

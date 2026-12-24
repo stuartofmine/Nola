@@ -751,6 +751,24 @@ nonisolated private struct IOSBotUpsertCommand: Encodable, Sendable {
     let reasoning_effort: String?
     let permission_profile: String?
     let tags: [String]
+    let capabilities: AppleBotCapabilities
+}
+
+nonisolated struct IOSBotCapabilityQuery: Encodable, Sendable {
+    let type = "bot_capability_catalog"
+    let bot_id: String?
+}
+
+extension AppleBotCapabilityCatalog {
+    @MainActor
+    static func deviceCatalog(runtime: IOSApplicationRuntime, botID: String?) async throws -> Self {
+        let result: Self = try await runtime.executeQueryAsync(IOSBotCapabilityQuery(bot_id: botID))
+        let rows = result.data_sources.map { item in
+            guard let type = DataSourceType.allCases.first(where: { $0.conversationSourceKey == item.id }) else { return item }
+            return Item(id: item.id, name: type.displayName, available: item.available)
+        }
+        return Self(mcp: result.mcp, data_sources: rows, skills: result.skills)
+    }
 }
 
 nonisolated private struct IOSBotWorkspaceDocs: Decodable, Equatable, Sendable {
@@ -790,6 +808,7 @@ nonisolated private struct IOSBotRecord: Decodable, Identifiable, Equatable, Sen
     let permission_profile: String?
     let mobile_accessible: Bool?
     let tags: [String]?
+    let capabilities: AppleBotCapabilities?
 }
 
 nonisolated private struct IOSBotListEnvelope: Decodable, Sendable {
@@ -1197,6 +1216,7 @@ struct IOSBotSettingsEditorSheet: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var pendingCropImage: UIImage?
     @State private var loadingPhoto = false
+    @State private var capabilities = AppleBotCapabilities()
     @State private var tagsText = ""
     @State private var modelOverride = ""
     @State private var reasoningEffort = ""
@@ -1320,6 +1340,12 @@ struct IOSBotSettingsEditorSheet: View {
                     }
                 }
 
+                Section {
+                    AppleBotCapabilitiesEditor(value: $capabilities) {
+                        try await AppleBotCapabilityCatalog.deviceCatalog(runtime: container.applicationRuntime, botID: botID)
+                    }
+                }
+
                 if botID != nil {
                     Section(isZh ? "人设与长期记忆文档" : "Persona & Memory Docs") {
                         Picker("", selection: $activeDocTab) {
@@ -1440,6 +1466,7 @@ struct IOSBotSettingsEditorSheet: View {
             modelOverride = detail.bot.model_override ?? ""
             reasoningEffort = detail.bot.reasoning_effort ?? ""
             permissionProfile = detail.bot.permission_profile ?? "workspace_auto"
+            capabilities = detail.bot.capabilities ?? AppleBotCapabilities()
             tagsText = (detail.bot.tags ?? []).joined(separator: ", ")
             docs = detail.docs
         } catch {
@@ -1466,7 +1493,7 @@ struct IOSBotSettingsEditorSheet: View {
                     model_override: modelOverride,
                     reasoning_effort: reasoningEffort,
                     permission_profile: permissionProfile.isEmpty ? nil : permissionProfile,
-                    tags: tags
+                    tags: tags, capabilities: capabilities
                 )
             )
             if botID != nil {

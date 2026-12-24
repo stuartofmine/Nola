@@ -49,7 +49,17 @@ pub type ExternalExpertRunnerFn = Arc<
         + Sync,
 >;
 
-static EXTERNAL_EXPERT_RUNNER: OnceLock<ExternalExpertRunnerFn> = OnceLock::new();
+pub type ScopedExternalExpertRunnerFn = Arc<
+    dyn Fn(
+            Option<(&Store, &str)>,
+            ExternalExpertTurnRequest,
+            &mut dyn FnMut(ModelStreamDelta),
+        ) -> Result<ExternalExpertTurnResponse, String>
+        + Send
+        + Sync,
+>;
+
+static EXTERNAL_EXPERT_RUNNER: OnceLock<ScopedExternalExpertRunnerFn> = OnceLock::new();
 
 /// Hook resolving semantic model tiers (`fast`, `balanced`, `strong`) or the user's
 /// `default_subagent_model` for ad-hoc subagents without coupling `nola-engine` to `nola-app`.
@@ -71,6 +81,12 @@ static EXECUTION_TARGETS_PROVIDER: OnceLock<ExecutionTargetsProviderFn> = OnceLo
 /// and room/peer expert calls execute external-backend targets directly through
 /// `execution_backends.rs` without ever falling back to Nola's chat model.
 pub fn register_external_runner(runner: ExternalExpertRunnerFn) {
+    register_scoped_external_runner(Arc::new(move |_, req, delta| runner(req, delta)));
+}
+
+/// Pass the actual owner to the CLI adapter so its optional Host bridge can
+/// recheck Bot limits at execution time, including for queued subagents.
+pub fn register_scoped_external_runner(runner: ScopedExternalExpertRunnerFn) {
     let _ = EXTERNAL_EXPERT_RUNNER.set(runner);
 }
 
@@ -145,7 +161,7 @@ pub fn read_expert_backend(raw: &Value) -> String {
     }
 }
 
-fn external_runner() -> Option<&'static ExternalExpertRunnerFn> {
+fn external_runner() -> Option<&'static ScopedExternalExpertRunnerFn> {
     EXTERNAL_EXPERT_RUNNER.get()
 }
 
@@ -158,6 +174,7 @@ pub struct ResolvedExecutionTarget {
 }
 
 fn build_external_expert_caller(
+    owner: Option<(&Store, &str)>,
     ext: nola_types::ExternalAgentId,
     model: Option<String>,
     reasoning_effort: Option<String>,
@@ -184,6 +201,7 @@ fn build_external_expert_caller(
     route.reasoning_effort = reasoning_effort;
     route.capabilities = ModelCapabilities::default();
     Ok(Arc::new(ExternalAgentExecutor {
+        owner: owner.map(|(store, id)| (store.clone(), id.to_owned())),
         backend: ext.as_str().to_string(),
         model: clean_model,
         workspace: workspace.to_path_buf(),
@@ -212,6 +230,24 @@ struct Binding {
 /// 3. Reasoning effort: `call_spec.reasoning_effort` > `expert_reasoning_effort` > `route.reasoning_effort`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_execution_target(
+    parent: &Arc<dyn ModelCaller>,
+    store: &Store,
+    route: &mut ModelRouteConfig,
+    call_spec: Option<&ExecutionTargetSpec>,
+    expert_settings: Option<&Value>,
+    expert_model_override: Option<&str>,
+    expert_reasoning_effort: Option<&str>,
+    workspace_root: &std::path::Path,
+    network_allowed: bool,
+    is_ad_hoc_subagent: bool,
+) -> Result<ResolvedExecutionTarget, String> {
+    resolve_execution_target_for_owner(None, parent, store, route, call_spec, expert_settings,
+        expert_model_override, expert_reasoning_effort, workspace_root, network_allowed, is_ad_hoc_subagent)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_execution_target_for_owner(
+    owner: Option<&str>,
     parent: &Arc<dyn ModelCaller>,
     store: &Store,
     route: &mut ModelRouteConfig,
@@ -305,7 +341,7 @@ pub fn resolve_execution_target(
 
         let caller: Arc<dyn ModelCaller> = if external_runner().is_some() {
             build_external_expert_caller(
-                ext,
+                owner.map(|id| (store, id)), ext,
                 eff_model,
                 eff_reasoning,
                 workspace_root,
@@ -325,7 +361,7 @@ pub fn resolve_execution_target(
             Arc::new(executor)
         } else {
             return build_external_expert_caller(
-                ext,
+                owner.map(|id| (store, id)), ext,
                 eff_model,
                 eff_reasoning,
                 workspace_root,
@@ -814,7 +850,8 @@ struct ExternalAgentExecutor {
     backend: String,
     model: Option<String>,
     workspace: PathBuf,
-    runner: ExternalExpertRunnerFn,
+    runner: ScopedExternalExpertRunnerFn,
+    owner: Option<(Store, String)>,
 }
 
 impl ExternalAgentExecutor {
@@ -897,6 +934,7 @@ impl ExternalAgentExecutor {
             .clone()
             .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let response = (self.runner)(
+            self.owner.as_ref().map(|(store, id)| (store, id.as_str())),
             ExternalExpertTurnRequest {
                 backend: self.backend.clone(),
                 prompt,

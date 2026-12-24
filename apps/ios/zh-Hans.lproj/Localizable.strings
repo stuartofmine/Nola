@@ -3171,3 +3171,22 @@
 "a2ui.table.search" = "筛选行…";
 "a2ui.table.empty" = "没有匹配的行";
 "a2ui.chart.total" = "总计";
+
+"bot_context_title" = "最近一轮 Bot 上下文";
+"bot_context_trimmed" = "已精简";
+"bot_context_failed" = "读取失败";
+"bot_context_empty" = "暂无上下文记录";
+"bot_context_tokens" = "估算 Token";
+
+"bot_caps_title" = "Bot 能力";
+"bot_caps_sources" = "数据源";
+"bot_caps_skills" = "技能";
+"bot_caps_inherit" = "跟随全局";
+"bot_caps_custom" = "自定义";
+"bot_caps_off" = "关闭";
+"bot_caps_search" = "搜索名称或 ID";
+"bot_caps_unavailable" = "暂不可用";
+"bot_caps_empty" = "没有符合条件的项目";
+"bot_caps_none" = "未选择任何项目，保存后将关闭此类能力。";
+"bot_caps_retry" = "加载失败，重试";
+"bot_caps_hint" = "保存后从此 Bot 所有会话的下一轮生效，仍受全局权限限制。";

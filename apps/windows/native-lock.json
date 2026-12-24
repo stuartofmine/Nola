@@ -1,4 +1,9 @@
 {
+  "sandboxRuntime": {
+    "commit": "47408b1994099a3c42dbb849e95d225dbfabaf2b",
+    "archiveSha256": "115e45dc39769b5a0653e223452ff13ef78c6ec3e0fefa5c3ef50756570abcab",
+    "license": "Apache-2.0"
+  },
   "llamaCpp": {
     "repository": "https://github.com/ggml-org/llama.cpp.git",
     "release": "b9631",

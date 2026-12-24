@@ -2815,3 +2815,22 @@
 "a2ui.table.search" = "행 필터링…";
 "a2ui.table.empty" = "일치하는 행이 없습니다";
 "a2ui.chart.total" = "합계";
+
+"bot_context_title" = "최근 봇 컨텍스트";
+"bot_context_trimmed" = "요약됨";
+"bot_context_failed" = "읽기 실패";
+"bot_context_empty" = "기록된 컨텍스트가 없습니다";
+"bot_context_tokens" = "예상 토큰 수";
+
+"bot_caps_title" = "봇 기능";
+"bot_caps_sources" = "데이터 소스";
+"bot_caps_skills" = "스킬";
+"bot_caps_inherit" = "전역 설정";
+"bot_caps_custom" = "사용자 지정";
+"bot_caps_off" = "끄기";
+"bot_caps_search" = "이름 또는 ID 검색";
+"bot_caps_unavailable" = "사용 불가";
+"bot_caps_empty" = "일치하는 항목 없음";
+"bot_caps_none" = "선택한 항목이 없어 저장하면 이 기능이 꺼집니다.";
+"bot_caps_retry" = "로드 실패. 다시 시도";
+"bot_caps_hint" = "저장하면 이 봇의 모든 채팅에서 다음 턴부터 적용됩니다. 전역 권한 제한은 유지됩니다.";

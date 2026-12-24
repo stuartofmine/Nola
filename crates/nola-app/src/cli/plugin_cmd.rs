@@ -352,8 +352,7 @@ pub(super) fn handle_plugin_cmd(
                     let mut rec = find_matching_plugin(target)
                         .ok_or_else(|| format!("plugin '{target}' not found"))?;
                     rec.enabled = action == "enable";
-                    suite
-                        .upsert_record(KIND_PLUGIN, &rec.id, &rec)
+                    suite.store.with_write_tx(|tx| nola_modules::local_models_plugins::bundle::set_enabled(tx, &rec))
                         .map_err(|e| e.to_string())?;
                 }
                 "remove" | "uninstall" => {
@@ -367,7 +366,12 @@ pub(super) fn handle_plugin_cmd(
                         return Err(format!("plugin '{target}' not found in {runtime}/{profile}"));
                     }
                 }
-                "list" | "reconcile" | "update" => {}
+                "update" => {
+                    let target = source.as_deref().ok_or("missing plugin id")?;
+                    let rec = find_matching_plugin(target).ok_or("plugin_not_registered")?;
+                    nola_modules::local_models_plugins::update_plugin_package(store, &suite.workspace_root, &rec.id)?;
+                }
+                "list" | "reconcile" => {}
                 other => {
                     return Err(format!(
                         "unknown desktop-manage action '{other}' (expected list|install|enable|disable|remove|reconcile|update)"
@@ -507,8 +511,7 @@ pub(super) fn handle_plugin_cmd(
                 enabled: true,
                 capabilities,
             };
-            suite
-                .upsert_record(KIND_PLUGIN, &rec.id, &rec)
+            suite.store.with_write_tx(|tx| nola_modules::local_models_plugins::bundle::set_enabled(tx, &rec))
                 .map_err(|e| e.to_string())?;
             println!(
                 "{}",
@@ -524,8 +527,7 @@ pub(super) fn handle_plugin_cmd(
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("plugin '{id}' not found"))?;
             rec.enabled = enable;
-            suite
-                .upsert_record(KIND_PLUGIN, &rec.id, &rec)
+            suite.store.with_write_tx(|tx| nola_modules::local_models_plugins::bundle::set_enabled(tx, &rec))
                 .map_err(|e| e.to_string())?;
             println!(
                 "{}",

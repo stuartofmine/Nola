@@ -5722,8 +5722,8 @@ fn real_image_gen_core_e2e_openai_gemini_and_http_artifact_serving() {
         .expect("decode 1x1 png");
 
     // Local real HTTP server emulating both OpenAI `/v1/images/generations` and Gemini `:generateContent`.
-    let upstream_port = free_local_port();
-    let server = tiny_http::Server::http(format!("127.0.0.1:{upstream_port}")).expect("bind mock image provider");
+    let server = tiny_http::Server::http("127.0.0.1:0").expect("bind image provider");
+    let upstream_port = server.server_addr().to_ip().expect("local address").port();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop_srv = std::sync::Arc::clone(&stop);
     let srv_thread = std::thread::spawn(move || {
@@ -9259,12 +9259,15 @@ fn real_heterogeneous_verify_runtime_e2e() {
     fs::remove_file(repo_dir.join(".env")).unwrap();
 
     // 5. Create real verify run + deterministic_job and execute via REAL `nola worker --once` binary
+    let sandbox = tmp.path().join("isolated");
+    run_git_ok(tmp.path(), &["clone", repo_dir.to_str().unwrap(), sandbox.to_str().unwrap()]);
     let create_resp: Value = client
         .post(format!("{host_url}/api/verify/runs"))
         .bearer_auth(host_token)
         .json(&json!({
             "conversation_id": "conv-verify-e2e",
             "repo_root": repo_dir.to_str().unwrap(),
+            "sandbox_path": sandbox,
             "specs": [{
                 "subtask_id": "mac-smoke",
                 "mode": "deterministic_job",
@@ -9284,7 +9287,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(create_resp["run"]["snapshot_oid"], base_oid);
 
     let worker_work_dir = tmp.path().join("worker-a-work");
-    let worker_out = Command::new(nola_bin)
+    let run_worker = || Command::new(nola_bin)
         .args([
             "worker",
             "--host",
@@ -9303,6 +9306,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .env("NOLA_WEB_ACCESS_TOKEN", "host-secret-must-not-leak")
         .output()
         .expect("run real nola worker --once");
+    let worker_out = run_worker();
     assert!(
         worker_out.status.success(),
         "nola worker failed: {}",
@@ -9331,6 +9335,68 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert!(log_bytes.contains("hello v1"), "log missing repo file: {log_bytes}");
     assert!(!log_bytes.contains("sk-secret-must-not-leak"), "OPENAI_API_KEY leaked into worker child env!");
     assert!(!log_bytes.contains("host-secret-must-not-leak"), "NOLA_WEB_ACCESS_TOKEN leaked into worker child env!");
+
+    // Dispatch through the conversation tool registry, execute with the real worker,
+    // and read the same jobs back through the HTTP runtime snapshot.
+    let store = nola_store::Store::open(&db_path).unwrap();
+    let mut registry = nola_tools::ToolRegistry::default();
+    nola_app::orchestrator::tools::register_orchestration_tools(&mut registry, store.clone());
+    let mut ctx = nola_tools::ToolContext::new(&repo_dir);
+    ctx.session_id = "coordination-e2e".into();
+    store.upsert_session(&nola_types::Session {
+        id: ctx.session_id.clone(), title: "Worker verification".into(),
+        workspace_root: repo_dir.to_string_lossy().into_owned(),
+        model_connection: None, model_id: None, created_at_ms: 1, updated_at_ms: 1,
+    }).unwrap();
+    let invoke = |args: Value| registry.execute("verify_work", &ctx, args);
+    let checks = |cmd: &str| json!([{"target_os":"macos","target_cap":"headless",
+        "command":cmd,"hard_timeout_sec":1}]);
+    assert!(invoke(json!({"action":"dispatch","checks":checks("")})).is_error);
+    let dispatched = invoke(json!({"action":"dispatch","checks":checks("sleep 20 & wait")}));
+    assert!(!dispatched.is_error, "{dispatched:?}");
+    let remote_id = dispatched.payload.to_model_value()["run_id"].clone();
+    let mut other = nola_tools::ToolContext::new(&repo_dir);
+    other.session_id = "other-session".into();
+    assert!(registry.execute("verify_work", &other,
+        json!({"action":"cancel","run_id":remote_id})).is_error);
+    let start = Instant::now();
+    assert!(run_worker().status.success());
+    assert!(start.elapsed() < Duration::from_secs(12));
+    let waited = invoke(json!({"action":"wait","run_id":remote_id,"timeout_sec":2}));
+    let report = waited.payload.to_model_value();
+    assert_eq!(report["phase"], "FAILED", "{report}");
+    assert_eq!(report["jobs"][0]["summary"], "Verification timed out");
+    let retried = invoke(json!({"action":"dispatch","run_id":remote_id,"checks":checks("sleep 20 & cat src/hello.txt")}));
+    assert_eq!(retried.payload.to_model_value()["epoch"], 2, "{retried:?}");
+    assert!(run_worker().status.success());
+    let projection: Value = client.get(format!("{host_url}/api/chat/conversations/coordination-e2e/runtime-snapshot"))
+        .bearer_auth(host_token).send().unwrap().json().unwrap();
+    let snapshot = projection.get("snapshot").unwrap_or(&projection);
+    assert_eq!(snapshot["background_tasks"][0]["parent_task_id"], remote_id, "{projection}");
+    assert_eq!(snapshot["background_tasks"][0]["status"], "completed");
+    assert_eq!(snapshot["background_tasks"].as_array().unwrap().len(), 1);
+
+    // A real failing check -> scoped repair command -> audited patch -> automatic replay.
+    let failed_run = invoke(json!({"action":"dispatch","checks":checks("grep 'hello fixed' src/hello.txt")}));
+    let repair_id = failed_run.payload.to_model_value()["run_id"].clone();
+    assert!(run_worker().status.success());
+    let repair = invoke(json!({"action":"repair","run_id":repair_id,"task":"check-1",
+        "command":"echo 'hello fixed' > src/hello.txt && ! touch src/outside",
+        "touch_paths":["src/hello.txt"]}));
+    assert!(!repair.is_error, "{repair:?}");
+    assert!(run_worker().status.success());
+    let ready = invoke(json!({"action":"status","run_id":repair_id})).payload.to_model_value();
+    assert_eq!(ready["jobs"][0]["patch_ready"], true, "{ready}");
+    let patch_job = ready["jobs"][0]["job_id"].as_str().unwrap();
+    let patch_result = client.post(format!("{host_url}/api/verify/runs/{}/jobs/{patch_job}/apply-patch",
+        repair_id.as_str().unwrap())).bearer_auth(host_token)
+        .json(&json!({"blob_name":"fix.patch"})).send().unwrap();
+    assert!(patch_result.status().is_success(), "{}", patch_result.text().unwrap());
+    assert!(run_worker().status.success());
+    let verified = invoke(json!({"action":"status","run_id":repair_id})).payload.to_model_value();
+    assert_eq!(verified["epoch"], 3, "{verified}");
+    assert_eq!(verified["phase"], "AWAITING_APPROVAL", "{verified}");
+    assert_eq!(fs::read_to_string(repo_dir.join("src/hello.txt")).unwrap(), "hello v1\n");
 
     // Cross-worker ownership check: worker-b CANNOT upload blobs to worker-a's job_id
     let cross_blob = client
@@ -9370,6 +9436,12 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .unwrap();
     let fixer_job_id = pull_fixer["job"]["job_id"].as_str().unwrap().to_string();
 
+    let stale = client.post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/complete"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({"status":"completed", "exit_code":0, "lease_id":"wrong-attempt"}))
+        .send().unwrap();
+    assert_eq!(stale.status().as_u16(), 409);
+
     // Symlink patch MUST be rejected
     let evil_symlink_patch = "diff --git a/src/hello.txt b/src/hello.txt\nnew file mode 120000\n--- /dev/null\n+++ b/src/hello.txt\n@@ -0,0 +1 @@\n+/etc/passwd\n";
     assert!(audit_git_patch(evil_symlink_patch, &["src/hello.txt".into()]).is_err());
@@ -9379,6 +9451,18 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .json(&json!({ "name": "evil-symlink.patch", "text": evil_symlink_patch }))
         .send()
         .unwrap();
+    // Clean in-lease patch applies cleanly to real sandbox
+    let good_patch = "diff --git a/src/hello.txt b/src/hello.txt\n--- a/src/hello.txt\n+++ b/src/hello.txt\n@@ -1 +1 @@\n-hello v1\n+hello v2\n";
+    client
+        .post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/blobs"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({ "name": "fix.patch", "text": good_patch }))
+        .send()
+        .unwrap();
+    let complete = client.post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/complete"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({"status":"completed", "exit_code":0})).send().unwrap();
+    assert_eq!(complete.status().as_u16(), 200);
     let reject_symlink = client
         .post(format!(
             "{host_url}/api/verify/runs/{run_id}/jobs/{fixer_job_id}/apply-patch"
@@ -9389,14 +9473,6 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .unwrap();
     assert_eq!(reject_symlink.status().as_u16(), 400);
 
-    // Clean in-lease patch applies cleanly to real sandbox
-    let good_patch = "diff --git a/src/hello.txt b/src/hello.txt\n--- a/src/hello.txt\n+++ b/src/hello.txt\n@@ -1 +1 @@\n-hello v1\n+hello v2\n";
-    client
-        .post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/blobs"))
-        .bearer_auth(&worker_a_token)
-        .json(&json!({ "name": "fix.patch", "text": good_patch }))
-        .send()
-        .unwrap();
     let apply_ok = client
         .post(format!(
             "{host_url}/api/verify/runs/{run_id}/jobs/{fixer_job_id}/apply-patch"
@@ -9406,8 +9482,43 @@ fn real_heterogeneous_verify_runtime_e2e() {
         .send()
         .unwrap();
     assert_eq!(apply_ok.status().as_u16(), 200);
-    assert_eq!(fs::read_to_string(repo_dir.join("src/hello.txt")).unwrap(), "hello v2\n");
+    assert_eq!(fs::read_to_string(sandbox.join("src/hello.txt")).unwrap(), "hello v2\n");
+    assert_eq!(fs::read_to_string(repo_dir.join("src/hello.txt")).unwrap(), "hello v1\n");
+    let verify = json!({"specs":[{"subtask_id":"mac-recheck","mode":"deterministic_job",
+        "access":"read_only","target_os":"macos","target_cap":"headless",
+        "command":"grep 'hello v2' src/hello.txt && ! touch src/forbidden"}]});
+    let dispatch = |id: &str, spec: &Value| -> Value {
+        client.post(format!("{host_url}/api/verify/runs/{id}/dispatch"))
+            .bearer_auth(host_token).json(spec).send().unwrap().json().unwrap()
+    };
+    assert_eq!(dispatch(&run_id, &verify)["ok"], true);
+    let pull: Value = client.post(format!("{host_url}/api/workers/jobs/pull"))
+        .bearer_auth(&worker_a_token).json(&json!({"slot_id":0,"lease_protocol":2}))
+        .send().unwrap().json().unwrap();
+    let fixer_job_id = pull["job"]["job_id"].as_str().unwrap();
 
+    // Let the real lease expire without renewals, then reclaim on the same node/slot.
+    let deadline = pull["job"]["lease_expires_at_ms"].as_i64().unwrap();
+    let remaining = (deadline - nola_types::now_ms()).max(0) as u64;
+    std::thread::sleep(Duration::from_millis(remaining + 100));
+    client.post(format!("{host_url}/api/workers/heartbeat"))
+        .bearer_auth(&worker_a_token)
+        .json(&json!({"capabilities":["headless"],"max_slots":1,"busy_slots":0}))
+        .send().unwrap().error_for_status().unwrap();
+    let reclaimed: Value = client.post(format!("{host_url}/api/workers/jobs/pull"))
+        .bearer_auth(&worker_a_token).json(&json!({"slot_id":0,"lease_protocol":2}))
+        .send().unwrap().json().unwrap();
+    assert_eq!(reclaimed["job"]["job_id"], fixer_job_id);
+    assert_ne!(reclaimed["job"]["lease_id"], pull["job"]["lease_id"]);
+    for endpoint in ["complete","blobs","renew"] {
+        let stale = client.post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/{endpoint}"))
+            .bearer_auth(&worker_a_token)
+            .json(&json!({"lease_id":pull["job"]["lease_id"], "status":"completed",
+                "exit_code":0,"name":"stale.log","text":"stale"}))
+            .send().unwrap();
+        assert_eq!(stale.status().as_u16(), 409, "{endpoint}");
+    }
+    let pull = reclaimed;
     // Cancel propagation: cancelling the run immediately signals `cancel: true` on worker `/renew`
     let cancel_resp = client
         .post(format!("{host_url}/api/verify/runs/{run_id}/cancel"))
@@ -9419,7 +9530,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     let renew_after_cancel: Value = client
         .post(format!("{host_url}/api/workers/jobs/{fixer_job_id}/renew"))
         .bearer_auth(&worker_a_token)
-        .json(&json!({}))
+        .json(&json!({"lease_id":pull["job"]["lease_id"]}))
         .send()
         .unwrap()
         .json()
@@ -9429,12 +9540,14 @@ fn real_heterogeneous_verify_runtime_e2e() {
     // 7. Epoch-bound idempotent approval (`REQUEST_CHANGES` -> `APPROVE` -> duplicate 409)
     // Add an uncommitted dirty file in host repo to prove host worktree stays untouched!
     fs::write(repo_dir.join("dirty.txt"), "keep me dirty\n").unwrap();
+    fs::write(sandbox.join("src/hello.txt"), "hello v1\n").unwrap();
     let run2_resp: Value = client
         .post(format!("{host_url}/api/verify/runs"))
         .bearer_auth(host_token)
         .json(&json!({
             "conversation_id": "conv-verify-e2e-2",
             "repo_root": repo_dir.to_str().unwrap(),
+            "sandbox_path": sandbox,
             "specs": []
         }))
         .send()
@@ -9465,11 +9578,20 @@ fn real_heterogeneous_verify_runtime_e2e() {
     assert_eq!(req_changes["run"]["epoch"], 2);
     assert_eq!(req_changes["run"]["phase"], "CODING");
 
+    let premature = client.post(format!("{host_url}/api/verify/runs/{run2_id}/approve"))
+        .bearer_auth(host_token).json(&json!({"epoch":2,"oid":base_oid,"action":"APPROVE"}))
+        .send().unwrap();
+    assert_eq!(premature.status().as_u16(), 409);
+    fs::write(sandbox.join("src/hello.txt"), "hello v2\n").unwrap();
+    let recheck = dispatch(&run2_id, &verify);
+    let revised_oid = recheck["run"]["snapshot_oid"].as_str().unwrap();
+    assert_ne!(revised_oid, base_oid);
+    assert!(run_worker().status.success());
     // APPROVE on epoch 2 creates refs/heads/verified/{run2_id} without touching host working tree
     let approve_ok: Value = client
         .post(format!("{host_url}/api/verify/runs/{run2_id}/approve"))
         .bearer_auth(host_token)
-        .json(&json!({ "epoch": 2, "oid": base_oid, "action": "APPROVE" }))
+        .json(&json!({ "epoch": 2, "oid": revised_oid, "action": "APPROVE" }))
         .send()
         .unwrap()
         .json()
@@ -9480,7 +9602,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
         &repo_dir,
         &["rev-parse", &format!("refs/heads/verified/{run2_id}")],
     );
-    assert_eq!(verified_ref_oid, base_oid);
+    assert_eq!(verified_ref_oid, revised_oid);
     assert_eq!(run_git_ok(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]), base_branch);
     assert_eq!(fs::read_to_string(repo_dir.join("dirty.txt")).unwrap(), "keep me dirty\n");
 
@@ -9488,7 +9610,7 @@ fn real_heterogeneous_verify_runtime_e2e() {
     let dup_approve = client
         .post(format!("{host_url}/api/verify/runs/{run2_id}/approve"))
         .bearer_auth(host_token)
-        .json(&json!({ "epoch": 2, "oid": base_oid, "action": "APPROVE" }))
+        .json(&json!({ "epoch": 2, "oid": revised_oid, "action": "APPROVE" }))
         .send()
         .unwrap();
     assert_eq!(dup_approve.status().as_u16(), 409);
@@ -10198,7 +10320,7 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
     std::fs::create_dir_all(&ws_dir).unwrap();
 
     let store = nola_store::Store::open(&db_path).expect("open store");
-    let suite = nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None);
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None));
     let dispatch = |cmd: &str, args: Value| -> Value {
         nola_app::daemon::dispatch_command(&store, &suite, cmd, &args)
             .unwrap_or_else(|e| panic!("command {cmd} failed: {e:?}"))
@@ -10241,6 +10363,65 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
         "stale workspace path must auto-heal into writable dir: {}",
         healed.workspace_path
     );
+
+    // Per-Bot changes apply to existing conversations and delegated work.
+    use nola_modules::source_access::conversation_source_allowed;
+    use nola_store::conversation_access::{bind_child, bot_capabilities};
+    assert!(bot_capabilities(&store, &conv_id).unwrap().inherits_all());
+    store.put_module_record("data_source", "notes", &json!({
+        "id":"notes", "title":"Private notes", "access_policy":"conversationOptIn", "privacy":"local-only"
+    })).unwrap();
+    let mut server = nola_store::db::McpRecord::new(serde_json::from_value(json!({
+        "id":"local", "name":"Local Nola", "enabled":true, "transport":"stdio",
+        "command":env!("CARGO_BIN_EXE_nola"),
+        "args":["--db", db_path, "--project", ws_dir, "mcp-serve"]
+    })).unwrap());
+    store.with_write_tx(|tx| tx.save_mcp(&mut server)).unwrap();
+    let catalog = dispatch("bot_capability_catalog", json!({"bot_id":bot_id}));
+    assert_eq!(catalog["mcp"][0], json!({"id":"local","name":"Local Nola","available":true}));
+    assert_eq!(catalog["data_sources"][0]["available"], true);
+    let skill = catalog["skills"].as_array().unwrap().iter().find(|s| s["available"] == true).unwrap();
+    assert_eq!(skill.as_object().unwrap().len(), 3);
+    let mut registry = suite.tool_registry();
+    let manager = std::sync::Arc::new(nola_mcp::McpManager::new(None));
+    let handlers = manager.discover_tools(&server.config).unwrap();
+    let mcp_name = handlers.iter().find(|h| h.mcp_identity().is_some_and(|(_,_,n)| n == "memory_search"))
+        .expect("real MCP memory_search").spec().schema.name;
+    for handler in handlers { registry.register(handler); }
+    let ctx = nola_tools::ToolContext::new(&ws_dir).with_session_id(conv_id.clone());
+    let load = || registry.execute("skill_load", &ctx, json!({"name":skill["id"]}));
+    assert!(!load().is_error);
+    let update = |patch: Value| dispatch("bot_upsert", json!({"id":bot_id, "name":"DevBot", "capabilities":patch}));
+    update(json!({"skills":[], "mcp":["local"], "data_sources":["notes"]}));
+    bind_child(&store, "bot-child", &conv_id).unwrap();
+    assert!(load().is_error);
+    assert!(conversation_source_allowed(&store, "bot-child", "notes", false).unwrap());
+    assert!(!conversation_source_allowed(&store, &conv_id, "notes", true).unwrap());
+    assert!(!conversation_source_allowed(&store, "other", "notes", false).unwrap());
+    let child = bot_capabilities(&store, "bot-child").unwrap();
+    assert!(child.allows_mcp("local") && !child.allows_mcp("other"));
+    let call = |limits| registry.execute_with_capabilities(&mcp_name, &ctx, json!({"query":"architecture"}), &Default::default(), limits);
+    assert!(!call(&child).is_error);
+    update(json!({"mcp":[]}));
+    let off = bot_capabilities(&store, "bot-child").unwrap();
+    assert!(call(&off).is_error);
+    let system = || dispatch("get_conversation_system_sources", json!({"conversation_id":conv_upper}));
+    assert_eq!(system()["selectable"], json!([]));
+    update(json!({"data_sources":["system:contacts"]}));
+    assert_eq!(system()["allowed"], json!(["system:contacts"]));
+    dispatch("set_conversation_system_source", json!({"conversation_id":conv_upper, "source":"system:contacts", "allowed":false}));
+    assert_eq!(system()["allowed"], json!([]));
+    let sources = dispatch("read_conversation_tool_sources", json!({"conversation_id":conv_upper}));
+    assert_eq!(sources["mcp_servers"], json!([]));
+    update(json!({"mcp":["local"]}));
+    assert!(nola_app::daemon::dispatch_command(&store, &suite, "bot_upsert",
+        &json!({"id":bot_id, "name":"DevBot", "capabilities":{"skills":"all"}})).is_err());
+    update(json!({"skills":[skill["id"]], "data_sources":[]}));
+    assert!(!load().is_error);
+    assert!(!conversation_source_allowed(&store, &conv_id, "notes", false).unwrap());
+    assert!(!bot_capabilities(&store, &conv_id).unwrap().allows_mcp("other"));
+    update(json!({"skills":null, "mcp":null, "data_sources":null}));
+    assert!(bot_capabilities(&store, &conv_id).unwrap().inherits_all());
 
     // 3. iOS reads header via load_conversation(header_only: true) with UPPERCASE UUID.
     let header_initial = dispatch(
@@ -10286,7 +10467,7 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
     // and verify exit -> re-enter via load_conversation_projection_window_v1 returns BOTH messages!
     let pump = nola_app::core_agent_turn::CoreAgentTurnPump::start(
         store.clone(),
-        std::sync::Arc::new(suite.clone()),
+        suite.clone(),
         ws_dir.clone(),
         &json!({
             "conversation_id": conv_upper,
@@ -10383,7 +10564,7 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
     // 7. Update Bot name & avatar in Bot Settings -> verify live reflection in BOTH list_root_conversations & load_conversation!
     let _ = dispatch(
         "bot_upsert",
-        json!({ "id": bot_id, "name": "DevBot Prime", "avatar_color": "purple" }),
+        json!({ "id": bot_id, "name": "DevBot Prime", "avatar_color": "purple", "description": "Review compiler diagnostics first" }),
     );
     let dir = dispatch(
         "list_root_conversations",
@@ -10401,9 +10582,112 @@ fn real_mobile_bot_conversation_lifecycle_e2e() {
     assert_eq!(row_settings["botAvatarColor"].as_str(), Some("purple"));
     assert_eq!(row_settings["botAvatarImage"].as_str(), Some(tiny_jpeg_data_url));
 
+    let context = nola_app::web_api::conversation_bot_context_block(&store, &conv_upper).unwrap();
+    assert!(context.text.contains("<bot_responsibilities>\nReview compiler diagnostics first\n</bot_responsibilities>"));
+    assert!(!context.text.contains("Long-lived engineering partner"));
+    dispatch("bot_doc_write", json!({ "bot_id": bot_id, "doc": "soul.md", "content": "Keep examples short." }));
+    let custom = nola_app::web_api::conversation_bot_context_block(&store, &conv_id).unwrap();
+    assert!(custom.text.contains("Keep examples short."));
+    assert!(custom.text.contains("Review compiler diagnostics first"));
+    dispatch("bot_upsert", json!({ "id": bot_id, "name": "DevBot Prime", "avatar_image": "" }));
+    let metadata = dispatch("load_conversation_metadata", json!({ "conversation_id": conv_upper }));
+    let settings: Value = serde_json::from_str(metadata["settings_json"].as_str().unwrap()).unwrap();
+    assert_eq!(settings["botName"], "DevBot Prime");
+    assert!(settings.get("botAvatarImage").is_none() && settings.get("bot_avatar_image").is_none());
+
+    // Reopening a full transcript, a paged window or serialized settings must
+    // not reintroduce the avatar cached when the conversation was created.
+    for command in [
+        "load_conversation", "load_conversation_settings", "load_conversation_projection_v1",
+        "load_conversation_projection_page_v1", "load_conversation_projection_window_v1",
+    ] {
+        let result = dispatch(command, json!({"conversation_id":conv_upper, "limit":1}));
+        let raw = result.as_str().or_else(|| result["settings_json"].as_str()).expect(command);
+        let visible: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(visible["botName"], "DevBot Prime", "{command}");
+        assert_eq!(visible["botAvatarColor"], "purple", "{command}");
+        assert!(visible.get("botAvatarImage").is_none() && visible.get("bot_avatar_image").is_none(), "{command}");
+        assert_eq!(visible["modelSelectionID"], "configured:remote-model-1", "{command}");
+    }
+    let strict = dispatch("load_conversation_projection_window_v1", json!({
+        "conversation_id":conv_upper, "window_only":true, "limit":1
+    }));
+    assert_eq!(strict["projection"]["conversation_id"], conv_id);
+    assert_eq!(strict["projection"]["messages"].as_array().unwrap().len(), 1);
+    assert!(strict.get("settings_json").is_none());
+    let window = dispatch("load_conversation", json!({"conversation_id":conv_upper, "window_only":true, "limit":1}));
+    let live: Value = serde_json::from_str(window["settings_json"].as_str().unwrap()).unwrap();
+    assert_eq!(live["botName"], "DevBot Prime");
+    assert!(live.get("botAvatarImage").is_none());
+    let detail = dispatch("bot_get", json!({"bot_id":bot_id}));
+    assert_eq!(detail["conversation_count"], 1);
+    assert_eq!(detail["recent_conversations"][0]["conversation_id"], conv_id);
+    let renamed = dispatch("rename_conversation", json!({"conversation_id":conv_upper, "title":"Review notes"}));
+    let renamed_settings: Value = serde_json::from_str(renamed["settings_json"].as_str().unwrap()).unwrap();
+    assert_eq!(renamed_settings["botName"], "DevBot Prime");
+    assert!(renamed_settings.get("botAvatarImage").is_none());
+
+    // Verify durable, query-aware memory against a real Bot workspace and store.
+    let mut notes = String::from("## Core\nPrefer short reviews.\n## History\n");
+    for i in 0..1400 {
+        notes.push_str(&format!("- [{i}] Routine maintenance report for the deployment team.\n"));
+        if i == 500 {
+            notes.push_str("- 海王星引擎 requires the cobalt endpoint.\n");
+        }
+    }
+    notes.push_str("- 海王星引擎 Newest note at the end of the file.");
+    dispatch("bot_doc_write", json!({ "bot_id": bot_id, "doc": "memory.md", "content": notes }));
+    let block = nola_app::web_api::prepare_turn_bot_context(&store, &conv_upper, "检查海王星引擎").unwrap();
+    for expected in ["Prefer short reviews.", "cobalt endpoint", "Newest note", "History:", "Recent:", "Keep examples short."] {
+        assert!(block.text.contains(expected), "missing {expected}");
+    }
+    let read = dispatch("bot_doc_read", json!({"bot_id":bot_id,"doc":"memory.md"}));
+    assert_eq!(read["content"], notes);
+    dispatch("bot_doc_write", json!({ "bot_id": bot_id, "doc": "memory.md", "content": "Different note" }));
+    let saved = dispatch("bot_context_get", json!({"conversation_id":conv_id}));
+    let report = &saved["context"];
+    assert_eq!(report["text"], block.text);
+    assert_eq!(report["estimated_tokens"], nola_types::estimate_text_tokens(&block.text));
+    assert!(report["memory_tokens"].as_u64().unwrap() <= report["memory_budget"].as_u64().unwrap());
+    assert_eq!(report["truncated"], json!(["memory.md"]));
+    assert_eq!(report["unreadable"], json!([]));
+    let paragraph = format!("极光协议 uses quartz. {}Newest decision.", "旧记录".repeat(4000));
+    dispatch("bot_doc_write", json!({ "bot_id": bot_id, "doc": "memory.md", "content": paragraph }));
+    let block = nola_app::web_api::prepare_turn_bot_context(&store, &conv_id, "极光协议").unwrap();
+    assert!(block.text.contains("quartz") && !block.text.contains("Newest decision."));
+    let unrelated = nola_app::web_api::prepare_turn_bot_context(&store, &conv_id, "普通问候").unwrap();
+    assert!(!unrelated.text.contains("quartz"));
+    let stable = |text: &str| text.split("</bot_context>").next().unwrap().to_owned();
+    assert_eq!(stable(&block.text), stable(&unrelated.text));
+    let large = "大".repeat(10000);
+    for (doc, content) in [("soul.md", large.clone()), ("agents.md", large.clone()),
+                          ("memory.md", format!("## Core\n{large}\n## History\n- Deployment uses cobalt."))] {
+        dispatch("bot_doc_write", json!({"bot_id":bot_id,"doc":doc,"content":content}));
+    }
+    dispatch("bot_upsert", json!({"id":bot_id,"name":"DevBot Prime","description":large}));
+    let small = nola_app::web_api::prepare_turn_bot_context(&store, &conv_id, "Hello").unwrap();
+    assert!(nola_types::estimate_text_tokens(&small.text) <= 1300);
+    assert!(!small.text.contains("cobalt"));
+    for doc in ["soul.md", "agents.md", "memory.md"] {
+        let saved = dispatch("bot_doc_read", json!({"bot_id":bot_id,"doc":doc}));
+        assert!(saved["content"].as_str().unwrap().contains(&large));
+    }
+    for content in ["## Core\nPinned A", "## Core\nPinned B"] {
+        dispatch("bot_doc_write", json!({"bot_id":bot_id,"doc":"memory.md","content":content}));
+        let latest = nola_app::web_api::prepare_turn_bot_context(&store, &conv_id, "Hello").unwrap();
+        assert!(latest.text.contains(content.lines().last().unwrap()));
+    }
+    let mem = std::path::Path::new(read["workspace_path"].as_str().unwrap()).join("memory.md");
+    std::fs::write(&mem, [0xff, 0xfe]).unwrap();
+    nola_app::web_api::prepare_turn_bot_context(&store, &conv_id, "next turn").unwrap();
+    let failed = dispatch("bot_context_get", json!({"conversation_id":conv_upper}));
+    assert_eq!(failed["context"]["unreadable"], json!(["memory.md"]));
+    assert_eq!(std::fs::read(&mem).unwrap(), [0xff, 0xfe]);
+
     // 8. Delete Bot conversation using UPPERCASE UUID -> must remove the lowercase canonical row completely.
     let del = dispatch("delete_conversation", json!({ "conversation_id": conv_upper }));
     assert_eq!(del["ok"].as_bool(), Some(true));
+    assert!(store.get_kv(&format!("bot_context:{conv_id}")).unwrap().is_none());
     let dir_after_del = dispatch(
         "list_root_conversations",
         json!({ "query": { "directory_only": true, "limit": 100, "offset": 0 } }),
@@ -10590,4 +10874,216 @@ fn real_automation_hiding_plugin_skill_and_runtime_manager_e2e() {
         "runtime_environment_policy_set",
         json!({ "provider_id": "codex", "policy": "user_environment" }),
     );
+}
+
+#[test]
+fn real_plugin_bundle_lifecycle() {
+    use nola_app::daemon::dispatch_command;
+    use nola_modules::local_models_plugins::{
+        bundle, install_plugin_package, remove_plugin_package,
+    };
+    use nola_store::{Store, Vault};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let store = Store::open(&root.join("bundle.db")).unwrap();
+    let suite = nola_modules::ModulesSuite::new(store.clone(), root.into(), None);
+    let vault_path = root.join("bundle.vault");
+    nola_app::config::bind_store_vault_path(&store, &vault_path).unwrap();
+    let connection_ids = || {
+        nola_app::config::load_active_config(&store)
+            .llm
+            .connections
+            .into_iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>()
+    };
+    let original = connection_ids();
+    let src = root.join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("guide.txt"), "Real bundled plugin document").unwrap();
+    // Install the exact example delivered to agents, so documentation drift
+    // is caught by the same real Store, vault and lifecycle as user packages.
+    let builder = nola_modules::skills::discover_skills_detailed(&store, root, None)
+        .into_iter()
+        .find(|s| s["id"] == "nola-plugin-builder")
+        .unwrap();
+    let example = builder["body"]
+        .as_str()
+        .unwrap()
+        .split_once("```json\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    let manifest: serde_json::Value = serde_json::from_str(example).unwrap();
+    let skill_dir = src.join("skills/guide-lookup");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: guide-lookup\ndescription: Consult the guide\n---\nRead the indexed guide.",
+    )
+    .unwrap();
+    let install = |m: &serde_json::Value| {
+        std::fs::write(src.join("nola-plugin.json"), m.to_string()).unwrap();
+        install_plugin_package(&store, root, "dsh", "web", src.to_str().unwrap())
+    };
+    let mut rec = install(&manifest).unwrap();
+    let smoke = dispatch_command(&store, &suite, "plugin_test", &json!({"id":"guide"})).unwrap();
+    assert_eq!(smoke["ok"], true);
+    assert_eq!(smoke["skills"], json!(["guide-lookup"]));
+    let skills = dispatch_command(&store, &suite, "plugin_skills_list", &json!({})).unwrap();
+    assert!(skills["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["plugin_id"] == "guide" && s["name"] == "guide-lookup"));
+    let read = || {
+        dispatch_command(
+            &store,
+            &suite,
+            "plugin_configuration_get",
+            &json!({"plugin_id":"guide"}),
+        )
+        .unwrap()
+    };
+    let input = json!({"plugin_id":"guide","revision":read()["revision"],"values":{"token":"fixture-private-grant"}});
+    let save = || dispatch_command(&store, &suite, "plugin_configuration_save", &input);
+    let result = save().unwrap();
+    assert!(!result.to_string().contains("fixture-private-grant"));
+    assert!(save().is_err());
+    let cfg = || {
+        store
+            .get_kv(nola_app::config::KV_APPLIED_CONFIG)
+            .unwrap()
+            .unwrap()
+    };
+    assert!(!cfg().to_string().contains("fixture-private-grant"));
+    let key = cfg()["connection_extras"]["plugin:guide:ai"]["credential_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let vault = Vault::open_shared(&vault_path).unwrap();
+    let servers = || nola_modules::effective_mcp_servers(&store, root).unwrap();
+    let mut srv = servers().pop().unwrap();
+    assert_eq!(srv.headers["Authorization"], "Bearer ${settings.token}");
+    bundle::resolve_server(&store, &mut srv, || Ok(vault.clone())).unwrap();
+    assert_eq!(srv.headers["Authorization"], "Bearer fixture-private-grant");
+    assert_eq!(srv.headers["X-Region"], "EU");
+    assert!(
+        nola_modules::data_sources::index_source_revision(&store, "plugin:guide:docs", None)
+            .unwrap()
+            > 0
+    );
+    let mut invalid = manifest.clone();
+    invalid["providers"][0]["api_key_setting"] = json!("unknown");
+    assert!(install(&invalid).is_err());
+    assert_eq!(read(), result);
+    rec.enabled = false;
+    store
+        .with_write_tx(|tx| bundle::set_enabled(tx, &rec))
+        .unwrap();
+    assert!(servers().is_empty());
+    assert_eq!(connection_ids(), original);
+    assert!(
+        nola_modules::data_sources::index_source_revision(&store, "plugin:guide:docs", None)
+            .is_err()
+    );
+    rec.enabled = true;
+    store
+        .with_write_tx(|tx| bundle::set_enabled(tx, &rec))
+        .unwrap();
+    assert!(connection_ids().iter().any(|id| id == "plugin:guide:ai"));
+    let active = nola_app::config::load_active_config(&store);
+    assert_eq!(
+        active
+            .llm
+            .connections
+            .iter()
+            .find(|c| c.id == "plugin:guide:ai")
+            .unwrap()
+            .api_key
+            .as_deref(),
+        Some("fixture-private-grant")
+    );
+    let catalog = dispatch_command(&store, &suite, "bot_capability_catalog", &json!({})).unwrap();
+    assert!(catalog["data_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == "plugin:guide:docs" && s["available"] == true));
+    assert!(catalog["mcp"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == "plugin:guide:guide"));
+    assert!(catalog["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == "guide-lookup" && s["available"] == true));
+    let mut dependent = manifest.clone();
+    dependent["id"] = json!("dependent");
+    dependent["requires"] = json!(["guide"]);
+    // Also exercise the stdio env binding independently of the HTTP example.
+    dependent["mcp_servers"] = json!([{
+        "id":"local", "name":"Local guide", "enabled":true, "transport":"stdio",
+        "command":"echo", "env":{"GuideToken":"${settings.token}"}
+    }]);
+    install(&dependent).unwrap();
+    let dependent_config = dispatch_command(
+        &store,
+        &suite,
+        "plugin_configuration_get",
+        &json!({"plugin_id":"dependent"}),
+    )
+    .unwrap();
+    dispatch_command(
+        &store,
+        &suite,
+        "plugin_configuration_save",
+        &json!({
+            "plugin_id":"dependent", "revision":dependent_config["revision"],
+            "values":{"token":"dependent-private-grant"}
+        }),
+    )
+    .unwrap();
+    let mut local = servers()
+        .into_iter()
+        .find(|s| s.id == "plugin:dependent:local")
+        .unwrap();
+    assert_eq!(local.env["GuideToken"], "${settings.token}");
+    bundle::resolve_server(&store, &mut local, || Ok(vault.clone())).unwrap();
+    assert_eq!(local.env["GuideToken"], "dependent-private-grant");
+    assert!(remove_plugin_package(&suite, "guide").is_err());
+    assert!(remove_plugin_package(&suite, "dependent").unwrap());
+    assert_eq!(
+        vault.get_secret(&key).unwrap().as_deref(),
+        Some("fixture-private-grant")
+    );
+    let update =
+        || nola_modules::local_models_plugins::update_plugin_package(&store, root, "guide");
+    assert!(update().is_err());
+    std::fs::write(src.join("nola-plugin.json"), manifest.to_string()).unwrap();
+    update().unwrap();
+    assert_eq!(read(), result);
+    std::fs::write(src.join("guide.txt"), "changed document").unwrap();
+    update().unwrap();
+    assert_eq!(read()["configured"], false);
+    assert!(vault.get_secret(&key).unwrap().is_none());
+    assert!(servers().is_empty());
+    assert_eq!(connection_ids(), original);
+    assert!(store
+        .get_module_record::<serde_json::Value>("data_source", "plugin:guide:docs")
+        .unwrap()
+        .is_none());
+    dispatch_command(&store,&suite,"plugin_configuration_save",&json!({"plugin_id":"guide","revision":read()["revision"],"values":{"token":"updated-grant"}})).unwrap();
+    let key = cfg()["connection_extras"]["plugin:guide:ai"]["credential_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(remove_plugin_package(&suite, "guide").unwrap());
+    assert_eq!(connection_ids(), original);
+    assert!(vault.get_secret(&key).unwrap().is_none());
+    assert!(src.join("guide.txt").exists());
 }

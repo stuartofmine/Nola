@@ -95,7 +95,9 @@ impl RustlsContext {
         });
 
         let tls_conf = rustls::ServerConfig::builder()
-            .with_safe_defaults()
+            .with_safe_default_cipher_suites()
+            .with_safe_default_kx_groups()
+            .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_no_client_auth()
             .with_single_cert(certificate_chain, private_key)?;
 

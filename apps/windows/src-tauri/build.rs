@@ -22,6 +22,7 @@ fn main() {
         "startup_status",
         "retry_startup",
         "open_diagnostics",
+        "worker_service",
         "login_item",
         "set_login_item",
         "native_runtime",

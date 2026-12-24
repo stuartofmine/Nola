@@ -16,9 +16,11 @@ struct MacRuntimePluginManagerView: View {
         var id: String { profile.id + ":" + package.id }
     }
     @Environment(\.desktopPluginClient) private var client
+    @State private var configuring: Package?
     @State private var adding = false
     @State private var source = ""
     @State private var destination: String?
+    @State private var updateTarget: Removal?
     @State private var removal: Removal?
     @State private var updating = false
     @State private var failure: String?
@@ -95,6 +97,9 @@ struct MacRuntimePluginManagerView: View {
                 .padding(.vertical, 6)
             }
         }
+        .sheet(item: $configuring) { package in
+            MacPluginConfigurationSheet(pluginID: package.id, port: .shared, saved: refresh)
+        }
         .sheet(isPresented: $adding) {
             MacAddPluginSheet(profiles: profiles, source: $source, destination: $destination, updating: updating, failure: failure ?? libraryError, refresh: refresh,
                 cancel: { adding = false; failure = nil },
@@ -102,6 +107,11 @@ struct MacRuntimePluginManagerView: View {
         }
         .onChange(of: adding) { _, isAdding in
             if !isAdding { failure = nil }
+        }
+        .alert(item: $updateTarget) { item in
+            Alert(title: Text(String(localized: "plugin_bundle_update")), message: Text(String(localized: "plugin_bundle_reauthorize") + "\n" + item.package.source),
+                  primaryButton: .default(Text(String(localized: "plugin_bundle_update"))) { mutate(item.profile, action: "update", source: item.package.id) },
+                  secondaryButton: .cancel())
         }
         .alert(item: $removal) { item in
             Alert(title: Text(String(localized: "Remove")), message: Text(verbatim: item.package.source + "\n" + item.profile.title),
@@ -137,6 +147,16 @@ struct MacRuntimePluginManagerView: View {
                 }
             }
             Spacer(minLength: 0)
+            if package.configurable == true {
+                Button(String(localized: "plugin_bundle_setup")) { configuring = package }
+                    .disabled(updating || package.enabled == false)
+            }
+            if let enabled = package.enabled, let id = package.pluginID {
+                Toggle(String(localized: "plugin_bundle_enabled"), isOn: Binding(
+                    get: { enabled },
+                    set: { mutate(profile, action: $0 ? "enable" : "disable", source: id) }))
+                    .toggleStyle(.switch).labelsHidden().disabled(updating)
+            }
             Menu {
                 if let links = package.links {
                     let safeLinks = links.filter { link in
@@ -151,6 +171,10 @@ struct MacRuntimePluginManagerView: View {
                         }
                         Divider()
                     }
+                }
+                if package.configurable == true {
+                    Button(String(localized: "plugin_bundle_update")) { updateTarget = Removal(profile: profile, package: package) }
+                        .disabled(updating)
                 }
                 Button(String(localized: "Remove"), role: .destructive) { removal = Removal(profile: profile, package: package) }
                     .disabled(updating)
@@ -349,4 +373,113 @@ struct MacAddPluginSheet: View {
         .background(MacDesignColor.canvas)
     }
 
+}
+
+struct MacPluginConfigurationSheet: View {
+    let pluginID: String
+    let port: MacApplicationPort
+    let saved: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var config: MacPluginConfiguration?
+    @State private var values: [String: AppleCoreJSONValue] = [:]
+    @State private var failure: String?
+    @State private var saving = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(String(localized: "plugin_bundle_setup") + " · " + pluginID).font(.title2.bold())
+            if let config {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        let targets = config.providers + config.data_sources + (config.mcp_servers ?? [])
+                        if !targets.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(targets.indices, id: \.self) { i in
+                                    let target = targets[i]
+                                    Text(verbatim: target.name).font(.headline)
+                                    Text(verbatim: target.endpoint ?? target.location ?? target.target ?? "")
+                                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(14).macPanel(cornerRadius: 12)
+                        }
+                        if !config.requires.isEmpty { Text(verbatim: config.requires.joined(separator: " · ")) }
+                        ForEach(config.settings, id: \.key) { field in
+                            control(field, stored: config.stored.contains(field.key))
+                        }
+                        Text(String(localized: "plugin_bundle_notice")).foregroundStyle(.secondary).font(.callout)
+                    }.padding(4)
+                }
+            } else if failure == nil { ProgressView() }
+            if let failure { Text(verbatim: failure).foregroundStyle(MacDesignColor.danger).textSelection(.enabled) }
+            HStack {
+                Spacer()
+                Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+                Button(String(localized: "plugin_bundle_apply")) {
+                    guard let config else { return }
+                    saving = true
+                    Task { await request(revision: config.revision) }
+                }.buttonStyle(.nolaProminent).disabled(config == nil || saving)
+            }
+        }
+        .padding(24).frame(width: 500, height: 520)
+        .interactiveDismissDisabled(saving)
+        .task { await request(revision: nil) }
+    }
+
+    @ViewBuilder
+    private func control(_ field: MacPluginConfiguration.Field, stored: Bool) -> some View {
+        let key = field.key
+        let title = (field.label ?? key) + (field.required == true ? " *" : "")
+        let binding = Binding(get: { values[key]?.journalString ?? "" }, set: { values[key] = .string($0) })
+        switch field.type {
+        case "boolean":
+            Toggle(title, isOn: Binding(get: { values[key]?.journalBool ?? false }, set: { values[key] = .bool($0) }))
+        case "select":
+            Picker(title, selection: binding) {
+                Text("—").tag("")
+                ForEach(field.options ?? [], id: \.self) { Text(verbatim: $0).tag($0) }
+            }
+        default:
+            VStack(alignment: .leading) {
+                Text(verbatim: title)
+                if field.type == "secret" {
+                    SecureField(stored ? String(localized: "plugin_bundle_stored") : "", text: binding)
+                } else { TextField("", text: binding) }
+            }.textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func request(revision: String?) async {
+        defer { saving = false }
+        do {
+            let result = try await Task.detached { [port, pluginID, values] in
+                try port.pluginConfiguration(pluginID, revision: revision, values: values)
+            }.value
+            config = result
+            values = result.values
+            if revision != nil { saved(); dismiss() }
+        } catch { failure = error.localizedDescription }
+    }
+}
+
+struct MacPluginOrigin: View {
+    let resourceID: String
+    @State private var showing = false
+
+    var body: some View {
+        let parts = resourceID.replacingOccurrences(of: "managed-mcp:plugin:", with: "plugin:").split(separator: ":")
+        if parts.count >= 3, parts[0] == "plugin" {
+            let id = String(parts[1])
+            Button { showing = true } label: {
+                Label(id, systemImage: "puzzlepiece.extension").font(.caption).lineLimit(1)
+            }
+            .help(String(localized: "plugin_bundle_setup"))
+            .sheet(isPresented: $showing) {
+                MacPluginConfigurationSheet(pluginID: id, port: .shared) {
+                    NotificationCenter.default.post(name: .macDesktopPluginsChanged, object: nil)
+                }
+            }
+        }
+    }
 }

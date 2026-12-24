@@ -397,7 +397,7 @@ struct NolaMacApp: App {
                 do {
                     try MacChromeMessagingService.shared.ensureStarted()
                 } catch {
-                    await Logger.shared.log(
+                    Logger.shared.log(
                         "Chrome bridge warm-up failed",
                         level: .debug,
                         category: "MacChromeBridge",
@@ -2727,6 +2727,7 @@ struct MacSettingsView: View {
 
         case .connections:
             Section(macSettingsText("mac.settings.server.section", "Share This Mac")) { managedServerControlCard }
+            MacWorkerSettings()
             Section { savedHostsRosterCard } header: {
                 HStack(spacing: 8) {
                     Text(String(localized: "Hosts Management"))
@@ -4693,6 +4694,155 @@ private struct MacMessagingChannelWizardSheet: View {
                 onExpired: { qrStatusText = macSettingsText("mac.im.weixin.qr.expired", "QR code expired. Generate a new one."); qrRemainingSeconds = 0 },
                 onTimeout: { qrStatusText = macSettingsText("mac.im.weixin.qr.timeout", "QR code timed out."); qrRemainingSeconds = 0 },
                 onError: { errorMessage = $0 })
+        }
+    }
+}
+
+private func workerLabel(_ key: String) -> String {
+    Bundle.main.localizedString(forKey: "worker." + key, value: key, table: "ServerCenter")
+}
+
+private nonisolated struct MacWorkerInfo: Decodable, Sendable {
+    let installed, enabled, running, connected: Bool
+    let host, fingerprint, source, tasks: String?
+    let slots, busy: Int?
+    let desktop: Bool?
+
+    static func invoke(_ action: String, data: Data?) throws -> MacWorkerInfo {
+        guard let binary = MacAgentHostExecutableLocator.resolve() else { throw CocoaError(.fileNoSuchFile) }
+        let environment = MacAppEnvironment.shared
+        try environment.prepare()
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = binary
+        process.environment = environment.launchAgentEnvironment(projectURL: environment.scratchWorkspaceURL)
+        process.arguments = ["worker", action, "--desktop"] + (data == nil ? [] : ["--stdin"])
+        process.currentDirectoryURL = environment.scratchWorkspaceURL
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        if let data { try input.fileHandleForWriting.write(contentsOf: data) }
+        try input.fileHandleForWriting.close()
+        let reply = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.executableRuntimeMismatch) }
+        return try JSONDecoder().decode(Self.self, from: reply)
+    }
+}
+
+private struct MacWorkerSettings: View {
+    @State private var status: MacWorkerInfo?
+    @State private var preview: MacWorkerInfo?
+    @State private var address = ""
+    @State private var code = ""
+    @State private var slots = 1
+    @State private var scope = "models"
+    @State private var busy = false
+    @State private var workerRevision = 0
+    @State private var error = ""
+    @State private var removing = false
+    private var current: MacWorkerInfo? { preview ?? status }
+
+    var body: some View {
+        Section {
+            if let status, status.installed {
+                Toggle(isOn: Binding(get: { status.enabled }, set: { value in
+                    Task { await perform(value ? "start" : "stop") }
+                })) {
+                    Label(workerLabel("workerTitle"), systemImage: "network")
+                    Text(workerLabel(status.desktop == false ? "workerManaged" : status.connected ? "workerOnline" : status.enabled ? "workerWaiting" : "workerStopped"))
+                        .foregroundStyle(.secondary)
+                }.disabled(busy || status.desktop == false)
+            } else if preview == nil {
+                Text(workerLabel("workerIntro")).foregroundStyle(.secondary)
+                TextField(workerLabel("workerHost"), text: $address, prompt: Text("192.168.1.2:42351"))
+                    .disabled(busy)
+                HStack {
+                    SecureField(workerLabel("codeLabel"), text: $code, prompt: Text("00000000"))
+                        .monospacedDigit()
+                        .onChange(of: code) { _, value in
+                            code = String(value.filter { $0.isASCII && $0.isNumber }.prefix(8))
+                        }
+                    Button(workerLabel("reviewPair")) { Task { await perform("preview") } }
+                        .disabled(address.isEmpty || code.count != 8)
+                }.disabled(busy)
+            }
+            if let config = current, let source = config.source {
+                LabeledContent(workerLabel("workerHost"), value: config.host ?? "")
+                LabeledContent(workerLabel("workerPin")) {
+                    Text(config.fingerprint ?? "").font(.caption.monospaced()).textSelection(.enabled).lineLimit(3).frame(maxWidth: 295, alignment: .trailing)
+                }
+                LabeledContent(workerLabel("modelSource"), value: workerLabel(source + "Model"))
+                if preview != nil {
+                    Picker(workerLabel("taskScope"), selection: $scope) {
+                        Text(workerLabel("modelsOnly")).tag("models")
+                        Text(workerLabel("commandsOnly")).tag("commands")
+                        Text(workerLabel("bothTasks")).tag("all")
+                    }
+                    Stepper(value: $slots, in: 1...32) {
+                        LabeledContent(workerLabel("workerSlots"), value: String(slots))
+                    }
+                    if source == "delegated" || source == "worker" {
+                        Text(workerLabel(source + "Note")).font(.callout).foregroundStyle(.secondary)
+                    }
+                    Text(workerLabel("workerAuto")).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button(workerLabel("workerCancel")) { preview = nil; code = "" }
+                        Button(workerLabel("workerEnable")) { Task { await perform("install") } }.buttonStyle(.borderedProminent)
+                    }.disabled(busy)
+                } else {
+                    LabeledContent(workerLabel("taskScope"), value: workerLabel(config.tasks == "models" ? "modelsOnly" : config.tasks == "commands" ? "commandsOnly" : "bothTasks"))
+                    LabeledContent(workerLabel("workerSlots"), value: String(config.slots ?? 1))
+                    if config.desktop == true {
+                        Button(workerLabel("workerRemove"), role: .destructive) { removing = true }.disabled(busy)
+                    }
+                }
+            }
+            if !error.isEmpty { Text(workerLabel(error)).foregroundStyle(.red) }
+        } header: {
+            Text(workerLabel("workerTitle"))
+        }
+        .confirmationDialog(workerLabel("workerRemove"), isPresented: $removing) {
+            Button(workerLabel("workerRemove"), role: .destructive) { Task { await perform("uninstall") } }
+            Button(workerLabel("workerCancel"), role: .cancel) {}
+        }
+        .task {
+            while !Task.isCancelled {
+                if !busy && preview == nil { await perform("status") }
+                try? await Task.sleep(for: .seconds(status?.enabled == true ? 3 : 10))
+            }
+        }
+    }
+
+    private func perform(_ action: String) async {
+        guard !busy else { return }
+        workerRevision += 1
+        let revision = workerRevision
+        let changing = action != "status"
+        if changing { busy = true; error = "" }
+        defer { if changing { busy = false } }
+        do {
+            let payload: Data? = ["preview", "install"].contains(action) ? try JSONSerialization.data(withJSONObject: [
+                "address": address, "code": code, "fingerprint": preview?.fingerprint ?? "", "source": preview?.source ?? "", "tasks": scope, "slots": slots
+            ]) : nil
+            let result = try await Task.detached { try MacWorkerInfo.invoke(action, data: payload) }.value
+            guard workerRevision == revision else { return }
+            if action == "preview" {
+                preview = result
+                slots = result.slots ?? 1
+                scope = "models"
+            } else {
+                status = result
+                if action == "install" {
+                    preview = nil
+                    code = ""
+                    status = try await Task.detached { try MacWorkerInfo.invoke("start", data: nil) }.value
+                }
+            }
+        } catch {
+            guard workerRevision == revision else { return }
+            if action == "preview" { preview = nil; code = "" }
+            self.error = "workerError"
         }
     }
 }

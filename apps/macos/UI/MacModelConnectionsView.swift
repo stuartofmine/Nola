@@ -618,6 +618,7 @@ struct MacModelConnectionsView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 8) {
                         Text(connection.display_name).font(.title3.weight(.semibold)).lineLimit(1)
+                        MacPluginOrigin(resourceID: connection.id)
                         statusPill(enabled: connection.enabled)
                         Text(wireLabel).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             .padding(.horizontal, 8).padding(.vertical, 3).background(MacDesignColor.subtleFill, in: Capsule())
