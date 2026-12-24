@@ -127,6 +127,10 @@ final class ChatTimelineGeometryUpdates: ObservableObject {
         if let height { viewportHeight = height }
         guard let contentBottom, viewportHeight > 0 else { return }
         distance = max(0, contentBottom - viewportHeight)
+        schedule(apply)
+    }
+
+    func schedule(_ apply: @escaping () -> Void) {
         pending = apply
         guard !scheduled else { return }
         scheduled = true
@@ -185,19 +189,17 @@ private struct ChatLatestMessageFloatingButton: View {
     }
 }
 
-private struct ChatScrollContentMetrics: Equatable {
-    let contentHeight: Int
-    let containerHeight: Int
-}
-
-private struct ChatLegacyContentBottomObserver: ViewModifier {
-    let onBottomChange: (CGFloat) -> Void
+private struct ChatContentGeometryObserver: ViewModifier {
+    let onLegacyBottomChange: (CGFloat) -> Void
+    let onHeightChange: () -> Void
 
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content
+            // Lazy row estimates change several times during initial positioning.
+            // Observe the laid-out stack independently of scroll offset changes.
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in onHeightChange() }
         } else {
-            content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chat-timeline-viewport")) } action: { onBottomChange($0.maxY) }
+            content.onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("chat-timeline-viewport")).maxY } action: { onLegacyBottomChange($0) }
         }
     }
 }
@@ -213,11 +215,7 @@ private struct ChatScrollViewportObserver: ViewModifier {
                 .onScrollGeometryChange(for: Bool.self) { max(0, $0.contentSize.height - $0.visibleRect.maxY) <= 36 } action: { _, isAtBottom in
                     onIsAtBottomChange(isAtBottom)
                 }
-                .onScrollGeometryChange(for: ChatScrollContentMetrics.self) {
-                    let ch = $0.contentSize.height.isFinite ? Int(max(0, min($0.contentSize.height, 10_000_000)).rounded()) : 0
-                    let vh = $0.containerSize.height.isFinite ? Int(max(0, min($0.containerSize.height, 10_000_000)).rounded()) : 0
-                    return ChatScrollContentMetrics(contentHeight: ch, containerHeight: vh)
-                } action: { _, _ in onContentMetricsChange() }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in onContentMetricsChange() }
         } else {
             content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onLegacyHeightChange($0) }
         }
@@ -290,9 +288,12 @@ struct ChatMessageTimeline: View {
             ScrollView {
                 timelineContent
                     .containerRelativeFrame(.horizontal, alignment: .leading)
-                    .modifier(ChatLegacyContentBottomObserver { bottom in
-                        geometryUpdates.submit(bottom: bottom) { updateFollowState(with: proxy) }
-                    })
+                    .modifier(ChatContentGeometryObserver(
+                        onLegacyBottomChange: { bottom in
+                            geometryUpdates.submit(bottom: bottom) { updateFollowState(with: proxy) }
+                        },
+                        onHeightChange: { scheduleMeasuredFollow(with: proxy) }
+                    ))
             }
             .initialChatOffset(enabled: initialRestoredBookmarkID == nil)
             .scrollPosition(id: Binding<ChatTimelineMessageIdentity?>(
@@ -325,7 +326,7 @@ struct ChatMessageTimeline: View {
                         followState.followsLatest = true
                     }
                 },
-                onContentMetricsChange: { followMeasuredContent(with: proxy) }
+                onContentMetricsChange: { scheduleMeasuredFollow(with: proxy) }
             ))
             .modifier(ChatUserScrollObserver(began: {
                 reengageFollowAtLatestOnDeceleration = false
@@ -446,6 +447,10 @@ struct ChatMessageTimeline: View {
             try? await Task.sleep(for: .milliseconds(110))
             guard !Task.isCancelled, conversationID == targetID, !isHydrating else { return }
             revealedConversationID = targetID
+            Logger.shared.log(.debug, "ChatTimeline", "Timeline revealed", metadata: [
+                "conversationId": targetID.uuidString, "count": String(messages.count),
+                "phase": followState.followsLatest ? "latest" : "reading"
+            ])
         }
     }
 
@@ -668,6 +673,15 @@ struct ChatMessageTimeline: View {
             followState.followsLatest = true
         }
         followMeasuredContent(with: proxy)
+    }
+
+    private func scheduleMeasuredFollow(with proxy: ScrollViewProxy) {
+        guard followState.followsLatest, !userScrolling else { return }
+        let generation = followGeneration
+        geometryUpdates.schedule {
+            guard generation == followGeneration else { return }
+            followMeasuredContent(with: proxy)
+        }
     }
 
     private func followMeasuredContent(with proxy: ScrollViewProxy) {

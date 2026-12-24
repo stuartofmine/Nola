@@ -1270,13 +1270,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 model_id: body.str_non_empty(&["selectedModelId"]).map(ToString::to_string), created_at_ms: ts, updated_at_ms: ts,
             };
             let reasoning_opt = body.str_non_empty(&["reasoningEffort", "reasoning_effort"]);
-            if perm_opt.is_some() || reasoning_opt.is_some() {
-                let mut meta = json!({"isPinned": false, "revision": 1, "configurationRevision": 1});
-                if let Some(perm) = perm_opt { meta["permissionProfile"] = json!(perm.trim()); }
-                if let Some(effort) = reasoning_opt { meta["reasoningEffort"] = json!(effort); }
-                let _ = store.set_kv(&session_meta_key(&id), &meta);
-            }
-            match store.upsert_session(&sess) {
+            let backend = match body.get("executionBackend").or_else(|| body.get("execution_backend")) {
+                None => None,
+                Some(value) => match crate::runtime_state::parse_execution_backend(value) {
+                    Some(id) => Some(id),
+                    None => return reply_err(req, 400, "invalid_argument", crypto_tok),
+                },
+            };
+            match store.with_write_tx(|tx| {
+                if perm_opt.is_some() || reasoning_opt.is_some() || backend.is_some() {
+                    let mut meta = json!({"isPinned": false, "revision": 1, "configurationRevision": 1});
+                    if let Some(perm) = perm_opt { meta["permissionProfile"] = json!(perm.trim()); }
+                    if let Some(effort) = reasoning_opt { meta["reasoningEffort"] = json!(effort); }
+                    if let Some(id) = backend { meta["executionBackend"] = json!(id); }
+                    tx.set_kv(&session_meta_key(&id), &meta)?;
+                }
+                tx.upsert_session(&sess)
+            }) {
                 Ok(()) => reply_ok(req, &wrap_paired_result(&store, host_id, &body, session_to_conversation_json(&store, &sess)), crypto_tok),
                 Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
             }

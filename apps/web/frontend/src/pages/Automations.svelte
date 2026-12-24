@@ -110,15 +110,30 @@
         error = ''; creating = capabilitiesCustomized = false; editing = undefined; draft = newAutomationDraft(); draftBaseline = '';
         await tick(); if (!disposed && pageLocation.active()) editorOpener?.focus();
     }
+    function retireRefresh() {
+        controller?.abort();
+        controller = undefined;
+        refreshing = false;
+    }
+    function publishActions(payload: unknown) {
+        const next = parseAutomations(payload);
+        const nextCapabilities = automationCapabilities(payload);
+        actions = cachedActions = next;
+        capabilities = cachedCapabilities = nextCapabilities;
+        loaded = cachedLoaded = true;
+        loadFailed = false;
+        return next;
+    }
     async function refresh() {
-        if (refreshing || busy) return;
-        refreshing = true; error = ''; loadFailed = false; void loadDataSources(); controller = new AbortController();
+        if (busy || disposed) return;
+        retireRefresh();
+        const request = controller = new AbortController();
+        refreshing = true; error = ''; loadFailed = false; void loadDataSources();
         try {
-            const payload = await api('/api/scheduled-actions', { signal: controller.signal });
-            const next = parseAutomations(payload);
-            if (!disposed) { actions = cachedActions = next; capabilities = cachedCapabilities = automationCapabilities(payload); loaded = cachedLoaded = true; }
-        } catch { if (!disposed) loadFailed = true; }
-        finally { if (!disposed) refreshing = false; }
+            const payload = await api('/api/scheduled-actions', { signal: request.signal });
+            if (!disposed && controller === request) publishActions(payload);
+        } catch { if (!disposed && controller === request) loadFailed = true; }
+        finally { if (controller === request) { controller = undefined; refreshing = false; } }
     }
     async function reloadEditing() {
         if (!editing || busy || !revisionConflict) return;
@@ -127,8 +142,8 @@
         try {
             const payload = await api('/api/scheduled-actions');
             if (disposed) return;
-            const latest = parseAutomations(payload);
-            actions = cachedActions = latest; capabilities = cachedCapabilities = automationCapabilities(payload); cachedLoaded = true;
+            retireRefresh();
+            const latest = publishActions(payload);
             const current = latest.find(i => i.id === editing?.id);
             if (!current || !automationCanEdit(current)) { error = 'automation.editUnavailable'; return; }
             void loadDataSources();
@@ -182,11 +197,12 @@
                 const prefix = operation === 'run' ? 'runConfirm' : operation;
                 if (!await confirmation.ask({ title: t($locale, `automation.${prefix}Title`), description: t($locale, operation === 'run' ? 'automation.executionContractHint' : `automation.${prefix}Body`, { name: captured.name }), confirmLabel: t($locale, operation === 'run' ? 'automation.runNow' : `automation.${operation}`), destructive: operation === 'delete' }) || disposed) return;
             }
-            const payload = await api('/api/scheduled-actions'), current = parseAutomations(payload);
+            const payload = await api('/api/scheduled-actions');
             if (disposed) return;
-            capabilities = automationCapabilities(payload);
+            retireRefresh();
+            const current = publishActions(payload);
             if (operation === 'run' && !capabilities.manualRun) { error = 'automation.executionUnavailable'; return; }
-            if (!sameAutomationRevision(captured, current.find(i => i.id === captured.id))) { error = 'automation.approvalChanged'; actions = current; return; }
+            if (!sameAutomationRevision(captured, current.find(i => i.id === captured.id))) { error = 'automation.approvalChanged'; return; }
             const path = `/api/scheduled-actions/${encodeURIComponent(captured.id)}`, storageKey = `nola.automation.pending.${captured.id}`;
             let intent: AutomationRunIntent | undefined;
             if (operation === 'run') {
@@ -204,7 +220,8 @@
                     if (outcome.terminal) sessionStorage.removeItem(storageKey);
                 } else if (result.success !== true) error = 'automation.requestFailed';
                 else { sessionStorage.removeItem(storageKey); notice = operation === 'delete' ? 'automation.deleted' : 'automation.updated'; }
-                actions = cachedActions = parseAutomations(await api('/api/scheduled-actions')); cachedCapabilities = capabilities; cachedLoaded = true;
+                const updated = await api('/api/scheduled-actions');
+                if (!disposed) publishActions(updated);
             }
         } catch (cause) {
             if (disposed) return;

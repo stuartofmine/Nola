@@ -413,6 +413,7 @@ final class MacWorkspaceModel {
     @ObservationIgnored private var localModelParametersCache: [String: (revision: Int, parameters: ModelParameters)] = [:]
     @ObservationIgnored private var localModelParametersLoadKeys: Set<String> = []
     private var displayModelMetadataRevision = 0
+    @ObservationIgnored private var snapshotReads: [String: UUID] = [:]
     @ObservationIgnored private var planModePersistSequenceByConversation: [String: UInt64] = [:]
     @ObservationIgnored private var planModePersistTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var pendingDraftSaveTasks: [String: Task<Void, Never>] = [:]
@@ -588,6 +589,8 @@ final class MacWorkspaceModel {
         }
     }
     private var presentationOverlays: [String: MacConversationPresentationOverlay] = [:]
+    @ObservationIgnored private var pendingJournal: (cursor: MacAssistantJournalCursor, generation: UInt64)?
+    @ObservationIgnored private var journalFlushTask: Task<Void, Never>?
     private var journalMessageReferences: [String: [UUID: MacJournalMessageReference]] = [:]
     private var mentionsByConversation: [String: [AppleDraftMention]] = [:]
     func draftMentions(_ owner: String) -> [AppleDraftMention] { mentionsByConversation[owner] ?? [] }
@@ -2330,6 +2333,16 @@ final class MacWorkspaceModel {
         ].compactMap { $0 }
     }
 
+    var composerQueueIsRemote: Bool {
+        selectedConversationID.map(isRemoteConversation) ?? false
+    }
+
+    func composerQueue() -> AppleConversationQueue {
+        guard composerQueueIsRemote else { return .local(modelApplication) }
+        guard let config = try? remoteHost.captureSubmissionTarget().configuration else { return .unavailable }
+        return .remote(AppleRemoteHostEndpoint(baseURL: config.baseURL, token: config.token, clientName: "nola-macos", useMobilePrefix: false))
+    }
+
     private func isRemoteConversation(_ conversationID: String) -> Bool {
         conversations.first(where: { $0.id == conversationID })
             .flatMap { $0.executionHostRawValue.flatMap(MacExecutionHost.init(rawValue:)) } == .remote
@@ -2613,7 +2626,10 @@ final class MacWorkspaceModel {
 
     func hydrateRuntimeSnapshot(conversationID: String) async {
         guard !conversationID.isEmpty, conversations.first(where: { $0.id == conversationID })?.isPersisted == true else { return }
-        let initialSequence = planModePersistSequenceByConversation[conversationID] ?? 0
+        let readID = UUID()
+        snapshotReads[conversationID] = readID
+        await planModePersistTasks[conversationID]?.value
+        guard !Task.isCancelled, snapshotReads[conversationID] == readID else { return }
         let isRemote = isRemoteConversation(conversationID)
         let port = modelApplication
         do {
@@ -2625,10 +2641,10 @@ final class MacWorkspaceModel {
                     try port.conversationRuntimeSnapshot(conversationID: conversationID)
                 }.value
             }
-            guard !Task.isCancelled, conversations.contains(where: { $0.id == conversationID }) else { return }
+            guard !Task.isCancelled, snapshotReads[conversationID] == readID,
+                  conversations.contains(where: { $0.id == conversationID }) else { return }
             runtimeSnapshotByConversation[conversationID] = snapshot
-            if (planModePersistSequenceByConversation[conversationID] ?? 0) == initialSequence,
-               planModePersistTasks[conversationID] == nil { planModeByConversation[conversationID] = snapshot.control.planMode }
+            planModeByConversation[conversationID] = snapshot.control.planMode
             if let profile = MacPermissionMode(rawValue: snapshot.control.permissionProfile),
                permissionModeDrafts[conversationID] == nil, !modelConfigurationPendingOwners.contains(conversationID),
                queuedPermissionModeByConversation[conversationID] == nil,
@@ -2650,8 +2666,10 @@ final class MacWorkspaceModel {
         let patch = AppleConversationControlPatch(planMode: enabled)
         let nextSequence = (planModePersistSequenceByConversation[conversationID] ?? 0) &+ 1
         planModePersistSequenceByConversation[conversationID] = nextSequence
-        planModePersistTasks[conversationID]?.cancel()
+        snapshotReads[conversationID] = nil
+        let predecessor = planModePersistTasks[conversationID]
         planModePersistTasks[conversationID] = Task { @MainActor [weak self] in
+            await predecessor?.value
             guard let self else { return }
             defer {
                 if self.planModePersistSequenceByConversation[conversationID] == nextSequence {
@@ -2660,14 +2678,15 @@ final class MacWorkspaceModel {
             }
             do {
                 let updatedSnapshot = try await self.patchControlState(conversationID: conversationID, patch: patch, isRemote: isRemote)
+                self.runtimeSnapshotByConversation[conversationID] = updatedSnapshot
                 if self.planModePersistSequenceByConversation[conversationID] == nextSequence {
-                    self.runtimeSnapshotByConversation[conversationID] = updatedSnapshot
+                    self.planModeByConversation[conversationID] = updatedSnapshot.control.planMode
                 }
             } catch is CancellationError {
                 return
             } catch {
                 guard self.planModePersistSequenceByConversation[conversationID] == nextSequence else { return }
-                self.planModeByConversation[conversationID] = previousValue
+                self.planModeByConversation[conversationID] = self.runtimeSnapshotByConversation[conversationID]?.control.planMode ?? previousValue
                 self.updateActivity(title: String(localized: "Plan mode"), detail: error.localizedDescription, state: .failed)
             }
         }
@@ -3402,11 +3421,14 @@ final class MacWorkspaceModel {
     }
 
     func newConversation() {
+        let started = ProcessInfo.processInfo.systemUptime
+        logger.log(.debug, "MacConversation", "Create requested")
         let conversation: MacConversation
         do {
             guard let canonicalRepository else { throw MacApplicationPortError.invalidResponse }
             conversation = try canonicalRepository.createEmptyConversation()
         } catch {
+            logger.log(.error, "MacConversation", "Create failed", metadata: ["errorCode": String((error as NSError).code)])
             conversationOperationError = error.localizedDescription
             return
         }
@@ -3415,6 +3437,10 @@ final class MacWorkspaceModel {
         messagesByConversation[conversation.id] = []
         newlyCreatedEmptyConversationID = conversation.id
         selectedConversationID = conversation.id
+        logger.log(.debug, "MacConversation", "Created and selected", metadata: [
+            "conversationId": conversation.id,
+            "durationMs": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
+        ])
         // This transaction created an empty owner; there is no historical
         // transcript to block the newly selected composer on.
         clearLoadingIndicator()
@@ -4046,6 +4072,14 @@ final class MacWorkspaceModel {
         guard ticket.phase == .accepted, try port.loadPreparedEditedResend(target.id)?.admitted_run_id == prepared.run_id else {
             throw MacEditedResendError.admissionUnconfirmed
         }
+    }
+
+    func submitQueuedText(_ text: String, conversationID: String, accepted: @escaping @Sendable () -> Void) -> Bool {
+        guard selectedConversationID == conversationID, !isRunning, !selectedComposerState.isSubmissionBlocked else { return false }
+        send(preassignedSubmissionID: nil, preassignedText: text)
+        guard isRunning, activeConversationID == conversationID, let ticket = runCoordinator.submissionTicket else { return false }
+        ticket.onAcceptance(accepted)
+        return true
     }
 
     func send(selectedExperts: [AppleMainExpertSelectionEntry] = [], expertSelectionSourceEpoch: String? = nil) {
@@ -6206,17 +6240,14 @@ final class MacWorkspaceModel {
     }
 
     private func scheduleV2DeltaFlush() {
-        guard v2DeltaFlushTask == nil else { return }
-        let scrolling = MacTranscriptScrollActivity.isScrolling
-        let delayMs = scrolling ? 140 : 40
-        if scrolling {
-            MacTranscriptScrollActivity.whenScrollEnds { [weak self] in
-                guard let self, !self.v2PendingTextDelta.isEmpty || !self.v2PendingReasoningDelta.isEmpty else { return }
-                self.flushPendingV2Deltas()
-            }
-        }
+        guard v2DeltaFlushTask == nil, let owner = v2PendingTarget?.conversationID else { return }
         v2DeltaFlushTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { return }
+            do {
+                if !MacTranscriptScrollActivity.isScrolling(in: owner) {
+                    try await Task.sleep(for: .milliseconds(40))
+                }
+                try await MacTranscriptScrollActivity.yieldToScroll(in: owner)
+            } catch { return }
             guard let self, !Task.isCancelled else { return }
             self.flushPendingV2Deltas()
         }
@@ -6974,6 +7005,7 @@ final class MacWorkspaceModel {
     @discardableResult
     private func confirmCommittedTerminal(conversationID: String, runID: String, generationID: UInt64, status: MacRunCoordinator.TerminalStatus) -> Bool {
         guard runCoordinator.identity?.conversationID == conversationID, runCoordinator.identity?.runID == runID else { return false }
+        if pendingJournal?.generation == generationID { flushJournalCursor() }
         _ = runCoordinator.confirmTerminal(generationID: generationID, conversationID: conversationID, runID: runID, status: status)
         guard runCoordinator.canFinish(generationID: generationID) else { return false }
         publishPermissionDisplayOwner(.inactive, conversationID: conversationID)
@@ -7668,7 +7700,7 @@ final class MacWorkspaceModel {
                     response += delta
                     v2PendingTarget = (conversationID, assistantMessageID, generationID)
                     v2PendingTextDelta += delta
-                    if (isFirstToken || v2PendingTextDelta.count >= 512) && !MacTranscriptScrollActivity.isScrolling { flushPendingV2Deltas() } else { scheduleV2DeltaFlush() }
+                    if (isFirstToken || v2PendingTextDelta.count >= 512) && !MacTranscriptScrollActivity.isScrolling(in: conversationID) { flushPendingV2Deltas() } else { scheduleV2DeltaFlush() }
                 }
             case .reasoningDelta(let delta):
                 if !delta.isEmpty {
@@ -7677,7 +7709,7 @@ final class MacWorkspaceModel {
                     v2HasEmittedReasoningGenerationID = generationID
                     v2PendingTarget = (conversationID, assistantMessageID, generationID)
                     v2PendingReasoningDelta += delta
-                    if (isFirstReasoning || v2PendingReasoningDelta.count >= 512) && !MacTranscriptScrollActivity.isScrolling { flushPendingV2Deltas() } else { scheduleV2DeltaFlush() }
+                    if (isFirstReasoning || v2PendingReasoningDelta.count >= 512) && !MacTranscriptScrollActivity.isScrolling(in: conversationID) { flushPendingV2Deltas() } else { scheduleV2DeltaFlush() }
                 }
             case .toolStarted(_, let name):
                 flushPendingV2Deltas()
@@ -8051,13 +8083,42 @@ final class MacWorkspaceModel {
         return localCoreSessionWitnesses[conversationID]?.controlSessionID
     }
 
-    private func applyJournalCursor(_ cursor: MacAssistantJournalCursor, conversationID: String, generationID: UInt64) {
+    private func flushJournalCursor() {
+        journalFlushTask?.cancel()
+        journalFlushTask = nil
+        guard let pending = pendingJournal else { return }
+        pendingJournal = nil
+        applyJournalCursor(pending.cursor, conversationID: pending.cursor.identity.conversation_id,
+                           generationID: pending.generation, immediately: true)
+    }
+
+    private func applyJournalCursor(_ cursor: MacAssistantJournalCursor, conversationID: String,
+                                    generationID: UInt64, immediately: Bool = false) {
         guard generationID == activeGenerationID, let observed = runCoordinator.identity,
               let observedRunID = observed.runID, observed.conversationID == conversationID,
               let messageID = MacCanonicalMessageIdentity.stableID(cursor.identity.assistant_message_id),
               let repository = canonicalRepository else { return }
         let previous = journalMessageReferences[conversationID]?[messageID]
-        guard cursor.advances(previous?.cursor, conversationID: conversationID, observedRunID: observedRunID) else { return }
+        if let pending = pendingJournal, pending.generation != generationID || pending.cursor.identity != cursor.identity {
+            flushJournalCursor()
+        }
+        guard cursor.advances(pendingJournal?.cursor ?? previous?.cursor,
+                              conversationID: conversationID, observedRunID: observedRunID) else { return }
+        // Core retains the entire journal. During a gesture only its newest cursor
+        // needs to reach SwiftUI, while admission and terminal reads stay immediate.
+        if !immediately, previous?.cursor.identity == cursor.identity,
+           pendingJournal != nil || MacTranscriptScrollActivity.isScrolling(in: conversationID) {
+            pendingJournal = (cursor, generationID)
+            if journalFlushTask == nil {
+                journalFlushTask = Task { @MainActor [weak self] in
+                    do { try await MacTranscriptScrollActivity.yieldToScroll(in: conversationID) }
+                    catch { return }
+                    guard !Task.isCancelled else { return }
+                    self?.flushJournalCursor()
+                }
+            }
+            return
+        }
         journalMessageReferences[conversationID, default: [:]][messageID] =
             MacJournalMessageReference(databaseURL: repository.databaseURL, cursor: cursor)
         if previous == nil,

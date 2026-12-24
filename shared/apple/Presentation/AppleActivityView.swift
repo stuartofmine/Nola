@@ -135,11 +135,6 @@ private extension View {
     }
 }
 
-@MainActor private enum AppleActivityCache {
-    struct Entry { let entries: [AppleActivityEntry]; let cursor: AppleActivityCursor?; let loadedAt: Date }
-    static var byKey: [String: Entry] = [:]
-}
-
 struct AppleActivityView: View {
     private enum InboxTab: String, CaseIterable { case all, attention, background }
     @Environment(\.colorScheme) private var colorScheme
@@ -150,7 +145,13 @@ struct AppleActivityView: View {
     let canOpenSource: (String) -> Bool
     let executeAction: (@MainActor (AppleActivityAction, AppleActivityEntry) async -> Void)?
     let horizontalInset: CGFloat
-    @State private var entries: [AppleActivityEntry]
+    private struct CachedPage {
+        let entries: [AppleActivityEntry]
+        let cursor: AppleActivityCursor?
+        let loadedAt: Date
+    }
+    @State private var pages: [String: CachedPage] = [:]
+    @State private var entries: [AppleActivityEntry] = []
     @State private var cursor: AppleActivityCursor?
     private let initialTab: InboxTab
     @State private var selectedTab: InboxTab
@@ -174,7 +175,7 @@ struct AppleActivityView: View {
     }
     private var querySource: String? { selectedTab == .background ? "background" : nil }
     private var queryNeedsResponse: Bool { selectedTab == .attention }
-    private var requestKey: String { "\(selectedTab.rawValue)|\(query)" }
+    private var requestKey: String { "\(Locale.preferredLanguages.first ?? "")|\(selectedTab.rawValue)|\(query)" }
     private var errorForCurrentQuery: String? { errorRequestKey == requestKey ? error : nil }
     private var waitingForCurrentQuery: Bool { loadedRequestKey != requestKey }
     private var displayEntries: [AppleActivityEntry] { waitingForCurrentQuery ? [] : entries }
@@ -192,10 +193,6 @@ struct AppleActivityView: View {
         self.canOpenSource = canOpenSource; self.executeAction = executeAction; self.horizontalInset = horizontalInset
         let mapped: InboxTab = (source == "automation" || source == "agent" || source == "background") ? .background : .all
         self.initialTab = mapped; self._selectedTab = State(initialValue: mapped)
-        let initialKey = "\(mapped.rawValue)|"
-        let cached = AppleActivityCache.byKey[initialKey]
-        self._entries = State(initialValue: cached?.entries ?? []); self._cursor = State(initialValue: cached?.cursor)
-        self._loadedRequestKey = State(initialValue: cached != nil ? initialKey : nil); self._loadedAt = State(initialValue: cached?.loadedAt)
     }
     private func partitionDisplayEntries(_ source: [AppleActivityEntry]) -> (attention: [AppleActivityEntry], running: [AppleActivityEntry], outcomes: [AppleActivityEntry]) {
         var attention: [AppleActivityEntry] = [], running: [AppleActivityEntry] = [], outcomes: [AppleActivityEntry] = []
@@ -235,7 +232,7 @@ struct AppleActivityView: View {
                     .padding(.horizontal, 12).frame(height: actionSize).activityLiquidGlass(in: Capsule(), showShadow: false)
                     Button { requestReload(more: false) } label: {
                         Label("activity.refresh", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
-                            .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary).frame(width: actionSize, height: actionSize)
+                            .font(.system(size: 14, weight: .medium)).foregroundStyle(.secondary).frame(width: actionSize, height: actionSize).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).activityLiquidGlass(in: Circle(), showShadow: false)
                     .disabled(busy).help(Text("activity.refresh")).accessibilityIdentifier("activity.refresh")
@@ -259,7 +256,7 @@ struct AppleActivityView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if currentEntries.isEmpty && errorForCurrentQuery == nil {
+                    if currentEntries.isEmpty && !waitingForCurrentQuery && errorForCurrentQuery == nil {
                         emptyStateCard
                     } else {
                         if !partitioned.attention.isEmpty {
@@ -274,7 +271,7 @@ struct AppleActivityView: View {
                         if cursor != nil && !waitingForCurrentQuery && errorForCurrentQuery == nil {
                             Button { requestReload(more: true) } label: {
                                 Text("activity.loadMore").font(.subheadline.weight(.medium)).foregroundStyle(Color("NolaTextPrimary"))
-                                    .frame(maxWidth: .infinity, minHeight: actionSize)
+                                    .frame(maxWidth: .infinity, minHeight: actionSize).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain).activityLiquidGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous), showShadow: false)
                             .disabled(busy).padding(.top, 8).accessibilityIdentifier("activity.loadMore")
@@ -296,16 +293,23 @@ struct AppleActivityView: View {
         .background(DesignTokens.backgroundColor)
         #endif
         .task(id: requestKey) {
-            if loadedRequestKey != requestKey, let cached = AppleActivityCache.byKey[requestKey] {
+            guard !Task.isCancelled else { return }
+            if activeRequestKey != nil && activeRequestKey != requestKey {
+                loadGeneration &+= 1
+                activeRequestKey = nil
+                busy = false
+                isLoadingMore = false
+            }
+            if loadedRequestKey != requestKey, let cached = pages[requestKey] {
                 entries = cached.entries; cursor = cached.cursor; loadedRequestKey = requestKey; loadedAt = cached.loadedAt
             }
             guard loadedRequestKey != requestKey || loadedAt.map({ Date().timeIntervalSince($0) >= 30 }) ?? true else { return }
             guard activeRequestKey != requestKey else { return }
             let scheduledGeneration = loadGeneration
-            if loadedRequestKey != nil && loadedRequestKey != requestKey {
+            if !query.isEmpty && loadedRequestKey != requestKey {
                 do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
             }
-            guard scheduledGeneration == loadGeneration, activeRequestKey != requestKey else { return }
+            guard !Task.isCancelled, scheduledGeneration == loadGeneration, activeRequestKey != requestKey else { return }
             await reload(more: false)
         }
         .sheet(item: $selected) { entry in
@@ -381,7 +385,14 @@ struct AppleActivityView: View {
                         if action.id == "open_conversation" ? canJump : (executeAction != nil) {
                             Button {
                                 if action.id == "open_conversation" { openSource(entry.conversation_id) }
-                                else if let executeAction { Task { await executeAction(action, entry); requestReload(more: false) } }
+                                else if let executeAction {
+                                    Task {
+                                        await executeAction(action, entry)
+                                        pages.removeAll()
+                                        loadedAt = nil
+                                        requestReload(more: false)
+                                    }
+                                }
                             } label: {
                                 Text(Self.inlineActionLabel(action.id))
                                     .font(.caption.weight(isPrimary ? .semibold : .medium))
@@ -444,9 +455,11 @@ struct AppleActivityView: View {
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             if selectedTab != initialTab || !query.isEmpty {
-                Button("activity.resetFilters") { selectedTab = initialTab; query = "" }
-                    .buttonStyle(.plain).font(.subheadline.weight(.medium)).foregroundStyle(neutralLabelColor)
-                    .padding(.horizontal, 14).padding(.vertical, 8).activityLiquidGlass(in: Capsule(), showShadow: false)
+                Button { selectedTab = initialTab; query = "" } label: {
+                    Text("activity.resetFilters").font(.subheadline.weight(.medium)).foregroundStyle(neutralLabelColor)
+                        .padding(.horizontal, 14).padding(.vertical, 8).contentShape(Capsule())
+                }
+                    .buttonStyle(.plain).activityLiquidGlass(in: Capsule(), showShadow: false)
                     .accessibilityIdentifier("activity.resetFilters")
             }
         }
@@ -508,7 +521,10 @@ struct AppleActivityView: View {
             } else { entries = page.entries }
             cursor = page.next_cursor
             let now = Date(); loadedRequestKey = key; loadedAt = now
-            AppleActivityCache.byKey[key] = .init(entries: entries, cursor: page.next_cursor, loadedAt: now)
+            if pages.count >= 5, pages[key] == nil, let oldest = pages.min(by: { $0.value.loadedAt < $1.value.loadedAt }) {
+                pages[oldest.key] = nil
+            }
+            pages[key] = .init(entries: entries, cursor: page.next_cursor, loadedAt: now)
             error = nil
         } catch is CancellationError {}
         catch {

@@ -184,6 +184,23 @@ pub struct StoreTx<'a> {
     tx: &'a rusqlite::Transaction<'a>,
 }
 
+/// Read-only view of related session records at one WAL snapshot.
+pub struct StoreSnapshot<'a>(StoreTx<'a>);
+
+impl StoreSnapshot<'_> {
+    pub fn get_kv(&self, key: &str) -> Result<Option<Value>, StoreError> {
+        self.0.get_kv(key)
+    }
+
+    pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        self.0.get_session(id)
+    }
+
+    pub fn latest_event_sequence(&self, scope: &str) -> Result<i64, StoreError> {
+        self.0.latest_event_sequence(scope)
+    }
+}
+
 /// Paired journals contain copies of the conversation outside the message table. Use their
 /// stored identities to identify runs, since conversation IDs may themselves contain colons.
 fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(), StoreError> {
@@ -1123,10 +1140,15 @@ impl Store {
     pub fn with_kv_snapshot<T>(
         &self, read: impl FnOnce(&dyn Fn(&str) -> Result<Option<Value>, StoreError>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        self.with_read_snapshot(|snapshot| read(&|key| snapshot.get_kv(key)))
+    }
+
+    pub fn with_read_snapshot<T>(
+        &self, read: impl FnOnce(&StoreSnapshot<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         self.with_read_conn(|conn| {
             let tx = conn.transaction()?;
-            let snapshot = StoreTx { tx: &tx };
-            let value = read(&|key| snapshot.get_kv(key))?;
+            let value = read(&StoreSnapshot(StoreTx { tx: &tx }))?;
             tx.commit()?;
             Ok(value)
         })

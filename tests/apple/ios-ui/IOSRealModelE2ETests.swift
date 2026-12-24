@@ -1230,8 +1230,8 @@ final class IOSRealModelE2ETests: XCTestCase {
         if byID.exists { return byID }
         let titles: [String: [String]] = [
             "chat": ["Chat", "对话"],
-            "activity": ["Activity", "动态"],
-            "information": ["Library", "Information", "资料库", "信息"],
+            "activity": ["Activity", "活动", "动态"],
+            "information": ["Library", "Information", "资料", "资料库", "信息"],
             "settings": ["Settings", "设置"],
         ]
         for title in titles[tab] ?? [] {
@@ -1335,6 +1335,20 @@ final class IOSRealModelE2ETests: XCTestCase {
         tapRootTab("activity", in: app, timeout: 8)
         RunLoop.current.run(until: Date().addingTimeInterval(0.8))
         saveShot("activity")
+        for segment in ["running", "automation", "all"] {
+            let tab = app.buttons["activity.source." + segment]
+            XCTAssertTrue(tab.waitForExistence(timeout: 5))
+            tab.tap()
+            XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 5))
+            if segment == "automation" { saveShot("automation_filter") }
+        }
+        app.buttons["activity.plans"].tap()
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        saveShot("plans")
+        back.tap()
+        XCTAssertTrue(app.buttons["activity.plans"].waitForExistence(timeout: 5))
 
         // 3. Library / Information tab
         tapRootTab("information", in: app, timeout: 8)
@@ -1350,6 +1364,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         tapRootTab("chat", in: app, timeout: 8)
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
         let newChatCandidates: [XCUIElement] = [
+            app.buttons["chat.conversations.new"].firstMatch,
             app.buttons["新建对话"].firstMatch,
             app.buttons["New Conversation"].firstMatch,
             app.buttons["New Chat"].firstMatch,

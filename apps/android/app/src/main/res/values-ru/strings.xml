@@ -1689,4 +1689,5 @@
     <string name="activity_tag_briefing">Сводка</string>
     <string name="activity_tag_automation">Авто</string>
     <string name="activity_tag_highlight">Важное</string>
+    <string name="chat_queue_error">Не удалось обновить очередь. Обновите страницу и повторите попытку.</string>
 </resources>

@@ -109,17 +109,29 @@ nonisolated public final class Logger: ObservableObject, @unchecked Sendable {
     }
 
     public func log(_ level: Level, _ category: String, _ message: String, metadata: [String: String]? = nil) {
-        guard shouldRecord(level) else { return }
-        let entry = Entry(
-            timestamp: Date(),
-            level: level,
-            category: Self.sanitizeCategory(category),
-            message: Self.sanitizeForDiagnostics(message).replacingOccurrences(of: "\n", with: " "),
-            metadata: Self.sanitizeMetadata(metadata)
-        )
+        let record = shouldRecord(level)
+        #if DEBUG
+        // Xcode gets diagnostics without escalating file retention or publishing
+        // every debug event to SwiftUI. Trace still requires explicit opt-in.
+        guard record || level <= .debug else { return }
+        #else
+        guard record else { return }
+        #endif
+        let timestamp = Date()
         let capacity = capacity
         LogFileStore.shared.queue.async { [weak self] in
+            let entry = Entry(
+                timestamp: timestamp,
+                level: level,
+                category: Self.sanitizeCategory(category),
+                message: Self.sanitizeForDiagnostics(message).replacingOccurrences(of: "\n", with: " "),
+                metadata: Self.sanitizeMetadata(metadata)
+            )
             let line = Self.formatLine(entry)
+            #if DEBUG
+            print("[Nola]\(line)")
+            guard record else { return }
+            #endif
             LogFileStore.shared.appendLineSync(line)
 
             #if DEBUG
@@ -131,7 +143,6 @@ nonisolated public final class Logger: ObservableObject, @unchecked Sendable {
                 if copy.count > capacity { copy.removeFirst(copy.count - capacity) }
                 self.entries = copy
             }
-            print(line)
             #else
             let subsystem = "com.nola.app"
             let oslog = OSLog(subsystem: subsystem, category: entry.category)
@@ -238,7 +249,7 @@ nonisolated public final class Logger: ObservableObject, @unchecked Sendable {
                 "status", "kind", "tool", "category", "phase", "reason",
                 "elapsedseconds", "level", "action", "backend", "source"
             ].contains(name) {
-                result[key] = DiagnosticText.redactSecretsOnly(String(item.value.prefix(240)))
+                result[key] = DiagnosticText.clean(String(item.value.prefix(240))).replacingOccurrences(of: "\n", with: " ")
             } else {
                 result[key] = "<redacted>"
             }
@@ -312,7 +323,7 @@ nonisolated enum DiagnosticText {
                 line = String(line[..<field.upperBound]) + "<redacted>"
                 break
             }
-            return secrets.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "<redacted>")
+            return redactSecretsOnly(line)
         }.joined(separator: "\n")
     }
 }

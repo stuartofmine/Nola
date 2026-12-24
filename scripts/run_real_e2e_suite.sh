@@ -29,14 +29,30 @@ fi
 echo "==> [Phase 3/6] macOS Real Full-App & Full-Page E2E + All-Pages Visual Screenshots (Test configuration)"
 TEST_RUNNER_NOLA_MAC_VISUAL_AUDIT_DIR="$EVIDENCE_DIR/macos" \
 NOLA_MAC_VISUAL_AUDIT_DIR="$EVIDENCE_DIR/macos" \
-xcodebuild test \
+python3 - xcodebuild test \
   -project apple/Nola.xcodeproj \
   -scheme NolaMac \
   -configuration Test \
   -destination 'platform=macOS,arch=arm64' \
   ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
   -only-testing:NolaMacTests/MacAllPagesFullFeatureWorkflowTests \
-  CODE_SIGNING_ALLOWED=NO
+  -only-testing:NolaMacTests/MacRealWorkflowExpertsRecoveryLifecycleE2ETests/testStreamingTranscriptScroll \
+  CODE_SIGNING_ALLOWED=NO <<'PY'
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "scripts")
+from run_mobile_real_scenario_e2e import StrictVisionToolModelServer
+
+server = StrictVisionToolModelServer(0)
+server.start()
+try:
+    os.environ["TEST_RUNNER_NOLA_SCROLL_PORT"] = str(server.httpd.server_address[1])
+    subprocess.run(sys.argv[1:], check=True)
+finally:
+    server.stop()
+PY
 if command -v ffmpeg >/dev/null 2>&1 && ls "$EVIDENCE_DIR/macos/"*.png >/dev/null 2>&1; then
   ffmpeg -y -framerate 1 -pattern_type glob -i "$EVIDENCE_DIR/macos/*.png" \
     -vf "scale=1440:900:force_original_aspect_ratio=decrease,pad=1440:900:(ow-iw)/2:(oh-ih)/2" -c:v libx264 -pix_fmt yuv420p \

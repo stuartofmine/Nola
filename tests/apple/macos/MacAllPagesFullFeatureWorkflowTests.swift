@@ -1307,6 +1307,43 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
     }
 
+    func testNewConversationSingleClick() async throws {
+        let root = try makeTempDirectory("new-chat-click")
+        let port = try MacApplicationPort(databaseURL: root.appendingPathComponent("click.db"))
+        let repo = MacCanonicalConversationRepository(store: port)
+        let registry = MacDataSourceRegistry(storeURL: root.appendingPathComponent("registry.json"), applicationPort: port)
+        let deps = MacInspectorDependencies(dataRegistry: registry,
+            platformData: MacPlatformDataService(registry: registry, startsPeriodicRefresh: false),
+            webSources: MacWebSourceStore(storeURL: root.appendingPathComponent("web.json"), registry: registry),
+            chromeMessaging: MacChromeMessagingService.shared)
+        let runtime = MacAgentHostRuntime(credentialStore: MacAppleChatConfigurationStore(applicationPort: port))
+        let model = MacWorkspaceModel(canonicalRepository: repo, localAgentRuntime: runtime,
+            remoteHost: MacRemoteHostService.shared, modelApplication: port,
+            activityStore: MacActivityStore(baseDirectory: root.appendingPathComponent("Activity")))
+        defer { model.presentationDidDetach() }
+        let suite = "Nola.SingleClick." + UUID().uuidString
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        settings.set(260, forKey: "nola.mac.sidebar.width")
+        for scheme in [ColorScheme.light, .dark] {
+            let workspace = MacChatWorkspaceView(canonicalRepository: repo, localAgentRuntime: runtime,
+                remoteHost: MacRemoteHostService.shared, inspectorDependencies: deps, model: model)
+                .defaultAppStorage(settings)
+            try await renderHostedView(workspace, label: "NewChatSingleClick", colorScheme: scheme) { view in
+                for (dx, dy) in [(0, 0), (-11, 0), (11, 0), (0, -11), (0, 11)] {
+                    let previous = model.selectedConversationID
+                    let count = try port.listConversations().count
+                    try await self.click(x: 237 + CGFloat(dx), y: 16 + CGFloat(dy), in: view)
+                    let selected = try XCTUnwrap(model.selectedConversationID)
+                    XCTAssertNotEqual(selected, previous, "Single click at offset \(dx), \(dy)")
+                    XCTAssertEqual(try port.listConversations().count, count + 1)
+                    XCTAssertNotNil(try port.loadConversation(selected))
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testConversationManagementEditResendContextAndInspectorTabsUI() async throws {
         let root = try makeTempDirectory("conversations-inspector")
         let dbURL = root.appendingPathComponent("conversations.db")

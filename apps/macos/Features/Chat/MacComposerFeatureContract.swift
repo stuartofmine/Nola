@@ -62,6 +62,8 @@ struct MacComposerDisplayState: Equatable {
 enum MacComposerAction {
     case updateDraft(conversationID: String, value: String)
     case submit(conversationID: String)
+    case submitQueued(conversationID: String, text: String, accepted: @Sendable () -> Void)
+    case replaceDraft(conversationID: String, expected: String, value: String)
     case stop(conversationID: String)
     case importFiles(conversationID: String, urls: [URL])
     case importDroppedAttachments(conversationID: String, providers: [NSItemProvider])

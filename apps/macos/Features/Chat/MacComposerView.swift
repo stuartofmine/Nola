@@ -561,8 +561,12 @@ struct MacComposerQuotedMessage: Equatable {
     let markdownBlock: String
 }
 
+extension MacApplicationPort: AppleLocalQueue {}
+
 struct MacComposerView: View {
     var toolsetRuntime: MacApplicationPort? = nil
+    var queueIsRemote = false
+    var resolveQueue: (() -> AppleConversationQueue)? = nil
     let state: MacComposerDisplayState
     let actions: MacComposerActionSink
     var composerFocused: FocusState<Bool>.Binding
@@ -584,10 +588,14 @@ struct MacComposerView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var attachmentThumbnails: [MacAttachment.ID: NSImage] = [:]
     @State private var queuedMessages: [AppleQueuedMessageItem] = []
-    @State private var isDrainingQueue = false
+    @State private var queueOwner: String?
+    @State private var queueBusy = false
+    @State private var queueFailed = false
+    @State private var pendingQueueItem: String?
+    @State private var queueRevision = UUID()
     @Environment(\.macOpenFileReference) private var openFileReference
 
-    private var queueRuntime: MacApplicationPort { toolsetRuntime ?? MacApplicationPort.shared }
+    private var queueRuntime: AppleConversationQueue { resolveQueue?() ?? .local(toolsetRuntime ?? MacApplicationPort.shared) }
 
     private func setQueuedMessagesAnimated(_ items: [AppleQueuedMessageItem]) {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { queuedMessages = items }
@@ -598,81 +606,79 @@ struct MacComposerView: View {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
 
+    private func mutateQueue(
+        _ operation: AppleConversationQueue.Action,
+        completion: @escaping @MainActor (AppleConversationQueueResponse) -> Void = { _ in }
+    ) {
+        let id = state.conversationID, runtime = queueRuntime, revision = UUID()
+        guard !queueBusy, queueOwner == id else { return }
+        queueRevision = revision
+        queueBusy = true
+        queueFailed = false
+        Task { @MainActor in
+            let result = try? await runtime.apply(operation, to: id)
+            guard queueRevision == revision, queueOwner == id else { return }
+            queueBusy = false
+            guard let result else { queueFailed = true; return }
+            setQueuedMessagesAnimated(result.queuedMessages)
+            completion(result)
+        }
+    }
+
     private func enqueueCurrentDraft() {
-        let trimmed = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, isModelConfigured else { return }
-        let conversationID = state.conversationID, runtime = queueRuntime
-        actions.perform(.updateDraft(conversationID: conversationID, value: ""))
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-        Task.detached(priority: .userInitiated) {
-            let response = try? runtime.enqueueConversationMessage(conversationID: conversationID, content: trimmed, mode: "queue")
-            await MainActor.run { if let response { setQueuedMessagesAnimated(response.queuedMessages) } }
+        let original = state.draft
+        let text = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, isModelConfigured else { return }
+        mutateQueue(.enqueue(text)) { _ in
+            actions.perform(.replaceDraft(conversationID: state.conversationID, expected: original, value: ""))
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
     }
 
     private func steerQueuedMessage(_ item: AppleQueuedMessageItem) {
-        let conversationID = state.conversationID, runtime = queueRuntime, wasRunning = state.isVisiblyRunning
-        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-        Task.detached(priority: .userInitiated) {
-            let response = try? runtime.steerQueuedMessageNow(conversationID: conversationID, itemID: item.id)
-            await MainActor.run {
-                guard state.conversationID == conversationID else { return }
-                if let response { setQueuedMessagesAnimated(response.queuedMessages) }
-                if wasRunning {
-                    _ = actions.perform(.stop(conversationID: conversationID))
-                    Task { @MainActor in
-                        for _ in 0..<40 {
-                            guard state.conversationID == conversationID else { return }
-                            if !state.isVisiblyRunning { break }
-                            try? await Task.sleep(for: .milliseconds(50))
-                        }
-                        guard state.conversationID == conversationID else { return }
-                        if !state.isVisiblyRunning && !queuedMessages.isEmpty { drainNextQueuedMessage() }
-                    }
-                } else { drainNextQueuedMessage() }
-            }
+        mutateQueue(.steer(item.id)) { response in
+            if state.isVisiblyRunning {
+                if !response.cancelledActiveRun { actions.perform(.stop(conversationID: state.conversationID)) }
+            } else { drainNextQueuedMessage() }
         }
     }
 
     private func removeQueuedMessage(_ item: AppleQueuedMessageItem) {
-        let conversationID = state.conversationID, runtime = queueRuntime
-        let shouldRestoreDraft = state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        Task.detached(priority: .userInitiated) {
-            let response = try? runtime.removeQueuedMessage(conversationID: conversationID, itemID: item.id)
-            await MainActor.run {
-                guard state.conversationID == conversationID, let response else { return }
-                setQueuedMessagesAnimated(response.queuedMessages)
-                if shouldRestoreDraft { _ = actions.perform(.updateDraft(conversationID: conversationID, value: item.content)) }
+        mutateQueue(.remove(item.id)) { response in
+            if response.removed {
+                actions.perform(.replaceDraft(conversationID: state.conversationID, expected: "", value: item.content))
             }
         }
     }
 
     private func drainNextQueuedMessage() {
-        guard !isDrainingQueue, !queuedMessages.isEmpty else { return }
-        isDrainingQueue = true
-        let conversationID = state.conversationID, runtime = queueRuntime
-        Task.detached(priority: .userInitiated) {
-            let response = try? runtime.popNextQueuedMessage(conversationID: conversationID)
-            await MainActor.run {
-                defer { isDrainingQueue = false }
-                guard state.conversationID == conversationID, let response else { return }
-                setQueuedMessagesAnimated(response.queuedMessages)
-                guard let nextItem = response.item, !nextItem.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                _ = actions.perform(.updateDraft(conversationID: conversationID, value: nextItem.content))
-                Task { @MainActor in
-                    await Task.yield()
-                    guard state.conversationID == conversationID else { return }
-                    _ = actions.perform(.submit(conversationID: conversationID))
-                }
-            }
+        guard !queueBusy, !queueFailed, pendingQueueItem == nil,
+              queueOwner == state.conversationID, let next = queuedMessages.first else { return }
+        let owner = state.conversationID, runtime = queueRuntime
+        let acknowledge: @MainActor @Sendable (AppleConversationQueueResponse?) -> Void = { result in
+            guard queueOwner == owner else { return }
+            pendingQueueItem = nil
+            if let result { queueFailed = false; setQueuedMessagesAnimated(result.queuedMessages) }
+            else { queueFailed = true }
         }
+        pendingQueueItem = next.id
+        let started = actions.perform(.submitQueued(conversationID: owner, text: next.content) {
+            Task.detached(priority: .userInitiated) {
+                let result = try? await runtime.apply(.remove(next.id), to: owner)
+                await acknowledge(result)
+            }
+        })
+        if !started { pendingQueueItem = nil }
     }
 
     var body: some View {
         VStack(spacing: 6) {
             HStack(spacing: 6) { leadingControls; Spacer(minLength: 0) }.padding(.horizontal, 6).opacity(0.78)
-            if !queuedMessages.isEmpty {
-                queuedMessagesTray.transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+            if queueFailed && queueOwner == state.conversationID {
+                MacInlineNotice(message: AppleQueueCopy.failure, kind: .failure, dismiss: { queueFailed = false })
+            }
+            if queueOwner == state.conversationID && !queuedMessages.isEmpty {
+                queuedMessagesTray.disabled(queueBusy || pendingQueueItem != nil).transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
             }
             inputSurface
             if let notice = state.attachmentImportNotice {
@@ -702,16 +708,25 @@ struct MacComposerView: View {
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: queuedMessages)
-        .task(id: state.conversationID) {
-            let conversationID = state.conversationID, runtime = queueRuntime
-            let loaded = await Task.detached(priority: .utility) {
-                (try? runtime.conversationRuntimeSnapshot(conversationID: conversationID))?.queuedMessages ?? []
-            }.value
-            guard !Task.isCancelled, state.conversationID == conversationID else { return }
-            queuedMessages = loaded
+        .task(id: state.conversationID + (queueIsRemote ? ":remote" : ":local")) {
+            let conversationID = state.conversationID, runtime = queueRuntime, revision = UUID()
+            queueOwner = conversationID
+            pendingQueueItem = nil
+            queueRevision = revision
+            queueBusy = false
+            queueFailed = false
+            queuedMessages = []
+            let loaded = try? await runtime.load(conversationID)
+            guard !Task.isCancelled, queueRevision == revision else { return }
+            if let loaded { queuedMessages = loaded } else { queueFailed = true }
         }
         .onChange(of: state.isVisiblyRunning) { wasRunning, nowRunning in
             guard wasRunning && !nowRunning && !queuedMessages.isEmpty else { return }
+            if pendingQueueItem != nil {
+                pendingQueueItem = nil
+                queueFailed = true
+                return
+            }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(60))
                 guard !state.isVisiblyRunning else { return }

@@ -72,9 +72,10 @@ internal fun ActivityScreen(
     var selectedTab by rememberSaveable { mutableStateOf("all") }
     val source: String? = if (selectedTab == "automation") "background" else null
     val needsResponse = selectedTab == "attention"
-    fun refresh() = viewModel.refresh(source, needsResponse, "")
-    LifecycleResumeEffect(source, needsResponse) {
-        viewModel.resume(source, needsResponse, "")
+    val section = selectedTab.takeIf { it == "running" || it == "attention" }
+    fun refresh() = viewModel.refresh(source, needsResponse, "", section)
+    LifecycleResumeEffect(source, needsResponse, section) {
+        viewModel.resume(source, needsResponse, "", section)
         onPauseOrDispose { }
     }
     val fallbackTitle = stringResource(R.string.conversation_untitled)

@@ -59,6 +59,65 @@ nonisolated struct AppleRemoteHostEndpoint: @unchecked Sendable {
 
 nonisolated enum ApplePairedReadEnvelope: Equatable, Sendable { case result, sourceProjection, goalControl, agentRooms }
 
+/// A queue operation must use the same execution host as the conversation.
+nonisolated protocol AppleLocalQueue: Sendable {
+    func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot
+    func enqueueConversationMessage(conversationID: String, content: String, mode: String) throws -> AppleConversationQueueResponse
+    func steerQueuedMessageNow(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse
+    func removeQueuedMessage(conversationID: String, itemID: String) throws -> AppleConversationQueueResponse
+}
+
+nonisolated enum AppleConversationQueue: Sendable {
+    case local(any AppleLocalQueue)
+    case remote(AppleRemoteHostEndpoint)
+    case unavailable
+
+    enum Action: Sendable {
+        case enqueue(String), steer(String), remove(String)
+    }
+
+    func load(_ id: String) async throws -> [AppleQueuedMessageItem] {
+        switch self {
+        case .local(let runtime):
+            return try await Task.detached(priority: .utility) {
+                try runtime.conversationRuntimeSnapshot(conversationID: id).queuedMessages
+            }.value
+        case .remote(let endpoint):
+            return try await AppleRemoteHostAPI.fetchConversationRuntimeSnapshot(endpoint: endpoint, conversationID: id).queuedMessages
+        case .unavailable: throw AppleRemoteHostClientError.invalidURL
+        }
+    }
+
+    func apply(_ action: Action, to id: String) async throws -> AppleConversationQueueResponse {
+        switch self {
+        case .local(let runtime):
+            return try await Task.detached(priority: .userInitiated) {
+                switch action {
+                case .enqueue(let text): return try runtime.enqueueConversationMessage(conversationID: id, content: text, mode: "queue")
+                case .steer(let item): return try runtime.steerQueuedMessageNow(conversationID: id, itemID: item)
+                case .remove(let item): return try runtime.removeQueuedMessage(conversationID: id, itemID: item)
+                }
+            }.value
+        case .remote(let endpoint):
+            guard var url = AppleRemoteHostRuntimeURL.conversationEndpoint(
+                base: endpoint.url(path: "chat/conversations", useMobilePrefix: false),
+                conversationID: id, endpoint: "queue"
+            ) else { throw AppleRemoteHostClientError.invalidURL }
+            var body: [String: String]? = [:]
+            switch action {
+            case .enqueue(let text): body = ["content": text, "mode": "queue"]
+            case .steer(let item), .remove(let item):
+                guard !item.isEmpty, item != ".", item != "..", !item.contains("/") else { throw AppleRemoteHostClientError.invalidURL }
+                url.appendPathComponent(item)
+                if case .steer = action { url.appendPathComponent("steer") } else { body = nil }
+            }
+            return try await AppleRemoteHostHTTP.sendDecodable(AppleConversationQueueResponse.self, endpoint: endpoint,
+                url: url, method: body == nil ? "DELETE" : "POST", jsonBody: body, encryptBody: true)
+        case .unavailable: throw AppleRemoteHostClientError.invalidURL
+        }
+    }
+}
+
 nonisolated enum AppleRemoteHostHTTP {
     static func extractOptionalErrorMessage(from data: Data) -> String? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }

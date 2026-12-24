@@ -214,7 +214,11 @@ final class MacConversationWindowModel {
                 guard sequence > window.eventSequence else { return nil }
             }
             let delay = min(max(0, coalescingMilliseconds), 100)
-            if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+            if delay > 0 {
+                try await Task.sleep(for: .milliseconds(delay))
+                // Wait before reading so one projection covers the entire burst.
+                try await MacTranscriptScrollActivity.yieldToScroll(in: conversationID)
+            }
             try Task.checkCancellation()
             guard let updated = try store.loadConversationWindowUpdate(conversationID, afterSequence: window.eventSequence, beforeOrdinal: beforeOrdinal) else { return nil }
             try Task.checkCancellation()

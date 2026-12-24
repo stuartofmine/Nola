@@ -2017,6 +2017,68 @@ test('Real Chrome E2E: populated Core contracts, live SSE chat turn, queue reloa
             `Queued tray must display "${queuedFollowup}" after Page.reload() (got "${queueTrayState.text}")`,
         );
 
+        // Delay the real Host response without substituting any data. The next editor
+        // must not display A's queue or overwrite text typed while B is hydrating.
+        let delayed = false;
+        const watchSnapshot = ev => {
+            const event = JSON.parse(String(ev.data));
+            if (event.method === 'Fetch.requestPaused') delayed = true;
+        };
+        cdp.ws.addEventListener('message', watchSnapshot);
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/runtime-snapshot*', requestStage: 'Response' }] });
+        const editing = '切换会话后输入的草稿';
+        const editorState = `(() => {
+            const ta = document.querySelector('#chat-composer');
+            return { id: new URL(location.href).searchParams.get('conversation'), ready: !!ta && !ta.disabled,
+                queue: !!document.querySelector('.queued-item'), value: ta?.value, top: ta?.getBoundingClientRect().top };
+        })()`;
+        let opened;
+        try {
+            await cdp.evalJson("document.querySelector('#chat-sidebar-panel button.new-conversation').click(); true");
+            opened = await cdp.waitFor(editorState, v => delayed && v?.id && v.id !== convId && v.ready, 8000);
+            assert.ok(delayed && opened.ready && opened.id !== convId);
+            assert.equal(opened.queue, false);
+            await cdp.evalJson("document.querySelector('#chat-composer').focus(); true");
+            await cdp.send('Input.insertText', { text: editing });
+        } finally {
+            await cdp.send('Fetch.disable');
+            cdp.ws.removeEventListener('message', watchSnapshot);
+        }
+        await new Promise(resolve => setTimeout(resolve, 750));
+        const settled = await cdp.evalJson(editorState);
+        assert.equal(settled.value, editing);
+        assert.ok(Math.abs(settled.top - opened.top) <= 1, 'Late runtime response shifted the editor');
+        const stored = await (await fetch(`${baseUrl}/api/chat/conversations/${opened.id}/runtime-snapshot`)).json();
+        assert.equal(stored.control.draft_text, editing);
+
+        // Switch back, submit A's queued item, and leave the editor's next draft untouched.
+        await cdp.navigate(`${baseUrl}/chat?conversation=${encodeURIComponent(convId)}`);
+        const queued = await cdp.waitFor(editorState, v => v?.id === convId && v.ready && v.queue, 8000);
+        assert.equal(queued.queue, true);
+        await cdp.evalJson("document.querySelector('#chat-composer').focus(); true");
+        await cdp.send('Input.insertText', { text: editing });
+        await cdp.evalJson("document.querySelector('.queued-steer-btn').click(); true");
+        const admitted = await cdp.waitFor(editorState, v => v && !v.queue && loopbackLlm.requests.length >= 2, 10000);
+        assert.equal(admitted.queue, false);
+        assert.equal(admitted.value, editing);
+        assert.equal(loopbackLlm.requests.length, 2);
+        const queueAfterSend = await (await fetch(`${baseUrl}/api/chat/conversations/${convId}/runtime-snapshot`)).json();
+        assert.deepEqual(queueAfterSend.queued_messages ?? [], []);
+
+        // Verify persisted execution identity separately from the live turn.
+        const configUrl = `${baseUrl}/api/chat/conversations/${opened.id}/configuration`;
+        const updated = await fetch(configUrl, {
+            method: 'PATCH', headers: mutatingHeaders,
+            body: JSON.stringify({ executionBackend: 'codex', selectedModelId: 'external-selection', selectedModelSource: '' }),
+        });
+        assert.equal(updated.status, 200);
+        const restored = await (await fetch(configUrl)).json();
+        assert.equal(restored.executionBackend, 'codex');
+        assert.equal(restored.selectedModelId, 'external-selection');
+        const selected = await (await fetch(`${baseUrl}/api/chat/conversations/${opened.id}/runtime-snapshot`)).json();
+        assert.equal(selected.control.model_override, restored.selectedModelId);
+        assert.equal(selected.control.draft_text, editing);
+
         // 2b. Model Center (/models & External Agents tab)
         await cdp.navigate(`${baseUrl}/models`);
         const seededModelUi = await cdp.waitFor(
@@ -2882,6 +2944,28 @@ test('Real Chrome E2E: one-shot automation, Agent MCP bridge persistence, in-app
         assert.equal(notifUi.hasBanner, true, `In-app notification banner must render without OS permission (osPermission=${notifUi.osPermission})`);
         assert.ok(notifUi.unreadItems >= 1, 'NotificationInboxPanel must render the unread Core notification');
         assert.ok(Number(notifUi.badgeText) >= 1, `Expected unread badge count >= 1, got "${notifUi.badgeText}"`);
+
+        // A new activity filter cannot expose the previous query's clickable cards.
+        const rows = "document.querySelectorAll('.activity-list.full .act-card-main, .activity-list.full .act-briefing-row').length";
+        assert.ok(await cdp.waitFor(rows, count => count > 0, 10000) > 0, "Core notification should populate the activity list");
+        let activityPaused = false;
+        const watchActivity = ev => {
+            if (JSON.parse(String(ev.data)).method === 'Fetch.requestPaused') activityPaused = true;
+        };
+        cdp.ws.addEventListener('message', watchActivity);
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/activity', requestStage: 'Response' }] });
+        try {
+            await cdp.evalJson("document.querySelector('.activity-list.full .act-tabs button:last-child').click(); true");
+            assert.equal(await cdp.waitFor(rows, count => activityPaused && count === 0, 6000), 0);
+            assert.ok(activityPaused);
+            await cdp.evalJson("document.querySelector('.activity-list.full .act-tabs button:first-child').click(); true");
+            assert.ok(await cdp.waitFor(rows, count => count > 0, 3000) > 0);
+        } finally {
+            await cdp.send('Fetch.disable');
+            cdp.ws.removeEventListener('message', watchActivity);
+        }
+        await cdp.waitFor("document.querySelector('.activity-list.full')?.getAttribute('aria-busy')", v => v === 'false', 6000);
+        assert.ok(await cdp.evalJson(rows) > 0);
 
         // Click Mark Read inside NotificationInboxPanel and verify unread_count === 0
         await cdp.evalJson(`(() => {

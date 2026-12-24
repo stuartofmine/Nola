@@ -1,5 +1,6 @@
 package com.nola.ui.screen.chat
 
+import com.nola.data.remote.api.WebHostApiService.QueueAction
 import com.nola.ui.components.BuiltinToolNames
 import com.nola.data.local.readableExpertTemplates
 import com.nola.data.local.*
@@ -200,37 +201,50 @@ class ChatViewModel @Inject constructor(
     fun currentVerifyHostConfig(): Pair<String, String>? =
         webAgentProvider.config?.takeIf { it.hostBaseUrl.isNotBlank() }?.let { it.hostBaseUrl to it.token }
 
-    suspend fun loadQueuedMessages(conversationId: String): List<com.nola.data.local.QueuedMessageItem> =
-        withContext(Dispatchers.IO) {
-            runCatching { applicationRuntime.conversationRuntimeSnapshot(conversationId).queuedMessages }
-                .getOrDefault(emptyList())
+    private suspend fun mutateQueue(id: String, action: QueueAction, value: String): com.nola.data.local.ConversationQueueResponse? {
+        val owner = runRegistry.find(composerDrafts.ownerKey(id))?.state ?: _uiState
+        if (owner.value.conversationId != id) return null
+        return try {
+            val result = withContext(Dispatchers.IO) {
+                val conversation = requireNotNull(conversationRepo.getConversation(id))
+                val source = applicationRuntime.conversationSourceOwner(id)
+                if (conversation.selectedModelInfo?.source == ModelInfo.ModelSource.WebHost ||
+                    source is com.nola.data.local.ConversationSourceOwner.Remote) {
+                    val config = resolveBoundHost(requireNotNull(conversation.executionHostBinding))
+                    if (source is com.nola.data.local.ConversationSourceOwner.Remote) require(source.hostId == config.expectedHostId)
+                    val remoteId = owner.value.v2SessionId?.takeIf(String::isNotBlank)
+                        ?: readHostSession(config.expectedHostId, id) ?: id
+                    webAgentProvider.mutateQueue(remoteId, action, value, config)
+                } else {
+                    require(source == com.nola.data.local.ConversationSourceOwner.Local)
+                    when (action) {
+                        QueueAction.Enqueue -> applicationRuntime.enqueueConversationMessage(id, value)
+                        QueueAction.Steer -> applicationRuntime.steerQueuedMessageNow(id, value)
+                        QueueAction.Remove -> applicationRuntime.removeQueuedMessage(id, value)
+                    }
+                }
+            }
+            owner.update { if (it.conversationId == id) it.copy(queuedMessages = result.queuedMessages) else it }
+            result
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            owner.update { if (it.conversationId == id) it.copy(error = context.getString(R.string.chat_queue_error)) else it }
+            null
         }
-
-    suspend fun enqueueQueuedMessage(
-        conversationId: String,
-        content: String,
-    ): com.nola.data.local.ConversationQueueResponse? = withContext(Dispatchers.IO) {
-        runCatching { applicationRuntime.enqueueConversationMessage(conversationId, content, "queue") }.getOrNull()
     }
 
-    suspend fun steerQueuedMessageNow(
-        conversationId: String,
-        itemId: String,
-    ): com.nola.data.local.ConversationQueueResponse? = withContext(Dispatchers.IO) {
-        runCatching { applicationRuntime.steerQueuedMessageNow(conversationId, itemId) }.getOrNull()
-    }
+    suspend fun enqueueQueuedMessage(id: String, text: String) = mutateQueue(id, QueueAction.Enqueue, text)
+    suspend fun steerQueuedMessageNow(id: String, item: String) = mutateQueue(id, QueueAction.Steer, item)
+    suspend fun removeQueuedMessage(id: String, item: String) = mutateQueue(id, QueueAction.Remove, item)
 
-    suspend fun removeQueuedMessage(
-        conversationId: String,
-        itemId: String,
-    ): com.nola.data.local.ConversationQueueResponse? = withContext(Dispatchers.IO) {
-        runCatching { applicationRuntime.removeQueuedMessage(conversationId, itemId) }.getOrNull()
-    }
-
-    suspend fun popNextQueuedMessage(
-        conversationId: String,
-    ): com.nola.data.local.ConversationQueueResponse? = withContext(Dispatchers.IO) {
-        runCatching { applicationRuntime.popNextQueuedMessage(conversationId) }.getOrNull()
+    fun sendQueuedMessage(id: String): Boolean {
+        val state = _uiState.value
+        if (state.conversationId != id || state.processingState.blocksInput || state.taskChildOwner != null ||
+            preparingExpertPicker.value || state.permissionSaving) return false
+        val item = state.queuedMessages.firstOrNull() ?: return false
+        return dispatchSendMessage(item.content, submissionIdentity = UUID.randomUUID().toString(),
+            expectedConversationId = id, queuedMessageId = item.id)
     }
 
     suspend fun executeSlashCommand(
@@ -2120,11 +2134,11 @@ class ChatViewModel @Inject constructor(
                 val restoredLiveMessage = messages.lastOrNull { it.meta?.get(CONVERSATION_SURFACE_LIVE_META_KEY) == "true" }
                 val restoredThinking = restoredLiveMessage?.let { decodeAgentThinkingFromMeta(it.meta) }.orEmpty()
                 val restoredToolEvents = restoredLiveMessage?.let { decodeHostToolEventsFromMeta(it.meta) }.orEmpty()
-                val runtimeSnapshot = prepared.snapshot
+                val runtimeSnapshot = prepared.snapshot.takeUnless { remoteBacked }
                 val selectedModel = conv.selectedModelInfo
                 val control = runtimeSnapshot?.control
                 val params = applyRuntimeReasoningEffort(prepared.parameters ?: ModelParameters(), control?.reasoningEffort, selectedModel?.let(::reasoningEfforts).orEmpty())
-                val hydratedPermissionMode = runCatching { conversationPermissionMode(conv.permissionMode ?: control?.permissionProfile, defaultPermissionMode) }
+                val hydratedPermissionMode = runCatching { conversationPermissionMode(control?.permissionProfile ?: conv.permissionMode, defaultPermissionMode) }
                     .getOrElse { conversationPermissionMode(conv.permissionMode, defaultPermissionMode) }
                 val generationOverride = selectedModel?.let { com.nola.domain.model.ConversationGenerationOverride.modelKeyOrNull(it)?.let(conv.generationOverrides::get) }
                     ?: com.nola.domain.model.ConversationGenerationOverride()
@@ -2148,7 +2162,7 @@ class ChatViewModel @Inject constructor(
                         activeTurnId = window.projection.activeRun?.runId, journalResponse = restoredLiveMessage,
                         activeResponseId = restoredLiveMessage?.id, activeResponseStartedAt = restoredLiveMessage?.createdAt,
                         currentResponse = restoredLiveMessage?.text.orEmpty(), thinking = restoredThinking, thinkingFinished = false,
-                        toolEvents = restoredToolEvents.distinctBy { e -> e.id }, hostPermissionQueue = emptyList(),
+                        queuedMessages = emptyList(), toolEvents = restoredToolEvents.distinctBy { e -> e.id }, hostPermissionQueue = emptyList(),
                         processingState = if (restoredLiveMessage == null && (nativePending != null || prepared.privatePending.isFailure)) ProcessingState.AwaitingRecovery else liveProcessingState,
                         pendingExpertHostAdmission = nativePending,
                         expertHostConfirmationStatus = if (nativePending != null || prepared.privatePending.isFailure) context.getString(R.string.expert_host_awaiting_confirmation) else null,
@@ -2214,12 +2228,19 @@ class ChatViewModel @Inject constructor(
                             val hostSettingsGeneration = modelSelectionGeneration
                             viewModelScope.launch { refreshHostAgentSettings(convId, hostSettingsGeneration) }
                             viewModelScope.launch {
-                                val remoteSnapshot = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val remoteId = _uiState.value.v2SessionId?.takeIf { it.isNotBlank() } ?: readHostSession(configuration.expectedHostId, convId) ?: convId
+                                if (!currentWindow()) return@launch
+                                val sessionId = _uiState.value.v2SessionId?.takeIf { it.isNotBlank() }
+                                val remoteSnapshot = runCancellable {
+                                    withContext(Dispatchers.IO) {
+                                        val remoteId = sessionId ?: readHostSession(configuration.expectedHostId, convId) ?: convId
                                         webAgentProvider.getConversationRuntimeSnapshot(remoteId, configuration)
-                                    }.getOrNull()
-                                } ?: return@launch
+                                    }
+                                }.getOrElse {
+                                    _uiState.update { state ->
+                                        if (currentWindow()) state.copy(error = context.getString(R.string.chat_queue_error)) else state
+                                    }
+                                    return@launch
+                                }
                                 if (!currentWindow()) return@launch
                                 val remoteCtrl = remoteSnapshot.control
                                 val remotePerm = runCatching { conversationPermissionMode(remoteCtrl.permissionProfile, defaultPermissionMode) }.getOrNull()
@@ -4462,6 +4483,7 @@ class ChatViewModel @Inject constructor(
         expertParticipantAgentIds: Set<String> = emptySet(), editedResend: AndroidPreparedEditedResend? = null,
         canonicalUserMessageId: String? = null, capturedExpertModel: com.nola.core.AndroidTurnModelSnapshot? = null,
         inlineMentions: List<InlineExpertMention> = emptyList(), expectedConversationId: String? = null, uiAction: JsonObject? = null,
+        queuedMessageId: String? = null,
     ): Boolean {
         val state = capturedExpertModel?.let { _uiState.value.copy(currentModel = it.model, currentParameters = it.parameters) } ?: _uiState.value
         if (expectedConversationId != null && state.conversationId != expectedConversationId) return false
@@ -4477,6 +4499,7 @@ class ChatViewModel @Inject constructor(
         }
         if (blockedError != null) { _uiState.update { it.copy(error = context.getString(blockedError)) }; return false }
         val session = runRegistry.beginExecution(executionOwner, state)
+        session.queuedMessageId = queuedMessageId
         try {
             if (state.currentModel?.source == ModelInfo.ModelSource.Local) check(runRegistry.acquireLocal(session))
             conversationLoads.invalidate()
@@ -4925,6 +4948,7 @@ class ChatViewModel @Inject constructor(
         }
         val tokens = live?.usage?.takeIf { state.contextTokens == 0 && it.usageReported }?.let { (it.inputTokens + it.outputTokens).toInt().coerceAtLeast(0) }
         var next = state.copy(
+            queuedMessages = snapshot.queuedMessages,
             activeTurnId = state.activeTurnId ?: snapshot.activeRunId?.takeIf(String::isNotBlank),
             processingState = processing, error = error,
             currentResponse = state.currentResponse.ifEmpty { live?.text.orEmpty() },
@@ -4933,7 +4957,7 @@ class ChatViewModel @Inject constructor(
             contextTokens = tokens ?: state.contextTokens,
             contextUsage = if (tokens != null && tokens > 0 && state.contextMaxTokens > 0) (tokens.toFloat() / state.contextMaxTokens).coerceIn(0f, 1f) else state.contextUsage,
         )
-        val pendingApprovals = snapshot.pendingApprovals()
+        val pendingApprovals = snapshot.pendingApprovals().filter { it == snapshot.pendingInteractions.firstOrNull() }
         if (pendingApprovals.isNotEmpty()) {
             val shown = buildSet { next.hostPermissionQueue.forEach { add(it.id) }; next.agentPermissionRequest?.requestId?.let(::add); permissionSession.hostRequests().forEach { add(it.id) } }
             var updatedTools = next.toolEvents; var enqueued = false
@@ -4945,7 +4969,7 @@ class ChatViewModel @Inject constructor(
             }
             if (enqueued) next = next.copy(toolEvents = updatedTools, hostPermissionQueue = permissionSession.hostRequests(), processingState = ProcessingState.Streaming, thinkingFinished = true)
         }
-        val pendingQuestions = snapshot.pendingQuestions()
+        val pendingQuestions = snapshot.pendingQuestions().filter { it == snapshot.pendingInteractions.firstOrNull() }
         if (pendingQuestions.isNotEmpty()) {
             val shownQ = next.userQuestionQueue.mapTo(mutableSetOf()) { it.requestId }
             for (p in pendingQuestions) {
@@ -5337,6 +5361,10 @@ class ChatViewModel @Inject constructor(
         if (session.draftRetired) return
         session.submittedDraft?.let { composerDrafts.submitted(it) }
         session.draftRetired = true
+        val queuedId = session.queuedMessageId ?: return
+        session.queuedMessageId = null
+        val id = session.state.value.conversationId ?: return
+        removeQueuedMessage(id, queuedId)
     }
 
     fun stopRecoveredDeviceRun(conversationId: String, runId: String) {

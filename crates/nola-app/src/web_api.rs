@@ -66,7 +66,11 @@ pub(crate) fn load_configured_hooks(
 /// Read the host-wide default permission profile from KV `"agent_settings"`, falling back to
 /// `PermissionProfile::WorkspaceAuto` when absent or invalid.
 pub(crate) fn global_default_permission_profile(store: &Store) -> PermissionProfile {
-    store.get_kv("agent_settings").ok().flatten().and_then(|v| {
+    permission_from_settings(store.get_kv("agent_settings").ok().flatten())
+}
+
+pub(crate) fn permission_from_settings(settings: Option<Value>) -> PermissionProfile {
+    settings.and_then(|v| {
             v.str_any(&["permission_profile", "permissionProfile"]).and_then(|s| PermissionProfile::parse_strict(s).ok())
         }).unwrap_or(PermissionProfile::WorkspaceAuto)
 }
@@ -846,7 +850,7 @@ fn session_header_json_inner(
         "createdAt": ms_to_rfc3339(s.created_at_ms), "updatedAt": ms_to_rfc3339(s.updated_at_ms),
         "lastUserMessageAt": last_user_ms.map(ms_to_rfc3339), "selectedModelSource": s.model_connection.as_deref().unwrap_or(""),
         "selectedModelId": meta.str_non_empty(&["selectedModelId"]).or(s.model_id.as_deref()).unwrap_or(""),
-        "permissionProfile": permission_profile, "reasoningEffort": reasoning_effort, "executionBackend": "nola-v2", "revision": revision,
+        "permissionProfile": permission_profile, "reasoningEffort": reasoning_effort, "executionBackend": meta.str_or(&["execution_backend", "executionBackend"], "nola-v2"), "revision": revision,
         "configurationRevision": config_rev, "knowledge": knowledge, "workspace_root": s.workspace_root,
         "workspace_display_name": ws_display_name, "created_at_ms": s.created_at_ms, "updated_at_ms": s.updated_at_ms,
         "last_user_message_at_ms": last_user_ms,

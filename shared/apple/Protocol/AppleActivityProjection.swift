@@ -7,6 +7,7 @@ nonisolated struct AppleActivityCursor: Codable, Sendable {
 }
 nonisolated struct AppleActivityQuery: Encodable, Sendable {
     let source: String?
+    let section: String?
     let needs_response: Bool
     let query: String
     let cursor: AppleActivityCursor?
@@ -19,9 +20,11 @@ nonisolated struct AppleActivityQuery: Encodable, Sendable {
         query: String,
         cursor: AppleActivityCursor?,
         limit: Int,
+        section: String? = nil,
         locale: String? = Locale.preferredLanguages.first
     ) {
         self.source = source
+        self.section = section
         self.needs_response = needs_response
         self.query = query
         self.cursor = cursor

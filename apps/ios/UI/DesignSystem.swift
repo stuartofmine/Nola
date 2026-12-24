@@ -21,7 +21,7 @@ struct DesignTokens {
     static let onAccentColor = onActionColor
     static let accentSubtleColor = mobileColor(0xE8E8ED, 0x2A2A2D)
     static let activePillColor = mobileColor(0xE8E8ED, 0x2A2A2D)
-    static let chatBackgroundColor = mobileColor(0xF6F6F7, 0x000000)
+    static let chatBackgroundColor = mobileColor(0xF6F6F8, 0x000000)
     static let successColor = Color("NolaSuccess")
     static let warningColor = Color("NolaWarning")
     static let dangerColor = Color("NolaDanger")

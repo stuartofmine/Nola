@@ -35,7 +35,7 @@ pub(super) fn is_read_only_post(body: &Value) -> bool {
         matches!(op.to_ascii_lowercase().as_str(), "read" | "get" | "fetch" | "list" | "journal" | "query" | "history")
     }) { return true; }
     const MUTATION_KEYS: &[&str] = &[
-        "title", "isPinned", "selectedModelSource", "selectedModelId", "permissionProfile",
+        "title", "isPinned", "executionBackend", "execution_backend", "selectedModelSource", "selectedModelId", "permissionProfile",
         "permission_profile", "reasoningEffort", "knowledge", "expectedRevision", "expected_revision",
         "content", "message", "text", "parts", "prompt", "user_message", "attachments",
     ];

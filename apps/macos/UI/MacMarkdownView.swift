@@ -538,6 +538,7 @@ struct MacAssistantPresentationView: View {
     let animateNewNodes: Bool
     let contentIsFinal: Bool
     var suppressReveal = false
+    var animatesInitialContent = true
     var previouslyRevealedNodeIDs: Set<UUID> = []
     var mutableNodeID: UUID? = nil
 
@@ -552,7 +553,7 @@ struct MacAssistantPresentationView: View {
                 case .phrases(let phrases):
                     MacMarkdownView(markdown: phrases.map(\.text).joined(),
                         isStreaming: !contentIsFinal, animatesAppends: animateNewNodes && !contentIsFinal,
-                        animatesInitialContent: !phrases.allSatisfy { previouslyRevealedNodeIDs.contains($0.id) },
+                        animatesInitialContent: animatesInitialContent && !phrases.allSatisfy { previouslyRevealedNodeIDs.contains($0.id) },
                         suppressReveal: suppressReveal)
                 case .block(let node):
                     renderedBlock(node)
@@ -590,20 +591,20 @@ struct MacAssistantPresentationView: View {
             // Keep structure native from its first visible frame and repair
             // only the renderer's transient copy; canonical text is untouched.
             MacMarkdownView(markdown: node.text, isStreaming: !contentIsFinal, animatesAppends: animateNewNodes && !contentIsFinal,
-                            animatesInitialContent: !previouslyRevealedNodeIDs.contains(node.id),
+                            animatesInitialContent: animatesInitialContent && !previouslyRevealedNodeIDs.contains(node.id),
                             suppressReveal: suppressReveal)
         case .code(let language):
             if language.lowercased() == "svg", contentIsFinal || node.id != mutableNodeID {
                 AppleSafeSvgDiagramView(source: node.text)
             } else {
                 MacCodeBlockView(language: language, source: node.text, streaming: animateNewNodes,
-                                 animatesInitialContent: !previouslyRevealedNodeIDs.contains(node.id),
+                                 animatesInitialContent: animatesInitialContent && !previouslyRevealedNodeIDs.contains(node.id),
                                  suppressReveal: suppressReveal, fontScale: fontScale)
             }
         case .mermaid:
             MacMermaidBlockView(source: node.text, isStreaming: !contentIsFinal && node.id == mutableNodeID)
                 .modifier(MacStreamingBlockRevealModifier(
-                    shouldAnimate: animateNewNodes && !previouslyRevealedNodeIDs.contains(node.id),
+                    shouldAnimate: animateNewNodes && animatesInitialContent && !previouslyRevealedNodeIDs.contains(node.id),
                     suppressReveal: suppressReveal))
         }
     }

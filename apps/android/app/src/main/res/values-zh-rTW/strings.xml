@@ -1680,4 +1680,5 @@
     <string name="activity_tag_briefing">彙報</string>
     <string name="activity_tag_automation">自動化</string>
     <string name="activity_tag_highlight">關注</string>
+    <string name="chat_queue_error">佇列更新失敗，請重新整理後再試。</string>
 </resources>

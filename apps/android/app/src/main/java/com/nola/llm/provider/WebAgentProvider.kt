@@ -430,6 +430,10 @@ class WebAgentProvider @Inject constructor(
         withConfig(configuration) { webHostApi.listWorkspaceDirectories(it.hostBaseUrl, it.token, path, it.pinnedCertificateSha256) }
     suspend fun updateConversationWorkspace(conversationId: String, workspaceRoot: String, configuration: Config? = config): Pair<String, Boolean> =
         withConfig(configuration) { webHostApi.updateConversationWorkspace(it.hostBaseUrl, it.token, conversationId, workspaceRoot, it.pinnedCertificateSha256) }
+    suspend fun mutateQueue(conversationId: String, action: com.nola.data.remote.api.WebHostApiService.QueueAction,
+                            value: String, configuration: Config) =
+        webHostApi.mutateQueue(configuration.hostBaseUrl, configuration.token, conversationId, action, value, configuration.pinnedCertificateSha256)
+
     suspend fun getConversationRuntimeSnapshot(conversationId: String, configuration: Config? = config): ConversationRuntimeSnapshot =
         withConfig(configuration) { webHostApi.getConversationRuntimeSnapshot(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
     suspend fun patchConversationRuntimeState(conversationId: String, patch: ConversationControlPatch, configuration: Config? = config): ConversationRuntimeSnapshot =

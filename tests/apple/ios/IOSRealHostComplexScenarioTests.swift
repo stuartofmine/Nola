@@ -876,6 +876,17 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         XCTAssertEqual(snapshot.control.permissionProfile, "cautious")
         XCTAssertEqual(snapshot.control.reasoningEffort, "high")
 
+        let queue = AppleConversationQueue.remote(try WebAgentProvider.makeEndpoint(baseURL: baseURL, token: cfg.token))
+        let queued = try await queue.apply(.enqueue("保留队列内容"), to: remoteConvID)
+        let item = try XCTUnwrap(queued.item)
+        let reloadedQueue = try await queue.load(remoteConvID)
+        XCTAssertEqual(reloadedQueue.first?.id, item.id)
+        let steered = try await queue.apply(.steer(item.id), to: remoteConvID)
+        XCTAssertEqual(steered.queuedMessages.first?.mode, "steer")
+        let removed = try await queue.apply(.remove(item.id), to: remoteConvID)
+        XCTAssertTrue(removed.removed)
+        XCTAssertTrue(removed.queuedMessages.isEmpty)
+
         // 4. Turn 1: Send transcoded real HEIC->JPEG attachment over AES-GCM to live Host -> strict vision model server
         // (If HEIC had not been transcoded, the strict model server rejects with HTTP 400!)
         let jpegB64 = normalized.data.base64EncodedString()

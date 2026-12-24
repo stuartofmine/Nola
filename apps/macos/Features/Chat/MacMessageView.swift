@@ -206,6 +206,7 @@ struct MacMessageView: View {
                     // phrases have finished arriving at the view.
                     animateNewNodes: !presentation.isComplete,
                     contentIsFinal: presentation.isComplete,
+                    animatesInitialContent: !MacTranscriptScrollActivity.isScrolling(in: conversationID),
                     mutableNodeID: presentation.mutableTextNode?.id
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)

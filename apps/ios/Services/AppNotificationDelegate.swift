@@ -18,7 +18,7 @@ public final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDe
     // Present notifications as banners/sounds even when app is foreground
     public func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         // Debug: log willPresent invocation to help diagnose missing banners
-        NSLog("[AppNotificationDelegate] willPresent notification id=%@ userInfo=%@", notification.request.identifier, String(describing: notification.request.content.userInfo))
+        Logger.shared.log(.debug, "AppNotificationDelegate", "willPresent")
         completionHandler([.banner, .sound, .badge])
     }
 
@@ -34,7 +34,7 @@ public final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDe
             info[key] = v
         }
         // Debug: log didReceive so we can verify taps are forwarded
-        NSLog("[AppNotificationDelegate] didReceive response id=%@ action=%@ userInfo=%@", response.notification.request.identifier, response.actionIdentifier, String(describing: response.notification.request.content.userInfo))
+        Logger.shared.log(.debug, "AppNotificationDelegate", "didReceive")
         NotificationCenter.default.post(name: NSNotification.Name("com.nola.notification.response"), object: nil, userInfo: info)
         completionHandler()
     }

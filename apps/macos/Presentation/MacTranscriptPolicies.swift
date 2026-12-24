@@ -32,24 +32,23 @@ final class MacTranscriptViewportStore {
 
 @MainActor
 enum MacTranscriptScrollActivity {
-    private static var activeCount = 0
-    private static var scrollEndCallbacks: [() -> Void] = []
-    static var isScrolling: Bool { activeCount > 0 }
-    static func increment() { activeCount += 1 }
-    static func decrement() {
-        let wasScrolling = activeCount > 0
-        activeCount = max(0, activeCount - 1)
-        if wasScrolling && activeCount == 0 && !scrollEndCallbacks.isEmpty {
-            let callbacks = scrollEndCallbacks
-            scrollEndCallbacks.removeAll(keepingCapacity: true)
-            for callback in callbacks { callback() }
-        }
+    private static var gestures: [String: Int] = [:]
+    static var isScrolling: Bool { !gestures.isEmpty }
+    static func isScrolling(in id: String) -> Bool { gestures[id] != nil }
+    static func begin(_ id: String) { gestures[id, default: 0] += 1 }
+    static func end(_ id: String) {
+        guard let count = gestures[id] else { return }
+        if count == 1 { gestures.removeValue(forKey: id) }
+        else { gestures[id] = count - 1 }
     }
-    static func whenScrollEnds(_ action: @escaping () -> Void) {
-        if !isScrolling {
-            action()
-        } else {
-            scrollEndCallbacks.append(action)
+
+    /// Coalesce only presentation work. Keep a bounded cadence during long
+    /// gestures and resume within one frame of release without queuing callbacks.
+    static func yieldToScroll(in id: String) async throws {
+        guard isScrolling(in: id) else { return }
+        let deadline = ContinuousClock.now + .milliseconds(240)
+        while isScrolling(in: id), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(12))
         }
     }
 }
@@ -94,23 +93,25 @@ final class MacTranscriptScrollController {
     private func setScrolling(_ active: Bool) {
         guard isActivelyScrolling != active else { return }
         isActivelyScrolling = active
+        Logger.shared.log(.debug, "MacTranscript", active ? "Scroll began" : "Scroll ended",
+                          metadata: ["conversationId": conversationID, "phase": String(describing: intent)])
         if active {
-            MacTranscriptScrollActivity.increment()
+            MacTranscriptScrollActivity.begin(conversationID)
         } else {
-            MacTranscriptScrollActivity.decrement()
+            MacTranscriptScrollActivity.end(conversationID)
         }
     }
 
     func reset(conversationID: String, viewportStore: MacTranscriptViewportStore? = nil) {
         guard self.conversationID != conversationID else { return }
         saveViewport()
+        setScrolling(false)
         self.viewportStore = viewportStore
         self.conversationID = conversationID
         generation &+= 1
         let snapshot = viewportStore?.snapshot(for: conversationID)
         setIntent(snapshot?.followsLatest == false ? .reading : .latest)
         userInteracting = false
-        setScrolling(false)
         animatesNextReconcile = false
         programmaticAnimationGeneration = nil
         readingAnchor = snapshot.flatMap { value in value.messageID.map { Anchor(messageID: $0, offset: value.offset) } }

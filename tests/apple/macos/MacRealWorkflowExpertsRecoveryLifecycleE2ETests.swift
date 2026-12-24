@@ -193,6 +193,96 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         }
     }
 
+    func testStreamingTranscriptScroll() async throws {
+        guard let address = ProcessInfo.processInfo.environment["NOLA_SCROLL_PORT"], let portNumber = UInt16(address) else {
+            throw XCTSkip("Requires the local StrictVisionToolModelServer on NOLA_SCROLL_PORT")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (port, model) = try openWorkspace(root: root, databaseURL: root.appendingPathComponent("scroll.db"))
+        defer { if model.isRunning { model.stop() }; model.presentationDidDetach() }
+        let connections = MacModelConnectionService(application: port)
+        let connection = try connections.create(name: "Scroll", endpoint: "http://127.0.0.1:\(portNumber)/v1",
+            wireProtocol: MacModelWireProtocol.chatCompletions.rawValue, secret: "local-e2e")
+        let catalog = try await connections.discover(connection)
+        let option = try XCTUnwrap(catalog.document.catalog?.models.first { $0.model_id == "e2e-vision-pro" })
+        try connections.enable(catalog, modelIDs: [option.id])
+        model.newConversation()
+        await model.loadSelectedConversationIfNeeded()
+        model.selectModel(try XCTUnwrap(model.configuredModelOptions.first { $0.modelID == option.model_id }))
+        try await model.waitForModelConfigurationCommit()
+        let host = NSHostingView(rootView: RecoveryCanvas(workspace: model))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        func transcript(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.bounds.height > 300,
+               (scroll.documentView?.bounds.height ?? 0) > scroll.bounds.height + 500 { return scroll }
+            for child in view.subviews { if let found = transcript(child) { return found } }
+            return nil
+        }
+        model.draft = "[E2E_SCROLL_STREAM]"
+        model.send()
+        let deadline = ContinuousClock.now + .seconds(30)
+        while transcript(host) == nil && ContinuousClock.now < deadline && model.isRunning {
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        let scroll = try XCTUnwrap(transcript(host))
+        XCTAssertTrue(model.isRunning)
+        try await Task.sleep(for: .milliseconds(1200))
+        let start = scroll.documentVisibleRect.minY
+        var distance: CGFloat = 0
+        var scrollingFrames = 0
+        let center = window.convertPoint(toScreen: scroll.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil))
+        let location = CGPoint(x: center.x, y: (NSScreen.screens.first?.frame.height ?? 0) - center.y)
+        let initialSequence = model.selectedMessages.last?.journalReference?.cursor.sequence
+        var revisions = Set<String>()
+        var intervals = [Double]()
+        var last = ProcessInfo.processInfo.systemUptime
+        for frame in 0...120 {
+            let delta: Int32 = frame == 120 ? 0 : (frame % 40 < 24 ? 8 : -6)
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                wheel1: delta, wheel2: 0, wheel3: 0))
+            event.location = location
+            event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(delta))
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: Double(delta))
+            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: frame == 0 ? 1 : frame == 120 ? 4 : 2)
+            scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+            // Drive the clip view deterministically even in an occluded test window.
+            let origin = scroll.contentView.bounds.origin
+            scroll.contentView.scroll(to: NSPoint(x: origin.x, y: origin.y - CGFloat(delta)))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            window.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(16))
+            if let sequence = model.selectedMessages.last?.journalReference?.cursor.sequence { revisions.insert(sequence) }
+            if MacTranscriptScrollActivity.isScrolling { scrollingFrames += 1 }
+            distance = max(distance, abs(scroll.documentVisibleRect.minY - start))
+            let now = ProcessInfo.processInfo.systemUptime
+            intervals.append((now - last) * 1000)
+            last = now
+        }
+        print("SCROLL revisions=\(revisions.count) start=\(start) distance=\(distance) active=\(scrollingFrames) samples=\(intervals.count) p95_ms=\(intervals.sorted()[114]) max_ms=\(intervals.max() ?? 0) over33=\(intervals.filter { $0 > 33 }.count)")
+        XCTAssertNotEqual(initialSequence, model.selectedMessages.last?.journalReference?.cursor.sequence)
+        XCTAssertGreaterThan(distance, 10)
+        XCTAssertGreaterThan(scrollingFrames, 90)
+        // Allow one in-flight read and boundary updates around the gesture.
+        XCTAssertLessThanOrEqual(revisions.count, Int(ceil(intervals.reduce(0, +) / 200)) + 3)
+        XCTAssertFalse(MacTranscriptScrollActivity.isScrolling(in: try XCTUnwrap(model.selectedConversationID)))
+        while model.isRunning && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertFalse(model.isRunning)
+        let reference = try XCTUnwrap(model.selectedMessages.last(where: { $0.role == .assistant })?.journalReference)
+        let parts = try await MacJournalTextRead.parts(reference)
+        let part = try XCTUnwrap(parts.last { $0.bodies.contains { $0.field == "markdown" } })
+        let body = try XCTUnwrap(part.bodies.first { $0.field == "markdown" })
+        let range = try await MacJournalTextRead.range(reference, partID: part.part_id, content: body, offset: "0")
+        XCTAssertTrue(range.text.contains("Section 399"))
+    }
+
     func testReopenStreamingConversationStopAndSendDraft() async throws {
         let config = try loadRealLLMConfig()
         setenv("NOLA_REAL_LLM_E2E", "1", 1)

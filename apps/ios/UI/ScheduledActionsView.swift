@@ -18,7 +18,7 @@ struct ScheduledActionsView: View {
     @State private var selectedFilter: ScheduledActionFilter = .all
     @State private var editingSource: URLDataSource? = nil
 
-    private var enabledCount: Int { scheduledActions.filter { $0.source.enabled }.count }
+    @State private var overviewRevision = 0
 
     init(embedded: Bool = false) { self.embedded = embedded }
 
@@ -52,6 +52,7 @@ struct ScheduledActionsView: View {
         }
         .onDisappear {
             loadRunsTask?.cancel()
+            overviewRevision &+= 1
             loadRunsTask = nil
         }
     }
@@ -62,7 +63,13 @@ struct ScheduledActionsView: View {
     }
 
     private var pageContent: some View {
-        NolaPage {
+        let scheduledActions = self.scheduledActions
+        let enabledCount = scheduledActions.filter { $0.source.enabled }.count
+        let attentionCount = scheduledActions.filter {
+            $0.latestRun.map { ScheduledActionRunText.statusCategory($0.status) == .issues } ?? false
+        }.count
+        let visibleScheduledActions = filteredActions(scheduledActions)
+        return NolaPage {
             if !embedded {
                 NolaPageHeader(title: NSLocalizedString("scheduled.actions.redesigned.title", value: "Automation & Scheduling", comment: "Scheduled actions redesigned page title"))
             }
@@ -155,13 +162,7 @@ struct ScheduledActionsView: View {
         var id: UUID { source.id }
     }
 
-    private var attentionCount: Int {
-        scheduledActions.filter { entry in
-            entry.latestRun.map { ScheduledActionRunText.statusCategory($0.status) == .issues } ?? false
-        }.count
-    }
-
-    private var visibleScheduledActions: [ScheduledActionEntry] {
+    private func filteredActions(_ scheduledActions: [ScheduledActionEntry]) -> [ScheduledActionEntry] {
         let normalizedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return scheduledActions.filter { entry in
             let matchesQuery = normalizedQuery.isEmpty
@@ -183,11 +184,12 @@ struct ScheduledActionsView: View {
     private var scheduledActions: [ScheduledActionEntry] {
         _ = refreshNonce
         guard let fetcher = container.urlFetcher else { return [] }
+        let now = Date()
         return fetcher.sources
             .filter(\.isScheduledAutomation)
             .map { src in
                 ScheduledActionEntry(
-                    source: src, nextRun: nextExecutionDate(for: src),
+                    source: src, nextRun: nextExecutionDate(for: src, now: now),
                     latestRun: latestRunsByActionId[src.id.uuidString],
                     latestSummary: latestSummaryByActionId[src.id.uuidString]
                 )
@@ -215,6 +217,9 @@ struct ScheduledActionsView: View {
 
     @MainActor
     private func loadLatestRuns() async {
+        guard !Task.isCancelled else { return }
+        overviewRevision &+= 1
+        let revision = overviewRevision
         guard let storage = container.localJSONStorage else {
             latestRunsByActionId = [:]
             latestSummaryByActionId = [:]
@@ -223,11 +228,11 @@ struct ScheduledActionsView: View {
         }
         do {
             let overview = try await Task.detached(priority: .utility) { try storage.scheduledOverview() }.value
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, revision == overviewRevision else { return }
             (latestRunsByActionId, latestSummaryByActionId) = overview
             latestRunsError = nil
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, revision == overviewRevision else { return }
             latestRunsError = error.localizedDescription
         }
     }

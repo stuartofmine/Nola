@@ -9,38 +9,27 @@
 //
 import SwiftUI
 
-@MainActor
-private enum ScheduledActionRunsCache {
-    static var byKey: [String: [LocalJSONStorage.ScheduledActionRunRecord]] = [:]
-
-    static func key(for actionId: String?) -> String {
-        actionId ?? "__all__"
-    }
-}
-
 struct ScheduledActionRunsView: View {
     @EnvironmentObject var container: ServiceContainer
 
     private let actionId: String?
     private let titleOverride: String?
 
-    @State private var runs: [LocalJSONStorage.ScheduledActionRunRecord]
-    @State private var hasLoadedOnce: Bool
+    @State private var runs: [LocalJSONStorage.ScheduledActionRunRecord] = []
+    @State private var hasLoadedOnce = false
+    @State private var readRevision = 0
     @State private var loadError: String? = nil
-    @State private var isLoading: Bool = false
     @State private var searchText = ""
     @State private var selectedFilter: ScheduledRunFilter = .all
 
     init(actionId: String? = nil, titleOverride: String? = nil) {
         self.actionId = actionId
         self.titleOverride = titleOverride
-        let cached = ScheduledActionRunsCache.byKey[ScheduledActionRunsCache.key(for: actionId)]
-        _runs = State(initialValue: cached ?? [])
-        _hasLoadedOnce = State(initialValue: cached != nil)
     }
 
     var body: some View {
-        List {
+        let visibleRuns = self.visibleRuns
+        return List {
             if !runs.isEmpty {
                 Section {
                     ScheduledRunsSummary(
@@ -72,7 +61,7 @@ struct ScheduledActionRunsView: View {
                 .listRowSeparatorTint(DesignTokens.borderColor)
             }
 
-            if isLoading && runs.isEmpty && !hasLoadedOnce {
+            if !hasLoadedOnce && loadError == nil {
                 Section {
                     HStack(spacing: 10) {
                         ProgressView()
@@ -94,7 +83,7 @@ struct ScheduledActionRunsView: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowBackground(Color.clear)
                 }
-            } else if visibleRuns.isEmpty {
+            } else if !runs.isEmpty && visibleRuns.isEmpty {
                 Section {
                     NolaCard {
                         NolaInlineEmptyState(
@@ -138,12 +127,13 @@ struct ScheduledActionRunsView: View {
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: NSLocalizedString("scheduled.runs.filter.search", value: "Search run history", comment: "Search scheduled run history")
         )
-        .task {
+        .task(id: actionId) {
             await reload()
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaScheduledActionRunsUpdated)) { _ in
             Task { await reload() }
         }
+        .onDisappear { readRevision &+= 1 }
         .refreshable {
             await reload()
         }
@@ -164,21 +154,25 @@ struct ScheduledActionRunsView: View {
 
     @MainActor
     private func reload() async {
-        guard !isLoading else { return }
-        isLoading = true
-        defer { isLoading = false }
+        guard !Task.isCancelled else { return }
+        readRevision &+= 1
+        let revision = readRevision
+        let owner = actionId
 
         do {
             guard let storage = container.localJSONStorage else {
                 loadError = NSLocalizedString("scheduled_actions.history.unavailable", value: "Run history is unavailable. Retry when local storage is ready.", comment: "Missing run history storage")
                 return
             }
-            let all = try storage.getScheduledActionRuns(limit: 200, actionId: actionId)
+            let all = try await Task.detached(priority: .userInitiated) {
+                try storage.getScheduledActionRuns(limit: 200, actionId: owner)
+            }.value
+            guard !Task.isCancelled, revision == readRevision else { return }
             runs = all
             hasLoadedOnce = true
-            ScheduledActionRunsCache.byKey[ScheduledActionRunsCache.key(for: actionId)] = all
             loadError = nil
         } catch {
+            guard !Task.isCancelled, revision == readRevision else { return }
             loadError = error.localizedDescription
         }
     }

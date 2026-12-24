@@ -154,6 +154,16 @@ class RealHostComplexScenarioE2ETest {
             assertEquals("cautious", snap1.control.permissionProfile)
             assertEquals("medium", snap1.control.reasoningEffort)
 
+            val queued = api.mutateQueue(hostUrl, mobileToken, remoteConvId, WebHostApiService.QueueAction.Enqueue, "保留队列内容", "")
+            val item = requireNotNull(queued.item)
+            val reloaded = api.getConversationRuntimeSnapshot(hostUrl, mobileToken, remoteConvId)
+            assertEquals(item.id, reloaded.queuedMessages.single().id)
+            val steered = api.mutateQueue(hostUrl, mobileToken, remoteConvId, WebHostApiService.QueueAction.Steer, item.id, "")
+            assertEquals("steer", steered.queuedMessages.single().mode)
+            val removed = api.mutateQueue(hostUrl, mobileToken, remoteConvId, WebHostApiService.QueueAction.Remove, item.id, "")
+            assertTrue(removed.removed)
+            assertTrue(removed.queuedMessages.isEmpty())
+
             // Turn 1: Real extracted XLSX content + real AES-GCM encrypted SSE streaming via production `v2StreamMessage`
             val turn1Events = api.v2StreamMessage(
                 hostBaseUrl = hostUrl,
