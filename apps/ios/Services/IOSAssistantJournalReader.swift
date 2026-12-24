@@ -49,7 +49,7 @@ enum IOSLocalJournalWindowAdmission {
             try Task.checkCancellation()
             guard isCurrent() else { return nil }
             guard let window = loaded,
-                  window.projection.conversationID == cursor.identity.conversation_id else {
+                  IOSCommittedAssistantProjection.sameConversation(window.projection.conversationID, cursor.identity.conversation_id) else {
                 throw IOSApplicationRuntimeError.rejected("Journal metadata has a foreign conversation owner")
             }
             if let message = window.projection.messages.first(where: { $0.messageID == cursor.identity.assistant_message_id }) {

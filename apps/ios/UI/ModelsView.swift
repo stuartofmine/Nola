@@ -91,9 +91,9 @@ struct ModelsView: View {
                 sourceTabButton(2, title: mLoc("model.center.host_models", "Host"))
             }
             .padding(3)
-            .background(Capsule().fill(DesignTokens.rowFillColor).overlay { Capsule().strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75) })
+            .hubGlass(in: Capsule(), showShadow: false)
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 10)
-            .overlay(alignment: .bottom) { Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5) }
+            .overlay(alignment: .bottom) { Rectangle().fill(IOSHubPalette.hairline(colorScheme)).frame(height: 0.5) }
             Group {
                 switch sourceTab {
                 case 0: apiContent
@@ -115,9 +115,9 @@ struct ModelsView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(DesignTokens.backgroundColor.ignoresSafeArea())
+        .background(IOSHubPalette.canvas(colorScheme).ignoresSafeArea())
         .navigationTitle(L10n.modelsTitle).navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(DesignTokens.backgroundColor, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(IOSHubPalette.canvas(colorScheme), for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button {
@@ -232,7 +232,6 @@ struct ModelsView: View {
             }
             if let statusMessage, !statusMessage.isEmpty { statusBanner(statusMessage, isError: statusIsError) }
             if let messaging = hostAgentSettings?.messaging { hostMessagingCard(messaging) }
-            IOSSubagentRoutingSection(runtime: container.applicationRuntime, models: models)
             if !models.isEmpty {
                 DisclosureGroup(isExpanded: $showsConfiguredModels) {
                     modelListSection(title: mLoc("model.center.local_models", "Local models"), items: localModels)

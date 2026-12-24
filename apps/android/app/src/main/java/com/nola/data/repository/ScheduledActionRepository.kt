@@ -44,9 +44,61 @@ class ScheduledActionRepositoryImpl @Inject constructor(
 
     override fun observeAll() = actionDao.observeAll()
     override fun observeLatestPerAction() = resultDao.observeLatestPerAction()
-    override suspend fun getAll(): List<ScheduledActionEntity> = actionDao.getAll()
-    override suspend fun getById(id: String): ScheduledActionEntity? = actionDao.getById(id)
+    override suspend fun getAll(): List<ScheduledActionEntity> = withContext(Dispatchers.IO) {
+        syncFromCoreDefinitions()
+        actionDao.getAll()
+    }
+    override suspend fun getById(id: String): ScheduledActionEntity? = withContext(Dispatchers.IO) {
+        syncFromCoreDefinitions()
+        actionDao.getById(id)
+    }
     private val definitionWrites = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Reconcile Android's local Room cache with authoritative Rust Core automation definitions
+     * so automations created, edited, toggled, or deleted on other surfaces converge cleanly.
+     */
+    private suspend fun syncFromCoreDefinitions() {
+        val coreDefs = runCatching { applicationRuntime.listAutomationDefinitions() }.getOrNull() ?: return
+        if (coreDefs.isEmpty()) return
+        val existingById = actionDao.getAll().associateBy { it.id }
+        val activeCoreIds = mutableSetOf<String>()
+        for (def in coreDefs) {
+            val deletedAt = def["deleted_at_ms"]
+            if (deletedAt != null && deletedAt !is kotlinx.serialization.json.JsonNull) continue
+            val id = (def["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: continue
+            activeCoreIds += id
+            val name = (def["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: continue
+            val enabled = (def["enabled"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: true
+            val metaStr = (def["metadata_json"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            val meta = metaStr?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject }.getOrNull() }
+            val specObj = ((def["execution_spec"] as? kotlinx.serialization.json.JsonObject)?.get("spec") as? kotlinx.serialization.json.JsonObject)
+            val prompt = (specObj?.get("prompt") as? kotlinx.serialization.json.JsonPrimitive)?.content
+            val existing = existingById[id]
+            val synced = ScheduledActionEntity(
+                id = id,
+                localUserId = existing?.localUserId ?: "local",
+                name = name,
+                url = (meta?.get("url") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.url.orEmpty(),
+                format = (meta?.get("format") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.format ?: "briefing",
+                scheduleFrequency = (meta?.get("frequency") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.scheduleFrequency ?: "daily",
+                scheduledTimeIso = (meta?.get("scheduled_time") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.scheduledTimeIso ?: "09:00",
+                scheduledWeekday = (meta?.get("weekday") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull() ?: existing?.scheduledWeekday ?: 1,
+                timezone = (meta?.get("timezone") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.timezone ?: java.util.TimeZone.getDefault().id,
+                cron = (meta?.get("cron") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: existing?.cron,
+                userPrompt = prompt ?: existing?.userPrompt,
+                enabled = enabled,
+                createdAt = (def["created_at_ms"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: existing?.createdAt ?: System.currentTimeMillis(),
+                notifyChannelId = (meta?.get("notify_channel_id") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    ?: (meta?.get("notifyChannelId") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    ?: existing?.notifyChannelId,
+            )
+            if (existing != synced) actionDao.upsert(synced)
+        }
+        for (staleId in existingById.keys - activeCoreIds) {
+            actionDao.deleteById(staleId)
+        }
+    }
 
     override suspend fun create(action: ScheduledActionEntity) = definitionWrites.withLock { save(action) }
 

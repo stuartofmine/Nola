@@ -58,6 +58,7 @@ impl CoreAgentTurnPump {
         req_json: &Value,
     ) -> Result<Self, String> {
         crate::execution_backends::ensure_external_expert_runner_registered();
+        crate::execution_backends::hydrate_external_provider_env_policies(&store);
         let parsed = parse_turn_request(&store, req_json)?;
         let cancel = Arc::new(AtomicBool::new(false));
         let pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>> = Arc::new(Mutex::new(BTreeMap::new()));
@@ -112,7 +113,9 @@ impl CoreAgentTurnPump {
             return json!({"ok": false, "error": "missing request_id"});
         };
         if self.cancel.load(Ordering::Acquire)
-            || payload.get("conversation_id").is_some_and(|id| id != &self.conversation_id)
+            || payload.get("conversation_id").is_some_and(|id| {
+                id.as_str().is_none_or(|s| !s.eq_ignore_ascii_case(&self.conversation_id))
+            })
         {
             return json!({"ok": false, "error": "inactive_request_owner"});
         }
@@ -390,7 +393,8 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     if prompt.trim().is_empty() && media.is_empty() && attachments.is_empty() {
         return Err("missing non-empty 'prompt'".into());
     }
-    let conversation_id = obj.str_non_empty(&["conversation_id", "session_id"]).map(ToString::to_string).unwrap_or_else(new_id);
+    let raw_conversation_id = obj.str_non_empty(&["conversation_id", "session_id"]).map(ToString::to_string).unwrap_or_else(new_id);
+    let conversation_id = crate::daemon::resolve_canonical_session_id(store, &raw_conversation_id);
     let run_id = obj.str_non_empty(&["run_id"]).map(ToString::to_string).unwrap_or_else(new_id);
     let user_message_id = obj.str_non_empty(&["user_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:user"));
     let assistant_message_id = obj.str_non_empty(&["assistant_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:assistant"));
@@ -426,6 +430,16 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             id: "nola_visual_guidance".into(),
             text: crate::config::VISUAL_DIAGRAM_GUIDANCE.trim_end().to_string(),
         });
+    }
+    if !frozen_system_blocks.iter().any(|b| b.id.starts_with("bot_context:")) {
+        if let Some(block) = crate::web_api::conversation_bot_context_block(store, &conversation_id) {
+            frozen_system_blocks.push(block);
+        }
+    }
+    if !frozen_system_blocks.iter().any(|b| b.id == "conversation_knowledge") {
+        if let Some(block) = crate::web_api::conversation_knowledge_block(store, &conversation_id) {
+            frozen_system_blocks.push(block);
+        }
     }
 
     let (is_local_host_model, route) = parse_route_config(store, obj.get("route"))?;
@@ -647,9 +661,29 @@ fn run_agent_turn_worker(
     policy.profile = req.permission_profile;
     let hooks = crate::web_api::load_configured_hooks(&store, &effective_workspace_root, user_home.as_deref(), policy.workspace_trusted);
 
+    let mut frozen_system_blocks = req.frozen_system_blocks.clone();
+    if !frozen_system_blocks.iter().any(|b| b.id == "conversation_goal") {
+        if let Some(block) = crate::web_api::conversation_goal_block(&store, &req.conversation_id) {
+            frozen_system_blocks.push(block);
+        }
+    }
+    if !frozen_system_blocks.iter().any(|b| b.conversation_source_id().is_some()) {
+        let discloses_to_cloud = !req.is_local_host_model;
+        frozen_system_blocks.extend(nola_modules::source_access::conversation_source_blocks(
+            &store,
+            &req.conversation_id,
+            discloses_to_cloud,
+        ));
+    }
+    if !frozen_system_blocks.iter().any(|b| b.id == "available_subagent_experts") {
+        if let Some(block) = crate::web_api::available_subagent_experts_block(&suite) {
+            frozen_system_blocks.push(block);
+        }
+    }
+
     let run_cfg = AgentRunConfig {
         session_id: Some(req.conversation_id.clone()), resume: req.resume, route: req.route.clone(),
-        frozen_system_blocks: req.frozen_system_blocks.clone(),
+        frozen_system_blocks,
         host_capabilities: HostCapabilities {
             interactive_user_input: req.enable_user_input_callback, network_allowed: req.network_allowed,
         },

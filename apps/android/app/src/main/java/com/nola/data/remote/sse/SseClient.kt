@@ -59,8 +59,11 @@ sealed class SseEvent {
         val requestId: String, val tool: String, val reason: String, val arguments: JsonElement? = null,
         val safeReviewText: String? = null, val supportsIntervention: Boolean = false,
         val allowSessionGrant: Boolean = false, val suggestedPrefix: String? = null,
+        val riskLevel: String? = null,
     ) : V2()
+    data class V2PermissionResolved(val requestId: String) : V2()
     data class V2UserQuestion(val requestId: String, val question: String, val options: List<String> = emptyList()) : V2()
+    data class V2UserQuestionResolved(val requestId: String) : V2()
     data class V2ExpertReply(val roomId: String = "", val expertId: String = "", val expertName: String = "", val role: String = "", val content: String = "") : V2()
     data object V2StreamReset : V2()
     data class V2TaskSnapshot(val conversationId: String, val cursor: Long = 0L, val payload: JsonObject = JsonObject(emptyMap())) : V2()
@@ -246,10 +249,14 @@ private fun decodeV2AgentEvent(e: JsonObject): SseEvent? {
         "ui_surface" -> e.obj("snapshot")?.let(SseEvent::V2UiSurface)
         "permission_requested" -> SseEvent.V2PermissionRequested(
             e.str("request_id").orEmpty(), e.str("tool").orEmpty(), e.str("reason").orEmpty(), e["arguments"],
-            e.str("safe_review_text"), e.bool("supports_intervention") ?: false, e.str("allow_session_grant") == "true",
+            e.str("safe_review_text"), e.bool("supports_intervention") ?: false,
+            e.bool("allow_session_grant") ?: (e.str("allow_session_grant") == "true"),
             e.str("suggested_prefix")?.trim()?.takeIf { it.isNotEmpty() },
+            e.str("risk_level")?.trim()?.takeIf { it.isNotEmpty() },
         )
+        "permission_resolved" -> SseEvent.V2PermissionResolved(e.str("request_id").orEmpty())
         "user_question" -> SseEvent.V2UserQuestion(e.str("request_id").orEmpty(), e.str("question").orEmpty(), e.arr("options")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList())
+        "user_question_resolved" -> SseEvent.V2UserQuestionResolved(e.str("request_id").orEmpty())
         "stream_reset" -> SseEvent.V2StreamReset
         "expert_reply" -> SseEvent.V2ExpertReply(e.str("room_id").orEmpty(), e.str("expert_id").orEmpty(), e.str("expert_name").orEmpty(), e.str("role").orEmpty(), e.str("content").orEmpty())
         "task_snapshot" -> SseEvent.V2TaskSnapshot(convId(), (e.long("cursor") ?: 0L).coerceAtLeast(0L), e)

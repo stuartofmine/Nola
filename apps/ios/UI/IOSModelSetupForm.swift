@@ -44,18 +44,42 @@ struct IOSModelSetupForm: View {
         let endpoint: String
         let wire: String
         let defaultName: String
+        let suggestedModels: [String]
     }
 
     private var presets: [ProviderPreset] {
         [
-            .init(id: "openai", title: "OpenAI", endpoint: "https://api.openai.com/v1", wire: "responses", defaultName: "OpenAI"),
-            .init(id: "anthropic", title: "Anthropic", endpoint: "https://api.anthropic.com", wire: "anthropic", defaultName: "Anthropic"),
-            .init(id: "gemini", title: "Google Gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta", wire: "gemini", defaultName: "Google Gemini"),
-            .init(id: "deepseek", title: "DeepSeek", endpoint: "https://api.deepseek.com/v1", wire: "chat_completions", defaultName: "DeepSeek"),
-            .init(id: "openrouter", title: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", wire: "chat_completions", defaultName: "OpenRouter"),
-            .init(id: "ollama", title: "Ollama", endpoint: "http://127.0.0.1:11434/v1", wire: "chat_completions", defaultName: "Ollama"),
-            .init(id: "custom", title: NSLocalizedString("model.setup.preset.custom", value: "Custom", comment: "Custom provider preset"), endpoint: "", wire: "chat_completions", defaultName: "")
+            .init(id: "openai", title: "OpenAI", endpoint: "https://api.openai.com/v1", wire: "responses", defaultName: "OpenAI", suggestedModels: ["gpt-5.4", "gpt-5.4-mini", "o3"]),
+            .init(id: "anthropic", title: "Anthropic", endpoint: "https://api.anthropic.com/v1", wire: "anthropic", defaultName: "Anthropic", suggestedModels: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-3-5"]),
+            .init(id: "gemini", title: "Google Gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta", wire: "gemini", defaultName: "Google Gemini", suggestedModels: ["gemini-2.5-pro", "gemini-2.5-flash"]),
+            .init(id: "deepseek", title: "DeepSeek", endpoint: "https://api.deepseek.com/v1", wire: "chat_completions", defaultName: "DeepSeek", suggestedModels: ["deepseek-chat", "deepseek-reasoner"]),
+            .init(id: "openrouter", title: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", wire: "chat_completions", defaultName: "OpenRouter", suggestedModels: ["openai/gpt-5.4", "anthropic/claude-sonnet-4.5"]),
+            .init(id: "ollama", title: "Ollama", endpoint: "http://127.0.0.1:11434/v1", wire: "chat_completions", defaultName: "Ollama", suggestedModels: ["llama3.2", "qwen2.5-coder:14b"]),
+            .init(id: "custom", title: NSLocalizedString("model.setup.preset.custom", value: "Custom", comment: "Custom provider preset"), endpoint: "", wire: "chat_completions", defaultName: "", suggestedModels: [])
         ]
+    }
+
+    private var selectedPreset: ProviderPreset? {
+        presets.first(where: { isPresetSelected($0) })
+    }
+
+    private var isZhLocale: Bool {
+        Locale.current.identifier.lowercased().hasPrefix("zh")
+    }
+
+    @ViewBuilder
+    private func stepPill(number: Int, title: String, active: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text("\(number)")
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(active ? (colorScheme == .dark ? Color.black : Color.white) : .secondary)
+                .frame(width: 18, height: 18)
+                .background(active ? DesignTokens.contentColor : Color.secondary.opacity(0.22), in: Circle())
+            Text(title)
+                .font(.caption.weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? .primary : .secondary)
+                .lineLimit(1)
+        }
     }
 
     private func isPresetSelected(_ preset: ProviderPreset) -> Bool {
@@ -97,9 +121,24 @@ struct IOSModelSetupForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
+            // 3-step visual progress bar
+            HStack(spacing: 6) {
+                let hasEndpoint = !draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let hasModel = !draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                stepPill(number: 1, title: isZhLocale ? "服务商" : "Provider", active: true)
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                stepPill(number: 2, title: isZhLocale ? "密钥" : "Key", active: hasEndpoint)
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                stepPill(number: 3, title: isZhLocale ? "模型" : "Model", active: hasModel)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
             VStack(alignment: .leading, spacing: 8) {
-                Text(NSLocalizedString("model.setup.presets", value: "Provider presets", comment: "Provider presets heading"))
-                    .font(.subheadline.weight(.medium))
+                Text("1. " + NSLocalizedString("model.setup.presets", value: "Provider presets", comment: "Provider presets heading"))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -136,6 +175,17 @@ struct IOSModelSetupForm: View {
                     }
                     .padding(.vertical, 2)
                 }
+            }
+
+            Text(isZhLocale ? "2. 填写接口地址与密钥" : "2. Endpoint & API Key")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+
+            field(NSLocalizedString("model.connections.name", comment: "Connection name"), focused: focusedField == .name) {
+                TextField(NSLocalizedString("model.setup.name_hint", value: "Optional connection name", comment: "Optional connection name"), text: $draft.name)
+                    .focused($focusedField, equals: .name)
+                    .submitLabel(.next).onSubmit { focusedField = .endpoint }
+                    .accessibilityIdentifier("model.setup.name")
             }
 
             field(NSLocalizedString("model.connections.endpoint", comment: "API address"), focused: focusedField == .endpoint) {
@@ -176,40 +226,125 @@ struct IOSModelSetupForm: View {
                     .accessibilityIdentifier("model.setup.key.toggle")
                 }
             }
-            field(NSLocalizedString("model.setup.model_id", value: "Default model ID", comment: "Default model ID"), focused: focusedField == .model) {
-                TextField(NSLocalizedString("model.setup.model_hint", value: "Model ID from your service", comment: "Model ID hint"), text: $draft.modelID)
-                    .focused($focusedField, equals: .model)
-                    .submitLabel(.done).onSubmit { focusedField = nil }
-                    .accessibilityIdentifier("model.setup.modelID")
-            }
-            HStack {
-                Button(action: discover) {
-                    Label(NSLocalizedString("model.setup.discover", value: "Discover models", comment: "Discover models"), systemImage: "magnifyingglass")
-                        .frame(minHeight: 44)
-                }.accessibilityIdentifier("model.setup.discover")
-                .disabled(discovering || draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy || draft.savedModel != nil)
-                if discovering {
-                    ProgressView()
-                    Button(NSLocalizedString("model.connections.cancel", comment: "Cancel discovery")) { cancelDiscovery() }
-                        .frame(minHeight: 44)
+            VStack(alignment: .leading, spacing: 10) {
+                Text(isZhLocale ? "3. 拉取或选择模型" : "3. Discover or Choose Model")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(isZhLocale
+                     ? "点击下方按钮自动拉取该接口支持的模型，或直接点选常用模型 / 手动输入模型 ID。"
+                     : "Tap Discover to fetch models automatically from this endpoint, or pick a suggested model below.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 10) {
+                    Button(action: discover) {
+                        HStack(spacing: 6) {
+                            if discovering {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "magnifyingglass")
+                            }
+                            Text(NSLocalizedString("model.setup.discover", value: "Discover models", comment: "Discover models"))
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 40)
+                    }
+                    .buttonStyle(NolaSecondaryButtonStyle())
+                    .accessibilityIdentifier("model.setup.discover")
+                    .disabled(discovering || draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy || draft.savedModel != nil)
+
+                    if discovering {
+                        Button(NSLocalizedString("model.connections.cancel", comment: "Cancel discovery")) { cancelDiscovery() }
+                            .frame(minHeight: 40)
+                    }
                 }
-            }
-            if !discoveredModels.isEmpty {
-                Picker(NSLocalizedString("model.setup.discovered", value: "Choose a discovered model", comment: "Choose a discovered model"), selection: $draft.modelID) {
-                    Text(NSLocalizedString("model.setup.choose", value: "Choose a model", comment: "Choose a model")).tag("")
-                    if !draft.modelID.isEmpty && !discoveredModels.contains(where: { $0.id == draft.modelID }) { Text(draft.modelID).tag(draft.modelID) }
-                    ForEach(discoveredModels, id: \.id) { Text($0.displayName).tag($0.id) }
+
+                if !discoveredModels.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(isZhLocale ? "已发现 \(discoveredModels.count) 个可用模型，点击选择：" : "\(discoveredModels.count) models discovered — tap to select:")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(discoveredModels, id: \.id) { item in
+                                    let isPicked = draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines) == item.id
+                                    Button {
+                                        draft.modelID = item.id
+                                    } label: {
+                                        Text(item.displayName)
+                                            .font(.footnote.weight(isPicked ? .semibold : .medium))
+                                            .foregroundStyle(isPicked ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                                            .padding(.horizontal, 12)
+                                            .frame(minHeight: 34)
+                                            .background(
+                                                isPicked
+                                                    ? (colorScheme == .dark ? Color.white.opacity(0.15) : DesignTokens.surfaceColor)
+                                                    : (colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.rowFillColor),
+                                                in: Capsule()
+                                            )
+                                            .overlay(
+                                                Capsule().strokeBorder(
+                                                    isPicked ? DesignTokens.focusBorderColor(for: colorScheme) : DesignTokens.hairlineBorderColor(for: colorScheme),
+                                                    lineWidth: isPicked ? 1.2 : 0.75
+                                                )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .accessibilityIdentifier("model.setup.discovered")
+                    }
+                } else if let suggested = selectedPreset?.suggestedModels, !suggested.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(isZhLocale ? "常用模型快选：" : "Popular models:")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(suggested, id: \.self) { modelID in
+                                    let isPicked = draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines) == modelID
+                                    Button {
+                                        draft.modelID = modelID
+                                    } label: {
+                                        Text(modelID)
+                                            .font(.footnote.weight(isPicked ? .semibold : .medium))
+                                            .foregroundStyle(isPicked ? DesignTokens.contentColor : DesignTokens.secondaryContentColor)
+                                            .padding(.horizontal, 12)
+                                            .frame(minHeight: 34)
+                                            .background(
+                                                isPicked
+                                                    ? (colorScheme == .dark ? Color.white.opacity(0.15) : DesignTokens.surfaceColor)
+                                                    : (colorScheme == .dark ? Color.white.opacity(0.05) : DesignTokens.rowFillColor),
+                                                in: Capsule()
+                                            )
+                                            .overlay(
+                                                Capsule().strokeBorder(
+                                                    isPicked ? DesignTokens.focusBorderColor(for: colorScheme) : DesignTokens.hairlineBorderColor(for: colorScheme),
+                                                    lineWidth: isPicked ? 1.2 : 0.75
+                                                )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
                 }
-                .disabled(busy || draft.savedModel != nil)
-                .accessibilityIdentifier("model.setup.discovered")
+
+                field(NSLocalizedString("model.setup.model_id", value: "Default model ID", comment: "Default model ID"), focused: focusedField == .model) {
+                    TextField(NSLocalizedString("model.setup.model_hint", value: "Model ID from your service", comment: "Model ID hint"), text: $draft.modelID)
+                        .focused($focusedField, equals: .model)
+                        .submitLabel(.done).onSubmit { focusedField = nil }
+                        .accessibilityIdentifier("model.setup.modelID")
+                }
             }
             DisclosureGroup(isExpanded: $showsAdvanced) {
                 VStack(alignment: .leading, spacing: 14) {
-                    field(NSLocalizedString("model.connections.name", comment: "Connection name"), focused: focusedField == .name) {
-                        TextField(NSLocalizedString("model.setup.name_hint", value: "Optional connection name", comment: "Optional connection name"), text: $draft.name)
-                            .focused($focusedField, equals: .name)
-                            .submitLabel(.done).onSubmit { focusedField = nil }
-                    }
                     field(NSLocalizedString("model.connections.protocol", comment: "Protocol")) {
                         Picker(NSLocalizedString("model.connections.protocol", comment: "Protocol"), selection: $draft.wire) {
                             Text(verbatim: "Chat Completions").tag("chat_completions")

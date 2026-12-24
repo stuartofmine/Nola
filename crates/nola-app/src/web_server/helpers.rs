@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use crate::config::{load_active_config, resolve_model_route};
 use crate::json_args::JsonValueExt;
-use crate::web_api::{ensure_source_store_epoch, load_conversation_knowledge, ms_to_rfc3339};
+use crate::web_api::{ensure_source_store_epoch, ms_to_rfc3339};
 use super::activity::build_goal_projection;
 use super::paired::collect_conversation_resources;
 
@@ -135,39 +135,15 @@ pub(super) fn collect_conversation_context_blocks(
             }
         }
     }
-    let knowledge = load_conversation_knowledge(store, conversation_id);
-    let (summary, key_points, wiki) = (knowledge.str_or(&["summary"], "").trim(), knowledge.str_or(&["keyPointsMarkdown"], "").trim(), knowledge.str_or(&["wikiMarkdown"], "").trim());
-    let mut k_parts = Vec::new();
-    if !summary.is_empty() { k_parts.push(format!("Summary:\n{summary}")); }
-    if !key_points.is_empty() && key_points != summary { k_parts.push(format!("Key Points:\n{key_points}")); }
-    if !wiki.is_empty() { k_parts.push(format!("Knowledge Notes:\n{wiki}")); }
-    if !k_parts.is_empty() {
-        extra.push(FrozenSystemBlock { id: "conversation_knowledge".into(), text: format!("[Conversation Knowledge]\n{}", k_parts.join("\n\n")) });
+    if let Some(block) = crate::web_api::conversation_bot_context_block(store, conversation_id) {
+        extra.push(block);
+    }
+    if let Some(block) = crate::web_api::conversation_knowledge_block(store, conversation_id) {
+        extra.push(block);
     }
     extra.extend(nola_modules::source_access::conversation_source_blocks(store, conversation_id, discloses_to_cloud));
-
-    let expert_lines: Vec<String> = suite.list_records::<Value>("expert_peer").unwrap_or_default().iter().filter_map(|exp| {
-        if matches!(exp.str_or(&["availability"], "active").to_ascii_lowercase().as_str(), "disabled" | "archived") { return None; }
-        if !exp.pointer("/defaults/subagentCallable").or_else(|| exp.get("subagent_callable")).and_then(Value::as_bool).unwrap_or(true) { return None; }
-        let (eid, name) = (exp.str_or(&["id"], "").trim(), exp.str_or(&["name"], "").trim());
-        if eid.is_empty() || name.is_empty() { return None; }
-        let desc = exp.str_any(&["description"]).map(str::trim).unwrap_or("");
-        let tools: Vec<&str> = exp.arr_any(&["allowed_tools"]).filter(|a| !a.is_empty())
-            .or_else(|| exp.pointer("/defaults/allowedTools").and_then(Value::as_array))
-            .map(|arr| arr.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        let mut meta = vec![format!("id={eid}")];
-        let backend = nola_engine::expert_executor::read_expert_backend(exp);
-        if !backend.eq_ignore_ascii_case("nola") { meta.push(format!("backend={backend}")); }
-        if let Some(model) = nola_engine::subagents::expert_model_override(exp) { meta.push(format!("model={model}")); }
-        meta.push(if tools.is_empty() { "tools: all default".into() } else { format!("tools: {}", tools.join(", ")) });
-        let meta_str = meta.join("; ");
-        Some(if desc.is_empty() { format!("- @{name} ({meta_str})") } else { format!("- @{name} ({meta_str}) — {desc}") })
-    }).collect();
-    if !expert_lines.is_empty() {
-        extra.push(FrozenSystemBlock {
-            id: "available_subagent_experts".into(),
-            text: format!("[Available Experts (Callable as Subagents)]\nYou can directly invoke any of these saved experts as a focused subagent via `delegate_expert` or `spawn_agent(expert=...)` when delegating specialized work helps the user's request:\n{}", expert_lines.join("\n")),
-        });
+    if let Some(block) = crate::web_api::available_subagent_experts_block(suite) {
+        extra.push(block);
     }
     extra.push(FrozenSystemBlock { id: "execution_targets_summary".into(), text: crate::config::execution_targets_prompt_summary(store) });
     extra

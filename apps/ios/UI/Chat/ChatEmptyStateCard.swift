@@ -104,12 +104,11 @@ struct ChatEmptyStateCard: View {
                         }
                         .fixedSize(horizontal: false, vertical: true)
                     }
-                    VStack(spacing: 0) {
+                    VStack(spacing: 10) {
                         ForEach(items) { item in
-                            if item.id != items.first?.id {
-                                Divider().padding(.leading, 34)
-                            }
                             suggestionButton(item, verticalCard: false)
+                                .padding(.horizontal, 14)
+                                .hubGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), showShadow: false)
                         }
                     }
                 }

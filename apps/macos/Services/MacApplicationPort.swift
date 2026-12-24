@@ -2069,3 +2069,264 @@ nonisolated final class MacApplicationPort:
     private static func makeEncoder() -> JSONEncoder { AppleApplicationJSONCodec.makeEncoder() }
     private static func makeDecoder() -> JSONDecoder { AppleApplicationJSONCodec.makeDecoder() }
 }
+
+nonisolated struct MacExternalTerminalSnapshot: Decodable, Sendable, Equatable {
+    let conversationID: String
+    let backend: String?
+    let workspace: String?
+    let commandPreview: String?
+    let externalSessionID: String?
+    let mode: String
+    let running: Bool
+    let exitCode: Int?
+    let screen: String?
+    let rawOutput: String?
+    let seq: UInt64
+
+    private enum CodingKeys: String, CodingKey {
+        case conversationID = "conversation_id"
+        case backend, workspace, mode, running, screen, seq
+        case commandPreview = "command_preview"
+        case externalSessionID = "external_session_id"
+        case exitCode = "exit_code"
+        case rawOutput = "raw_output"
+    }
+}
+
+nonisolated struct MacWorktreeFanoutMember: Decodable, Sendable, Identifiable, Equatable {
+    let conversationID: String
+    let label: String
+    let executionBackend: String
+    let modelID: String?
+    let expertID: String?
+    let worktreePath: String
+    let branch: String
+    let cleanedUp: Bool
+    let running: Bool
+    let filesChanged: Int
+    let insertions: Int
+    let deletions: Int
+    let dirtyFiles: Int
+    let latestReplyPreview: String
+
+    var id: String { conversationID }
+
+    private enum CodingKeys: String, CodingKey {
+        case conversationID = "conversation_id"
+        case label, branch, running
+        case executionBackend = "execution_backend"
+        case modelID = "model_id"
+        case expertID = "expert_id"
+        case worktreePath = "worktree_path"
+        case cleanedUp = "cleaned_up"
+        case filesChanged = "files_changed"
+        case insertions, deletions
+        case dirtyFiles = "dirty_files"
+        case latestReplyPreview = "latest_reply_preview"
+    }
+}
+
+nonisolated struct MacWorktreeFanoutGroup: Decodable, Sendable, Identifiable, Equatable {
+    let fanoutID: String
+    let parentConversationID: String?
+    let repoRoot: String
+    let baseOID: String
+    let prompt: String
+    let createdAtMs: Int64
+    let members: [MacWorktreeFanoutMember]
+
+    var id: String { fanoutID }
+
+    private enum CodingKeys: String, CodingKey {
+        case fanoutID = "fanout_id"
+        case parentConversationID = "parent_conversation_id"
+        case repoRoot = "repo_root"
+        case baseOID = "base_oid"
+        case prompt, members
+        case createdAtMs = "created_at_ms"
+    }
+}
+
+nonisolated struct MacWorktreeFanoutListResponse: Decodable, Sendable {
+    let fanouts: [MacWorktreeFanoutGroup]
+}
+
+nonisolated struct MacWorktreeFanoutTargetSpec: Encodable, Sendable {
+    let label: String
+    let execution_backend: String
+    let model_id: String?
+    let expert_id: String?
+}
+
+extension MacApplicationPort {
+    func externalTerminalSnapshot(conversationID: String) throws -> MacExternalTerminalSnapshot {
+        try executeRPC("external_terminal_snapshot", ["conversation_id": conversationID])
+    }
+
+    func externalTerminalTakeover(
+        conversationID: String,
+        backend: String,
+        workspace: String? = nil,
+        cols: Int = 120,
+        rows: Int = 32
+    ) throws -> MacExternalTerminalSnapshot {
+        var params: [String: (any Encodable)?] = [
+            "conversation_id": conversationID,
+            "backend": backend,
+            "cols": cols,
+            "rows": rows,
+        ]
+        if let workspace, !workspace.isEmpty { params["workspace"] = workspace }
+        return try executeRPC("external_terminal_takeover", params)
+    }
+
+    func externalTerminalInput(conversationID: String, input: String) throws -> MacExternalTerminalSnapshot {
+        try executeRPC("external_terminal_input", ["conversation_id": conversationID, "input": input])
+    }
+
+    func externalTerminalStop(conversationID: String) throws -> MacExternalTerminalSnapshot {
+        try executeRPC("external_terminal_stop", ["conversation_id": conversationID])
+    }
+
+    func worktreeFanoutCreate(
+        parentConversationID: String?,
+        repoRoot: String,
+        prompt: String,
+        targets: [MacWorktreeFanoutTargetSpec]
+    ) throws -> MacWorktreeFanoutGroup {
+        var params: [String: (any Encodable)?] = [
+            "repo_root": repoRoot,
+            "prompt": prompt,
+            "targets": targets,
+        ]
+        if let parentConversationID, !parentConversationID.isEmpty {
+            params["parent_conversation_id"] = parentConversationID
+        }
+        return try executeRPC("worktree_fanout_create", params)
+    }
+
+    func worktreeFanoutList(parentConversationID: String? = nil) throws -> [MacWorktreeFanoutGroup] {
+        var params: [String: (any Encodable)?] = [:]
+        if let parentConversationID, !parentConversationID.isEmpty {
+            params["parent_conversation_id"] = parentConversationID
+        }
+        let resp: MacWorktreeFanoutListResponse = try executeRPC("worktree_fanout_list", params)
+        return resp.fanouts
+    }
+
+    func worktreeFanoutCleanup(fanoutID: String, keepConversationID: String? = nil) throws -> MacWorktreeFanoutGroup {
+        var params: [String: (any Encodable)?] = ["fanout_id": fanoutID]
+        if let keepConversationID, !keepConversationID.isEmpty {
+            params["keep_conversation_id"] = keepConversationID
+        }
+        return try executeRPC("worktree_fanout_cleanup", params)
+    }
+
+    func botsList() throws -> [MacBotRecord] {
+        let resp: MacBotListResponse = try executeRPC("bots_list", [:])
+        return resp.bots
+    }
+
+    func botGet(botID: String) throws -> MacBotDetailResponse {
+        try executeRPC("bot_get", ["bot_id": botID])
+    }
+
+    func botUpsert(
+        id: String? = nil,
+        name: String,
+        description: String,
+        avatarColor: String?,
+        avatarImage: String? = nil,
+        workspacePath: String?,
+        executionBackend: String?,
+        modelOverride: String?,
+        reasoningEffort: String? = nil,
+        permissionProfile: String? = nil,
+        enabled: Bool = true,
+        mobileAccessible: Bool = false,
+        tags: [String] = []
+    ) throws -> MacBotDetailResponse {
+        var params: [String: (any Encodable)?] = [
+            "name": name,
+            "description": description,
+            "avatar_color": avatarColor,
+            "avatar_image": avatarImage ?? "",
+            "execution_backend": executionBackend,
+            "model_override": modelOverride,
+            "reasoning_effort": reasoningEffort,
+            "permission_profile": permissionProfile,
+            "enabled": enabled,
+            "mobile_accessible": mobileAccessible,
+            "tags": tags,
+        ]
+        if let id, !id.isEmpty { params["id"] = id }
+        if let workspacePath, !workspacePath.isEmpty { params["workspace_path"] = workspacePath }
+        return try executeRPC("bot_upsert", params)
+    }
+
+    func botDelete(botID: String) throws {
+        struct Ack: Decodable { let ok: Bool? }
+        let _: Ack = try executeRPC("bot_delete", ["bot_id": botID])
+    }
+
+    func botDocWrite(botID: String, doc: String, content: String) throws {
+        struct Ack: Decodable { let ok: Bool? }
+        let _: Ack = try executeRPC("bot_doc_write", ["bot_id": botID, "doc": doc, "content": content])
+    }
+
+    func botConversationCreate(botID: String, title: String? = nil) throws -> MacBotConversationResponse {
+        var params: [String: (any Encodable)?] = ["bot_id": botID]
+        if let title, !title.isEmpty { params["title"] = title }
+        return try executeRPC("bot_conversation_create", params)
+    }
+}
+
+nonisolated struct MacBotRecord: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let description: String
+    let avatar_color: String?
+    let avatar_image: String?
+    let workspace_path: String
+    let execution_backend: String?
+    let model_override: String?
+    let reasoning_effort: String?
+    let permission_profile: String?
+    let enabled: Bool
+    let mobile_accessible: Bool?
+    let tags: [String]?
+    let created_at_ms: Int64
+    let updated_at_ms: Int64
+
+    var isMobileAccessible: Bool { mobile_accessible ?? false }
+    var resolvedTags: [String] { tags ?? [] }
+}
+
+nonisolated struct MacBotWorkspaceDocs: Decodable, Equatable, Sendable {
+    var soul_md: String
+    var agents_md: String
+    var memory_md: String
+}
+
+nonisolated struct MacBotListResponse: Decodable, Sendable {
+    let bots: [MacBotRecord]
+}
+
+nonisolated struct MacBotRecentConversation: Decodable, Identifiable, Equatable, Sendable {
+    let conversation_id: String
+    let title: String
+    let updated_at_ms: Int64?
+    var id: String { conversation_id }
+}
+
+nonisolated struct MacBotDetailResponse: Decodable, Sendable {
+    let bot: MacBotRecord
+    let docs: MacBotWorkspaceDocs
+    let conversation_count: Int?
+    let recent_conversations: [MacBotRecentConversation]?
+}
+
+nonisolated struct MacBotConversationResponse: Decodable, Sendable {
+    let conversation_id: String
+    let workspace_root: String
+}

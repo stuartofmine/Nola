@@ -734,4 +734,179 @@ final class RealHostProductionScenariosE2ETests: XCTestCase {
 
         log("=== ALL 6 PRODUCTION CHAOS SCENARIOS PASSED 100% GREEN ===")
     }
+
+    @MainActor
+    func testRealOnDeviceBotConversationLifecycleAndModelPersistenceE2E() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nola-ios-bot-e2e-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("nola.sqlite")
+        let runtime = try IOSApplicationRuntime(databaseURL: dbURL)
+        let convStore = try LocalConversationStore(applicationRuntime: runtime)
+
+        // 1. Save a real remote model profile into the canonical SQLite store.
+        let profileID = "e2e-bot-remote-model"
+        let sourceJSON = #"{"baseURL":"https://api.example.com/v1","wireProtocol":"chat_completions"}"#
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        try runtime.upsertModelProfile(.init(
+            id: profileID,
+            displayName: "GPT 5.4 E2E",
+            provider: "openai",
+            modelName: "gpt-5.4",
+            runtime: "remote",
+            sourceJSON: sourceJSON,
+            parametersJSON: "{}",
+            selected: true,
+            enabled: true,
+            revision: 1,
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+            deletedAtMs: nil
+        ))
+        let available = try ModelSelectionManager.availableModels(using: runtime)
+        let model = try XCTUnwrap(available.first(where: { $0.id == profileID }), "Saved remote model must appear in availableModels")
+
+        // 2. Create a standalone on-device Bot with custom avatar image & dedicated model_override.
+        let tinyJPEG = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
+        nonisolated struct BotUpsertCmd: Encodable, Sendable {
+            let type = "bot_upsert"
+            let name: String
+            let description: String
+            let avatar_color: String
+            let avatar_image: String
+            let mobile_accessible = true
+            let model_override: String
+            let permission_profile = "workspace_auto"
+        }
+        nonisolated struct BotUpsertResp: Decodable, Sendable {
+            nonisolated struct Bot: Decodable, Sendable { let id: String; let name: String; let workspace_path: String }
+            let bot: Bot
+        }
+        let createdBot: BotUpsertResp = try await runtime.executeMutationAsync(BotUpsertCmd(
+            name: "ArchitectBot",
+            description: "Long-lived iOS Bot",
+            avatar_color: "blue",
+            avatar_image: tinyJPEG,
+            model_override: profileID
+        ))
+        let botID = createdBot.bot.id
+        XCTAssertTrue(FileManager.default.fileExists(atPath: createdBot.bot.workspace_path), "Bot workspace must be created inside writable iOS sandbox")
+
+        // 3. Create Bot conversation -> returns lowercase UUID string.
+        nonisolated struct BotConvCreateCmd: Encodable, Sendable { let type = "bot_conversation_create"; let bot_id: String }
+        nonisolated struct BotConvCreateResp: Decodable, Sendable { let conversation_id: String }
+        let createdConv: BotConvCreateResp = try await runtime.executeMutationAsync(BotConvCreateCmd(bot_id: botID))
+        let convUUID = try XCTUnwrap(UUID(uuidString: createdConv.conversation_id))
+        XCTAssertNotEqual(createdConv.conversation_id, convUUID.uuidString, "Verify lowercase Rust UUID vs uppercase Swift UUID")
+
+        // 4. Bind model via CoreConversationStore (exact same path as SettingsView.startConversation).
+        let defaultParams = ModelParametersStore.shared.loadParameters(for: model.id, isLocal: model.isLocal)
+        try convStore.selectConversationModel(conversationID: convUUID, model: model, initialParameters: defaultParams)
+
+        // 5. Load Conversation via CoreConversationStore (exact same path as ChatView.loadConversationState).
+        let loaded1 = try XCTUnwrap(convStore.getConversation(conversationId: convUUID))
+        XCTAssertEqual(loaded1.botIdentity?.id, botID, "Conversation.botIdentity.id must be populated")
+        XCTAssertEqual(loaded1.botIdentity?.name, "ArchitectBot", "Conversation.botIdentity.name must be populated")
+        XCTAssertEqual(loaded1.botIdentity?.avatarImage, tinyJPEG, "Conversation.botIdentity.avatarImage must be populated")
+        XCTAssertEqual(loaded1.botModelOverride, profileID, "Conversation.botModelOverride must be populated")
+        XCTAssertEqual(loaded1.selectedModelInfo?.id, profileID, "Conversation.selectedModelInfo must be populated")
+        XCTAssertNil(loaded1.modelUnavailableReason, "Conversation must not report modelUnavailableReason")
+
+        // 6. Verify conversation directory (list_root_conversations) carries live Bot avatar & name.
+        let dir1 = try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime)
+        let dirRow = try XCTUnwrap(dir1.first(where: { $0.id == convUUID }))
+        XCTAssertEqual(dirRow.botReplyIdentity?.id, botID)
+        XCTAssertEqual(dirRow.botReplyIdentity?.name, "ArchitectBot")
+        XCTAssertEqual(dirRow.botReplyIdentity?.avatarImage, tinyJPEG)
+
+        // 7. Run a REAL on-device CoreAgentTurnPump turn with UPPERCASE convUUID.uuidString
+        //    (exact same path as ChatManager+MessageExecution) then exit & re-enter via IOSOpeningHistory.read!
+        let pumpReq: [String: Any] = [
+            "conversation_id": convUUID.uuidString,
+            "run_id": "ios-bot-turn-1",
+            "user_message_id": "ios-u1",
+            "assistant_message_id": "ios-a1",
+            "prompt": "Hello ArchitectBot",
+            "resume": true,
+            "mobile_safe_builtins": true,
+            "publish_live_journal": true,
+            "persist_user_message": true,
+            "permission_profile": "workspace_auto",
+            "stream": true,
+            "route": ["mode": "local_host", "model": "local-e2e"],
+            "device_tools": []
+        ]
+        let pump = try XCTUnwrap(
+            runtime.withIntelligenceHandle { AppleCoreAgentTurnPump(application: $0, request: pumpReq) },
+            "AppleCoreAgentTurnPump must start for Bot conversation"
+        )
+        var sawCompleted = false
+        for _ in 0..<200 {
+            guard let ev = pump.poll(waitMs: 100), let kind = ev["kind"] as? String else { continue }
+            if kind == "local_model_request", let reqId = ev["request_id"] as? String {
+                XCTAssertTrue(pump.respond([
+                    "request_id": reqId,
+                    "conversation_id": convUUID.uuidString,
+                    "kind": "completed",
+                    "content": "ArchitectBot reporting in!",
+                    "stop_reason": "stop"
+                ]))
+            } else if kind == "turn_completed" {
+                sawCompleted = true
+                break
+            } else if kind == "turn_failed" {
+                XCTFail("CoreAgentTurnPump failed: \(ev)")
+                break
+            } else if kind == "eof" {
+                break
+            }
+        }
+        pump.close()
+        XCTAssertTrue(sawCompleted, "On-device Bot turn must complete")
+
+        // Exit & re-enter Bot conversation via IOSOpeningHistory.read (exact ChatView.openHistory path):
+        let reopened = try await IOSOpeningHistory.read(owner: convUUID, runtime: runtime)
+        XCTAssertEqual(reopened.messages.count, 2, "Re-entering Bot conversation must display both user and assistant messages, got: \(reopened.messages)")
+        XCTAssertEqual(reopened.messages.first?.content, "Hello ArchitectBot")
+        XCTAssertEqual(reopened.messages.last?.content, "ArchitectBot reporting in!")
+
+        // 7a. Simulate Turn 1 completion (rename_conversation) and re-read via CoreConversationStore.
+        try convStore.updateConversationTitle(conversationId: convUUID, title: "Turn 1 Title")
+        let loaded2 = try XCTUnwrap(convStore.getConversation(conversationId: convUUID))
+        XCTAssertEqual(loaded2.selectedModelInfo?.id, profileID, "Model must survive Turn 1 rename/reload!")
+        XCTAssertEqual(loaded2.botIdentity?.id, botID, "Bot identity must survive Turn 1 rename/reload!")
+        XCTAssertEqual(loaded2.botIdentity?.avatarImage, tinyJPEG, "Bot avatar must survive Turn 1 rename/reload!")
+
+        // 7b. Verify live Bot Settings update (name + color) propagates immediately to Conversation & directory!
+        nonisolated struct BotRenameCmd: Encodable, Sendable {
+            let type = "bot_upsert"
+            let id: String
+            let name: String
+            let avatar_color: String
+        }
+        let _: BotUpsertResp = try await runtime.executeMutationAsync(
+            BotRenameCmd(id: botID, name: "ArchitectBot v2", avatar_color: "purple")
+        )
+        let loaded3 = try XCTUnwrap(convStore.getConversation(conversationId: convUUID))
+        XCTAssertEqual(loaded3.botIdentity?.name, "ArchitectBot v2", "Live Bot rename must propagate to Conversation header")
+        XCTAssertEqual(loaded3.botIdentity?.avatarColor, "purple", "Live Bot color update must propagate to Conversation header")
+        XCTAssertEqual(loaded3.botIdentity?.avatarImage, tinyJPEG, "Existing Bot avatar must be preserved across partial updates")
+
+        // 7c. Verify rendered AppleConversationSignature & ChatTopBar receive non-nil Bot identity
+        let botSig = AppleConversationSignature(botIdentity: loaded3.botIdentity)
+        XCTAssertEqual(botSig.botIdentity?.name, "ArchitectBot v2")
+
+        // 8. Delete Bot conversation using UPPERCASE UUID.uuidString -> must delete cleanly.
+        try convStore.deleteConversation(conversationId: convUUID)
+        let dirAfterDelete = try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime)
+        XCTAssertTrue(dirAfterDelete.isEmpty, "Bot conversation must be deleted via uppercase UUID, remaining: \(dirAfterDelete.map(\.id))")
+
+        // 9. Delete Bot itself -> bots_list must be empty.
+        nonisolated struct BotDeleteCmd: Encodable, Sendable { let type = "bot_delete"; let bot_id: String }
+        nonisolated struct BotDeleteResp: Decodable, Sendable { let deleted: Bool }
+        let delBot: BotDeleteResp = try await runtime.executeMutationAsync(BotDeleteCmd(bot_id: botID))
+        XCTAssertTrue(delBot.deleted, "Bot must be deletable")
+    }
 }

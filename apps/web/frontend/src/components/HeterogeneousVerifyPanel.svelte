@@ -6,6 +6,9 @@
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
 
+    let commandCompositionEndMs = 0;
+    let feedbackCompositionEndMs = 0;
+
     interface VerifyNode {
         node_id: string;
         os: string;
@@ -531,8 +534,9 @@
                 class="command-input"
                 bind:value={verifyCommand}
                 placeholder={t($locale, 'verifyRuntime.commandPlaceholder')}
+                oncompositionend={() => { commandCompositionEndMs = Date.now(); }}
                 onkeydown={(e) => {
-                    if (e.key === 'Enter' && !isImeComposingKeyEvent(e)) {
+                    if (e.key === 'Enter' && !isImeComposingKeyEvent(e, commandCompositionEndMs)) {
                         e.preventDefault();
                         void startVerifyRun();
                     }
@@ -679,8 +683,9 @@
                         class="feedback-input"
                         bind:value={feedbackText}
                         placeholder={t($locale, 'verifyRuntime.feedbackPlaceholder')}
+                        oncompositionend={() => { feedbackCompositionEndMs = Date.now(); }}
                         onkeydown={(e) => {
-                            if (e.key === 'Enter' && isImeComposingKeyEvent(e)) {
+                            if (e.key === 'Enter' && isImeComposingKeyEvent(e, feedbackCompositionEndMs)) {
                                 e.preventDefault();
                             }
                         }}

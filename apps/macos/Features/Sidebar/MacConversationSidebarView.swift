@@ -198,9 +198,35 @@ struct MacConversationSidebar: View {
     private static let workspaceOrderDefaultsKey = "nola.mac.sidebar.workspaceOrder.v1"
     @State private var collapsedWorkspaces: Set<String> = []
     @State private var workspaceOrder: [String] = UserDefaults.standard.stringArray(forKey: "nola.mac.sidebar.workspaceOrder.v1") ?? []
+    private enum WorkspaceDropEdge: Equatable {
+        case before
+        case after
+    }
+
     @State private var draggingWorkspaceID: String?
     @State private var dropTargetWorkspaceID: String?
+    @State private var dropTargetEdge: WorkspaceDropEdge = .before
+    @State private var workspaceGroupHeights: [String: CGFloat] = [:]
+    @State private var hoveredWorkspaceHeaderID: String?
     @State private var isArchivedExpanded = false
+
+    private static let workspaceDragPrefix = "nola.workspace:"
+    private static func workspaceDragPayload(for id: String) -> String { workspaceDragPrefix + id }
+    private static func workspaceID(fromDragPayload payload: String) -> String? {
+        guard payload.hasPrefix(workspaceDragPrefix) else { return nil }
+        return String(payload.dropFirst(workspaceDragPrefix.count))
+    }
+
+    private final class WorkspaceDragItemProvider: NSItemProvider, @unchecked Sendable {
+        override init() {
+            super.init()
+        }
+
+        init(payload: String) {
+            super.init()
+            self.registerObject(payload as NSString, visibility: .all)
+        }
+    }
 
     private struct WorkspaceGroup: Identifiable {
         let id: String
@@ -276,7 +302,7 @@ struct MacConversationSidebar: View {
                     buckets[key] = (info.label, info.fullPath, [conversation])
                 }
             }
-            let savedIndex = Dictionary(uniqueKeysWithValues: workspaceOrder.enumerated().map { ($0.element, $0.offset) })
+            let savedIndex = Dictionary(workspaceOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
             workspaceGroups = buckets.keys
                 .sorted { lhs, rhs in
                     switch (savedIndex[lhs], savedIndex[rhs]) {
@@ -299,37 +325,96 @@ struct MacConversationSidebar: View {
         return (pinnedList, activeList, workspaceGroups, archivedList)
     }
 
-    private func reorderWorkspaces(from sourceID: String, to targetID: String, currentIDs: [String]) {
+    private func reorderWorkspaces(from sourceID: String, to targetID: String, edge: WorkspaceDropEdge, currentIDs: [String]) {
         guard sourceID != targetID, currentIDs.contains(sourceID), currentIDs.contains(targetID) else { return }
-        var merged = workspaceOrder.filter { currentIDs.contains($0) || !currentIDs.isEmpty }
+        var merged = workspaceOrder.filter { currentIDs.contains($0) }
         for id in currentIDs where !merged.contains(id) { merged.append(id) }
-        guard let fromIdx = merged.firstIndex(of: sourceID),
-              let toIdx = merged.firstIndex(of: targetID) else { return }
+        guard let fromIdx = merged.firstIndex(of: sourceID) else { return }
         let moved = merged.remove(at: fromIdx)
-        merged.insert(moved, at: toIdx)
-        workspaceOrder = merged
+        guard let targetIdx = merged.firstIndex(of: targetID) else { return }
+        let insertionIdx = edge == .before ? targetIdx : targetIdx + 1
+        merged.insert(moved, at: min(max(0, insertionIdx), merged.count))
+        guard merged != workspaceOrder else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+            workspaceOrder = merged
+        }
         UserDefaults.standard.set(merged, forKey: Self.workspaceOrderDefaultsKey)
     }
 
     private struct WorkspaceGroupDropDelegate: DropDelegate {
         let targetID: String
+        let targetHeight: CGFloat
         let currentIDs: [String]
         @Binding var draggingID: String?
         @Binding var dropTargetID: String?
-        let onReorder: (String, String, [String]) -> Void
+        @Binding var dropTargetEdge: WorkspaceDropEdge
+        let onReorder: (String, String, WorkspaceDropEdge, [String]) -> Void
+
+        private func resolvedEdge(for info: DropInfo) -> WorkspaceDropEdge {
+            let threshold = max(24, targetHeight) * 0.5
+            return info.location.y < threshold ? .before : .after
+        }
+
+        func validateDrop(info: DropInfo) -> Bool {
+            draggingID != nil || info.hasItemsConforming(to: [.plainText])
+        }
 
         func dropEntered(info: DropInfo) {
-            guard let source = draggingID, source != targetID else { return }
+            guard draggingID != targetID else { return }
             dropTargetID = targetID
-            withAnimation(.easeInOut(duration: 0.16)) {
-                onReorder(source, targetID, currentIDs)
+            dropTargetEdge = resolvedEdge(for: info)
+        }
+
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            if draggingID != targetID {
+                dropTargetID = targetID
+                dropTargetEdge = resolvedEdge(for: info)
+            }
+            return DropProposal(operation: .move)
+        }
+
+        func dropExited(info: DropInfo) {
+            if dropTargetID == targetID {
+                dropTargetID = nil
             }
         }
-        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
-        func dropExited(info: DropInfo) { if dropTargetID == targetID { dropTargetID = nil } }
+
         func performDrop(info: DropInfo) -> Bool {
-            draggingID = nil
-            dropTargetID = nil
+            let edge = resolvedEdge(for: info)
+            let capturedTarget = targetID
+            let capturedIDs = currentIDs
+            let reorder = onReorder
+            if let source = draggingID {
+                if source != capturedTarget {
+                    reorder(source, capturedTarget, edge, capturedIDs)
+                }
+                withAnimation(.easeOut(duration: 0.16)) {
+                    draggingID = nil
+                    dropTargetID = nil
+                }
+                return true
+            }
+            // Fallback: read workspace ID directly from the drag pasteboard item
+            // in case SwiftUI cleared draggingID before performDrop ran.
+            let providers = info.itemProviders(for: [.plainText])
+            guard let provider = providers.first else {
+                draggingID = nil
+                dropTargetID = nil
+                return false
+            }
+            _ = provider.loadObject(ofClass: NSString.self) { object, _ in
+                guard let raw = object as? String,
+                      let source = MacConversationSidebar.workspaceID(fromDragPayload: raw) else { return }
+                Task { @MainActor in
+                    if source != capturedTarget {
+                        reorder(source, capturedTarget, edge, capturedIDs)
+                    }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        draggingID = nil
+                        dropTargetID = nil
+                    }
+                }
+            }
             return true
         }
     }
@@ -436,44 +521,72 @@ struct MacConversationSidebar: View {
 
                         if groupByWorkspace {
                             let orderedGroupIDs = workspaceGroups.map(\.id)
-                            ForEach(workspaceGroups) { group in
-                                let isCollapsed = collapsedWorkspaces.contains(group.id)
-                                collapsibleGroupHeader(
-                                    title: group.label,
-                                    symbol: "folder",
-                                    count: group.conversations.count,
-                                    isCollapsed: isCollapsed,
-                                    tooltip: group.fullPath
-                                ) {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        if isCollapsed {
-                                            collapsedWorkspaces.remove(group.id)
-                                        } else {
-                                            collapsedWorkspaces.insert(group.id)
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(workspaceGroups) { group in
+                                    let isCollapsed = collapsedWorkspaces.contains(group.id)
+                                    let isDragging = draggingWorkspaceID == group.id
+                                    let isDropTarget = dropTargetWorkspaceID == group.id && draggingWorkspaceID != group.id
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        draggableWorkspaceGroupHeader(
+                                            group: group,
+                                            isCollapsed: isCollapsed,
+                                            isDragging: isDragging
+                                        )
+                                        .onDrag {
+                                            withAnimation(.easeOut(duration: 0.15)) {
+                                                draggingWorkspaceID = group.id
+                                            }
+                                            return WorkspaceDragItemProvider(payload: Self.workspaceDragPayload(for: group.id))
+                                        }
+                                        if !isCollapsed {
+                                            conversationRows(group.conversations)
                                         }
                                     }
-                                }
-                                .opacity(draggingWorkspaceID == group.id ? 0.45 : 1)
-                                .overlay(alignment: .top) {
-                                    if dropTargetWorkspaceID == group.id && draggingWorkspaceID != group.id {
-                                        Capsule().fill(MacDesignColor.brand).frame(height: 2).padding(.horizontal, 6)
+                                    .contentShape(Rectangle())
+                                    .background {
+                                        GeometryReader { proxy in
+                                            Color.clear
+                                                .onAppear { workspaceGroupHeights[group.id] = proxy.size.height }
+                                                .onChange(of: proxy.size.height) { _, newHeight in
+                                                    workspaceGroupHeights[group.id] = newHeight
+                                                }
+                                        }
                                     }
-                                }
-                                .onDrag {
-                                    draggingWorkspaceID = group.id
-                                    return NSItemProvider(object: group.id as NSString)
-                                }
-                                .onDrop(of: [.plainText], delegate: WorkspaceGroupDropDelegate(
-                                    targetID: group.id,
-                                    currentIDs: orderedGroupIDs,
-                                    draggingID: $draggingWorkspaceID,
-                                    dropTargetID: $dropTargetWorkspaceID,
-                                    onReorder: reorderWorkspaces
-                                ))
-                                if !isCollapsed {
-                                    conversationRows(group.conversations)
+                                    .opacity(isDragging ? 0.45 : 1)
+                                    .scaleEffect(isDragging ? 0.985 : 1)
+                                    .background(
+                                        isDropTarget ? MacDesignColor.brand.opacity(0.06) : Color.clear,
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                                    .overlay(alignment: dropTargetEdge == .before ? .top : .bottom) {
+                                        if isDropTarget {
+                                            HStack(spacing: 4) {
+                                                Circle()
+                                                    .fill(MacDesignColor.brand)
+                                                    .frame(width: 6, height: 6)
+                                                Capsule()
+                                                    .fill(MacDesignColor.brand)
+                                                    .frame(height: 2.5)
+                                            }
+                                            .padding(.horizontal, 4)
+                                            .offset(y: dropTargetEdge == .before ? -1 : 1)
+                                            .transition(.opacity)
+                                        }
+                                    }
+                                    .onDrop(of: [.plainText], delegate: WorkspaceGroupDropDelegate(
+                                        targetID: group.id,
+                                        targetHeight: workspaceGroupHeights[group.id] ?? 32,
+                                        currentIDs: orderedGroupIDs,
+                                        draggingID: $draggingWorkspaceID,
+                                        dropTargetID: $dropTargetWorkspaceID,
+                                        dropTargetEdge: $dropTargetEdge,
+                                        onReorder: reorderWorkspaces
+                                    ))
                                 }
                             }
+                            .animation(.spring(response: 0.28, dampingFraction: 0.84), value: orderedGroupIDs)
+                            .animation(.easeOut(duration: 0.15), value: draggingWorkspaceID)
+                            .animation(.easeOut(duration: 0.15), value: dropTargetWorkspaceID)
                         } else if pinned.isEmpty {
                             conversationRows(active)
                         } else {
@@ -609,6 +722,64 @@ struct MacConversationSidebar: View {
         Text(title)
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
+    }
+
+    private func draggableWorkspaceGroupHeader(
+        group: WorkspaceGroup,
+        isCollapsed: Bool,
+        isDragging: Bool
+    ) -> some View {
+        let isHovered = hoveredWorkspaceHeaderID == group.id
+        return HStack(spacing: 6) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                .frame(width: 10, alignment: .center)
+            Image(systemName: "folder")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(verbatim: group.label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            if isHovered || isDragging {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .transition(.opacity)
+            }
+            Text(verbatim: "\(group.conversations.count)")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+        }
+        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+        .padding(.horizontal, 6)
+        .background(
+            isHovered ? MacDesignColor.hover.opacity(0.65) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            hoveredWorkspaceHeaderID = hovering ? group.id : (hoveredWorkspaceHeaderID == group.id ? nil : hoveredWorkspaceHeaderID)
+        }
+        .onTapGesture {
+            withAnimation(.easeOut(duration: 0.16)) {
+                if isCollapsed {
+                    collapsedWorkspaces.remove(group.id)
+                } else {
+                    collapsedWorkspaces.insert(group.id)
+                }
+            }
+        }
+        .accessibilityAddTraits(.isButton)
+        .padding(.top, 5)
+        .help(group.fullPath.isEmpty ? group.label : group.fullPath)
     }
 
     private func collapsibleGroupHeader(

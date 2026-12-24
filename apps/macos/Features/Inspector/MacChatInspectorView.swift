@@ -22,11 +22,13 @@ final class MacInspectorNavigationState: ObservableObject {
     @Published var knowledgePane: MacInspectorKnowledgePane {
         didSet {
             expandedKnowledge.insert(knowledgePane)
-            isUpdatingReveal = true
-            selectedTab = .context
-            isUpdatingReveal = false
-            revealedKnowledge = knowledgePane
-            revealRevision &+= 1
+            if selectedTab != .context {
+                isUpdatingReveal = true
+                selectedTab = .context
+                isUpdatingReveal = false
+                revealedKnowledge = knowledgePane
+                revealRevision &+= 1
+            }
         }
     }
     let goalDrafts = MacInspectorGoalDraftStore()

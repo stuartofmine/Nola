@@ -39,6 +39,7 @@ pub(super) struct HostRunOverrides {
     pub(super) expert_mentions: Vec<Value>,
     pub(super) context_components: Vec<Value>,
     pub(super) attachments: Vec<Value>,
+    pub(super) automation_execution_lease: Option<Value>,
 }
 
 fn normalize_reasoning_effort(raw: &str) -> Option<String> {
@@ -188,6 +189,7 @@ pub(super) fn handle_run_subcommand(
             expert_mentions: req.arr_any(&["expert_mentions", "expertMentions"]).cloned().unwrap_or_default(),
             context_components: req.arr_any(&["context_components", "contextComponents"]).cloned().unwrap_or_default(),
             attachments: req.arr_any(&["attachments"]).cloned().unwrap_or_default(),
+            automation_execution_lease: req.get("automation_execution_lease").filter(|v| v.is_object()).cloned(),
         };
         return execute_agent_turn(store, suite, db_path, workspace, home, opts, &prompt, Some(overrides));
     }
@@ -497,7 +499,19 @@ pub(super) fn execute_agent_turn(
     }).transpose()?;
 
     let mut frozen_blocks = crate::config::frozen_system_blocks_with_options(workspace, &cfg, !opts.no_tools, opts.host_request_stdin);
+    if let Some(block) = crate::web_api::conversation_bot_context_block(store, &effective_session_id) {
+        frozen_blocks.push(block);
+    }
+    if let Some(block) = crate::web_api::conversation_goal_block(store, &effective_session_id) {
+        frozen_blocks.push(block);
+    }
+    if let Some(block) = crate::web_api::conversation_knowledge_block(store, &effective_session_id) {
+        frozen_blocks.push(block);
+    }
     frozen_blocks.extend(nola_modules::source_access::conversation_source_blocks(store, &effective_session_id, cloud));
+    if let Some(block) = crate::web_api::available_subagent_experts_block(suite) {
+        frozen_blocks.push(block);
+    }
     let effective_lang = opts.lang.clone().or_else(|| std::env::var("NOLA_LANG").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()));
     if let Some(ref lang) = effective_lang {
         frozen_blocks.push(nola_types::FrozenSystemBlock { id: "host_locale".into(), text: format!("Preferred response language/locale: {lang}") });
@@ -656,8 +670,23 @@ fn spawn_host_stdin_reader(
                     let _ = hub_reader.resolve_device_tool(Some(&sid_reader), id, msg.clone());
                 },
                 "cancel" => { cancel_reader.store(true, Ordering::SeqCst); let _ = rt_reader.request_cancel(&sid_reader); }
+                "permission_profile_update" => {
+                    if let Some(raw_profile) = msg.get("permission_profile").and_then(Value::as_str) {
+                        if let Ok(parsed) = nola_types::PermissionProfile::parse_strict(raw_profile) {
+                            let target_conv = msg
+                                .get("conversation_id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(&sid_reader);
+                            let _ = crate::runtime_state::override_permission_profile_for_turn(&store_reader, target_conv, parsed);
+                        }
+                    }
+                }
                 "goal_control" => {
-                    let action = msg.get("action").or_else(|| msg.pointer("/payload/action"))
+                    let action = msg.get("action")
+                        .or_else(|| msg.pointer("/payload/action"))
+                        .or_else(|| msg.pointer("/control/action"))
                         .and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
                     if matches!(action.as_str(), "pause" | "cancel") {
                         cancel_reader.store(true, Ordering::SeqCst);
@@ -714,6 +743,10 @@ fn run_canonical_mac_host_turn(
         "permission_mode": run_cfg.policy.profile.as_str(),
         "plan_mode": run_cfg.policy.plan_mode
     });
+    let inv_digest = nola_types::sha256_hex(format!("{conv_id}:{run_id}:{assistant_msg_id}").as_bytes());
+    let automation_occ_id = ov.automation_execution_lease.as_ref()
+        .and_then(|l| l.str_non_empty(&["occurrence_id"]))
+        .map(ToString::to_string);
     let owner_key = format!("current_run:{conv_id}");
     store.with_write_tx(|tx| {
         if let Some(owner) = tx.get_kv(&owner_key)?.filter(|o| !o.is_null()) {
@@ -726,6 +759,35 @@ fn run_canonical_mac_host_turn(
         if let Some(command) = &ov.queued_user_command_id {
             if command != &run_id { return Err(nola_store::StoreError::Other("queued action identity mismatch".into())); }
             nola_modules::a2ui::consume_ui_action(tx, &format!("agent_cmd_queue:{conv_id}"), command, Some(prompt), None)?;
+        }
+        if let (Some(occ_id), Some(lease)) = (automation_occ_id.as_deref(), ov.automation_execution_lease.as_ref()) {
+            let run = tx.get_module_record::<Value>("automation_run", occ_id)?.unwrap_or_default();
+            if run["status"] != "running"
+                || run["definition_revision"] != lease["definition_revision"]
+                || run["worker_id"] != lease["worker_id"]
+                || run["lease_token"] != lease["lease_token"]
+                || lease.str_non_empty(&["lease_token"]).is_none()
+                || run["lease_until_ms"].as_i64().unwrap_or_default() <= now_ms()
+            {
+                return Err(nola_store::StoreError::Other("Automation lease is no longer valid".into()));
+            }
+            let akey = format!("automation_exec_state:{occ_id}");
+            let mut state = tx.get_kv(&akey)?.unwrap_or_else(|| json!({}));
+            if !state["binding"].is_null() {
+                return Err(nola_store::StoreError::Other("Automation occurrence already bound".into()));
+            }
+            let user_msg_id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
+            state["identity"] = json!({
+                "conversation_id": conv_id, "submission_id": run_id,
+                "user_message_id": user_msg_id, "assistant_message_id": assistant_msg_id
+            });
+            state["binding"] = json!({
+                "occurrence_id": occ_id, "definition_revision": run["definition_revision"],
+                "conversation_id": conv_id, "submission_id": run_id, "run_id": run_id,
+                "assistant_message_id": assistant_msg_id, "invocation_config_digest": inv_digest,
+                "bound_at_ms": now_ms()
+            });
+            tx.set_kv(&akey, &state)?;
         }
         tx.set_kv(&owner_key, &json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
@@ -756,7 +818,7 @@ fn run_canonical_mac_host_turn(
         None => {
             let _ = store.set_kv(&exact_key, &json!({
                 "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
-                "invocation_config_digest": nola_types::sha256_hex(format!("{conv_id}:{run_id}:{assistant_msg_id}").as_bytes()),
+                "invocation_config_digest": inv_digest,
                 "status": "running", "host_invocation": host_invocation_snapshot, "core_session_id": conv_id,
                 "checkpoint_revision": 1i64, "checkpoint_event_cursor": 0i64, "checkpoint_sha256": ckpt_sha, "created_at_ms": now_ms()
             }));
@@ -802,6 +864,18 @@ fn run_canonical_mac_host_turn(
     let (mut visible_text_acc, mut committed_visible_text_len) = (String::new(), 0usize);
 
     if !prompt.trim().is_empty() {
+        let now = now_ms();
+        let mut sess = store.get_session(conv_id).ok().flatten().unwrap_or_else(|| nola_types::Session {
+            id: conv_id.to_string(),
+            title: prompt.trim().chars().take(60).collect(),
+            workspace_root: workspace.to_string_lossy().to_string(),
+            model_connection: None,
+            model_id: (!route_model.is_empty()).then(|| route_model.to_string()),
+            created_at_ms: now,
+            updated_at_ms: now,
+        });
+        sess.updated_at_ms = now;
+        let _ = store.upsert_session(&sess);
         let user_msg_id = ov.user_message_id.clone().unwrap_or_else(|| format!("{run_id}:user"));
         let _ = store.append_event(conv_id, "chat_user", json!({"id": user_msg_id, "message_id": user_msg_id, "content": prompt}), 50_000);
     }
@@ -810,6 +884,7 @@ fn run_canonical_mac_host_turn(
         json!({
             "conversation_id": conv_id, "run_id": run_id, "assistant_message_id": assistant_msg_id,
             "session_id": core_session_id, "created_at_ms": now_ms(),
+            "automation_occurrence_id": automation_occ_id,
             "journal_identity": crate::daemon::journal_identity_value(store, conv_id, &run_id, &assistant_msg_id),
             "journal_seq": 0u64, "sequence": 1u64, "status": "running"
         }),
@@ -961,6 +1036,10 @@ fn run_canonical_mac_host_turn(
                 });
                 crate::turn_context::apply_reply_attribution_fields(&mut payload, effective_attribution_model, false, turn_execution_backend, None, None);
                 let _ = store.append_event(conv_id, "chat_assistant", payload, 50_000);
+                if let Ok(Some(mut sess)) = store.get_session(conv_id) {
+                    sess.updated_at_ms = now_ms();
+                    let _ = store.upsert_session(&sess);
+                }
             }
             emit_line(&json!({"type": "assistant_journal_committed_v1", "session_id": conv_id, "source_host_id": source_host_id, "through": finished_journal.latest_cursor}));
             let seq = emit_trace(if was_cancelled { "run.cancelled" } else if incomplete { "run.incomplete" } else { "run.completed" }, status, None, json!({}));

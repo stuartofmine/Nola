@@ -291,14 +291,14 @@ struct MacModelTestView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(macModelTestText("mac.model_test.prompt", "Prompt"))
                         .font(.system(size: 13, weight: .semibold))
-                    TextEditor(text: $prompt)
-                        .font(.system(size: 12.5))
-                        .frame(minHeight: 190)
-                        .padding(8)
-                        .scrollContentBackground(.hidden)
-                        .background(MacDesignColor.chrome, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field))
-                        .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field).stroke(MacDesignColor.borderSubtle, lineWidth: 0.5) }
-                        .disabled(isRunning)
+                    MacInspectorDocumentEditor(
+                        text: $prompt,
+                        placeholder: macModelTestText("mac.model_test.prompt", "Prompt"),
+                        minHeight: 190,
+                        fontSize: 12.5,
+                        isEditable: !isRunning
+                    )
+                    .opacity(isRunning ? 0.65 : 1)
                 }
 
                 metricsCard

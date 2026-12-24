@@ -212,15 +212,16 @@ private fun MarkdownTextSegments(
     val proseTextStyle = if (replyProse) {
         MaterialTheme.typography.bodyLarge.copy(
             fontFamily = proseFamily,
-            fontSize = if (readingFont == com.nola.data.local.datastore.ReadingFontPreference.Mono) 15.sp else 16.sp,
-            lineHeight = 25.sp,
+            fontSize = if (readingFont == com.nola.data.local.datastore.ReadingFontPreference.Mono) 15.5.sp else 17.sp,
+            lineHeight = 28.sp,
+            letterSpacing = 0.1.sp,
         )
     } else {
         MaterialTheme.typography.bodyLarge
     }
     Column(
         modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         segments.forEach { segment ->
             key(segment.id) {

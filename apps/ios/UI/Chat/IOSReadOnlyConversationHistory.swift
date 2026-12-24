@@ -65,7 +65,7 @@ struct IOSReadOnlyConversationHistory: View {
                     limit: 40, contentByteLimit: 512_000)
             }.value
             try Task.checkCancellation()
-            guard window.projection.conversationID == owner else { throw IOSApplicationRuntimeError.invalidResponse }
+            guard IOSCommittedAssistantProjection.sameConversation(window.projection.conversationID, owner) else { throw IOSApplicationRuntimeError.invalidResponse }
             if window.hasMore {
                 guard let next = window.beforeOrdinal, before.map({ next < $0 }) ?? true else {
                     throw IOSApplicationRuntimeError.invalidResponse

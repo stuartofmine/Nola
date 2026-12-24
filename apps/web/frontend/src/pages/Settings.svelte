@@ -29,6 +29,7 @@
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import SoftwareUpdateSettings from '../components/SoftwareUpdateSettings.svelte';
     import LanguagePreference from '../components/LanguagePreference.svelte';
+    import SubagentRoutingSettingsCard from '../components/SubagentRoutingSettingsCard.svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     const pageLocation = workspacePageLocation();
     const hostedInWorkspace = Boolean(pageLocation.key);
@@ -478,6 +479,7 @@
                 </label>
                 {#if agentPrefError}<p role="alert" class="error">{agentPrefError}</p>{/if}
             </section>
+            <SubagentRoutingSettingsCard />
             <section class="card permissions-redirect-card">
                 <h2>{t($locale, 'settings.agentPermissionsLink.title')}</h2>
                 <p class="muted">{t($locale, 'settings.agentPermissionsLink.body')}</p>

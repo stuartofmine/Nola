@@ -435,6 +435,9 @@ fn run_verify_command(
     }
     let mut ctx = ToolContext::new(workspace);
     ctx.cancel = Some(cancel.clone());
+    ctx.network_allowed = turn_policy.network_allowed;
+    ctx.permission_profile = policy.profile;
+    ctx.sandbox_mode = nola_tools::SandboxMode::from_env();
     let result = BashTool.execute(&ctx, args);
     let data = result.payload.to_model_value();
     let output = ["stdout", "stderr"].iter().filter_map(|k| data[*k].as_str()).collect::<Vec<_>>().join("\n");

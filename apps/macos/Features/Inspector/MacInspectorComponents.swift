@@ -2,6 +2,7 @@
 // File Overview:
 // - Purpose: Provides reusable presentation primitives for macOS conversation inspector modules.
 
+import AppKit
 import SwiftUI
 
 struct MacInspectorSection<Content: View>: View {
@@ -54,7 +55,13 @@ struct MacInspectorDocumentEditor: View {
         @Binding var text: String
         let placeholder: String
         let minHeight: CGFloat
-        @FocusState private var isFocused: Bool
+        var fontSize: CGFloat = MacDesignTokens.Typography.inspectorBody
+        var isMonospaced: Bool = false
+        var isEditable: Bool = true
+        var fillsHeight: Bool = false
+        var showsChrome: Bool = true
+        var onFocusChange: ((Bool) -> Void)? = nil
+        @State private var isFocused = false
         @Environment(\.colorScheme) private var colorScheme
 
         private var borderColor: Color {
@@ -65,37 +72,277 @@ struct MacInspectorDocumentEditor: View {
         }
 
         var body: some View {
-            ZStack(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(placeholder)
-                        .font(.system(size: MacDesignTokens.Typography.inspectorBody))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 9)
-                        .allowsHitTesting(false)
+            MacInspectorTextKit1Editor(
+                text: $text,
+                placeholder: placeholder,
+                fontSize: fontSize,
+                isMonospaced: isMonospaced,
+                isEditable: isEditable,
+                colorScheme: colorScheme,
+                onFocusChange: { focused in
+                    if isFocused != focused {
+                        isFocused = focused
+                    }
+                    onFocusChange?(focused)
                 }
-
-                TextEditor(text: $text)
-                    .accessibilityLabel(Text(placeholder))
-                    .font(.system(size: MacDesignTokens.Typography.inspectorBody))
-                    .lineSpacing(2)
-                    .scrollContentBackground(.hidden)
-                    .focused($isFocused)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 3)
-            }
-            .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: minHeight)
+            )
+            .frame(
+                maxWidth: .infinity,
+                minHeight: minHeight,
+                maxHeight: fillsHeight ? .infinity : minHeight
+            )
             .background(
                 MacDesignColor.panel,
-                in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                in: RoundedRectangle(cornerRadius: showsChrome ? MacDesignTokens.Radius.card : 0, style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                    .strokeBorder(isFocused ? borderColor : MacDesignColor.glassRim, lineWidth: 1)
+                if showsChrome {
+                    RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                        .strokeBorder(isFocused ? borderColor : MacDesignColor.glassRim, lineWidth: 1)
+                }
             }
             .animation(.easeOut(duration: MacDesignTokens.Motion.selection), value: isFocused)
         }
     }
+
+/// Custom `NSTextView` drawing its placeholder directly at `textContainerOrigin`
+/// so placeholder hides instantaneously on any keystroke or CJK/IME marked text
+/// and aligns pixel-for-pixel with typed text.
+private final class MacInspectorTextView: NSTextView {
+    var placeholderString: String = "" {
+        didSet {
+            if oldValue != placeholderString {
+                needsDisplay = true
+            }
+        }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        needsDisplay = true
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        needsDisplay = true
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText(), !placeholderString.isEmpty else { return }
+        let origin = textContainerOrigin
+        let padding = textContainer?.lineFragmentPadding ?? 0
+        let drawWidth = max(40, bounds.width - (origin.x + padding) * 2)
+        let drawRect = NSRect(
+            x: origin.x + padding,
+            y: origin.y,
+            width: drawWidth,
+            height: max(20, bounds.height - origin.y * 2)
+        )
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize),
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .paragraphStyle: (typingAttributes[.paragraphStyle] as? NSParagraphStyle) ?? NSParagraphStyle.default,
+        ]
+        (placeholderString as NSString).draw(
+            with: drawRect,
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: attrs
+        )
+    }
+}
+
+private final class MacInspectorEditorScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        guard let textView = documentView as? NSTextView else { return }
+        let targetWidth = max(120, contentSize.width)
+        let targetMinHeight = max(40, contentSize.height)
+        if abs(textView.minSize.height - targetMinHeight) > 0.5 {
+            textView.minSize = NSSize(width: 0, height: targetMinHeight)
+        }
+        if abs(textView.frame.width - targetWidth) > 0.5 {
+            textView.setFrameSize(NSSize(width: targetWidth, height: max(targetMinHeight, textView.frame.height)))
+            if let textContainer = textView.textContainer {
+                let containerWidth = max(80, targetWidth - textView.textContainerInset.width * 2)
+                textContainer.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
+                textView.layoutManager?.ensureLayout(for: textContainer)
+            }
+        }
+    }
+}
+
+/// Explicit TextKit 1 `NSTextView` wrapper for inspector and settings markdown editors.
+/// Avoids macOS 15+ SwiftUI `TextEditor` TextKit 2 fallback jumps and protects
+/// active CJK/IME composition (`hasMarkedText()`) from being overwritten mid-input.
+private struct MacInspectorTextKit1Editor: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let fontSize: CGFloat
+    let isMonospaced: Bool
+    let isEditable: Bool
+    let colorScheme: ColorScheme
+    let onFocusChange: (Bool) -> Void
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: MacInspectorTextKit1Editor
+        var isPushingUserEdit = false
+        weak var textView: MacInspectorTextView?
+
+        init(parent: MacInspectorTextKit1Editor) {
+            self.parent = parent
+        }
+
+        func textDidBeginEditing(_ notification: Notification) {
+            parent.onFocusChange(true)
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            if let textView, !textView.hasMarkedText() {
+                let current = textView.string
+                if parent.text != current {
+                    isPushingUserEdit = true
+                    parent.text = current
+                    isPushingUserEdit = false
+                }
+            }
+            parent.onFocusChange(false)
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? MacInspectorTextView else { return }
+            textView.needsDisplay = true
+            // Never push intermediate CJK/IME marked text back through SwiftUI
+            // bindings; wait until composition commits or regular characters change.
+            if textView.hasMarkedText() { return }
+            let updated = textView.string
+            guard parent.text != updated else { return }
+            isPushingUserEdit = true
+            parent.text = updated
+            isPushingUserEdit = false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = MacInspectorEditorScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+        scrollView.contentView.drawsBackground = false
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsetsZero
+        scrollView.scrollerInsets = NSEdgeInsetsZero
+
+        // Explicit TextKit 1 stack up front (never trigger TextKit 2 -> 1 fallback).
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = false
+        textStorage.addLayoutManager(layoutManager)
+        let textContainer = NSTextContainer(size: NSSize(width: 240, height: CGFloat.greatestFiniteMagnitude))
+        textContainer.widthTracksTextView = true
+        textContainer.lineFragmentPadding = 2
+        layoutManager.addTextContainer(textContainer)
+
+        let textView = MacInspectorTextView(frame: NSRect(x: 0, y: 0, width: 240, height: 150), textContainer: textContainer)
+        textView.autoresizingMask = [.width]
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.minSize = NSSize(width: 0, height: 120)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsUndo = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.placeholderString = placeholder
+        textView.delegate = context.coordinator
+        textView.setAccessibilityLabel(placeholder)
+
+        applyAppearance(to: textView)
+        textView.string = text
+        layoutManager.ensureLayout(for: textContainer)
+
+        scrollView.documentView = textView
+        context.coordinator.textView = textView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsetsZero
+        guard let textView = scrollView.documentView as? MacInspectorTextView else { return }
+        textView.placeholderString = placeholder
+        applyAppearance(to: textView)
+
+        let targetWidth = max(120, scrollView.contentSize.width)
+        let targetMinHeight = max(40, scrollView.contentSize.height)
+        if abs(textView.minSize.height - targetMinHeight) > 0.5 {
+            textView.minSize = NSSize(width: 0, height: targetMinHeight)
+        }
+        if let textContainer = textView.textContainer {
+            let containerWidth = max(80, targetWidth - textView.textContainerInset.width * 2)
+            if abs(textContainer.containerSize.width - containerWidth) > 1 {
+                textContainer.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
+                textView.layoutManager?.ensureLayout(for: textContainer)
+            }
+        }
+
+        // Never overwrite while user is typing or composing IME marked text.
+        guard !context.coordinator.isPushingUserEdit, !textView.hasMarkedText() else { return }
+        if textView.string != text {
+            let previousSelection = textView.selectedRange()
+            textView.string = text
+            let length = (text as NSString).length
+            let clampedLocation = min(previousSelection.location, length)
+            let clampedLength = min(previousSelection.length, max(0, length - clampedLocation))
+            textView.setSelectedRange(NSRange(location: clampedLocation, length: clampedLength))
+            if let textContainer = textView.textContainer {
+                textView.layoutManager?.ensureLayout(for: textContainer)
+            }
+            textView.needsDisplay = true
+        }
+    }
+
+    private func applyAppearance(to textView: NSTextView) {
+        let font = isMonospaced
+            ? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            : NSFont.systemFont(ofSize: fontSize)
+        let textColor: NSColor = .labelColor
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        textView.isEditable = isEditable
+        textView.font = font
+        textView.textColor = textColor
+        textView.insertionPointColor = textColor
+        textView.typingAttributes = [
+            .font: font,
+            .foregroundColor: textColor,
+            .paragraphStyle: paragraph,
+        ]
+        textView.markedTextAttributes = [
+            .font: font,
+            .foregroundColor: textColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: NSColor.controlAccentColor,
+            .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.12),
+        ]
+    }
+}
 
 struct MacConversationRecallRow: View {
         let result: MacConversationRecallResult

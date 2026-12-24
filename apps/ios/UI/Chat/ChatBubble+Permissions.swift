@@ -196,7 +196,7 @@ struct HostPermissionDecisionCard: View {
                 .accessibilityIdentifier("chat.permission.allow_once")
 
                 let showAllowConv = request.deviceBridge != true && request.allowConversation
-                let showAllowAlways = request.deviceBridge != true
+                let showAllowAlways = showAllowConv
                     && !(request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 if showAllowConv {
                     Button {

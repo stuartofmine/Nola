@@ -24,6 +24,7 @@ pub mod lsp;
 pub mod output_store;
 pub mod process_util;
 pub mod pty;
+pub mod runtime_manager;
 pub mod sandbox;
 pub mod search;
 pub mod shell_pipeline;
@@ -52,6 +53,9 @@ pub use lsp::{collect_post_edit_diagnostics, LspPool};
 pub use output_store::{OutputStore, DEFAULT_SPILL_THRESHOLD_BYTES};
 pub use process_util::hide_console_window;
 pub use pty::{PtyManager, PtySessionInfo};
+pub use runtime_manager::{
+    ExecutionEnvironmentPolicy, PreparedEnvironment, RuntimeEnvironmentSpec, RuntimeManager,
+};
 pub use sandbox::{probe_bwrap_available, probe_seatbelt_available, SandboxMode};
 pub use shell_pipeline::{validation_snapshot, ShellExecutionPipeline};
 pub use workspace_isolation::{

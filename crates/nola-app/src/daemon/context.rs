@@ -204,7 +204,7 @@ pub(super) fn dispatch_context_command(
 ) -> Result<Value, (&'static str, String)> {
     let (op, payload) = extract_sub_command(args);
     let input = payload.get("input").unwrap_or(payload);
-    let conv_id = input
+    let raw_conv_id = input
         .get("conversation_id")
         .or_else(|| input.get("id"))
         .or_else(|| input.get("source").and_then(|s| s.get("conversation_id")))
@@ -213,6 +213,8 @@ pub(super) fn dispatch_context_command(
         .or_else(|| args.get("conversation_id"))
         .and_then(|v| v.as_str())
         .ok_or(("invalid_argument", "missing conversation_id".into()))?;
+    let conv_id_owned = super::resolve_canonical_session_id(store, raw_conv_id);
+    let conv_id = conv_id_owned.as_str();
 
     match op {
         "prepare_compaction" => {

@@ -218,6 +218,7 @@ pub(super) fn handle_sse_chat_turn(
     paired_mobile: bool,
     local_trust: bool,
 ) {
+    let conversation_id = crate::daemon::resolve_canonical_session_id(&store, &conversation_id);
     let cancel = Arc::new(AtomicBool::new(false));
     if !runtime.try_reserve_turn_wait_if_cancelling(&conversation_id, Arc::clone(&cancel), Duration::from_secs(3)) {
         let _ = respond_api_json(req, 409, &json!({
@@ -734,6 +735,7 @@ pub(super) fn handle_sse_chat_turn(
         ctx.shell = shell_pipeline;
         ctx.pty = pty_manager;
         ctx.permission_profile = policy.profile;
+        ctx.network_allowed = network_allowed;
         ctx.sandbox_mode = SandboxMode::from_env();
         ctx.browser = browser_manager;
 

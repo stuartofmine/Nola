@@ -27,6 +27,7 @@ struct AppleChatExpertPicker: View {
     #endif
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(AppleExpertAppearance.storageKey) private var appearanceData = Data()
     @State private var query = ""
 
     private var visibleAgents: [AppleAgentRoomService.Agent] {
@@ -163,7 +164,9 @@ struct AppleChatExpertPicker: View {
     }
 
     private func agentRow(_ agent: AppleAgentRoomService.Agent) -> some View {
-        Button {
+        let isSelected = selection.contains(agent.id)
+        let tint = AppleExpertAppearance.selected(appearanceData, agentID: agent.id)
+        return Button {
             #if os(macOS)
             if let selected { selected(agent); return }
             #else
@@ -174,27 +177,34 @@ struct AppleChatExpertPicker: View {
         } label: {
             HStack(spacing: 10) {
                 #if os(macOS)
-                AppleExpertAvatar(name: agent.name, size: 32)
+                AppleExpertAvatar(name: agent.name, size: 32, tint: tint)
                 #else
-                Text(String(agent.name.prefix(2)).uppercased())
-                    .font(.caption.bold()).frame(width: 32, height: 32)
-                    .background(DesignTokens.accentSubtleColor, in: Circle())
+                AppleExpertAvatar(name: agent.name, size: 32, tint: tint)
                 #endif
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(agent.name).font(.body.weight(.medium))
+                    Text(agent.name)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                     if !agent.description.isEmpty {
-                        Text(agent.description).font(.caption).foregroundStyle(.secondary)
+                        Text(agent.description)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
                 }
-                Spacer()
-                Image(systemName: selection.contains(agent.id) ? "checkmark.circle.fill" : "circle")
+                Spacer(minLength: 6)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 16))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.45))
             }
             #if os(macOS)
             .padding(.horizontal, 12)
-            .frame(minHeight: 48)
-            .macSelectionHighlight(isSelected: selection.contains(agent.id))
+            .padding(.vertical, 6)
+            .frame(minHeight: 50)
+            .macSelectionHighlight(isSelected: isSelected)
             #else
-            .frame(minHeight: 44)
+            .frame(minHeight: 48)
             #endif
             .contentShape(Rectangle())
         }
@@ -205,7 +215,7 @@ struct AppleChatExpertPicker: View {
         .accessibilityIdentifier("experts.select." + agent.id)
         #endif
         .accessibilityLabel(agent.name)
-        .accessibilityValue(selection.contains(agent.id) ? String(localized: "chat.experts.selected") : String(localized: "chat.experts.not_selected"))
+        .accessibilityValue(isSelected ? String(localized: "chat.experts.selected") : String(localized: "chat.experts.not_selected"))
     }
 
     #if os(iOS)

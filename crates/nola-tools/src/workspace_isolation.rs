@@ -499,10 +499,13 @@ fn cow_clone_file(src: &Path, dst: &Path) -> Result<(), String> {
             .map_err(|e| format!("failed to run cp -p fallback: {e}"))?;
         if fallback.status.success() { return Ok(()); }
         remove_path_if_exists(dst);
-        fs::copy(src, dst).map_err(|e| format!(
-            "failed to clone '{}' -> '{}': {} (fs::copy fallback: {e})", src.display(), dst.display(), String::from_utf8_lossy(&fallback.stderr).trim()
-        ))?;
-        Ok(())
+        match fs::copy(src, dst) {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "failed to clone '{}' -> '{}': {} (fs::copy fallback: {e})", src.display(), dst.display(), String::from_utf8_lossy(&fallback.stderr).trim()
+            )),
+        }
     }
     #[cfg(target_os = "linux")]
     {

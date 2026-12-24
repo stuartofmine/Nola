@@ -336,13 +336,15 @@ struct MacConversationInterruptionSurface<Content: View>: View {
 
 struct MacExecutionReadinessBanner: View {
     let location: MacExecutionLocation
-    @State private var refreshID = UUID()
+    @State private var refreshTick: UInt64 = 0
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
+        let _ = refreshTick
+        let issue = MacReadinessService.blockingIssue(for: location)
         Group {
-            if let issue = MacReadinessService.blockingIssue(for: location) {
+            if let issue {
                 HStack(spacing: 11) {
                     Image(systemName: issue.symbol)
                         .font(.system(size: 13, weight: .semibold))
@@ -374,11 +376,10 @@ struct MacExecutionReadinessBanner: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .id(refreshID)
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
-            refreshID = UUID()
+            refreshTick &+= 1
         }
-        .animation(.snappy(duration: 0.2), value: refreshID)
+        .animation(.snappy(duration: 0.2), value: issue?.title)
     }
 }
 
@@ -639,5 +640,664 @@ private struct MacEmptySuggestionCard: View {
         .animation(.easeOut(duration: MacDesignTokens.Motion.hover), value: isHovering)
         .accessibilityIdentifier("chat.suggestion." + symbol)
         .help(prompt)
+    }
+}
+
+/// Phase 1: Live External CLI Terminal & Interactive PTY Takeover panel.
+/// Lets users inspect raw stdout/stderr of external CLI turns (`codex`, `claude_code`,
+/// `antigravity`, `opencode`) or attach an interactive VT100 PTY (`--resume`) on demand.
+struct MacExternalTerminalPanel: View {
+    let conversationID: String
+    let backendID: String
+    let workspacePath: String?
+    let onClose: () -> Void
+
+    @State private var snapshot: MacExternalTerminalSnapshot?
+    @State private var commandInput = ""
+    @State private var errorMessage: String?
+    @State private var isBusy = false
+    @State private var copiedFeedback = false
+    @FocusState private var isInputFocused: Bool
+
+    private var hasOutput: Bool {
+        if let screen = snapshot?.screen, !screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        if let raw = snapshot?.rawOutput, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return false
+    }
+
+    private var renderedOutput: String {
+        if let screen = snapshot?.screen, !screen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return screen
+        }
+        return snapshot?.rawOutput ?? ""
+    }
+
+    private var isInteractivePTY: Bool {
+        snapshot?.mode == "pty" && snapshot?.running == true
+    }
+
+    private var statusColor: Color {
+        if isInteractivePTY { return .green }
+        if snapshot?.running == true { return MacDesignColor.brand }
+        if let code = snapshot?.exitCode, code != 0 { return MacDesignColor.danger }
+        return .secondary
+    }
+
+    private var statusLabel: String {
+        if isInteractivePTY { return "PTY · Live" }
+        if snapshot?.running == true { return "Stream · Running" }
+        if let code = snapshot?.exitCode { return "Exit \(code)" }
+        return "Idle"
+    }
+
+    private var workspaceLabel: String? {
+        guard let raw = snapshot?.workspace ?? workspacePath, !raw.isEmpty else { return nil }
+        return URL(fileURLWithPath: raw).lastPathComponent
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Top Terminal Chrome Bar
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 8, height: 8)
+                    Text(verbatim: backendID)
+                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    Text(verbatim: statusLabel)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(statusColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(statusColor.opacity(0.12), in: Capsule())
+                }
+
+                if let workspaceLabel {
+                    Label(workspaceLabel, systemImage: "folder")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                if let sid = snapshot?.externalSessionID, !sid.isEmpty {
+                    Text(verbatim: "session:\(sid.prefix(10))")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(MacDesignColor.subtleFill, in: Capsule())
+                }
+
+                Spacer(minLength: 8)
+
+                if hasOutput {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(renderedOutput, forType: .string)
+                        copiedFeedback = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(1.4))
+                            copiedFeedback = false
+                        }
+                    } label: {
+                        Image(systemName: copiedFeedback ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(copiedFeedback ? Color.green : Color.secondary)
+                            .frame(width: 26, height: 26)
+                    }
+                    .buttonStyle(MacInlineIconButtonStyle(size: 26))
+                    .help(String(localized: "Copy terminal output"))
+                }
+
+                if isInteractivePTY {
+                    Button {
+                        performAction { try MacApplicationPort.shared.externalTerminalStop(conversationID: conversationID) }
+                    } label: {
+                        Label(String(localized: "Stop PTY"), systemImage: "stop.circle.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(MacDesignColor.danger)
+                    }
+                    .buttonStyle(MacActionButtonStyle())
+                    .controlSize(.small)
+                    .disabled(isBusy)
+                } else {
+                    Button {
+                        startTakeover()
+                    } label: {
+                        Label(String(localized: "Takeover PTY"), systemImage: "terminal.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.nolaProminent)
+                    .controlSize(.small)
+                    .disabled(isBusy)
+                }
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(width: 26, height: 26)
+                }
+                .buttonStyle(MacInlineIconButtonStyle(size: 26))
+                .help(String(localized: "Return to structured view"))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(MacDesignColor.surfaceRaised)
+            .overlay(alignment: .bottom) { Divider().opacity(0.5) }
+
+            if let errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(errorMessage).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer()
+                    Button {
+                        self.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(MacDesignColor.warning.opacity(0.08))
+                .overlay(alignment: .bottom) { Divider().opacity(0.35) }
+            }
+
+            // Terminal Viewport
+            ZStack {
+                Color(red: 0.055, green: 0.067, blue: 0.090)
+
+                if hasOutput || isInteractivePTY {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            Text(verbatim: renderedOutput)
+                                .font(.system(size: 12, design: .monospaced))
+                                .lineSpacing(3)
+                                .foregroundStyle(Color(red: 0.90, green: 0.93, blue: 0.96))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                            Color.clear.frame(height: 1).id("terminal-bottom")
+                        }
+                        .onChange(of: snapshot?.seq) { _, _ in
+                            proxy.scrollTo("terminal-bottom", anchor: .bottom)
+                        }
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "terminal")
+                            .font(.system(size: 28, weight: .light))
+                            .foregroundStyle(Color.white.opacity(0.42))
+                        Text(String(localized: "External CLI Terminal"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.88))
+                        Text(String(localized: "Raw stdout/stderr streams here in real time. Take over with an interactive PTY anytime to answer prompts, log in, or debug stalls."))
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.white.opacity(0.55))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+                        Button {
+                            startTakeover()
+                        } label: {
+                            Label(String(localized: "Takeover PTY"), systemImage: "terminal.fill")
+                        }
+                        .buttonStyle(.nolaProminent)
+                        .controlSize(.regular)
+                        .disabled(isBusy)
+                        .padding(.top, 4)
+                    }
+                    .padding(24)
+                }
+            }
+
+            // Interactive PTY Keycap & Input Bar
+            if isInteractivePTY {
+                HStack(spacing: 6) {
+                    ForEach([("↵", "\r", "Enter"), ("y", "y\r", "Confirm y"), ("n", "n\r", "Decline n"), ("⌃C", "\u{03}", "Interrupt")], id: \.0) { label, seq, tip in
+                        Button {
+                            performAction { try MacApplicationPort.shared.externalTerminalInput(conversationID: conversationID, input: seq) }
+                        } label: {
+                            Text(verbatim: label)
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(MacDesignColor.borderSubtle, lineWidth: 0.75)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .help(tip)
+                        .disabled(isBusy)
+                    }
+
+                    TextField(String(localized: "Type command or response and press Return…"), text: $commandInput)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .focused($isInputFocused)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(isInputFocused ? MacDesignColor.brand.opacity(0.6) : MacDesignColor.borderSubtle, lineWidth: 1)
+                        }
+                        .onSubmit { sendCommandLine() }
+
+                    Button(String(localized: "Send")) { sendCommandLine() }
+                        .buttonStyle(.nolaProminent)
+                        .controlSize(.small)
+                        .disabled(isBusy)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(MacDesignColor.surfaceRaised)
+                .overlay(alignment: .top) { Divider().opacity(0.5) }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: conversationID) {
+            snapshot = nil
+            commandInput = ""
+            errorMessage = nil
+            while !Task.isCancelled {
+                let cid = conversationID
+                if let snap = try? await Task.detached(priority: .utility, operation: {
+                    try MacApplicationPort.shared.externalTerminalSnapshot(conversationID: cid)
+                }).value {
+                    if !Task.isCancelled && cid == conversationID {
+                        snapshot = snap
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(isInteractivePTY ? 450 : 1_000))
+            }
+        }
+    }
+
+    private func startTakeover() {
+        performAction {
+            try MacApplicationPort.shared.externalTerminalTakeover(
+                conversationID: conversationID,
+                backend: backendID,
+                workspace: workspacePath
+            )
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            isInputFocused = true
+        }
+    }
+
+    private func sendCommandLine() {
+        let payload = commandInput + "\r"
+        commandInput = ""
+        performAction { try MacApplicationPort.shared.externalTerminalInput(conversationID: conversationID, input: payload) }
+    }
+
+    private func performAction(_ work: @escaping @Sendable () throws -> MacExternalTerminalSnapshot) {
+        guard !isBusy else { return }
+        isBusy = true
+        errorMessage = nil
+        Task {
+            do {
+                let next = try await Task.detached(priority: .userInitiated, operation: work).value
+                await MainActor.run {
+                    snapshot = next
+                    isBusy = false
+                }
+            } catch {
+                await MainActor.run {
+                    errorMessage = error.localizedDescription
+                    isBusy = false
+                }
+            }
+        }
+    }
+}
+
+/// Phase 2: One-Task-Per-Worktree Fanout creation & side-by-side branch comparison sheet.
+struct MacWorktreeFanoutSheet: View {
+    let parentConversationID: String?
+    let repoRoot: String
+    let onOpenConversation: (String) -> Void
+    let onClose: () -> Void
+
+    @State private var prompt = ""
+    @State private var selectedBackends: Set<String> = ["nola", "codex"]
+    @State private var fanouts: [MacWorktreeFanoutGroup] = []
+    @State private var isWorking = false
+    @State private var isRefreshing = false
+    @State private var errorMessage: String?
+    @State private var pendingCleanup: (fanoutID: String, keepID: String?, label: String)?
+
+    private let availableTargets: [(id: String, title: String, symbol: String)] = [
+        ("nola", "Nola", "sparkles"),
+        ("codex", "Codex", "terminal"),
+        ("claude_code", "Claude Code", "chevron.left.forwardslash.chevron.right"),
+        ("antigravity", "Antigravity", "wand.and.stars"),
+        ("opencode", "OpenCode", "curlybraces"),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Sheet Header
+            HStack(spacing: 12) {
+                MacIconTile(symbol: "arrow.triangle.branch", tint: MacDesignColor.brand)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Worktree Fanout"))
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(verbatim: (repoRoot as NSString).abbreviatingWithTildeInPath)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                Button {
+                    Task { await reloadFanouts() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .medium))
+                        .rotationEffect(.degrees(isRefreshing ? 360 : 0))
+                        .animation(isRefreshing ? .linear(duration: 0.7).repeatForever(autoreverses: false) : .default, value: isRefreshing)
+                }
+                .buttonStyle(MacInlineIconButtonStyle(size: 28))
+                .help(String(localized: "Refresh diff stats"))
+
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .buttonStyle(MacInlineIconButtonStyle(size: 28))
+                .help(String(localized: "Close"))
+            }
+
+            // Target Picker & Task Prompt Card
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(String(localized: "Select isolated worktree targets"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(verbatim: "\(selectedBackends.count) selected")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(MacDesignColor.brand)
+                }
+
+                HStack(spacing: 8) {
+                    ForEach(availableTargets, id: \.id) { item in
+                        let active = selectedBackends.contains(item.id)
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) {
+                                if active { selectedBackends.remove(item.id) } else { selectedBackends.insert(item.id) }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: active ? "checkmark.circle.fill" : item.symbol)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                Text(item.title)
+                                    .font(.system(size: 12, weight: active ? .semibold : .medium))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                active ? MacDesignColor.brand.opacity(0.14) : MacDesignColor.subtleFill,
+                                in: Capsule()
+                            )
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(active ? MacDesignColor.brand.opacity(0.5) : MacDesignColor.glassRim, lineWidth: 1)
+                            }
+                            .foregroundStyle(active ? MacDesignColor.brand : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                MacInspectorDocumentEditor(
+                    text: $prompt,
+                    placeholder: String(localized: "Describe the task or goal to fan out across isolated worktrees…"),
+                    minHeight: 68,
+                    fontSize: 12.5
+                )
+
+                HStack {
+                    Text(String(localized: "Each target gets its own Git branch and sibling worktree under .nola/worktrees/"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Button {
+                        createFanout()
+                    } label: {
+                        if isWorking {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(String(localized: "Create Isolated Worktrees"), systemImage: "arrow.triangle.branch")
+                        }
+                    }
+                    .buttonStyle(.nolaProminent)
+                    .disabled(isWorking || selectedBackends.isEmpty)
+                }
+            }
+            .padding(14)
+            .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+            }
+
+            if let errorMessage {
+                MacInlineNotice(message: errorMessage, kind: .failure, dismiss: { self.errorMessage = nil })
+            }
+
+            // Active & Historical Fanout Groups
+            ScrollView {
+                if fanouts.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(.tertiary)
+                        Text(String(localized: "No active worktree fanouts yet"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(String(localized: "Pick 2 or more engines above to compare implementations side by side in isolated branches."))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(fanouts) { group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Text(group.prompt.isEmpty ? group.fanoutID : group.prompt)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text(verbatim: String(group.baseOID.prefix(7)))
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(MacDesignColor.subtleFill, in: Capsule())
+                                    Spacer()
+                                    if group.members.contains(where: { !$0.cleanedUp }) {
+                                        Button(String(localized: "Clean All")) {
+                                            pendingCleanup = (group.fanoutID, nil, String(localized: "all worktrees in this group"))
+                                        }
+                                        .buttonStyle(MacActionButtonStyle())
+                                        .controlSize(.mini)
+                                    }
+                                }
+
+                                ForEach(group.members) { member in
+                                    HStack(alignment: .center, spacing: 10) {
+                                        if member.running {
+                                            ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+                                        } else {
+                                            Circle()
+                                                .fill(member.cleanedUp ? Color.secondary.opacity(0.35) : MacDesignColor.brand)
+                                                .frame(width: 8, height: 8)
+                                        }
+
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(verbatim: member.label)
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                Text(verbatim: member.branch)
+                                                    .font(.system(size: 10.5, design: .monospaced))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                            }
+                                            HStack(spacing: 8) {
+                                                Text(verbatim: "\(member.filesChanged) files")
+                                                    .foregroundStyle(.secondary)
+                                                Text(verbatim: "+\(member.insertions)")
+                                                    .foregroundStyle(member.insertions > 0 ? Color.green : Color.secondary)
+                                                Text(verbatim: "-\(member.deletions)")
+                                                    .foregroundStyle(member.deletions > 0 ? MacDesignColor.danger : Color.secondary)
+                                                if member.cleanedUp {
+                                                    Text(String(localized: "Cleaned"))
+                                                        .foregroundStyle(.tertiary)
+                                                }
+                                            }
+                                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+
+                                            if !member.latestReplyPreview.isEmpty {
+                                                Text(member.latestReplyPreview)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.tail)
+                                            }
+                                        }
+
+                                        Spacer(minLength: 8)
+
+                                        if !member.cleanedUp {
+                                            Button(String(localized: "Open")) {
+                                                onOpenConversation(member.conversationID)
+                                                onClose()
+                                            }
+                                            .buttonStyle(.nolaProminent)
+                                            .controlSize(.mini)
+
+                                            Button(String(localized: "Keep Winner")) {
+                                                pendingCleanup = (group.fanoutID, member.conversationID, member.label)
+                                            }
+                                            .buttonStyle(MacActionButtonStyle())
+                                            .controlSize(.mini)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .opacity(member.cleanedUp ? 0.6 : 1)
+                                }
+                            }
+                            .padding(12)
+                            .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 620, height: 540)
+        .task { await reloadFanouts() }
+        .confirmationDialog(
+            String(localized: "Remove unchosen worktrees?"),
+            isPresented: Binding(get: { pendingCleanup != nil }, set: { if !$0 { pendingCleanup = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let pending = pendingCleanup {
+                Button(String(localized: "Remove Worktrees"), role: .destructive) {
+                    cleanupFanout(pending.fanoutID, keep: pending.keepID)
+                    pendingCleanup = nil
+                }
+            }
+            Button(String(localized: "Cancel"), role: .cancel) { pendingCleanup = nil }
+        } message: {
+            if let pending = pendingCleanup {
+                Text(pending.keepID == nil
+                    ? String(localized: "This deletes all sibling worktrees and temporary fanout branches in this group.")
+                    : String(localized: "Keep “\(pending.label)” and remove all other sibling worktrees and branches in this group?"))
+            }
+        }
+    }
+
+    private func reloadFanouts() async {
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let pid = parentConversationID
+        if let list = try? await Task.detached(priority: .utility, operation: {
+            try MacApplicationPort.shared.worktreeFanoutList(parentConversationID: pid)
+        }).value {
+            fanouts = list
+        }
+    }
+
+    private func createFanout() {
+        let targets = availableTargets
+            .filter { selectedBackends.contains($0.id) }
+            .map { MacWorktreeFanoutTargetSpec(label: $0.title, execution_backend: $0.id, model_id: nil, expert_id: nil) }
+        guard !targets.isEmpty else { return }
+        isWorking = true
+        errorMessage = nil
+        let pid = parentConversationID
+        let root = repoRoot
+        let text = prompt
+        Task {
+            do {
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try MacApplicationPort.shared.worktreeFanoutCreate(
+                        parentConversationID: pid,
+                        repoRoot: root,
+                        prompt: text,
+                        targets: targets
+                    )
+                }.value
+                await reloadFanouts()
+                await MainActor.run {
+                    prompt = ""
+                    isWorking = false
+                }
+            } catch {
+                await MainActor.run {
+                    errorMessage = error.localizedDescription
+                    isWorking = false
+                }
+            }
+        }
+    }
+
+    private func cleanupFanout(_ fanoutID: String, keep: String?) {
+        isWorking = true
+        Task {
+            do {
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try MacApplicationPort.shared.worktreeFanoutCleanup(fanoutID: fanoutID, keepConversationID: keep)
+                }.value
+                await reloadFanouts()
+                await MainActor.run { isWorking = false }
+            } catch {
+                await MainActor.run {
+                    errorMessage = error.localizedDescription
+                    isWorking = false
+                }
+            }
+        }
     }
 }

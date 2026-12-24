@@ -55,6 +55,8 @@ struct ChatTopBar: View {
     var onSelectReasoning: (String) -> Void = { _ in }
     var onShowHostModels: (() -> Void)? = nil
     var verifyHostEndpoint: IOSVerifyHostEndpoint? = nil
+    var botIdentity: AppleBotReplyIdentity? = nil
+    var onOpenBotSettings: (() -> Void)? = nil
 
     private var actionForeground: Color {
         colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
@@ -62,7 +64,12 @@ struct ChatTopBar: View {
 
     @ViewBuilder var body: some View {
         switch presentation {
-        case .model: modelPicker
+        case .model:
+            if let bot = botIdentity {
+                botHeaderButton(bot)
+            } else {
+                modelPicker
+            }
         case .actions:
             HStack(spacing: 4) {
                 if hostConnectionPhase == .connected, let verifyHostEndpoint {
@@ -91,23 +98,49 @@ struct ChatTopBar: View {
     }
 
     @ViewBuilder
+    private func botHeaderButton(_ bot: AppleBotReplyIdentity) -> some View {
+        Button {
+            onOpenBotSettings?()
+        } label: {
+            HStack(spacing: 8) {
+                AppleBotAvatarBadge(bot: bot, size: 26)
+                Text(verbatim: bot.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.leading, 7)
+            .padding(.trailing, 12)
+            .frame(minHeight: 38)
+            .hubGlass(in: Capsule(style: .continuous), showShadow: false)
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.nolaTactileControl)
+        .accessibilityIdentifier("chat.bot.header")
+    }
+
+    @ViewBuilder
     private func topBarIconCircle<Content: View>(@ViewBuilder _ icon: () -> Content) -> some View {
         ZStack {
             icon()
-                .foregroundStyle(DesignTokens.contentColor)
+                .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
         }
-        .frame(width: 42, height: 42)
-        .glassSurface(in: Circle())
+        .frame(width: 40, height: 40)
+        .hubGlass(in: Circle(), showShadow: false)
         .frame(width: 44, height: 44)
         .contentShape(Circle())
     }
 
     private var topBarScrim: some View {
-        LinearGradient(
+        let canvas = colorScheme == .dark ? Color.black : IOSHubPalette.canvas(colorScheme)
+        return LinearGradient(
             stops: [
-                .init(color: DesignTokens.chatBackgroundColor.opacity(0.94), location: 0),
-                .init(color: DesignTokens.chatBackgroundColor.opacity(0.70), location: 0.62),
-                .init(color: DesignTokens.chatBackgroundColor.opacity(0), location: 1)
+                .init(color: canvas.opacity(0.95), location: 0),
+                .init(color: canvas.opacity(0.72), location: 0.62),
+                .init(color: canvas.opacity(0), location: 1)
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -165,6 +198,8 @@ struct ChatTopBar: View {
                 }
                 .buttonStyle(.nolaTactileControl)
                 .accessibilityIdentifier("chat.room.members")
+            } else if let bot = botIdentity {
+                botHeaderButton(bot)
             } else {
                 HStack(spacing: 6) {
                     modelPicker

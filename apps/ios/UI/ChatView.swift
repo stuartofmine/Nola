@@ -366,6 +366,8 @@ struct ChatView: View {
     @State private var composerReasoningPreference = "automatic"
     @State private var composerReasoningError: String?
     @State private var cachedPairedHostIdentity: String? = nil
+    @State private var activeBotIdentity: AppleBotReplyIdentity? = nil
+    @State private var showsBotSettingsSheet = false
 
     @State private var initialHistoryOwner: UUID?
     @State private var initialJournalHeads: [IOSAssistantJournalCursor] = []
@@ -951,7 +953,6 @@ struct ChatView: View {
                 )
             )
             .environmentObject(container)
-            .task(id: container.chatManager.currentConversationId) { await refreshContextUsage() }
     }
 
     private func observeOnMain<P: Publisher>(_ publisher: P, _ handler: @escaping (P.Output) -> Void) where P.Failure == Never {
@@ -1451,6 +1452,18 @@ struct ChatView: View {
             .sheet(item: $activeSheet, onDismiss: handleActiveSheetDismissed) { sheet in
                 activeSheetContent(sheet)
             }
+            .task(id: container.chatManager.currentConversationId) {
+                await refreshContextUsage()
+                reloadActiveBotIdentity()
+            }
+            .sheet(isPresented: $showsBotSettingsSheet, onDismiss: { reloadActiveBotIdentity() }) {
+                if let bot = activeBotIdentity {
+                    IOSBotSettingsEditorSheet(botID: bot.id) {
+                        reloadActiveBotIdentity()
+                    }
+                    .environmentObject(container)
+                }
+            }
             .alert(
                 activeAlert?.title ?? "",
                 isPresented: Binding(
@@ -1462,7 +1475,7 @@ struct ChatView: View {
                 switch alert {
                 case .expertSourceNotice:
                     Button("experts.manage") { activeSheet = .localExpertManagement }
-                    Button("Cancel", role: .cancel) {}
+                    Button(L10n.cancel, role: .cancel) {}
                 case .expertRejoin(let request):
                     Button("experts.mention.rejoin_action") { confirmExpertRejoin(request) }
                         .accessibilityIdentifier("experts.mention.rejoin.confirm")
@@ -1739,7 +1752,8 @@ struct ChatView: View {
                     composerDrafts.current.text = existing.isEmpty ? blockquote : blockquote + existing
                     composerFocused = true
                 },
-                scrollToMessageID: $searchScrollTargetMessageID
+                scrollToMessageID: $searchScrollTargetMessageID,
+                botIdentity: activeBotIdentity
             )
             .environment(\.submittingHostPermissionRequestID, submittingHostPermissionRequestID)
             .environmentObject(container)
@@ -2126,8 +2140,14 @@ struct ChatView: View {
                 composerFocused = false
                 activeSheet = .hostWorkspacePicker(.models)
             },
-            verifyHostEndpoint: selectedModel?.isWebBackend == true ? currentVerifyHostEndpoint : nil
+            verifyHostEndpoint: selectedModel?.isWebBackend == true ? currentVerifyHostEndpoint : nil,
+            botIdentity: activeBotIdentity,
+            onOpenBotSettings: activeBotIdentity != nil ? { showsBotSettingsSheet = true } : nil
         )
+    }
+
+    private func reloadActiveBotIdentity() {
+        loadConversationState(for: container.chatManager.currentConversationId)
     }
 
     private func openWorkTools() {
@@ -2893,8 +2913,17 @@ struct ChatView: View {
                         } else if result.action == "steer_now" {
                             stopGeneration()
                             if let prompt = result.prompt, !prompt.isEmpty {
-                                inputText = prompt
-                                sendMessage()
+                                let targetConv = container.chatManager.currentConversationId
+                                Task { @MainActor in
+                                    for _ in 0..<40 {
+                                        if !processingState.blocksInput { break }
+                                        try? await Task.sleep(nanoseconds: 50_000_000)
+                                    }
+                                    guard container.chatManager.currentConversationId == targetConv,
+                                          !processingState.blocksInput else { return }
+                                    inputText = prompt
+                                    sendMessage()
+                                }
                             }
                         }
                     } else if let out = result.output, !out.isEmpty {
@@ -3175,7 +3204,7 @@ struct ChatView: View {
         do {
             if composerDrafts.current.configuration == nil, !composerDrafts.current.restored,
                composerDrafts.persistenceError == nil,
-               let initial = ModelSelectionManager.getLastSelectedModel() {
+               let initial = ModelSelectionManager.preferredOnDeviceModel() {
                 composerDrafts.current.configuration = .init(model: initial,
                     parameters: ModelParametersStore.shared.loadParameters(for: initial.id, isLocal: initial.isLocal))
             }
@@ -3360,6 +3389,13 @@ struct ChatView: View {
         guard !isImportingAttachments else { return }
         guard !typedMessage.isEmpty || !attachmentsToSend.isEmpty else { return }
         if container.chatManager.currentConversationId == nil, !restoreUnsentConfiguration() { return }
+        if container.chatManager.getCurrentModel() == nil {
+            let catalog = availableModels.isEmpty ? ModelSelectionManager.getAvailableModels() : availableModels
+            let recovery = selectedModel ?? ModelSelectionManager.preferredOnDeviceModel(from: catalog)
+            if let recovery {
+                selectChatModel(recovery)
+            }
+        }
         guard container.chatManager.getCurrentModel() != nil else {
             if availableModels.isEmpty {
                 activeAlert = .noModelWarning
@@ -3481,6 +3517,27 @@ struct ChatView: View {
                 loadConversationState(for: container.chatManager.currentConversationId)
             } catch {
                 if error is CancellationError {
+                    let hasPartial = !execution.currentResponse.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || !execution.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || !execution.hostToolEvents.isEmpty
+                        || !execution.agentTraceProjection.activities.isEmpty
+                    if hasPartial {
+                        updateAssistantDraft(
+                            assistantId: assistantMessageId,
+                            afterUserId: userMessageId,
+                            content: execution.currentResponse,
+                            thinking: execution.thinking,
+                            thinkingFinished: true,
+                            hostToolEvents: execution.hostToolEvents,
+                            traceActivities: execution.agentTraceProjection.activities,
+                            tracePhase: execution.agentTraceProjection.phase,
+                            taskProjection: execution.agentTaskProjection.tasks.isEmpty ? nil : execution.agentTaskProjection,
+                            metadata: execution.latestResponseMeta
+                        )
+                    } else if container.chatManager.currentConversationId == conversationId {
+                        messages.removeAll { $0.id == assistantMessageId }
+                    }
+                    applyCommittedAssistantProjection(execution.committedAssistantProjection)
                     return
                 }
                 if case IOSLocalRunAdmissionError.blocked(let owner, let run) = error {
@@ -4060,27 +4117,65 @@ struct ChatView: View {
             currentUploadedDocuments = profile.uploadedDocuments
         }
         guard let conversation = selected else {
-            if convId != nil { selectedModel = nil } else { _ = restoreUnsentConfiguration() }
+            if convId == nil {
+                activeBotIdentity = nil
+                _ = restoreUnsentConfiguration()
+            }
             if reloadEditor || !isShowingContextSheet {
                 currentSessionMemory = ""; currentKnowledgePoints = ""; currentConversationWiki = ""
             }
             currentPromptTemplateID = nil; currentContextUsage = nil
             return
         }
+        activeBotIdentity = conversation.botIdentity
+        container.logger.log(.debug, "ChatView", "Loaded conversation state", metadata: [
+            "conversationId": convId?.uuidString ?? "nil",
+            "botId": conversation.botIdentity?.id ?? "none",
+            "botName": conversation.botIdentity?.name ?? "none",
+            "model": conversation.selectedModelInfo?.name ?? "none"
+        ])
         if reloadEditor || !isShowingContextSheet {
             currentSessionMemory = conversation.sessionMemory
             currentKnowledgePoints = conversation.knowledgePoints
             currentConversationWiki = conversation.wiki
         }
         currentPromptTemplateID = conversation.selectedPromptTemplateID
-        selectedModel = conversation.selectedModelInfo
-        let needsSelection = !opening || container.chatManager.selectedModelInfo != conversation.selectedModelInfo
-        if needsSelection { container.chatManager.selectedModelInfo = conversation.selectedModelInfo }
-        container.chatManager.updateCachedHostPinnedSHA256(for: convId, model: conversation.selectedModelInfo)
-        container.chatManager.modelFallbackNotice = conversation.modelUnavailableReason
-        if let conversationModel = conversation.selectedModelInfo {
-            if needsSelection { container.chatManager.selectModel(conversationModel, persistAsDefault: false) }
-            refreshHostSkillsIfNeeded(for: conversationModel)
+        // Resolve effective model deterministically from Conversation + Bot override;
+        // never wipe a valid selectedModel to nil when a Bot or default model is available.
+        let catalog = availableModels.isEmpty ? ModelSelectionManager.getAvailableModels() : availableModels
+        let resolvedModel: ModelInfo?
+        if let botOverride = conversation.botModelOverride, !botOverride.isEmpty,
+           let matched = catalog.first(where: {
+               $0.id == botOverride || $0.name == botOverride || "configured:\($0.id)" == botOverride || "local:\($0.id)" == botOverride
+           }) {
+            resolvedModel = matched
+        } else if let persisted = conversation.selectedModelInfo {
+            resolvedModel = persisted
+        } else if conversation.botIdentity != nil {
+            let currentDirect = (selectedModel?.isWebBackend == false) ? selectedModel : nil
+            resolvedModel = currentDirect ?? ModelSelectionManager.preferredOnDeviceModel(from: catalog)
+        } else {
+            resolvedModel = selectedModel ?? ModelSelectionManager.preferredOnDeviceModel(from: catalog)
+        }
+        if let resolvedModel {
+            if conversation.selectedModelInfo?.id != resolvedModel.id {
+                selectChatModel(resolvedModel)
+                container.chatManager.modelFallbackNotice = nil
+            } else {
+                selectedModel = resolvedModel
+                let needsSelection = !opening || container.chatManager.selectedModelInfo != resolvedModel
+                if needsSelection {
+                    container.chatManager.selectedModelInfo = resolvedModel
+                    container.chatManager.selectModel(resolvedModel, persistAsDefault: false)
+                }
+                container.chatManager.updateCachedHostPinnedSHA256(for: convId, model: resolvedModel)
+                container.chatManager.modelFallbackNotice = conversation.modelUnavailableReason
+                refreshHostSkillsIfNeeded(for: resolvedModel)
+            }
+        } else {
+            selectedModel = nil
+            container.chatManager.selectedModelInfo = nil
+            container.chatManager.modelFallbackNotice = conversation.modelUnavailableReason
         }
         guard !opening else { return }
         Task { @MainActor in
@@ -4199,11 +4294,6 @@ struct ChatView: View {
                     baseURL: baseURL, token: resolvedToken,
                     pinnedCertificateSHA256: model.tlsCertificateSHA256,
                     expectedHostId: expectedHostID))
-                currentVerifyHostEndpoint = IOSVerifyHostEndpoint(
-                    baseURL: baseURL,
-                    token: resolvedToken,
-                    pinnedSHA256: model.tlsCertificateSHA256
-                )
                 let elapsedMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - probeStart) * 1000.0).rounded()))
                 let transport = IOSPairedHostRoster.transportLabel(for: baseURL)
                 guard !Task.isCancelled, hostSkillsRequestID == requestID else { return }
@@ -4221,6 +4311,11 @@ struct ChatView: View {
                         comment: "Host identity changed error"
                     )))
                 }
+                currentVerifyHostEndpoint = IOSVerifyHostEndpoint(
+                    baseURL: baseURL,
+                    token: resolvedToken,
+                    pinnedSHA256: model.tlsCertificateSHA256
+                )
                 currentHostComputerUseStatus = settings.computer_use
                 currentHostNativeBrowserStatus = settings.native_browser
                 currentHostExecutionBackends = settings.execution_backends

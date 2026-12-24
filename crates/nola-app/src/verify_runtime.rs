@@ -330,9 +330,30 @@ fn looks_like_secret_filename(rel: &str) -> bool {
         || file == "id_ed25519"
 }
 
+fn run_git_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(args);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().map_err(|e| format!("failed to run git {:?}: {e}", args))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let msg = if !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            stdout.trim().to_string()
+        };
+        return Err(format!("git {:?} failed: {msg}", args));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
 fn preflight_and_bundle_snapshot(
     sandbox_path: &Path,
     bundle_path: &Path,
+    include_dirty_worktree: bool,
 ) -> Result<String, (&'static str, String)> {
     let tracked = run_git(sandbox_path, &["ls-files"])
         .map_err(|e| ("git_error", e))?;
@@ -388,9 +409,53 @@ fn preflight_and_bundle_snapshot(
         fs::create_dir_all(parent).map_err(|e| ("io_error", e.to_string()))?;
     }
     let bundle_str = bundle_path.to_string_lossy().to_string();
-    run_git(sandbox_path, &["bundle", "create", &bundle_str, "HEAD"])
-        .map_err(|e| ("git_error", e))?;
-    Ok(head_oid)
+
+    // When bundling an isolated agent sandbox (`sandbox_path != repo_root`) with
+    // uncommitted tracked/untracked changes, synthesize a snapshot commit using a
+    // temporary GIT_INDEX_FILE so workers compile the latest edits without ever
+    // touching `.git/index` or `HEAD`. When bundling `repo_root` directly, keep
+    // `HEAD` so unrelated local dirty files on the Host are not swept in.
+    let porcelain = if include_dirty_worktree {
+        run_git(sandbox_path, &["status", "--porcelain"]).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if porcelain.trim().is_empty() {
+        run_git(sandbox_path, &["bundle", "create", &bundle_str, "HEAD"])
+            .map_err(|e| ("git_error", e))?;
+        return Ok(head_oid);
+    }
+
+    let tmp_index = bundle_path.with_extension("tmp.index");
+    let _ = fs::remove_file(&tmp_index);
+    let tmp_index_str = tmp_index.to_string_lossy().to_string();
+    let tmp_ref = format!("refs/nola-verify-snap/{}", new_id().replace('-', ""));
+    let snapshot_result = (|| -> Result<String, String> {
+        let idx_env = [("GIT_INDEX_FILE", tmp_index_str.as_str())];
+        run_git_env(sandbox_path, &["read-tree", "HEAD"], &idx_env)?;
+        run_git_env(sandbox_path, &["add", "-A"], &idx_env)?;
+        let tree_oid = run_git_env(sandbox_path, &["write-tree"], &idx_env)?.trim().to_string();
+        let commit_envs = [
+            ("GIT_INDEX_FILE", tmp_index_str.as_str()),
+            ("GIT_AUTHOR_NAME", "Nola Verify"),
+            ("GIT_AUTHOR_EMAIL", "verify@nola.local"),
+            ("GIT_COMMITTER_NAME", "Nola Verify"),
+            ("GIT_COMMITTER_EMAIL", "verify@nola.local"),
+        ];
+        let snap_oid = run_git_env(
+            sandbox_path,
+            &["commit-tree", &tree_oid, "-p", &head_oid, "-m", "nola verify working-tree snapshot"],
+            &commit_envs,
+        )?
+        .trim()
+        .to_string();
+        run_git(sandbox_path, &["update-ref", &tmp_ref, &snap_oid])?;
+        run_git(sandbox_path, &["bundle", "create", &bundle_str, &tmp_ref])?;
+        Ok(snap_oid)
+    })();
+    let _ = run_git(sandbox_path, &["update-ref", "-d", &tmp_ref]);
+    let _ = fs::remove_file(&tmp_index);
+    snapshot_result.map_err(|e| ("git_error", e))
 }
 
 #[derive(Debug, Clone)]
@@ -436,7 +501,7 @@ pub fn create_verify_run(
     let bundle_path = verify_artifacts_root(store)
         .join(&run_id)
         .join(format!("epoch-{epoch}.bundle"));
-    let snapshot_oid = preflight_and_bundle_snapshot(&sandbox_path, &bundle_path)?;
+    let snapshot_oid = preflight_and_bundle_snapshot(&sandbox_path, &bundle_path, sandbox_path != repo_root)?;
 
     let phase = if input.specs.is_empty() {
         "CODING"
@@ -839,7 +904,16 @@ pub fn decide_verify_approval(
         let bundle = PathBuf::from(&run.bundle_path);
         if bundle.is_file() {
             let bundle_str = bundle.to_string_lossy().to_string();
-            let _ = run_git(&repo_root, &["fetch", &bundle_str, "HEAD"]);
+            let fetch_ref = run_git(&repo_root, &["bundle", "list-heads", &bundle_str])
+                .ok()
+                .and_then(|out| {
+                    out.lines()
+                        .filter_map(|l| l.split_whitespace().nth(1))
+                        .next()
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| "HEAD".to_string());
+            let _ = run_git(&repo_root, &["fetch", &bundle_str, &fetch_ref]);
         }
         let ref_name = format!("refs/heads/verified/{run_id}");
         run_git(&repo_root, &["update-ref", &ref_name, &run.snapshot_oid])

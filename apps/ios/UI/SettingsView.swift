@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import PhotosUI
 import SwiftUI
 import UserNotifications
 import UIKit
@@ -6,6 +7,7 @@ import UIKit
 struct SettingsView: View {
     var ownsNavigationStack = true
     var rootFooter: AnyView? = nil
+    var onOpenConversation: ((String) -> Void)? = nil
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -52,9 +54,10 @@ struct SettingsView: View {
     }
 
     private enum Category: String, CaseIterable {
-        case general, providers, agents, agent, permissionsAndData, about
+        case general, providers, bots, agents, agent, permissionsAndData, about
         var titleKey: String {
             switch self {
+            case .bots: "Bots"
             case .agents: "experts.manage"
             case .agent: "personal.capabilities.title"
             default: "settings.navigation." + rawValue
@@ -63,6 +66,7 @@ struct SettingsView: View {
         var detailKey: String { titleKey + ".detail" }
         var systemSymbol: String? {
             switch self {
+            case .bots: "cpu"
             case .agent: "puzzlepiece.extension"
             case .permissionsAndData: "shield"
             case .about: "info.circle"
@@ -73,14 +77,14 @@ struct SettingsView: View {
             switch self {
             case .general, .about: "nola-settings"
             case .providers: "nola-models"
-            case .agents: "nola-person"
+            case .bots, .agents: "nola-person"
             case .agent: "nola-execution"
             case .permissionsAndData: "nola-review"
             }
         }
     }
 
-    private var categoryGroups: [[Category]] { [[.general], [.providers, .agents, .agent], [.permissionsAndData, .about]] }
+    private var categoryGroups: [[Category]] { [[.general], [.providers, .bots, .agents, .agent], [.permissionsAndData, .about]] }
 
     private var content: some View {
         settingsPage(title: L10n.settings, showsHeading: false, topInset: ownsNavigationStack ? 4 : DesignTokens.spacing_lg) {
@@ -101,7 +105,7 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .glassSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous), strong: false, borderColor: DesignTokens.hairlineBorderColor(for: colorScheme), borderWidth: 0.7, interactive: false)
+                    .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
                 }
             }
         }
@@ -112,7 +116,7 @@ struct SettingsView: View {
                 IOSWorkspaceToolbarHeading(title: L10n.settings, identifier: "settings.heading")
             }
         }
-        .toolbarBackground(DesignTokens.backgroundColor, for: .navigationBar)
+        .toolbarBackground(IOSHubPalette.canvas(colorScheme), for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
     }
 
@@ -168,9 +172,12 @@ struct SettingsView: View {
                 if let notificationError {
                     NolaSettingsStatusBanner(message: notificationError, isError: true) { self.notificationError = nil }
                 }
+                settingsSectionTitle(NSLocalizedString("model.subagent_routing.title", value: "Subagent & Tiered Routing", comment: "Subagent routing section"))
+                IOSSubagentRoutingSection(runtime: container.applicationRuntime, models: ModelSelectionManager.getAvailableModels())
             }
             .navigationTitle(LocalizedStringKey(category.titleKey)).navigationBarTitleDisplayMode(.inline)
         case .providers: ModelsView(ownsNavigationStack: false).environmentObject(container)
+        case .bots: IOSBotsSettingsView(onOpenConversation: onOpenConversation).environmentObject(container)
         case .agents: IOSAgentRoomsView(embeddedInNavigationStack: true).environmentObject(container)
         case .agent: PersonalCapabilitiesLibraryView().environmentObject(container)
         case .permissionsAndData: IOSPermissionsAndDataView().environmentObject(container)
@@ -355,8 +362,8 @@ struct SettingsView: View {
     }
 
     private func settingsSectionTitle(_ title: String, compactSpacing: Bool = false) -> some View {
-        Text(title).font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
-            .padding(.horizontal, 4).padding(.bottom, compactSpacing ? 0 : -12)
+        IOSHubSectionHeader(title: title)
+            .padding(.bottom, compactSpacing ? 0 : -10)
     }
 
     @MainActor
@@ -565,19 +572,17 @@ private struct NolaSettingsStatusBanner: View {
 }
 
 private struct NolaSettingsCard<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
     private let content: Content
     private let tint: Color?
 
     init(tint: Color? = nil, @ViewBuilder content: () -> Content) { self.tint = tint; self.content = content() }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         return VStack(spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DesignTokens.surfaceColor, in: shape)
             .clipShape(shape)
-            .overlay { shape.strokeBorder(tint?.opacity(0.28) ?? DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: tint != nil ? 1 : 0.75) }
+            .hubGlass(in: shape, accentBorder: tint?.opacity(0.34), showShadow: true)
     }
 }
 
@@ -711,6 +716,1008 @@ private struct NolaSettingsDivider: View {
 }
 
 #Preview { SettingsView().environmentObject(ServiceContainer()) }
+
+// MARK: - Mobile Bots Settings View
+
+nonisolated private struct IOSBotListCommand: Encodable, Sendable {
+    let type = "bots_list"
+}
+
+nonisolated private struct IOSBotGetCommand: Encodable, Sendable {
+    let type = "bot_get"
+    let bot_id: String
+}
+
+nonisolated private struct IOSBotDeleteCommand: Encodable, Sendable {
+    let type = "bot_delete"
+    let bot_id: String
+}
+
+nonisolated private struct IOSBotDocWriteCommand: Encodable, Sendable {
+    let type = "bot_doc_write"
+    let bot_id: String
+    let doc: String
+    let content: String
+}
+
+nonisolated private struct IOSBotUpsertCommand: Encodable, Sendable {
+    let type = "bot_upsert"
+    let id: String?
+    let name: String
+    let description: String
+    let avatar_color: String
+    let avatar_image: String
+    let model_override: String?
+    let reasoning_effort: String?
+    let permission_profile: String?
+    let tags: [String]
+}
+
+nonisolated private struct IOSBotWorkspaceDocs: Decodable, Equatable, Sendable {
+    var soul_md: String
+    var agents_md: String
+    var memory_md: String
+}
+
+nonisolated private struct IOSBotDetailEnvelope: Decodable, Sendable {
+    let bot: IOSBotRecord
+    let docs: IOSBotWorkspaceDocs
+}
+
+nonisolated private struct IOSBotUpsertResponse: Decodable, Sendable {
+    let bot: IOSBotRecord
+}
+
+nonisolated private struct IOSBotAck: Decodable, Sendable {
+    let ok: Bool?
+}
+
+nonisolated private struct IOSBotConversationCreateCommand: Encodable, Sendable {
+    let type = "bot_conversation_create"
+    let bot_id: String
+    let conversation_id: String
+}
+
+nonisolated private struct IOSBotRecord: Decodable, Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let description: String
+    let avatar_color: String?
+    let avatar_image: String?
+    let workspace_path: String?
+    let model_override: String?
+    let reasoning_effort: String?
+    let permission_profile: String?
+    let mobile_accessible: Bool?
+    let tags: [String]?
+}
+
+nonisolated private struct IOSBotListEnvelope: Decodable, Sendable {
+    let bots: [IOSBotRecord]
+}
+
+nonisolated private struct IOSBotConversationCreated: Decodable, Sendable {
+    let conversation_id: String
+}
+
+private struct IOSBotsSettingsView: View {
+    var onOpenConversation: ((String) -> Void)?
+    @EnvironmentObject var container: ServiceContainer
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
+    @State private var localBots: [IOSBotRecord] = []
+    @State private var hostBots: [IOSBotRecord] = []
+    @State private var connectedHostName: String?
+    @State private var loading = false
+    @State private var startingBotID: String?
+    @State private var errorMessage: String?
+    @State private var showsCreateSheet = false
+    @State private var editingBotID: String?
+    @State private var pendingDeleteBot: IOSBotRecord? = nil
+
+    private var isZh: Bool { Locale.current.identifier.lowercased().hasPrefix("zh") }
+
+    private func activeHostCredentials() -> (baseURL: URL, token: String, name: String, pinnedSHA256: String?)? {
+        let profiles = IOSPairedHostRoster.loadProfiles()
+        let activeID = IOSPairedHostRoster.activeHostID()
+        let chosen = profiles.first(where: { $0.hostID == activeID }) ?? profiles.first
+        guard let profile = chosen,
+              profile.isReachable == true,
+              let url = profile.baseURL,
+              let token = IOSPairedHostRoster.token(for: profile),
+              !token.isEmpty else { return nil }
+        return (url, token, profile.displayName, profile.tlsCertificateSHA256)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let errorMessage, !errorMessage.isEmpty {
+                    NolaSettingsStatusBanner(message: errorMessage, isError: true) {
+                        self.errorMessage = nil
+                    }
+                }
+
+                if loading && localBots.isEmpty && hostBots.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(isZh ? "正在加载 Bot…" : "Loading Bots…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 32)
+                } else if localBots.isEmpty && hostBots.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "cpu")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                            Text(isZh ? "暂无长期 Bot" : "No Bots Yet")
+                                .font(.headline)
+                        }
+                        Text(isZh
+                             ? "创建拥有独立性格、工作区与长期记忆的专属 Bot，随时发起对话。"
+                             : "Create a long-lived Bot with its own identity, workspace, and memory.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button {
+                            showsCreateSheet = true
+                        } label: {
+                            Label(isZh ? "新建 Bot" : "Create Bot", systemImage: "plus")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                        }
+                        .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
+                } else {
+                    if !localBots.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if !hostBots.isEmpty {
+                                Text(isZh ? "本机 Bot" : "On This Device")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 4)
+                            }
+                            ForEach(localBots) { bot in
+                                botRowCard(bot, isHostBot: false)
+                            }
+                        }
+                    }
+
+                    if !hostBots.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "desktopcomputer")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(connectedHostName.map { isZh ? "来自宿主机 · \($0)" : "From Host · \($0)" }
+                                     ?? (isZh ? "来自宿主机" : "From Host"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 4)
+                            ForEach(hostBots) { bot in
+                                botRowCard(bot, isHostBot: true)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .background(IOSHubPalette.canvas(colorScheme).ignoresSafeArea())
+        .navigationTitle("Bots")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showsCreateSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel(isZh ? "新建 Bot" : "Create Bot")
+            }
+        }
+        .sheet(isPresented: $showsCreateSheet) {
+            IOSBotSettingsEditorSheet(botID: nil) {
+                Task { await loadBots() }
+            }
+            .environmentObject(container)
+        }
+        .sheet(isPresented: Binding(
+            get: { editingBotID != nil },
+            set: { if !$0 { editingBotID = nil } }
+        )) {
+            if let bid = editingBotID {
+                IOSBotSettingsEditorSheet(botID: bid) {
+                    Task { await loadBots() }
+                }
+                .environmentObject(container)
+            }
+        }
+        .task { await loadBots() }
+        .refreshable { await loadBots() }
+        .alert(
+            isZh ? "删除 Bot" : "Delete Bot",
+            isPresented: Binding(
+                get: { pendingDeleteBot != nil },
+                set: { if !$0 { pendingDeleteBot = nil } }
+            ),
+            presenting: pendingDeleteBot
+        ) { target in
+            Button(isZh ? "删除" : "Delete", role: .destructive) {
+                Task { await deleteLocalBot(target) }
+            }
+            Button(isZh ? "取消" : "Cancel", role: .cancel) {}
+        } message: { target in
+            Text(isZh ? "确定删除「\(target.name)」吗？该 Bot 的配置和独立工作区文档将被移除。" : "Delete \"\(target.name)\"? Its configuration and workspace docs will be removed.")
+        }
+    }
+
+    @ViewBuilder
+    private func botRowCard(_ bot: IOSBotRecord, isHostBot: Bool) -> some View {
+        let identity = AppleBotReplyIdentity(
+            id: bot.id,
+            name: bot.name,
+            avatarColor: bot.avatar_color,
+            avatarImage: bot.avatar_image
+        )
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                AppleBotAvatarBadge(bot: identity, size: 42)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(bot.name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !bot.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(bot.description)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    if let model = bot.model_override?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+                        Text(model)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if !isHostBot {
+                    HStack(spacing: 6) {
+                        Button {
+                            editingBotID = bot.id
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 34, height: 34)
+                                .background(DesignTokens.rowFillColor, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isZh ? "Bot 设置" : "Bot Settings")
+
+                        Button {
+                            pendingDeleteBot = bot
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.red)
+                                .frame(width: 34, height: 34)
+                                .background(DesignTokens.rowFillColor, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(isZh ? "删除 Bot" : "Delete Bot")
+                    }
+                }
+            }
+
+            if let tags = bot.tags, !tags.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(tags, id: \.self) { tag in
+                            Text("#\(tag)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(DesignTokens.rowFillColor, in: Capsule())
+                        }
+                    }
+                }
+            }
+
+            Button {
+                Task { await startConversation(with: bot, isHostBot: isHostBot) }
+            } label: {
+                HStack(spacing: 6) {
+                    if startingBotID == bot.id {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    Text(isZh ? "开始对话" : "Start Chat")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
+            .disabled(startingBotID != nil)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
+    }
+
+    private func loadBots() async {
+        loading = true
+        errorMessage = nil
+        defer { loading = false }
+
+        // 1. Always load on-device Bots first (completely decoupled from any Host).
+        do {
+            let envelope: IOSBotListEnvelope = try await container.applicationRuntime.executeQueryAsync(IOSBotListCommand())
+            localBots = envelope.bots
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+
+        // 2. Optionally fetch mobile-accessible Host Bots if a paired Host is reachable.
+        //    Missing or unreachable Host is silently ignored with zero warning.
+        guard let host = activeHostCredentials() else {
+            hostBots = []
+            connectedHostName = nil
+            return
+        }
+        do {
+            let url = WebAgentProvider.mobileURL(baseURL: host.baseURL, path: "/api/bots")
+            var request = try AppleRemoteHostHTTP.makeRequest(
+                url: url, method: "GET", token: host.token, clientName: "nola-ios",
+                timeout: 3.0, clearAuthorizationHeader: true
+            )
+            request.setValue("ios", forHTTPHeaderField: "X-Nola-Client-Platform")
+            request.setValue("1", forHTTPHeaderField: "X-Nola-Mobile-Client")
+            let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: host.pinnedSHA256)
+            let (data, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(IOSBotListEnvelope.self, from: data) {
+                hostBots = decoded.bots
+                connectedHostName = host.name
+            } else {
+                hostBots = []
+                connectedHostName = nil
+            }
+        } catch {
+            hostBots = []
+            connectedHostName = nil
+        }
+    }
+
+    private func startConversation(with bot: IOSBotRecord, isHostBot: Bool) async {
+        startingBotID = bot.id
+        errorMessage = nil
+        defer { startingBotID = nil }
+        do {
+            let convID: String
+            if isHostBot, let host = activeHostCredentials() {
+                let encodedID = bot.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? bot.id
+                let url = WebAgentProvider.mobileURL(baseURL: host.baseURL, path: "/api/bots/\(encodedID)/conversations")
+                var request = try AppleRemoteHostHTTP.makeRequest(
+                    url: url, method: "POST", token: host.token, clientName: "nola-ios",
+                    timeout: 8.0, jsonBody: [:], encryptBody: true, clearAuthorizationHeader: true
+                )
+                request.setValue("ios", forHTTPHeaderField: "X-Nola-Client-Platform")
+                request.setValue("1", forHTTPHeaderField: "X-Nola-Mobile-Client")
+                let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: host.pinnedSHA256)
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    throw NSError(domain: "NolaBots", code: 2, userInfo: [NSLocalizedDescriptionKey: isZh ? "无法创建宿主机 Bot 会话" : "Unable to start Host Bot chat"])
+                }
+                convID = try JSONDecoder().decode(IOSBotConversationCreated.self, from: data).conversation_id
+            } else {
+                let clientConvID = UUID().uuidString
+                let created: IOSBotConversationCreated = try await container.applicationRuntime.executeMutationAsync(
+                    IOSBotConversationCreateCommand(bot_id: bot.id, conversation_id: clientConvID)
+                )
+                convID = created.conversation_id
+                if let convUUID = UUID(uuidString: convID),
+                   let configured = container.conversationStore as? any ConfiguredConversationCreationStore {
+                    let models = ModelSelectionManager.getAvailableModels()
+                    let override = bot.model_override?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let targetModel: ModelInfo?
+                    if !override.isEmpty {
+                        targetModel = models.first { model in
+                            model.id == override
+                                || model.name == override
+                                || "configured:\(model.id)" == override
+                                || "local:\(model.id)" == override
+                        } ?? ModelSelectionManager.preferredOnDeviceModel(from: models)
+                    } else {
+                        targetModel = ModelSelectionManager.preferredOnDeviceModel(from: models)
+                    }
+                    if let targetModel {
+                        let params = ModelParametersStore.shared.loadParameters(for: targetModel.id, isLocal: targetModel.isLocal)
+                        do {
+                            try configured.selectConversationModel(conversationID: convUUID, model: targetModel, initialParameters: params)
+                        } catch {
+                            Logger.shared.log(.warn, "IOSBotsSettings", "Failed to bind initial Bot model", metadata: ["botId": bot.id, "modelId": targetModel.id, "error": error.localizedDescription])
+                        }
+                    }
+                }
+            }
+            dismiss()
+            onOpenConversation?(convID)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteLocalBot(_ bot: IOSBotRecord) async {
+        errorMessage = nil
+        do {
+            let _: IOSBotAck = try await container.applicationRuntime.executeMutationAsync(
+                IOSBotDeleteCommand(bot_id: bot.id)
+            )
+            await loadBots()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// Full-featured Bot Settings & Creation sheet (name, crop-and-preview avatar, role,
+/// dedicated model override, reasoning effort, tool permission profile, tags, and workspace docs).
+struct IOSBotSettingsEditorSheet: View {
+    let botID: String?
+    var onSaved: (() -> Void)? = nil
+
+    @EnvironmentObject var container: ServiceContainer
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    private enum DocTab: String, CaseIterable, Identifiable {
+        case soul = "soul.md"
+        case agents = "agents.md"
+        case memory = "memory.md"
+        var id: String { rawValue }
+    }
+
+    @State private var name = ""
+    @State private var description = ""
+    @State private var color: AppleExpertBubbleColor = .teal
+    @State private var avatarImage: String?
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var pendingCropImage: UIImage?
+    @State private var loadingPhoto = false
+    @State private var tagsText = ""
+    @State private var modelOverride = ""
+    @State private var reasoningEffort = ""
+    @State private var permissionProfile = "workspace_auto"
+    @State private var docs = IOSBotWorkspaceDocs(soul_md: "", agents_md: "", memory_md: "")
+    @State private var activeDocTab: DocTab = .soul
+    @State private var loading = false
+    @State private var saving = false
+    @State private var confirmsDelete = false
+    @State private var error: String?
+
+    private var isZh: Bool { Locale.current.identifier.lowercased().hasPrefix("zh") }
+    private var availableModels: [ModelInfo] { ModelSelectionManager.getAvailableModels() }
+
+    private var activeDocBinding: Binding<String> {
+        Binding(
+            get: {
+                switch activeDocTab {
+                case .soul: docs.soul_md
+                case .agents: docs.agents_md
+                case .memory: docs.memory_md
+                }
+            },
+            set: { value in
+                switch activeDocTab {
+                case .soul: docs.soul_md = value
+                case .agents: docs.agents_md = value
+                case .memory: docs.memory_md = value
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        ZStack {
+        NavigationStack {
+            Form {
+                Section(isZh ? "头像与身份" : "Identity & Avatar") {
+                    HStack(spacing: 14) {
+                        AppleBotAvatarBadge(
+                            bot: AppleBotReplyIdentity(
+                                id: botID ?? "new",
+                                name: name.isEmpty ? "Bot" : name,
+                                avatarColor: color.rawValue,
+                                avatarImage: avatarImage
+                            ),
+                            size: 56
+                        )
+                        VStack(alignment: .leading, spacing: 6) {
+                            PhotosPicker(selection: $selectedPhoto, matching: .images, photoLibrary: .shared()) {
+                                Label(
+                                    avatarImage == nil
+                                        ? (isZh ? "选择并裁剪头像" : "Choose & Crop Avatar")
+                                        : (isZh ? "更换头像" : "Change Avatar"),
+                                    systemImage: "photo.badge.plus"
+                                )
+                                .font(.subheadline.weight(.medium))
+                            }
+                            if avatarImage != nil {
+                                Button(isZh ? "移除头像" : "Remove", role: .destructive) {
+                                    avatarImage = nil
+                                }
+                                .font(.caption)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    TextField(isZh ? "Bot 名称（如：研发搭档）" : "Bot Name", text: $name)
+                    TextField(isZh ? "长期职责与定位（可选）" : "Role & Purpose (optional)", text: $description)
+                    TextField(isZh ? "标签，用逗号分隔（可选）" : "Tags, comma-separated (optional)", text: $tagsText)
+                }
+
+                Section(isZh ? "主题色" : "Accent Color") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(AppleExpertBubbleColor.allCases) { swatch in
+                                let selected = color == swatch
+                                Button { color = swatch } label: {
+                                    Circle()
+                                        .fill(swatch.accent(colorScheme))
+                                        .frame(width: 28, height: 28)
+                                        .overlay {
+                                            if selected {
+                                                Image(systemName: "checkmark")
+                                                    .font(.caption.bold())
+                                                    .foregroundStyle(.white)
+                                            }
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                Section(isZh ? "模型与推理" : "Model & Reasoning") {
+                    Picker(isZh ? "专属模型" : "Model", selection: $modelOverride) {
+                        Text(isZh ? "跟随全局默认模型" : "Follow Default Model").tag("")
+                        if !modelOverride.isEmpty && !availableModels.contains(where: { $0.id == modelOverride || $0.name == modelOverride }) {
+                            Text(modelOverride).tag(modelOverride)
+                        }
+                        ForEach(availableModels) { m in
+                            Text(m.name).tag(m.id)
+                        }
+                    }
+                    Picker(isZh ? "推理档位" : "Reasoning Effort", selection: $reasoningEffort) {
+                        Text(isZh ? "自动" : "Automatic").tag("")
+                        Text("low").tag("low")
+                        Text("medium").tag("medium")
+                        Text("high").tag("high")
+                    }
+                }
+
+                Section(isZh ? "工具与权限" : "Tools & Permissions") {
+                    Picker(isZh ? "工具权限策略" : "Permission Profile", selection: $permissionProfile) {
+                        Text(isZh ? "工作区自动允许（推荐）" : "Workspace Auto").tag("workspace_auto")
+                        Text(isZh ? "谨慎模式（高危需确认）" : "Cautious").tag("cautious")
+                        Text(isZh ? "全部允许" : "Allow All").tag("allow_all")
+                    }
+                }
+
+                if botID != nil {
+                    Section(isZh ? "人设与长期记忆文档" : "Persona & Memory Docs") {
+                        Picker("", selection: $activeDocTab) {
+                            ForEach(DocTab.allCases) { tab in
+                                Text(tab.rawValue).tag(tab)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        TextEditor(text: activeDocBinding)
+                            .font(.system(size: 13, design: .monospaced))
+                            .frame(minHeight: 140)
+                    }
+
+                    Section {
+                        Button(isZh ? "删除此 Bot" : "Delete Bot", role: .destructive) {
+                            confirmsDelete = true
+                        }
+                        .disabled(saving)
+                    }
+                }
+
+                if let error {
+                    Section {
+                        Text(error).foregroundStyle(.red).font(.caption)
+                    }
+                }
+            }
+            .disabled(loading)
+            .navigationTitle(botID == nil ? (isZh ? "新建 Bot" : "New Bot") : (isZh ? "Bot 设置" : "Bot Settings"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isZh ? "取消" : "Cancel") { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(botID == nil ? (isZh ? "创建" : "Create") : (isZh ? "保存" : "Save")) {
+                        Task { await submit() }
+                    }
+                    .disabled(saving || loading || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .confirmationDialog(
+                isZh ? "确定删除此 Bot 吗？" : "Delete this Bot?",
+                isPresented: $confirmsDelete,
+                titleVisibility: .visible
+            ) {
+                Button(isZh ? "删除" : "Delete", role: .destructive) {
+                    Task { await deleteBot() }
+                }
+                Button(isZh ? "取消" : "Cancel", role: .cancel) {}
+            }
+            .onChange(of: selectedPhoto) { _, item in
+                guard let item else { return }
+                loadingPhoto = true
+                error = nil
+                Task {
+                    defer {
+                        selectedPhoto = nil
+                        loadingPhoto = false
+                    }
+                    do {
+                        if let data = try await item.loadTransferable(type: Data.self) {
+                            let normalized: UIImage? = await Task.detached(priority: .userInitiated) {
+                                UIImage(data: data)?.normalizedUp()
+                            }.value
+                            if let normalized {
+                                pendingCropImage = normalized
+                            } else {
+                                self.error = isZh ? "无法解析所选图片" : "Unable to decode selected image"
+                            }
+                        } else {
+                            self.error = isZh ? "无法读取所选图片" : "Unable to read selected image"
+                        }
+                    } catch {
+                        self.error = error.localizedDescription
+                    }
+                }
+            }
+            .task { await loadExistingIfNeeded() }
+        }
+        if loadingPhoto {
+            ZStack {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(1.2)
+                    .padding(22)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+        if let img = pendingCropImage {
+            IOSAvatarCropperSheet(image: img, isZh: isZh) { croppedDataURL in
+                avatarImage = croppedDataURL
+                pendingCropImage = nil
+            } onCancel: {
+                pendingCropImage = nil
+            }
+            .transition(.opacity)
+            .zIndex(10)
+        }
+        }
+        .animation(.easeInOut(duration: 0.18), value: pendingCropImage != nil)
+    }
+
+    private func loadExistingIfNeeded() async {
+        guard let botID else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let detail: IOSBotDetailEnvelope = try await container.applicationRuntime.executeQueryAsync(
+                IOSBotGetCommand(bot_id: botID)
+            )
+            name = detail.bot.name
+            description = detail.bot.description
+            color = detail.bot.avatar_color.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
+            avatarImage = detail.bot.avatar_image
+            modelOverride = detail.bot.model_override ?? ""
+            reasoningEffort = detail.bot.reasoning_effort ?? ""
+            permissionProfile = detail.bot.permission_profile ?? "workspace_auto"
+            tagsText = (detail.bot.tags ?? []).joined(separator: ", ")
+            docs = detail.docs
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func submit() async {
+        saving = true
+        error = nil
+        defer { saving = false }
+        let tags = tagsText
+            .split(whereSeparator: { $0 == "," || $0 == "，" })
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        do {
+            let saved: IOSBotUpsertResponse = try await container.applicationRuntime.executeMutationAsync(
+                IOSBotUpsertCommand(
+                    id: botID,
+                    name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    description: description.trimmingCharacters(in: .whitespacesAndNewlines),
+                    avatar_color: color.rawValue,
+                    avatar_image: avatarImage ?? "",
+                    model_override: modelOverride,
+                    reasoning_effort: reasoningEffort,
+                    permission_profile: permissionProfile.isEmpty ? nil : permissionProfile,
+                    tags: tags
+                )
+            )
+            if botID != nil {
+                for (docName, content) in [("soul.md", docs.soul_md), ("agents.md", docs.agents_md), ("memory.md", docs.memory_md)] {
+                    let _: IOSBotAck = try await container.applicationRuntime.executeMutationAsync(
+                        IOSBotDocWriteCommand(bot_id: saved.bot.id, doc: docName, content: content)
+                    )
+                }
+            }
+            onSaved?()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func deleteBot() async {
+        guard let botID else { return }
+        saving = true
+        error = nil
+        defer { saving = false }
+        do {
+            let _: IOSBotAck = try await container.applicationRuntime.executeMutationAsync(
+                IOSBotDeleteCommand(bot_id: botID)
+            )
+            onSaved?()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+/// Interactive circular avatar cropper with pinch-to-zoom, pan, circular mask cutout, and live thumbnail preview.
+private struct IOSAvatarCropperSheet: View {
+    let image: UIImage
+    let isZh: Bool
+    let onConfirm: (String) -> Void
+    let onCancel: () -> Void
+
+    @State private var scale: CGFloat = 1.0
+    @State private var lastScale: CGFloat = 1.0
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { proxy in
+            let cropDiameter = max(120, min(proxy.size.width - 48, 300))
+            let baseSize = fittedBaseSize(for: cropDiameter)
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                // Interactive photo layer
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: baseSize.width, height: baseSize.height)
+                    .scaleEffect(scale)
+                    .offset(offset)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .contentShape(Rectangle())
+                    .clipped()
+                    .gesture(
+                        SimultaneousGesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    let proposed = CGSize(
+                                        width: lastOffset.width + value.translation.width,
+                                        height: lastOffset.height + value.translation.height
+                                    )
+                                    offset = clampedOffset(proposed, scale: scale, baseSize: baseSize, cropDiameter: cropDiameter)
+                                }
+                                .onEnded { _ in
+                                    lastOffset = offset
+                                },
+                            MagnificationGesture()
+                                .onChanged { value in
+                                    let nextScale = min(max(1.0, lastScale * value), 4.0)
+                                    scale = nextScale
+                                    offset = clampedOffset(offset, scale: nextScale, baseSize: baseSize, cropDiameter: cropDiameter)
+                                }
+                                .onEnded { _ in
+                                    lastScale = scale
+                                    lastOffset = offset
+                                }
+                        )
+                    )
+
+                // Dark scrim with circular cutout
+                CircularCutoutMask(diameter: cropDiameter)
+                    .fill(Color.black.opacity(0.62), style: FillStyle(eoFill: true))
+                    .allowsHitTesting(false)
+
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5)
+                    .frame(width: cropDiameter, height: cropDiameter)
+                    .allowsHitTesting(false)
+
+                // Top instruction & bottom live preview + actions
+                VStack {
+                    Text(isZh ? "移动和缩放以选择头像区域" : "Move and Scale")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.9))
+                        .padding(.top, 18)
+
+                    Spacer()
+
+                    // Zoom slider + Reset for effortless one-handed adjustment
+                    HStack(spacing: 12) {
+                        Image(systemName: "minus.magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.75))
+                        Slider(
+                            value: Binding(
+                                get: { scale },
+                                set: { next in
+                                    scale = next
+                                    lastScale = next
+                                    offset = clampedOffset(offset, scale: next, baseSize: baseSize, cropDiameter: cropDiameter)
+                                    lastOffset = offset
+                                }
+                            ),
+                            in: 1.0...4.0
+                        )
+                        .tint(.white)
+                        Image(systemName: "plus.magnifyingglass")
+                            .font(.caption)
+                            .foregroundStyle(Color.white.opacity(0.75))
+                        Button(isZh ? "重置" : "Reset") {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                scale = 1.0
+                                lastScale = 1.0
+                                offset = .zero
+                                lastOffset = .zero
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 10)
+
+                    HStack(spacing: 16) {
+                        Button(isZh ? "取消" : "Cancel") {
+                            onCancel()
+                        }
+                        .font(.body)
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 64, minHeight: 44)
+
+                        Spacer()
+
+                        // Live circular avatar preview
+                        VStack(spacing: 4) {
+                            Image(uiImage: image)
+                                .resizable()
+                                .frame(
+                                    width: baseSize.width * (44 / cropDiameter),
+                                    height: baseSize.height * (44 / cropDiameter)
+                                )
+                                .scaleEffect(scale)
+                                .offset(
+                                    x: offset.width * (44 / cropDiameter),
+                                    y: offset.height * (44 / cropDiameter)
+                                )
+                                .frame(width: 44, height: 44)
+                                .clipShape(Circle())
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.5), lineWidth: 1))
+                            Text(isZh ? "预览" : "Preview")
+                                .font(.caption2)
+                                .foregroundStyle(Color.white.opacity(0.75))
+                        }
+
+                        Spacer()
+
+                        Button(isZh ? "使用头像" : "Choose") {
+                            if let dataURL = renderCroppedJPEG(baseSize: baseSize, cropDiameter: cropDiameter) {
+                                onConfirm(dataURL)
+                            }
+                        }
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(minWidth: 64, minHeight: 44)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 26)
+                }
+            }
+        }
+    }
+
+    private func fittedBaseSize(for cropDiameter: CGFloat) -> CGSize {
+        let w = max(image.size.width, 1)
+        let h = max(image.size.height, 1)
+        let aspect = w / h
+        if aspect >= 1 {
+            return CGSize(width: cropDiameter * aspect, height: cropDiameter)
+        } else {
+            return CGSize(width: cropDiameter, height: cropDiameter / aspect)
+        }
+    }
+
+    private func clampedOffset(_ proposed: CGSize, scale: CGFloat, baseSize: CGSize, cropDiameter: CGFloat) -> CGSize {
+        let maxX = max(0, (baseSize.width * scale - cropDiameter) / 2)
+        let maxY = max(0, (baseSize.height * scale - cropDiameter) / 2)
+        return CGSize(
+            width: min(max(proposed.width, -maxX), maxX),
+            height: min(max(proposed.height, -maxY), maxY)
+        )
+    }
+
+    private func renderCroppedJPEG(baseSize: CGSize, cropDiameter: CGFloat) -> String? {
+        let outSide: CGFloat = 200
+        let ratio = outSide / cropDiameter
+        let drawW = baseSize.width * scale * ratio
+        let drawH = baseSize.height * scale * ratio
+        let drawX = (outSide - drawW) / 2 + offset.width * ratio
+        let drawY = (outSide - drawH) / 2 + offset.height * ratio
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: outSide, height: outSide))
+        let rendered = renderer.image { _ in
+            image.draw(in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
+        }
+        guard let jpeg = rendered.jpegData(compressionQuality: 0.86) else { return nil }
+        return "data:image/jpeg;base64," + jpeg.base64EncodedString()
+    }
+}
+
+private struct CircularCutoutMask: Shape {
+    let diameter: CGFloat
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        let circleRect = CGRect(
+            x: rect.midX - diameter / 2,
+            y: rect.midY - diameter / 2,
+            width: diameter,
+            height: diameter
+        )
+        path.addEllipse(in: circleRect)
+        return path
+    }
+}
+
+private extension UIImage {
+    func normalizedUp() -> UIImage {
+        if imageOrientation == .up { return self }
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+}
 
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]

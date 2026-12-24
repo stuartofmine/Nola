@@ -134,7 +134,9 @@ struct ChatMarkdownView: View {
     private var fontScale: CGFloat { (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier }
     private func inset(for depth: Int) -> CGFloat { min(88, CGFloat(depth) * listIndent) }
     private func scaledFont(for style: UIFont.TextStyle, weight: UIFont.Weight = .regular) -> Font {
-        readingFont.swiftUIFont(size: UIFont.preferredFont(forTextStyle: style).pointSize * fontScale, weight: weight)
+        let base = UIFont.preferredFont(forTextStyle: style).pointSize
+        let editorialBump: CGFloat = style == .body ? 0.5 : 0
+        return readingFont.swiftUIFont(size: (base + editorialBump) * fontScale, weight: weight)
     }
 
     private var blocks: [ChatMarkdownRenderedBlock] {
@@ -143,7 +145,7 @@ struct ChatMarkdownView: View {
 
     var body: some View {
         let renderedBlocks = blocks
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(renderedBlocks) { rendered in
                 blockView(rendered.block, isMutableTail: isMutableTail && rendered.id == renderedBlocks.last?.id)
             }
@@ -154,36 +156,58 @@ struct ChatMarkdownView: View {
 
     @ViewBuilder
     private func blockView(_ block: ChatMarkdownBlock, isMutableTail: Bool) -> some View {
-        let bodyLineSpacing = UIFontMetrics(forTextStyle: .body).scaledValue(for: 5)
+        let bodyLineSpacing = UIFontMetrics(forTextStyle: .body).scaledValue(for: 6.5)
         switch block {
         case .heading(let level, let text):
             ChatMarkdownInlineText(text)
                 .font(headingFont(level)).foregroundColor(.primary)
-                .padding(.top, level <= 2 ? 4 : 2).padding(.bottom, 1)
+                .padding(.top, level <= 2 ? 8 : 5).padding(.bottom, 2)
                 .accessibilityElement(children: .combine).accessibilityLabel(Text(text)).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("chat.assistant.markdown.heading.\(level)")
         case .paragraph(let text):
             ChatMarkdownInlineText(text).font(scaledFont(for: .body)).foregroundColor(.primary).lineSpacing(bodyLineSpacing)
         case .unorderedList(let items):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 7) {
                 ForEach(items.indices, id: \.self) { index in
-                    ChatMarkdownListItemView(item: items[index]).padding(.leading, inset(for: items[index].depth))
+                    ChatMarkdownListItemView(item: items[index])
+                        .padding(.leading, inset(for: items[index].depth))
                 }
-            }.accessibilityIdentifier("chat.assistant.markdown.unordered-list")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("chat.assistant.markdown.unordered-list")
         case .orderedList(let items):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 ForEach(items.indices, id: \.self) { index in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(items[index].number).").font(scaledFont(for: .body, weight: .semibold)).foregroundColor(.secondary).monospacedDigit()
-                        ChatMarkdownInlineText(items[index].text).font(scaledFont(for: .body)).foregroundColor(.primary).lineSpacing(bodyLineSpacing)
-                    }.padding(.leading, inset(for: items[index].depth))
+                        Text("\(items[index].number).")
+                            .font(scaledFont(for: .body, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: 22, alignment: .trailing)
+                        ChatMarkdownInlineText(items[index].text)
+                            .font(scaledFont(for: .body))
+                            .foregroundColor(.primary)
+                            .lineSpacing(bodyLineSpacing)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, inset(for: items[index].depth))
                 }
-            }.accessibilityIdentifier("chat.assistant.markdown.ordered-list")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("chat.assistant.markdown.ordered-list")
         case .quote(let text):
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 1.5).fill(DesignTokens.primaryColor.opacity(0.55)).frame(width: 3)
-                ChatMarkdownInlineText(text).font(scaledFont(for: .callout)).foregroundColor(.secondary).lineSpacing(4.5)
-            }.padding(.vertical, 2)
+                ChatMarkdownInlineText(text)
+                    .font(scaledFont(for: .callout))
+                    .foregroundColor(.secondary)
+                    .lineSpacing(4.5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 2)
         case .code(let language, let text):
             if !isMutableTail, language?.lowercased() == "svg" { AppleSafeSvgDiagramView(source: text) }
             else { ChatMarkdownCodeBlock(language: language, text: text) }
@@ -308,7 +332,7 @@ private struct ChatMarkdownListItemView: View {
 
     private var readingFont: AppleReadingFontPreference { AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system }
     private var scaledBodySize: CGFloat {
-        UIFont.preferredFont(forTextStyle: .body).pointSize * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
+        (UIFont.preferredFont(forTextStyle: .body).pointSize + 0.5) * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
     }
 
     var body: some View {
@@ -317,15 +341,23 @@ private struct ChatMarkdownListItemView: View {
                 Image(systemName: taskState == .checked ? "checkmark.square.fill" : "square")
                     .font(readingFont.swiftUIFont(size: scaledBodySize, weight: .semibold))
                     .foregroundColor(taskState == .checked ? DesignTokens.primaryColor : .secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 16, alignment: .center)
                     .accessibilityHidden(true)
             } else {
-                Text("•").font(readingFont.swiftUIFont(size: scaledBodySize, weight: .semibold)).foregroundColor(.secondary)
+                Text("•")
+                    .font(readingFont.swiftUIFont(size: scaledBodySize, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 14, alignment: .center)
             }
             ChatMarkdownInlineText(item.text)
                 .font(readingFont.swiftUIFont(size: scaledBodySize))
                 .foregroundColor(.primary)
-                .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 5))
+                .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 6.5))
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .fontDesign(nil)
         .accessibilityElement(children: .combine)
         .accessibilityValue(item.taskState.map {
@@ -376,7 +408,7 @@ private struct ChatMarkdownTableBlock: View {
 
     private var readingFont: AppleReadingFontPreference { AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system }
     private var scaledSubheadlineSize: CGFloat {
-        UIFont.preferredFont(forTextStyle: .subheadline).pointSize * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
+        UIFont.preferredFont(forTextStyle: .callout).pointSize * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
     }
     private var columnCount: Int { max(1, table.headers.count, table.rows.map(\.count).max() ?? 0) }
 
@@ -712,7 +744,13 @@ private enum SelectableMessageTextCache {
         attributedCache.setObject(.init(value: value, attributed: attributed, naturalWidth: naturalWidth), forKey: key as NSString, cost: max(128, attributed.length * 4))
     }
     private static func sizeKey(_ key: String, _ proposedWidth: CGFloat?) -> NSString {
-        "\(key)|w=\(proposedWidth.map { String(Int($0.rounded())) } ?? "nil")" as NSString
+        let widthToken: String
+        if let w = proposedWidth, w.isFinite {
+            widthToken = String(Int(max(0, min(w, 1_000_000)).rounded()))
+        } else {
+            widthToken = "nil"
+        }
+        return "\(key)|w=\(widthToken)" as NSString
     }
     static func size(for key: String, proposedWidth: CGFloat?) -> CGSize? { sizeCache.object(forKey: sizeKey(key, proposedWidth))?.cgSizeValue }
     static func storeSize(_ size: CGSize, for key: String, proposedWidth: CGFloat?) { sizeCache.setObject(NSValue(cgSize: size), forKey: sizeKey(key, proposedWidth)) }
@@ -934,13 +972,22 @@ struct SelectableMessageText: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        // When SwiftUI probes minimum width (proposal.width == 0 inside HStack/Grid),
+        // report a small flexible minimum instead of naturalWidth so list markers never get crushed.
+        if let rawWidth = proposal.width, rawWidth.isFinite, rawWidth <= 0 {
+            let lineHeight = ceil(uiView.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight)
+            return CGSize(width: 1, height: max(1, lineHeight))
+        }
         let key = context.coordinator.currentCacheKey
-        let proposedWidth = proposal.width.map { max(1, ceil($0)) }
+        let proposedWidth: CGFloat? = proposal.width.flatMap { $0.isFinite && $0 > 0 ? max(1, ceil($0)) : nil }
         if let key, let cached = context.coordinator.cachedSize(for: key, proposedWidth: proposedWidth) { return cached }
-        let natural = context.coordinator.cachedNaturalWidth ?? ceil(uiView.attributedText.size().width)
+        let rawNatural = context.coordinator.cachedNaturalWidth ?? ceil(uiView.attributedText.size().width)
+        let natural = rawNatural.isFinite && rawNatural > 0 ? rawNatural : 1
         context.coordinator.cachedNaturalWidth = natural
-        let width = max(1, min(proposal.width ?? natural, natural))
-        let result = CGSize(width: width, height: ceil(uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
+        let width = max(1, min(proposedWidth ?? natural, natural))
+        let rawHeight = ceil(uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let height = rawHeight.isFinite && rawHeight >= 0 ? rawHeight : 0
+        let result = CGSize(width: width, height: height)
         if let key { context.coordinator.storeCachedSize(result, for: key, proposedWidth: proposedWidth) }
         return result
     }

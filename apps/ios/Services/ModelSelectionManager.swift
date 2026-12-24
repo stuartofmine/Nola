@@ -148,6 +148,20 @@ public final class ModelSelectionManager {
         }
     }
 
+    /// Preferred model for standalone on-device / Bot conversations:
+    /// prefers an enabled direct API or local MLX model over a potentially offline Web Host.
+    nonisolated public static func preferredOnDeviceModel(from catalog: [ModelInfo]? = nil) -> ModelInfo? {
+        let models = catalog ?? getAvailableModels()
+        let last = getLastSelectedModel()
+        if let last, !last.isWebBackend, models.contains(where: { $0.id == last.id }) {
+            return last
+        }
+        if let direct = models.first(where: { !$0.isWebBackend }) {
+            return direct
+        }
+        return last ?? models.first
+    }
+
     public static func resolvedCloudModelForRun(_ selected: ModelInfo) throws -> ModelInfo {
         try resolvedCloudProfileForRun(selected).model
     }

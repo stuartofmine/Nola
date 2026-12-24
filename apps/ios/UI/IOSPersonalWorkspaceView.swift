@@ -100,7 +100,7 @@ struct IOSInformationNavigationRequest: Identifiable, Equatable {
 
 // MARK: - Monochrome Obsidian / Porcelain Hub Design Helpers
 
-private enum IOSHubPalette {
+enum IOSHubPalette {
     static func canvas(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? Color(red: 9 / 255, green: 9 / 255, blue: 11 / 255) : Color(red: 246 / 255, green: 246 / 255, blue: 247 / 255)
     }
@@ -139,7 +139,7 @@ private enum IOSHubPalette {
     }
 }
 
-private struct IOSHubGlassModifier<S: InsettableShape>: ViewModifier {
+struct IOSHubGlassModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
@@ -182,9 +182,31 @@ private struct IOSHubGlassModifier<S: InsettableShape>: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     func hubGlass<S: InsettableShape>(in shape: S, accentBorder: Color? = nil, showShadow: Bool = true) -> some View {
         modifier(IOSHubGlassModifier(shape: shape, accentBorder: accentBorder, showShadow: showShadow))
+    }
+}
+
+struct IOSHubSectionHeader: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let title: String
+    var dotColor: Color? = nil
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(dotColor ?? IOSHubPalette.secondaryText(colorScheme))
+                .frame(width: 6.5, height: 6.5)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 

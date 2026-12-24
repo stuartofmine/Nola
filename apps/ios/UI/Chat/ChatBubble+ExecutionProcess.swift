@@ -342,12 +342,17 @@ struct ChatCanonicalExecutionProcess: View {
     private var containsTools: Bool { parts.contains { if case .tool = $0 { true } else { false } } }
     private var hasReasoning: Bool { parts.contains { if case .reasoning = $0 { true } else { false } } }
 
-    private var activeThinkingSummary: String? {
-        guard isLive && !hasStartedText && activeStage == nil else { return nil }
+    private var latestLiveThinkingSummary: String? {
+        guard isLive && !hasStartedText else { return nil }
         for part in parts.reversed() {
             if case .reasoning(let reasoning) = part, let summary = reasoning.summary?.nonEmpty { return summary }
         }
         return nil
+    }
+
+    private var activeThinkingSummary: String? {
+        guard activeStage == nil else { return nil }
+        return latestLiveThinkingSummary
     }
     private var isActivelyThinking: Bool { activeThinkingSummary != nil }
 
@@ -492,7 +497,7 @@ struct ChatCanonicalExecutionProcess: View {
                                     DisclosureGroup {
                                         ChatBoundedReasoningScrollView(text: summary, maxHeight: 200)
                                     } label: {
-                                        Label(L10n.chatThinkingProcess, systemImage: "sparkles").font(.footnote).foregroundStyle(.secondary)
+                                        Text(L10n.chatThinkingProcess).font(.subheadline).foregroundStyle(.secondary)
                                     }
                                 }
                             }
@@ -508,12 +513,12 @@ struct ChatCanonicalExecutionProcess: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chat.execution.process")
 
-            if let summary = activeThinkingSummary, !expanded {
-                liveThinkingPreview(summary)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+            if let summary = latestLiveThinkingSummary, !expanded {
+                liveThinkingPreview(summary, dimmed: !isActivelyThinking)
+                    .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: activeThinkingSummary != nil && !expanded)
+        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: latestLiveThinkingSummary != nil && !expanded)
         .onAppear { if isActivelyThinking { startShimmerIfNeeded() } }
         .onChange(of: hasStartedText) { _, started in
             if started && expanded { withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) { expanded = false } }
@@ -567,30 +572,44 @@ struct ChatCanonicalExecutionProcess: View {
         }
     }
 
+    private var stageHeadingText: String {
+        if isActivelyThinking { return L10n.chatThinkingActive }
+        if let secs = thinkingDurationSeconds, secs >= 1, !containsTools, !isLive {
+            return String(format: NSLocalizedString("chat.thinking.thought_for_seconds", value: "Thought for %ds", comment: "Completed thinking duration"), secs)
+        }
+        return processHeading
+    }
+
     private var processHeaderLabel: some View {
         HStack(spacing: 8) {
-            Group {
-                if isLive {
-                    ProgressView().scaleEffect(0.72).tint(DesignTokens.infoColor).frame(width: 16, height: 16).accessibilityHidden(true)
-                } else {
-                    Image(systemName: containsTools ? "list.bullet" : "sparkles").font(.callout.weight(.medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-                }
-            }.frame(width: 16, height: 16)
+            if isLive {
+                ProgressView().scaleEffect(0.72).tint(DesignTokens.infoColor).frame(width: 16, height: 16).accessibilityHidden(true)
+            } else if containsTools {
+                Image(systemName: "list.bullet").font(.callout.weight(.medium)).foregroundStyle(.secondary).frame(width: 16, height: 16).accessibilityHidden(true)
+            }
             TimelineView(.periodic(from: .now, by: isActivelyThinking ? 1.0 : 60.0)) { context in
-                let labelText = headingText(at: context.date)
+                let stageTitle = stageHeadingText
+                let liveElapsed: Int? = isActivelyThinking
+                    ? max(0, Int(context.date.timeIntervalSince(thinkingStartedAt ?? context.date)))
+                    : nil
                 HStack(spacing: 6) {
-                    Text(labelText).lineLimit(1).truncationMode(.tail)
+                    Text(stageTitle).lineLimit(1).truncationMode(.tail)
                         .font(.callout.weight(.medium).monospacedDigit())
                         .foregroundStyle(isLive ? DesignTokens.contentColor : .secondary)
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: stageTitle)
                         .overlay {
                             if isActivelyThinking && !reduceMotion {
                                 GeometryReader { geo in
                                     LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: Color.primary.opacity(0.65), location: 0.5), .init(color: .clear, location: 1)],
                                                    startPoint: .leading, endPoint: .trailing)
                                         .frame(width: geo.size.width * 0.7).offset(x: shimmerPhase * geo.size.width)
-                                }.mask(Text(labelText).font(.callout.weight(.medium).monospacedDigit()))
+                                }.mask(Text(stageTitle).font(.callout.weight(.medium).monospacedDigit()))
                             }
                         }
+                    if let secs = liveElapsed, secs >= 1 {
+                        Text(verbatim: "· \(secs)s").font(.footnote.monospacedDigit()).foregroundStyle(.tertiary).lineLimit(1)
+                    }
                     if isActivelyThinking, let heading = activeThinkingHeading {
                         Text(verbatim: "· \(heading)").font(.footnote).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.tail)
                     }
@@ -602,7 +621,7 @@ struct ChatCanonicalExecutionProcess: View {
         .accessibilityIdentifier("chat.execution.process.toggle")
     }
 
-    private func liveThinkingPreview(_ summary: String) -> some View {
+    private func liveThinkingPreview(_ summary: String, dimmed: Bool) -> some View {
         // Slice to a bounded tail BEFORE running regexes and CoreText layout so long
         // reasoning streams never starve the main thread or trigger Jetsam OOM / watchdog.
         let tail = Self.liveReasoningTail(summary, maxChars: 1200, maxLines: 10)
@@ -617,13 +636,15 @@ struct ChatCanonicalExecutionProcess: View {
                     Color.clear.frame(height: 1).id("ios-thinking-live-bottom")
                 }.padding(.top, 4).padding(.bottom, 2)
             }
-            .frame(maxHeight: 76)
+            .frame(height: 74)
             .mask(LinearGradient(stops: [.init(color: Color.black.opacity(needsTopMask ? 0 : 1), location: 0), .init(color: .black, location: 0.30), .init(color: .black, location: 1)],
                                  startPoint: .top, endPoint: .bottom)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: needsTopMask))
             .padding(.leading, 12)
             .overlay(alignment: .leading) { Rectangle().fill(DesignTokens.borderColor).frame(width: 2).padding(.leading, 7) }
             .padding(.top, 2).padding(.bottom, 6)
+            .opacity(dimmed ? 0.55 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: dimmed)
             .onChange(of: summaryByteCount) { _, _ in proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
             .onAppear { proxy.scrollTo("ios-thinking-live-bottom", anchor: .bottom) }
         }
@@ -724,7 +745,11 @@ private struct ChatActiveReasoningScrollView: View {
                         .modifier(ChatLegacyReasoningBottomSentinel(cap: cap, contentHeight: contentHeight, onAtBottomChange: handleAtBottomChange))
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: Int.self) { Int(min(ceil($0.size.height), cap)) } action: { h in
+                .onGeometryChange(for: Int.self) {
+                    let h = $0.size.height
+                    guard h.isFinite, h >= 0 else { return 0 }
+                    return Int(min(ceil(h), cap))
+                } action: { h in
                     let next = CGFloat(h); if contentHeight != next { contentHeight = next }
                 }
             }
@@ -764,7 +789,11 @@ private struct ChatBoundedReasoningScrollView: View {
             Text(verbatim: text).font(font).foregroundStyle(.secondary).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, topPadding)
                 .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: Int.self) { Int(min(ceil($0.size.height), maxHeight)) } action: { h in
+                .onGeometryChange(for: Int.self) {
+                    let h = $0.size.height
+                    guard h.isFinite, h >= 0 else { return 0 }
+                    return Int(min(ceil(h), maxHeight))
+                } action: { h in
                     let next = CGFloat(h); if contentHeight != next { contentHeight = next }
                 }
                 .transaction { if disableAnimations { $0.animation = nil } }

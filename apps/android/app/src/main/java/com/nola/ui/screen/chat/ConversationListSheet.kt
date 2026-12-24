@@ -27,6 +27,7 @@ import com.nola.core.NolaJson
 import com.nola.data.local.*
 import com.nola.domain.model.*
 import com.nola.ui.components.*
+import com.nola.ui.theme.nolaSurface
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -211,13 +212,9 @@ fun ConversationListScreen(
         )
     }
 
-    val isDark = NolaColors.isDark
-    val ambientBg = remember(isDark) {
-        Brush.verticalGradient(if (isDark) listOf(Color(0xFF141821), Color(0xFF0A0C10)) else listOf(Color(0xFFF6F8FC), Color(0xFFF2F3F7)))
-    }
     Scaffold(
-        containerColor = Color.Transparent,
-        modifier = Modifier.fillMaxSize().background(ambientBg),
+        containerColor = if (NolaColors.isDark) Color.Black else MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0),
         topBar = {
             NolaRootPageTitle(stringResource(R.string.conversations_title), Modifier.padding(horizontal = nolaPageGutter())) {
@@ -288,8 +285,8 @@ fun ConversationListScreen(
                 }
             }
             LazyColumn(
-                state = listState, contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                state = listState, contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
                 modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag("chat.conversations.list"),
             ) {
                 if (visible.isEmpty()) item(key = "conversations.empty", contentType = "empty") {
@@ -302,17 +299,19 @@ fun ConversationListScreen(
                 }
                 if (partitioned.pinned.isNotEmpty()) {
                     item(key = "section.pinned", contentType = "section_header") {
-                        Text(stringResource(R.string.conversations_section_pinned), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = nolaPageGutter(), vertical = 6.dp).testTag("chat.conversations.section.pinned"))
+                        NolaSectionTitle(
+                            title = stringResource(R.string.conversations_section_pinned),
+                            modifier = Modifier.padding(horizontal = nolaPageGutter()).testTag("chat.conversations.section.pinned"),
+                        )
                     }
                     conversationRows(partitioned.pinned, isPinned = true, isArchived = false)
                 }
                 if (partitioned.pinned.isNotEmpty() && partitioned.active.isNotEmpty()) {
                     item(key = "section.recent", contentType = "section_header") {
-                        Text(stringResource(R.string.conversations_section_recent), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = nolaPageGutter(), vertical = 8.dp).testTag("chat.conversations.section.recent"))
+                        NolaSectionTitle(
+                            title = stringResource(R.string.conversations_section_recent),
+                            modifier = Modifier.padding(horizontal = nolaPageGutter()).testTag("chat.conversations.section.recent"),
+                        )
                     }
                 }
                 conversationRows(partitioned.active, isPinned = false, isArchived = false)
@@ -350,8 +349,14 @@ private fun ConversationListRow(
     val isBusy = live?.processingState?.blocksInput == true
     val gutter = nolaPageGutter()
     val marker = MaterialTheme.colorScheme.onSurface
+    val isDark = NolaColors.isDark
+    val rowBg = if (isCurrent) {
+        if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)
+    } else {
+        Color.Transparent
+    }
     val menuLabel = stringResource(R.string.conversation_more_options, displayedTitle)
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().background(rowBg)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 64.dp).semantics { selected = isCurrent }
                 .drawBehind {
@@ -365,8 +370,28 @@ private fun ConversationListRow(
                 .testTag("chat.conversation.${conv.id}").padding(horizontal = gutter, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val botName = conv.botName?.trim()?.takeIf { it.isNotEmpty() }
+            if (!conv.botId.isNullOrBlank() && botName != null) {
+                NolaBotAvatarBadge(
+                    name = botName,
+                    avatarColor = conv.botAvatarColor,
+                    avatarImage = conv.botAvatarImage,
+                    size = 38.dp,
+                )
+                Spacer(Modifier.width(12.dp))
+            }
+            val rowTitle = if (!conv.botId.isNullOrBlank() && botName != null) {
+                val cleanTitle = displayedTitle.trim()
+                if (cleanTitle.isEmpty() || cleanTitle.equals(botName, ignoreCase = true) || cleanTitle == stringResource(R.string.chat_new_chat)) {
+                    botName
+                } else {
+                    "$botName · $cleanTitle"
+                }
+            } else {
+                displayedTitle
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(displayedTitle, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp,
+                Text(rowTitle, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val status = when {
                     draft.isNotBlank() -> stringResource(R.string.chat_draft)

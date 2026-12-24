@@ -721,7 +721,7 @@ fn execute_http_driver(
     if let Some(bt) = body_template.filter(|s| !s.trim().is_empty()) {
         let body = render_template(bt, args, |s| {
             serde_json::to_string(s)
-                .map(|q| q.trim_matches('"').to_string())
+                .map(|q| q.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(&q).to_string())
                 .unwrap_or_else(|_| s.to_string())
         });
         req = req

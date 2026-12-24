@@ -758,6 +758,7 @@ struct MacSettingsView: View {
     @State private var notificationAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     @State private var notificationFeedback: String?
     @State private var userPreferences = MacAssistantPreferences.userPreferences
+    @State private var userPreferencesSaveTask: Task<Void, Never>?
     @AppStorage(MacRunNotificationPreferenceKeys.agentCompletion) private var agentCompletionNotifications = true
     @AppStorage(MacRunNotificationPreferenceKeys.notificationsEnabled) private var notificationsEnabled = true
     private let skipsAutomaticHostVerification: Bool
@@ -888,7 +889,10 @@ struct MacSettingsView: View {
         .onChange(of: selectedCategory) { old, _ in if old == .connections || old == .messaging { leaveHostVerification() } }
         .sheet(isPresented: $isShowingMessagingChannelsSheet) { MacMessagingChannelsSheet() }
         .background { MacWindowCloseObserver(onClose: leaveHostVerification).frame(width: 0, height: 0) }
-        .onDisappear { providerSummaryTask?.cancel(); providerSummaryTask = nil; leaveHostVerification() }
+        .onDisappear {
+            flushUserPreferencesSave()
+            providerSummaryTask?.cancel(); providerSummaryTask = nil; leaveHostVerification()
+        }
         .confirmationDialog(macSettingsText("mac.settings.host.remove.confirm.title", "Remove Nola Server connection?"), isPresented: $showsRemoveHostConfirmation) {
             Button(macSettingsText("mac.settings.host.remove.confirm.action", "Remove Connection"), role: .destructive, action: removeHostConnection)
             Button(macSettingsText("mac.settings.action.cancel", "Cancel"), role: .cancel) {}
@@ -2066,6 +2070,23 @@ struct MacSettingsView: View {
         return task
     }
 
+    private func scheduleUserPreferencesSave(_ value: String) {
+        userPreferencesSaveTask?.cancel()
+        userPreferencesSaveTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1_000))
+            guard !Task.isCancelled else { return }
+            userPreferencesSaveTask = nil
+            MacAssistantPreferences.setUserPreferences(value)
+        }
+    }
+
+    private func flushUserPreferencesSave() {
+        guard userPreferencesSaveTask != nil else { return }
+        userPreferencesSaveTask?.cancel()
+        userPreferencesSaveTask = nil
+        MacAssistantPreferences.setUserPreferences(userPreferences)
+    }
+
     private func leaveHostVerification() {
         hostVerificationTask?.cancel()
         hostVerificationTask = nil
@@ -2643,21 +2664,25 @@ struct MacSettingsView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     Text(macSettingsText("mac.settings.agent.user_preferences", "User preferences"))
                         .font(.callout.weight(.medium))
-                    TextEditor(text: $userPreferences)
-                        .onChange(of: userPreferences) { _, value in
-                            MacAssistantPreferences.setUserPreferences(value)
+                    MacInspectorDocumentEditor(
+                        text: Binding(
+                            get: { userPreferences },
+                            set: { newValue in
+                                guard userPreferences != newValue else { return }
+                                userPreferences = newValue
+                                scheduleUserPreferencesSave(newValue)
+                            }
+                        ),
+                        placeholder: macSettingsText("mac.settings.agent.user_preferences", "User preferences"),
+                        minHeight: 120,
+                        fontSize: 13,
+                        onFocusChange: { focused in
+                            if !focused {
+                                flushUserPreferencesSave()
+                            }
                         }
-                        .font(.body)
-                        .scrollContentBackground(.hidden)
-                        .padding(8)
-                        .frame(minHeight: 120)
-                        .accessibilityLabel(macSettingsText("mac.settings.agent.user_preferences", "User preferences"))
-                        .background(MacDesignColor.subtleFill)
-                        .clipShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.field)
-                                .stroke(MacDesignColor.borderSubtle, lineWidth: 0.75)
-                        }
+                    )
+                    .accessibilityLabel(macSettingsText("mac.settings.agent.user_preferences", "User preferences"))
                 }
                 Button {
                     openWindow(id: "memory-center")

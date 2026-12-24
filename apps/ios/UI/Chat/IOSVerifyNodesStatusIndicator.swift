@@ -77,7 +77,11 @@ private enum IOSVerifyHostAPI {
             url: url, method: "GET", token: endpoint.token, clientName: "nola-ios",
             timeout: 12, clearAuthorizationHeader: true
         )
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: endpoint.pinnedSHA256)
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw URLError(.badServerResponse)
+        }
         return try JSONDecoder().decode(IOSVerifyNodesPayload.self, from: data)
     }
 
@@ -87,7 +91,11 @@ private enum IOSVerifyHostAPI {
             url: url, method: "GET", token: endpoint.token, clientName: "nola-ios",
             timeout: 12, clearAuthorizationHeader: true
         )
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: endpoint.pinnedSHA256)
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw URLError(.badServerResponse)
+        }
         return try JSONDecoder().decode(IOSVerifyRunsPayload.self, from: data).runs ?? []
     }
 
@@ -99,7 +107,8 @@ private enum IOSVerifyHostAPI {
         action: String,
         feedback: String = ""
     ) async throws {
-        let url = WebAgentProvider.mobileURL(baseURL: endpoint.baseURL, path: "/api/verify/runs/\(runID)/approve")
+        let encodedRunID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
+        let url = WebAgentProvider.mobileURL(baseURL: endpoint.baseURL, path: "/api/verify/runs/\(encodedRunID)/approve")
         let body: [String: Any] = [
             "epoch": epoch,
             "oid": oid,
@@ -111,7 +120,8 @@ private enum IOSVerifyHostAPI {
             url: url, method: "POST", token: endpoint.token, clientName: "nola-ios",
             timeout: 15, jsonBody: body, encryptBody: true, clearAuthorizationHeader: true
         )
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let session = WebAgentProvider.makeURLSession(pinnedCertificateSHA256: endpoint.pinnedSHA256)
+        let (_, resp) = try await session.data(for: req)
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw URLError(.badServerResponse)
         }

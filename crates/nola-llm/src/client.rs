@@ -45,6 +45,64 @@ pub fn is_loopback_url(raw_url: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// OpenCode Go (`/zen/go/v1`, `opencode.ai`) enforces a stable `x-opencode-session` header
+/// (and a non-empty `User-Agent`) on every request for backend routing & prompt caching;
+/// omitting it triggers `400 MissingSessionID`.
+fn inject_opencode_routing_headers(
+    raw_url: &str,
+    route: &ModelRouteConfig,
+    headers: &mut std::collections::BTreeMap<String, String>,
+) {
+    let is_opencode = Url::parse(raw_url)
+        .ok()
+        .is_some_and(|u| {
+            let host = u.host_str().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
+            let path = u.path().to_ascii_lowercase();
+            host == "opencode.ai" || host.ends_with(".opencode.ai") || path.contains("/zen/go")
+        })
+        || route.connection_id.to_ascii_lowercase().contains("opencode");
+    if !is_opencode {
+        return;
+    }
+    let has_session = headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("x-opencode-session"));
+    if !has_session {
+        let session_id = route
+            .prompt_cache_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| {
+                let clean: String = raw
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .take(64)
+                    .collect();
+                if clean.is_empty() {
+                    default_opencode_session_id().to_string()
+                } else if clean.starts_with("ses_") {
+                    clean
+                } else {
+                    format!("ses_{clean}")
+                }
+            })
+            .unwrap_or_else(|| default_opencode_session_id().to_string());
+        headers.insert("x-opencode-session".to_string(), session_id);
+    }
+    let has_ua = headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("user-agent"));
+    if !has_ua {
+        headers.insert("User-Agent".to_string(), "Nola/2.0".to_string());
+    }
+}
+
+fn default_opencode_session_id() -> &'static str {
+    static DEFAULT_SID: OnceLock<String> = OnceLock::new();
+    DEFAULT_SID.get_or_init(|| format!("ses_{}", nola_types::new_id().replace('-', "")))
+}
+
 /// Notification emitted immediately before a retry sleep (e.g. HTTP 429 / 5xx backoff)
 /// or fallback route switch so CLI/TUI/Web surfaces never sit silent during waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -559,6 +617,7 @@ impl LlmClient {
                         .or_insert_with(|| v.trim().to_string());
                 }
             }
+            inject_opencode_routing_headers(&built.url, route, &mut built.headers);
             self.write_audit_snapshot(&built.url, &built.body);
 
             let http = if is_loopback_url(&built.url) {

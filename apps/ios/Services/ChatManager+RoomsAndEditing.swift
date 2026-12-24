@@ -69,7 +69,8 @@ extension ChatManager {
     }
 
     func executeRemoteRoomRequest(_ remote: IOSAgentRoomService.ExecutionIntent.Envelope.RemoteHost, text: String) async throws {
-        guard isConversationExecution, currentConversationId?.uuidString == remote.identity.conversation_id,
+        guard isConversationExecution,
+              currentConversationId?.uuidString.caseInsensitiveCompare(remote.identity.conversation_id) == .orderedSame,
               let provider = (effectiveLLMClient as? ModelService)?.currentProvider() as? WebAgentProvider,
               provider.journalSourceHostID == remote.identity.source_host_id,
               provider.observationClientID == remote.identity.client_id,

@@ -29,7 +29,7 @@ struct MacModelConnectionsView: View {
         }
         var defaultEndpoint: String {
             switch self {
-            case .openai: "https://api.openai.com/v1"; case .anthropic: "https://api.anthropic.com"
+            case .openai: "https://api.openai.com/v1"; case .anthropic: "https://api.anthropic.com/v1"
             case .gemini: "https://generativelanguage.googleapis.com/v1beta"; case .deepseek: "https://api.deepseek.com/v1"
             case .openrouter: "https://openrouter.ai/api/v1"; case .ollama: "http://127.0.0.1:11434/v1"; case .custom: ""
             }
@@ -727,10 +727,17 @@ struct MacModelConnectionsView: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if allModels.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(String(localized: "No models discovered yet", table: "ModelCenter")).font(.body.weight(.medium))
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(String(localized: "No models discovered yet", table: "ModelCenter")).font(.body.weight(.semibold))
                     Text(String(localized: "Click “Discover models” above to query the endpoint’s model list without running inference, then toggle the models you want available in chat.", table: "ModelCenter"))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if connection.document.connection.enabled && connection.document.connection.source != "nola_chatgpt" {
+                        Button { discoverModels(for: connection) } label: {
+                            Label(String(localized: "Discover models", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .buttonStyle(.nolaProminent)
+                        .disabled(busy)
+                    }
                 }.padding(16).frame(maxWidth: .infinity, alignment: .leading).macPanel()
             } else {
                 searchField(String(localized: "Search models", table: "ModelCenter"), text: $modelSearch, fontSize: 13, hPad: 10, vPad: 7,
@@ -830,8 +837,42 @@ struct MacModelConnectionsView: View {
     }
 
     private var apiConnectionSection: some View {
-        Group {
-            Section(String(localized: "Provider preset", table: "ModelCenter")) {
+        let isZh = Locale.current.identifier.lowercased().hasPrefix("zh")
+        return Group {
+            Section {
+                HStack(spacing: 10) {
+                    ForEach(Array([
+                        (1, isZh ? "选择服务商" : "Provider", true),
+                        (2, isZh ? "接口与密钥" : "Credentials", !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+                        (3, isZh ? "自动发现模型" : "Discover", Self.isValidEndpoint(endpoint) && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    ].enumerated()), id: \.offset) { _, step in
+                        HStack(spacing: 6) {
+                            Text("\(step.0)")
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(step.2 ? Color.white : .secondary)
+                                .frame(width: 20, height: 20)
+                                .background(step.2 ? MacDesignColor.brand : MacDesignColor.subtleFill, in: Circle())
+                            Text(step.1)
+                                .font(.system(size: 12, weight: step.2 ? .semibold : .regular))
+                                .foregroundStyle(step.2 ? .primary : .secondary)
+                        }
+                        if step.0 < 3 {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 4)
+                Text(isZh
+                     ? "先选择服务商预设（或自定义接口），填入 API Key 后点击连接，Nola 将自动拉取可用模型列表供你一键启用。"
+                     : "Pick a provider preset (or Custom), enter your API key, and connect. Nola will automatically discover available models for you to enable.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section(isZh ? "1. 选择服务商" : "1. " + String(localized: "Provider preset", table: "ModelCenter")) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 8)], alignment: .leading, spacing: 8) {
                     ForEach(ProviderPreset.allCases) { preset in
                         let isSelected = selectedPreset == preset
@@ -845,24 +886,38 @@ struct MacModelConnectionsView: View {
                     }
                 }.padding(.vertical, 2)
             }
-            Section {
+            Section(isZh ? "2. 填写接口地址与密钥" : "2. Endpoint & API Key") {
                 TextField(String(localized: "Connection name", table: "ModelCenter"), text: $name)
                 TextField(String(localized: "API endpoint", table: "ModelCenter"), text: $endpoint, prompt: Text("https://api.example.com/v1")).autocorrectionDisabled()
                 SecureField(String(localized: "API key · optional for anonymous endpoints", table: "ModelCenter"), text: $secret)
+                if selectedPreset == .ollama {
+                    Label(isZh ? "本地 Ollama 默认无需 API Key，确保本机 Ollama 服务已启动即可。" : "Local Ollama doesn't need an API key—just make sure Ollama is running.", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 DisclosureGroup(String(localized: "Advanced", table: "ModelCenter"), isExpanded: $showsAdvancedProtocol) { protocolPicker(selection: $wire).padding(.top, 4) }
                 if !endpoint.isEmpty && !Self.isValidEndpoint(endpoint) {
                     Text(String(localized: "Enter an HTTP or HTTPS address without embedded credentials.", table: "ModelCenter")).font(.callout).foregroundStyle(MacDesignColor.danger)
                 }
                 HStack {
                     Spacer()
-                    Button(String(localized: "Connect account", table: "ModelCenter")) {
+                    Button(isZh ? "连接并拉取模型" : String(localized: "Connect account", table: "ModelCenter")) {
                         let tn = name.trimmingCharacters(in: .whitespacesAndNewlines), te = endpoint.trimmingCharacters(in: .whitespacesAndNewlines), sw = wire, es = secret
                         perform {
                             let created = try await Task.detached(priority: .userInitiated) { [service] in
                                 try service.create(name: tn, endpoint: te, wireProtocol: sw, secret: es)
                             }.value
                             secret = ""; applyPreset(.openai); selectedConnectionID = created.id; showsCompactDetail = true; activeSheet = nil
-                            status = String(localized: "Connection saved. Discover and enable models below.", table: "ModelCenter")
+                            status = isZh
+                                ? "连接已保存，正在自动拉取可用模型…"
+                                : String(localized: "Connection saved. Discover and enable models below.", table: "ModelCenter")
+                            reload()
+                            let createdID = created.id
+                            Task { @MainActor in
+                                if let snap = connections.first(where: { $0.id == createdID }) {
+                                    discoverModels(for: snap)
+                                }
+                            }
                         }
                     }.buttonStyle(.nolaProminent).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Self.isValidEndpoint(endpoint))
                 }

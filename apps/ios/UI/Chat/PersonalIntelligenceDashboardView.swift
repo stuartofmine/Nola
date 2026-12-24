@@ -163,17 +163,19 @@ struct PersonalIntelligenceDashboardView: View {
                 }
             }
             .padding(16)
-            .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1) }
+            .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
         }
         .buttonStyle(NolaPressableStyle()).accessibilityIdentifier("intelligence.capabilities.open")
     }
 
     private var capabilityGatewayIcon: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 14, style: .continuous).fill(secondaryAccent.opacity(0.11))
-            Image(systemName: "shippingbox.and.arrow.backward").font(.system(size: 18, weight: .semibold)).foregroundStyle(secondaryAccent)
-        }.frame(width: 46, height: 46)
+            Image(systemName: "shippingbox.and.arrow.backward")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.primary)
+        }
+        .frame(width: 44, height: 44)
+        .hubGlass(in: RoundedRectangle(cornerRadius: 13, style: .continuous), showShadow: false)
     }
 
     private var capabilityGatewayCopy: some View {

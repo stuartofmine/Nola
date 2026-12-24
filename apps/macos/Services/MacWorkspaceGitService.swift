@@ -652,14 +652,22 @@ actor MacWorkspaceGitService {
             process.environment = env
         }
         process.standardOutput = outputPipe; process.standardError = errorPipe; process.standardInput = FileHandle.nullDevice
-        try process.run()
-        let outputTask = Task.detached { try outputPipe.fileHandleForReading.readToEnd() ?? Data() }
-        let errorTask = Task.detached { try errorPipe.fileHandleForReading.readToEnd() ?? Data() }
-        process.waitUntilExit()
-        let output = try await outputTask.value, error = try await errorTask.value
-        guard process.terminationStatus == 0 else {
+        let status: Int32 = try await withCheckedThrowingContinuation { continuation in
+            process.terminationHandler = { finished in
+                continuation.resume(returning: finished.terminationStatus)
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+        let output = try await Task.detached { try outputPipe.fileHandleForReading.readToEnd() ?? Data() }.value
+        let error = try await Task.detached { try errorPipe.fileHandleForReading.readToEnd() ?? Data() }.value
+        guard status == 0 else {
             let msg = String(decoding: error.prefix(4_000), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw MacWorkspaceGitError.commandFailed(msg.isEmpty ? "Git exited with status \(process.terminationStatus)." : msg)
+            throw MacWorkspaceGitError.commandFailed(msg.isEmpty ? "Git exited with status \(status)." : msg)
         }
         return output.count > maximumBytes ? output.prefix(maximumBytes) : output
     }

@@ -22,6 +22,7 @@
         }
     });
 
+    const isBotsActive = $derived(pathname === '/bots');
     const isModelsActive = $derived(pathname === '/models' || pathname.startsWith('/models/'));
     const isCapabilitiesActive = $derived(pathname === '/capabilities' || pathname === '/experts');
     const isAutomationsActive = $derived(pathname === '/automations' || pathname === '/scheduled-actions');
@@ -40,6 +41,18 @@
 </script>
 
 <nav class="primary-quick-nav" class:compact aria-label={t($locale, 'shell.quickNav.label')}>
+    <a
+        href="/bots"
+        title={$locale.startsWith('zh') ? 'Bot（长期智能体）' : 'Bots'}
+        aria-label={$locale.startsWith('zh') ? 'Bot（长期智能体）' : 'Bots'}
+        aria-current={isBotsActive ? 'page' : undefined}
+        data-testid="quick-nav-bots"
+        onpointerenter={() => warmRoute('/bots')}
+        onclick={event => handleLinkClick(event, '/bots')}
+    >
+        <PrototypeIcon name="person" size={16} />
+        {#if !compact}<span>{$locale.startsWith('zh') ? 'Bot' : 'Bots'}</span>{/if}
+    </a>
     <a
         href="/models"
         title={t($locale, 'shell.nav.models')}

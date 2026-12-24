@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Bubble & avatar accent" : {
+
+    },
     "Built-in experts" : {
       "localizations" : {
         "de" : {
@@ -33,6 +36,12 @@
             "value" : "組み込みエキスパート"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "내장 전문가"
+          }
+        },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
@@ -49,12 +58,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "系統內置"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "내장 전문가"
           }
         }
       }
@@ -91,6 +94,12 @@
             "value" : "編集可能なコピーを作成"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사본 사용자화"
+          }
+        },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
@@ -108,14 +117,11 @@
             "state" : "translated",
             "value" : "創建可編輯副本"
           }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "사본 사용자화"
-          }
         }
       }
+    },
+    "Define this expert's persona, workflow, and boundaries..." : {
+
     },
     "Delete" : {
       "localizations" : {
@@ -171,12 +177,6 @@
     },
     "Delete this custom expert?" : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "删除这个自定义专家？"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
@@ -211,6 +211,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Удалить этого эксперта?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除这个自定义专家？"
           }
         },
         "zh-Hant" : {
@@ -253,6 +259,12 @@
             "value" : "エキスパートライブラリ"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전문가 라이브러리"
+          }
+        },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
@@ -269,12 +281,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "專家庫"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "전문가 라이브러리"
           }
         }
       }
@@ -299,10 +305,22 @@
             "value" : "Identité"
           }
         },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "基本情報"
+          }
+        },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "사용자 정보"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Основные сведения"
           }
         },
         "zh-Hans" : {
@@ -316,29 +334,12 @@
             "state" : "translated",
             "value" : "身分資訊"
           }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "基本情報"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Основные сведения"
-          }
         }
       }
     },
     "Model & Reasoning" : {
+      "extractionState" : "stale",
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "模型与推理"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
@@ -373,6 +374,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Модель и рассуждение"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型与推理"
           }
         },
         "zh-Hant" : {
@@ -415,6 +422,12 @@
             "value" : "マイエキスパート"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "내 전문가"
+          }
+        },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
@@ -431,12 +444,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "我的專家"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "내 전문가"
           }
         }
       }
@@ -473,6 +480,12 @@
             "value" : "カスタムエキスパートはまだありません"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "아직 사용자 지정 전문가가 없습니다"
+          }
+        },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
@@ -489,12 +502,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "還沒有自建專家"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "아직 사용자 지정 전문가가 없습니다"
           }
         }
       }
@@ -583,6 +590,12 @@
             "value" : "プロンプト"
           }
         },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "프롬프트"
+          }
+        },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
@@ -595,12 +608,6 @@
             "value" : "提示词"
           }
         },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "프롬프트"
-          }
-        },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
@@ -611,12 +618,6 @@
     },
     "Role & Prompt" : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "角色与提示词"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
@@ -651,6 +652,12 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Роль и инструкции"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "角色与提示词"
           }
         },
         "zh-Hant" : {
@@ -715,12 +722,6 @@
     },
     "This disables the expert for future conversations. Existing conversations keep their saved history." : {
       "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停用后，新会话将无法使用此专家。已有会话保留历史记录。"
-          }
-        },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
@@ -757,6 +758,12 @@
             "value" : "Эксперт будет отключён для будущих бесед. История существующих бесед сохранится."
           }
         },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停用后，新会话将无法使用此专家。已有会话保留历史记录。"
+          }
+        },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
@@ -766,6 +773,7 @@
       }
     },
     "Tool Suite & Subagent" : {
+      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -822,6 +830,9 @@
           }
         }
       }
+    },
+    "Unsaved changes" : {
+
     }
   },
   "version" : "1.0"

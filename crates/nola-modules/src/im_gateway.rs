@@ -1823,7 +1823,7 @@ fn try_handle_im_slash_command_inner(
             }
         }
         "/sessions" => {
-            let sessions = store.list_sessions(10).unwrap_or_default();
+            let sessions = store.list_root_sessions(10).unwrap_or_default();
             if sessions.is_empty() {
                 return Some(im_t(locale, ["暂无已保存的会话。发送消息或运行 /new 开启新会话。", "尚無已儲存的工作階段。傳送訊息或執行 /new 開啟新工作階段。", "保存されたセッションはまだありません。メッセージを送信するか /new を実行してください。", "저장된 세션이 없습니다. 메시지를 보내거나 /new 를 실행하세요.", "Noch keine gespeicherten Sitzungen. Sende eine Nachricht oder /new.", "Aún no hay sesiones guardadas. Envía un mensaje o ejecuta /new.", "Aucune session enregistrée. Envoyez un message ou exécutez /new.", "Сохранённых сессий пока нет. Отправьте сообщение или выполните /new.", "No saved sessions yet. Send a message or run /new."]).to_string());
             }
@@ -1843,7 +1843,7 @@ fn try_handle_im_slash_command_inner(
             let target = match store.get_session(arg).ok().flatten() {
                 Some(s) => Some(s),
                 None => {
-                    let matches: Vec<_> = store.list_sessions(50).unwrap_or_default().into_iter().filter(|s| s.id.starts_with(arg)).collect();
+                    let matches: Vec<_> = store.list_root_sessions(50).unwrap_or_default().into_iter().filter(|s| s.id.starts_with(arg)).collect();
                     if matches.len() > 1 {
                         return Some(im_fmt(locale, ["前缀「{arg}」匹配到 {n} 个会话，请提供更多字符。", "前綴「{arg}」符合 {n} 個工作階段，請提供更多字元。", "先頭「{arg}」は {n} 件のセッションに一致しました。もう少し長く指定してください。", "접두사 '{arg}'에 {n}개의 세션이 일치합니다. 더 많은 문자를 입력하세요.", "Präfix '{arg}' passt auf {n} Sitzungen. Bitte mehr Zeichen angeben.", "El prefijo '{arg}' coincide con {n} sesiones. Proporciona más caracteres.", "Le préfixe « {arg} » correspond à {n} sessions. Veuillez préciser.", "Префикс «{arg}» соответствует {n} сессиям. Укажите больше символов.", "Ambiguous prefix '{arg}' matched {n} sessions. Please provide more characters."], &[("arg", arg), ("n", &matches.len().to_string())]));
                     }

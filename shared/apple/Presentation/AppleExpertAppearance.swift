@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Device-local Apple presentation contract. No execution or permission authority.
 import SwiftUI
+#if canImport(AppKit)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 nonisolated enum AppleExpertBubbleColor: String, CaseIterable, Identifiable {
     case red, orange, yellow, green, teal, blue, purple, pink
@@ -35,6 +40,40 @@ nonisolated enum AppleExpertBubbleColor: String, CaseIterable, Identifiable {
         return Color(red: Double((value >> 16) & 255) / 255,
             green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
     }
+    var lightAccentHex: UInt32 {
+        switch self {
+        case .red: 0xC94A4A
+        case .orange: 0xC86D2D
+        case .yellow: 0xA9831B
+        case .green: 0x2F855A
+        case .teal: 0x20808A
+        case .blue: 0x2B6CB0
+        case .purple: 0x7B52AB
+        case .pink: 0xB84A7F
+        }
+    }
+    var darkAccentHex: UInt32 {
+        switch self {
+        case .red: 0xF07B7B
+        case .orange: 0xF29E5B
+        case .yellow: 0xE5C158
+        case .green: 0x5CC689
+        case .teal: 0x52C0CC
+        case .blue: 0x6AA8F0
+        case .purple: 0xB692E8
+        case .pink: 0xEC82B4
+        }
+    }
+    func accent(_ scheme: ColorScheme) -> Color {
+        let value = scheme == .dark ? darkAccentHex : lightAccentHex
+        return Color(red: Double((value >> 16) & 255) / 255,
+            green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
+    }
+    static func deterministic(for seed: String) -> AppleExpertBubbleColor {
+        let cases = Self.allCases
+        let hash = seed.utf8.reduce(5381) { (($0 << 5) &+ $0) &+ Int($1) }
+        return cases[abs(hash) % cases.count]
+    }
 }
 
 nonisolated enum AppleExpertAppearance {
@@ -53,21 +92,143 @@ nonisolated enum AppleExpertAppearance {
     }
 }
 
+/// Identity of the long-lived Bot bound to a conversation, used to replace the default
+/// "Nola" assistant signature with the Bot's own avatar badge and display name.
+nonisolated struct AppleBotReplyIdentity: Hashable, Sendable {
+    let id: String
+    let name: String
+    let avatarColor: String?
+    var avatarImage: String? = nil
+
+    var initial: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return "B" }
+        return String(first).uppercased()
+    }
+
+    var bubbleColor: AppleExpertBubbleColor {
+        avatarColor.flatMap { AppleExpertBubbleColor(rawValue: $0.lowercased()) } ?? .teal
+    }
+}
+
+private enum AppleBotAvatarImageCache {
+    #if canImport(AppKit)
+    nonisolated(unsafe) static let cache = NSCache<NSString, NSImage>()
+    static func image(for dataURL: String?) -> NSImage? {
+        guard let dataURL = dataURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              dataURL.hasPrefix("data:image/"),
+              let comma = dataURL.firstIndex(of: ",") else { return nil }
+        let key = NSString(string: String(dataURL.prefix(64)) + ":\(dataURL.count)")
+        if let cached = cache.object(forKey: key) { return cached }
+        let b64 = String(dataURL[dataURL.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+              let img = NSImage(data: data) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+    #elseif canImport(UIKit)
+    nonisolated(unsafe) static let cache = NSCache<NSString, UIImage>()
+    static func image(for dataURL: String?) -> UIImage? {
+        guard let dataURL = dataURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              dataURL.hasPrefix("data:image/"),
+              let comma = dataURL.firstIndex(of: ",") else { return nil }
+        let key = NSString(string: String(dataURL.prefix(64)) + ":\(dataURL.count)")
+        if let cached = cache.object(forKey: key) { return cached }
+        let b64 = String(dataURL[dataURL.index(after: comma)...])
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters),
+              let img = UIImage(data: data) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+    #endif
+}
+
+struct AppleBotAvatarBadge: View {
+    let bot: AppleBotReplyIdentity
+    var size: CGFloat = 21
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let accent = bot.bubbleColor.accent(colorScheme)
+        ZStack {
+            #if canImport(AppKit)
+            if let nsImage = AppleBotAvatarImageCache.image(for: bot.avatarImage) {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else {
+                fallbackBadge(accent: accent)
+            }
+            #elseif canImport(UIKit)
+            if let uiImage = AppleBotAvatarImageCache.image(for: bot.avatarImage) {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+            } else {
+                fallbackBadge(accent: accent)
+            }
+            #else
+            fallbackBadge(accent: accent)
+            #endif
+        }
+        .frame(width: size, height: size)
+        .overlay(
+            Circle()
+                .strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.22 : 0.45), lineWidth: 0.75)
+        )
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func fallbackBadge(accent: Color) -> some View {
+        ZStack {
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            accent.opacity(colorScheme == .dark ? 0.92 : 0.95),
+                            accent.opacity(colorScheme == .dark ? 0.68 : 0.78)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            Text(verbatim: bot.initial)
+                .font(.system(size: size * 0.54, weight: .bold, design: .rounded))
+                .foregroundStyle(Color.white)
+        }
+    }
+}
+
 /// Default Nola replies use the prototype's compact signature above prose.
-/// Expert identities remain outside their tinted bubbles.
+/// When a conversation belongs to a long-lived Bot, render the Bot's avatar and name instead of "Nola".
 struct AppleConversationSignature: View {
+    var botIdentity: AppleBotReplyIdentity? = nil
+
     var body: some View {
         HStack(spacing: 7) {
-            Text(verbatim: "n")
-                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(.primary)
-                .frame(width: 21, height: 21)
-                .background(Color.primary.opacity(0.07), in: Circle())
-                .overlay(Circle().stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
-                .accessibilityHidden(true)
-            Text(verbatim: "Nola")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.primary)
+            if let bot = botIdentity {
+                AppleBotAvatarBadge(bot: bot, size: 22)
+                Text(verbatim: bot.name)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            } else {
+                Text(verbatim: "n")
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .frame(width: 21, height: 21)
+                    .background(Color.primary.opacity(0.07), in: Circle())
+                    .overlay(Circle().stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
+                    .accessibilityHidden(true)
+                Text(verbatim: "Nola")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+            }
         }
         .padding(.bottom, 4)
     }
@@ -156,6 +317,7 @@ private extension String {
 /// Shared macOS + iOS Liquid Glass Tinted Attribution Header for Expert & External Agent replies.
 struct AppleReplyAttributionHeader: View {
     let attribution: AppleReplyAttribution
+    var botIdentity: AppleBotReplyIdentity? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     private var indigoAccent: Color {
@@ -190,17 +352,25 @@ struct AppleReplyAttributionHeader: View {
         if attribution.kind != .nola {
             HStack(spacing: 7) {
                 if attribution.kind == .externalAgent {
-                    Text(verbatim: "n")
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.primary)
-                        .frame(width: 21, height: 21)
-                        .background(Color.primary.opacity(0.07), in: Circle())
-                        .overlay(Circle().stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
-                        .accessibilityHidden(true)
-                    Text(verbatim: "Nola")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                    if let bot = botIdentity {
+                        AppleBotAvatarBadge(bot: bot, size: 22)
+                        Text(verbatim: bot.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    } else {
+                        Text(verbatim: "n")
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.primary)
+                            .frame(width: 21, height: 21)
+                            .background(Color.primary.opacity(0.07), in: Circle())
+                            .overlay(Circle().stroke(Color.primary.opacity(0.22), lineWidth: 0.75))
+                            .accessibilityHidden(true)
+                        Text(verbatim: "Nola")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
                     externalAgentDotBadge(
                         name: attribution.backendName ?? attribution.backendID ?? externalPillLabel
                     )

@@ -358,7 +358,7 @@ final class MacDataSourceRegistry {
     }
 
     private static func outputSchemaJSON(schemaFields: [String]) -> String {
-        let properties = Dictionary(uniqueKeysWithValues: schemaFields.sorted().map { ($0, ["type": "string"]) })
+        let properties = Dictionary(schemaFields.sorted().map { ($0, ["type": "string"]) }, uniquingKeysWith: { first, _ in first })
         let schema: [String: Any] = ["type": "array", "items": ["type": "object", "properties": properties]]
         guard let data = try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys]),
               let value = String(data: data, encoding: .utf8) else {

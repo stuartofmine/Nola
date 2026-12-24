@@ -16,6 +16,7 @@ const pages: Record<string, () => Promise<PageModule>> = {
     '/scheduled-actions': () => import('../pages/Automations.svelte') as Promise<PageModule>,
     '/automations': () => import('../pages/Automations.svelte') as Promise<PageModule>,
     '/workspace-review': () => import('../pages/WorkspaceReview.svelte') as Promise<PageModule>,
+    '/bots': () => import('../pages/Bots.svelte') as Promise<PageModule>,
     '/experts': () => import('../pages/Experts.svelte') as Promise<PageModule>,
     '/conversations': () => import('../pages/Conversations.svelte') as Promise<PageModule>,
     '/chat': () => import('../pages/Chat.svelte') as Promise<PageModule>,

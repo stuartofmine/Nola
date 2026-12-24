@@ -262,6 +262,11 @@ fn parse_agy_usage_json(v: &Value) -> Value {
     }
 }
 
+pub(crate) fn resolve_backend_binary(backend: &str) -> Option<PathBuf> {
+    let agent = ExternalAgentId::parse(backend)?;
+    resolve_agent_binary(agent.spec())
+}
+
 fn resolve_agent_binary(spec: &ExternalAgentSpec) -> Option<PathBuf> {
     spec.binary_env_override
         .and_then(|env_key| std::env::var(env_key).ok())
@@ -484,6 +489,102 @@ fn get_or_refresh_external_catalog(force_refresh: bool) -> HashMap<String, Value
     entries
 }
 
+/// Persisted KV key storing per-external-provider execution environment policy overrides.
+pub const KV_EXTERNAL_PROVIDER_ENV_POLICIES: &str = "external_provider_env_policies";
+
+/// Per-provider execution environment binding managed by Core `RuntimeManager`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ExternalProviderEnvBinding {
+    pub policy: nola_tools::ExecutionEnvironmentPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+}
+
+impl Default for ExternalProviderEnvBinding {
+    fn default() -> Self {
+        Self {
+            policy: nola_tools::ExecutionEnvironmentPolicy::UserEnvironment,
+            plugin_id: None,
+        }
+    }
+}
+
+fn provider_env_policy_cache() -> &'static std::sync::RwLock<std::collections::BTreeMap<String, ExternalProviderEnvBinding>> {
+    static CACHE: OnceLock<std::sync::RwLock<std::collections::BTreeMap<String, ExternalProviderEnvBinding>>> = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::BTreeMap::new()))
+}
+
+pub fn hydrate_external_provider_env_policies(store: &nola_store::Store) {
+    let map = list_external_provider_env_policies(store);
+    if let Ok(mut guard) = provider_env_policy_cache().write() {
+        *guard = map;
+    }
+}
+
+pub fn list_external_provider_env_policies(
+    store: &nola_store::Store,
+) -> std::collections::BTreeMap<String, ExternalProviderEnvBinding> {
+    let mut out = std::collections::BTreeMap::new();
+    for spec in SUPPORTED_EXTERNAL_AGENTS {
+        out.insert(spec.canonical_id.to_string(), ExternalProviderEnvBinding::default());
+    }
+    if let Ok(Some(saved)) = store.get_kv(KV_EXTERNAL_PROVIDER_ENV_POLICIES) {
+        if let Some(obj) = saved.as_object() {
+            for (k, v) in obj {
+                if let Ok(binding) = serde_json::from_value::<ExternalProviderEnvBinding>(v.clone()) {
+                    out.insert(k.trim().to_ascii_lowercase(), binding);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn cached_provider_env_binding(backend: &str) -> ExternalProviderEnvBinding {
+    let key = backend.trim().to_ascii_lowercase();
+    provider_env_policy_cache()
+        .read()
+        .ok()
+        .and_then(|g| g.get(&key).cloned())
+        .unwrap_or_default()
+}
+
+pub fn set_external_provider_env_policy(
+    store: &nola_store::Store,
+    provider_id: &str,
+    policy: nola_tools::ExecutionEnvironmentPolicy,
+    plugin_id: Option<String>,
+) -> Result<ExternalProviderEnvBinding, String> {
+    let key = provider_id.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return Err("provider_id cannot be empty".into());
+    }
+    let clean_plugin_id = match policy {
+        nola_tools::ExecutionEnvironmentPolicy::PluginDedicated => {
+            let pid = plugin_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "plugin_dedicated policy requires a non-empty plugin_id".to_string())?;
+            let sanitized = nola_tools::RuntimeManager::sanitize_scope_id(pid)?;
+            let _ = nola_tools::RuntimeManager::ensure_plugin_environment(&sanitized, None)?;
+            Some(sanitized)
+        }
+        _ => None,
+    };
+    let binding = ExternalProviderEnvBinding { policy, plugin_id: clean_plugin_id };
+    let mut all = list_external_provider_env_policies(store);
+    all.insert(key.clone(), binding.clone());
+    let serialized = serde_json::to_value(&all).map_err(|e| format!("failed to serialize env policies: {e}"))?;
+    store
+        .set_kv(KV_EXTERNAL_PROVIDER_ENV_POLICIES, &serialized)
+        .map_err(|e| format!("failed to persist external provider env policy: {e}"))?;
+    if let Ok(mut guard) = provider_env_policy_cache().write() {
+        *guard = all;
+    }
+    Ok(binding)
+}
+
 /// Canonical execution-backend catalog owned by Rust Core (`nola_types::SUPPORTED_EXTERNAL_AGENTS`)
 /// so all 5 platforms render identical runtime choices without hardcoding backend lists.
 pub fn execution_backend_catalog() -> Vec<Value> {
@@ -493,7 +594,8 @@ pub fn execution_backend_catalog() -> Vec<Value> {
         "id": "nola",
         "display_name": "Nola",
         "kind": "builtin",
-        "installed": true
+        "installed": true,
+        "environment_policy": nola_tools::ExecutionEnvironmentPolicy::IsolatedAgent.as_str()
     }));
     for spec in SUPPORTED_EXTERNAL_AGENTS {
         let installed = catalog
@@ -501,11 +603,14 @@ pub fn execution_backend_catalog() -> Vec<Value> {
             .and_then(|e| e.get("available"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let env_binding = cached_provider_env_binding(spec.canonical_id);
         out.push(json!({
             "id": spec.canonical_id,
             "display_name": spec.display_name,
             "kind": "external_cli",
-            "installed": installed
+            "installed": installed,
+            "environment_policy": env_binding.policy.as_str(),
+            "environment_plugin_id": env_binding.plugin_id
         }));
     }
     out
@@ -524,93 +629,32 @@ fn now_ms() -> i64 {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    if let Some(real) = std::env::var_os("NOLA_REAL_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(real));
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        let s = home.to_string_lossy();
-        // macOS Nola isolates its bundled runtime with HOME=.../Library/Application Support/Nola/Runtime/Home.
-        // External CLIs (codex, claude, agy, opencode) store their auth & model caches in the real user home.
-        if let Some((prefix, _)) = s.split_once("/Library/Application Support/Nola/") {
-            if !prefix.is_empty() {
-                return Some(PathBuf::from(prefix));
-            }
-        }
-        return Some(PathBuf::from(home));
-    }
-    std::env::var_os("USERPROFILE")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    nola_tools::RuntimeManager::real_user_home()
 }
 
 fn apply_real_user_env(cmd: &mut std::process::Command) {
-    if let Some(real_home) = home_dir() {
-        cmd.env("HOME", &real_home);
-        for key in [
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_CACHE_HOME",
-            "XDG_STATE_HOME",
-        ] {
-            if let Some(val) = std::env::var_os(key) {
-                let s = val.to_string_lossy();
-                if s.contains("/Library/Application Support/Nola/")
-                    || s.contains("/Library/Caches/com.gaojc.Nola")
-                    || s.contains("/Library/Caches/Nola")
-                {
-                    cmd.env_remove(key);
-                }
-            }
+    let _ = nola_tools::RuntimeManager::apply_to_command(
+        cmd,
+        &nola_tools::RuntimeEnvironmentSpec::user_environment(),
+    );
+}
+
+fn apply_provider_execution_env(backend: &str, cmd: &mut std::process::Command) {
+    let binding = cached_provider_env_binding(backend);
+    let spec = match binding.policy {
+        nola_tools::ExecutionEnvironmentPolicy::UserEnvironment => {
+            nola_tools::RuntimeEnvironmentSpec::user_environment()
         }
-        // Augment minimal macOS GUI PATH (/usr/bin:/bin:/usr/sbin:/sbin) so Node/npm/bun/Homebrew
-        // based external CLIs (e.g. `#!/usr/bin/env node`) can locate their runtime.
-        let mut extra_dirs: Vec<PathBuf> = vec![
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/opt/homebrew/sbin"),
-            PathBuf::from("/usr/local/bin"),
-            real_home.join(".local/bin"),
-            real_home.join(".cargo/bin"),
-            real_home.join(".bun/bin"),
-            real_home.join(".volta/bin"),
-            real_home.join(".npm-global/bin"),
-            real_home.join("Library/pnpm"),
-            real_home.join(".local/share/pnpm"),
-            real_home.join(".opencode/bin"),
-            real_home.join(".antigravity/antigravity/bin"),
-        ];
-        if let Ok(entries) = std::fs::read_dir(real_home.join(".nvm/versions/node")) {
-            let mut nvm_bins: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path().join("bin"))
-                .filter(|p| p.is_dir())
-                .collect();
-            nvm_bins.sort();
-            nvm_bins.reverse();
-            extra_dirs.extend(nvm_bins);
+        nola_tools::ExecutionEnvironmentPolicy::IsolatedAgent => {
+            nola_tools::RuntimeEnvironmentSpec::isolated_agent(Some(&format!("provider-{backend}")))
         }
-        let existing_path = std::env::var_os("PATH").unwrap_or_default();
-        let mut merged: Vec<PathBuf> = Vec::new();
-        for dir in std::env::split_paths(&existing_path) {
-            if !dir.as_os_str().is_empty() && !merged.iter().any(|p| p == &dir) {
-                merged.push(dir);
-            }
+        nola_tools::ExecutionEnvironmentPolicy::PluginDedicated => {
+            let pid = binding.plugin_id.as_deref().unwrap_or(backend);
+            nola_tools::RuntimeEnvironmentSpec::plugin_dedicated(pid, None)
         }
-        for dir in extra_dirs {
-            if dir.is_dir() && !merged.iter().any(|p| p == &dir) {
-                merged.push(dir);
-            }
-        }
-        if let Ok(joined) = std::env::join_paths(&merged) {
-            cmd.env("PATH", joined);
-        }
-    }
-    // Never leak Nola internal tokens, secrets, or permission profile overrides into external CLIs
-    // or any child processes they spawn.
-    for (key, _) in std::env::vars_os() {
-        let key_str = key.to_string_lossy();
-        if key_str.starts_with("NOLA_") {
-            cmd.env_remove(&key);
-        }
+    };
+    if nola_tools::RuntimeManager::apply_to_command(cmd, &spec).is_err() {
+        apply_real_user_env(cmd);
     }
 }
 
@@ -1885,6 +1929,7 @@ fn build_inventory_from_entries(
             .and_then(|e| e.get("default_reasoning_effort"))
             .cloned()
             .unwrap_or(Value::Null);
+        let env_binding = cached_provider_env_binding(spec.canonical_id);
         let mut obj = json!({
             "id": spec.canonical_id,
             "display_name": spec.display_name,
@@ -1896,6 +1941,8 @@ fn build_inventory_from_entries(
             "models": models,
             "default_model_id": default_model_id,
             "default_reasoning_effort": default_reasoning_effort,
+            "environment_policy": env_binding.policy.as_str(),
+            "environment_plugin_id": env_binding.plugin_id,
             "capabilities": {
                 "supports_permission_bridge": spec.supports_permission_bridge,
                 "supports_cancel": spec.supports_cancel,
@@ -3164,7 +3211,7 @@ where
     let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
 
     let mut cmd = build_windows_safe_command(bin_path);
-    apply_real_user_env(&mut cmd);
+    apply_provider_execution_env("codex", &mut cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -4129,7 +4176,7 @@ where
 
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let mut cmd = build_windows_safe_command(&bin_path);
-    apply_real_user_env(&mut cmd);
+    apply_provider_execution_env(&normalized, &mut cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -4185,14 +4232,21 @@ where
     let mut stream_error: Option<String> = None;
     let mut stream_state = ExternalStreamState::default();
 
-    let reader = BufReader::new(stdout);
-    for line_res in reader.lines() {
+    let mut reader = BufReader::new(stdout);
+    let mut line_buf: Vec<u8> = Vec::with_capacity(4096);
+    loop {
         if cancel.load(Ordering::Acquire) {
             signal_child_process_group_if_unreaped(child_pid, &reaped, Some(&finished));
             break;
         }
-        let Ok(line) = line_res else { break };
-        for ev in parse_external_stream_line_with_state(&normalized, &line, &mut stream_state) {
+        line_buf.clear();
+        let Ok(n) = reader.read_until(b'\n', &mut line_buf) else { break };
+        if n == 0 {
+            break;
+        }
+        let line = String::from_utf8_lossy(&line_buf);
+        let line = line.trim_end_matches(['\r', '\n']);
+        for ev in parse_external_stream_line_with_state(&normalized, line, &mut stream_state) {
             match &ev {
                 ExternalAgentStreamEvent::TextDelta(t) => acc_text.push_str(t),
                 ExternalAgentStreamEvent::ModelReported(m) if reported_model.is_none() => {

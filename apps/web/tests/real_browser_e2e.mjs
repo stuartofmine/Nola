@@ -1375,6 +1375,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await waitUI("document.querySelector('.starter-card')?.innerText.includes('系统架构师')");
         await clickUI('.mgr-header-actions .primary');
         await setName('.mgr-form-col input[type=text]', 'E2E Expert');
+        await cdp.evalJson("(() => { const d = document.querySelector('.mgr-form-col details.advanced'); if (d && !d.open) d.querySelector('summary')?.click(); return true; })()");
         await waitUI("Array.from(document.querySelectorAll('.tool-chip')).some(b=>b.innerText.includes('E2E Edited'))");
         await cdp.evalJson("Array.from(document.querySelectorAll('.tool-chip')).find(b=>b.innerText.includes('E2E Edited')).click();true");
         await clickUI('.mgr-form-col button[type=submit]');
@@ -1382,6 +1383,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await cdp.navigate(baseUrl + '/experts');
         await waitUI("document.querySelector('.entity-list')?.innerText.includes('E2E Expert')");
         await cdp.evalJson("Array.from(document.querySelectorAll('.entity-card')).find(b=>b.innerText.includes('E2E Expert')).querySelector('button').click();true");
+        await cdp.evalJson("(() => { const d = document.querySelector('.mgr-form-col details.advanced'); if (d && !d.open) d.querySelector('summary')?.click(); return true; })()");
         await waitUI("Array.from(document.querySelectorAll('.tool-chip.selected')).some(b=>b.innerText.includes('E2E Edited'))");
         const chatURL = baseUrl + '/chat?conversation=' + encodeURIComponent(activeConversationId);
         await cdp.navigate(chatURL);

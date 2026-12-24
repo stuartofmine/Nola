@@ -283,6 +283,8 @@ internal data class AndroidConversationSettings(
     val promptResponseStyle: String? = null, val permissionModeRawValue: String? = null,
     val executionBackend: String = "nola", val externalExecutionSessions: Map<String, String> = emptyMap(),
     val persistenceEnabled: Boolean = true, val compactedMemoryEntries: List<CompactedMemoryEntry> = emptyList(),
+    val botId: String? = null, val botName: String? = null, val botAvatarColor: String? = null, val botAvatarImage: String? = null,
+    val botModelOverride: String? = null,
 )
 
 internal fun requireValidConversationPermissionMode(value: String): String = AndroidAgentPermissionMode.fromWireValue(value).wireValue
@@ -328,6 +330,11 @@ internal fun decodeConversationSettings(settingsJson: String?): AndroidConversat
         wiki = knowledge?.str("wikiMarkdown") ?: base.wiki,
         selectedPromptTemplateId = fields.str("selectedPromptTemplateID") ?: base.selectedPromptTemplateId,
         permissionModeRawValue = fields.str("permissionModeRawValue") ?: fields.str("permissionProfile") ?: base.permissionModeRawValue,
+        botId = fields.str("botId")?.takeIf { it.isNotBlank() } ?: fields.str("bot_id")?.takeIf { it.isNotBlank() },
+        botName = fields.str("botName")?.takeIf { it.isNotBlank() } ?: fields.str("bot_name")?.takeIf { it.isNotBlank() },
+        botAvatarColor = fields.str("botAvatarColor")?.takeIf { it.isNotBlank() } ?: fields.str("bot_avatar_color")?.takeIf { it.isNotBlank() },
+        botAvatarImage = fields.str("botAvatarImage")?.takeIf { it.isNotBlank() } ?: fields.str("bot_avatar_image")?.takeIf { it.isNotBlank() },
+        botModelOverride = fields.str("botModelOverride")?.takeIf { it.isNotBlank() } ?: fields.str("model_override")?.takeIf { it.isNotBlank() },
     )
 }
 
@@ -343,4 +350,6 @@ private fun CanonicalConversation.toDomain(model: ModelInfo?, s: AndroidConversa
     promptResponseStyle = s.promptResponseStyle, permissionMode = s.permissionModeRawValue, executionBackend = s.executionBackend,
     workspaceRoot = workspaceRoot, lastUserMessageAt = lastUserMessageAtMs, externalExecutionSessions = s.externalExecutionSessions,
     persistenceEnabled = s.persistenceEnabled, compactedMemoryEntries = s.compactedMemoryEntries,
+    botId = s.botId, botName = s.botName, botAvatarColor = s.botAvatarColor, botAvatarImage = s.botAvatarImage,
+    botModelOverride = s.botModelOverride,
 )

@@ -532,6 +532,18 @@ pub fn build_shell_command(
     profile: PermissionProfile,
     network_allowed: bool,
 ) -> Result<Command, String> {
+    build_shell_command_with_env_root(shell_cmd, workspace_root, cwd, mode, profile, network_allowed, None)
+}
+
+pub fn build_shell_command_with_env_root(
+    shell_cmd: &str,
+    workspace_root: &Path,
+    cwd: &Path,
+    mode: SandboxMode,
+    profile: PermissionProfile,
+    network_allowed: bool,
+    isolated_env_root: Option<&Path>,
+) -> Result<Command, String> {
     let effective_mode = match mode {
         SandboxMode::Auto => SandboxMode::from_env(),
         other => other,
@@ -561,7 +573,17 @@ pub fn build_shell_command(
             return Ok(cmd);
         }
 
-        let sbpl = build_seatbelt_profile(workspace_root, profile, network_allowed)?;
+        let mut sbpl = build_seatbelt_profile(workspace_root, profile, network_allowed)?;
+        if let Some(env_root) = isolated_env_root {
+            if let Ok(canon) = std::fs::canonicalize(env_root) {
+                if let Some(s) = canon.to_str().and_then(|v| serde_json::to_string(v).ok()) {
+                    sbpl.push_str(&format!("(allow file-write* (subpath {s}))\n"));
+                }
+            }
+            if let Some(s) = env_root.to_str().and_then(|v| serde_json::to_string(v).ok()) {
+                sbpl.push_str(&format!("(allow file-write* (subpath {s}))\n"));
+            }
+        }
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
         cmd.args(["-p", &sbpl, "/bin/bash", "-lc", shell_cmd])
             .current_dir(cwd);
@@ -591,21 +613,28 @@ pub fn build_shell_command(
             return Ok(cmd);
         }
 
-        let mut cmd = Command::new("bwrap");
-        cmd.args(build_bwrap_args(
+        let mut bwrap_args = build_bwrap_args(
             shell_cmd,
             workspace_root,
             cwd,
             profile,
             network_allowed,
-        ));
+        );
+        if let Some(env_root) = isolated_env_root {
+            let root_str = env_root.to_string_lossy().into_owned();
+            if let Some(pos) = bwrap_args.iter().position(|a| a == "--") {
+                bwrap_args.splice(pos..pos, ["--bind".to_string(), root_str.clone(), root_str]);
+            }
+        }
+        let mut cmd = Command::new("bwrap");
+        cmd.args(bwrap_args);
         prepend_workspace_plugin_bins(&mut cmd, workspace_root);
         Ok(cmd)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (workspace_root, profile, network_allowed);
+        let _ = (workspace_root, profile, network_allowed, isolated_env_root);
         if effective_mode == SandboxMode::Required {
             return Err(
                 "NOLA_NATIVE_OS_SANDBOX=required, but no native OS sandbox backend is available on this platform"

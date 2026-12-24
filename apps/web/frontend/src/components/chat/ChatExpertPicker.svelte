@@ -46,15 +46,23 @@
                 class="expert-option"
                 class:highlighted={idx === highlightIdx}
                 aria-selected={idx === highlightIdx}
+                style:--expert-accent={expPalette.accent}
                 onclick={() => onselect(exp)}
             >
-                <span class="expert-option-name">
-                    <span class="expert-dot" style:background={expPalette.accent} aria-hidden="true"></span>
-                    @{exp.name}
+                <span class="expert-option-avatar" aria-hidden="true">
+                    {(exp.name.trim() || 'E').slice(0, 1).toUpperCase()}
                 </span>
-                {#if exp.description}
-                    <small class="muted">{exp.description}</small>
-                {/if}
+                <span class="expert-option-body">
+                    <span class="expert-option-name">
+                        @{exp.name}
+                        {#if exp.executionBackend && exp.executionBackend !== 'nola'}
+                            <span class="expert-backend-pill">{exp.executionBackend}</span>
+                        {/if}
+                    </span>
+                    {#if exp.description}
+                        <small class="muted">{exp.description}</small>
+                    {/if}
+                </span>
             </button>
         {/each}
     {/if}
@@ -95,26 +103,53 @@
     }
     .expert-option {
         display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 3px;
+        flex-direction: row;
+        align-items: center;
+        gap: 10px;
         flex-shrink: 0;
         height: auto;
         min-height: unset;
         width: 100%;
         padding: 8px 10px;
         border: 1px solid transparent;
-        border-radius: 10px;
+        border-radius: 11px;
         background: transparent;
         line-height: 1.4;
         white-space: normal;
         text-align: left;
         cursor: pointer;
+        transition: background-color 120ms ease, border-color 120ms ease;
+    }
+    .expert-option-avatar {
+        width: 28px;
+        height: 28px;
+        flex: none;
+        border-radius: 9px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        font-weight: 650;
+        color: var(--expert-accent, var(--info));
+        background: color-mix(in srgb, var(--expert-accent, var(--info)) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--expert-accent, var(--info)) 28%, transparent);
+    }
+    .expert-option-body {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1;
     }
     .expert-option small {
-        line-height: 1.4;
+        line-height: 1.38;
         white-space: normal;
         overflow-wrap: anywhere;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
     }
     .expert-option:hover,
     .expert-option.highlighted {
@@ -127,14 +162,16 @@
         gap: 6px;
         font-size: 13px;
         font-weight: 600;
+        flex-wrap: wrap;
     }
-    .expert-dot {
-        display: inline-block;
-        width: 8px;
-        height: 8px;
+    .expert-backend-pill {
+        padding: 1px 6px;
         border-radius: 999px;
-        background: var(--expert-accent, var(--info));
-        flex: none;
+        font-size: 10.5px;
+        font-weight: 500;
+        color: var(--muted);
+        background: var(--canvas);
+        border: 1px solid var(--border);
     }
     .expert-popup-footer {
         border-top: 1px solid var(--border);

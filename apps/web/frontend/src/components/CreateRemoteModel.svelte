@@ -21,14 +21,16 @@
         ['samplingParameters', 'remote.execution.sampling'],
     ] as const;
     const providerPresets = [
-        { id: 'openai', label: 'OpenAI', name: 'OpenAI', baseURL: 'https://api.openai.com/v1', wireProtocol: 'responses', modelHint: 'gpt-5.4' },
-        { id: 'anthropic', label: 'Anthropic', name: 'Anthropic', baseURL: 'https://api.anthropic.com/v1', wireProtocol: 'anthropic', modelHint: 'claude-sonnet-4-5' },
-        { id: 'gemini', label: 'Google Gemini', name: 'Google Gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta', wireProtocol: 'gemini', modelHint: 'gemini-2.5-pro' },
-        { id: 'deepseek', label: 'DeepSeek', name: 'DeepSeek', baseURL: 'https://api.deepseek.com/v1', wireProtocol: 'chat_completions', modelHint: 'deepseek-chat' },
-        { id: 'openrouter', label: 'OpenRouter', name: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', wireProtocol: 'chat_completions', modelHint: 'openai/gpt-5.4' },
-        { id: 'ollama', label: 'Ollama', name: 'Ollama', baseURL: 'http://127.0.0.1:11434/v1', wireProtocol: 'chat_completions', modelHint: 'llama3.2' },
-        { id: 'custom', label: '', name: '', baseURL: '', wireProtocol: 'chat_completions', modelHint: '' },
+        { id: 'openai', label: 'OpenAI', name: 'OpenAI', baseURL: 'https://api.openai.com/v1', wireProtocol: 'responses', modelHint: 'gpt-5.4', suggestedModels: ['gpt-5.4', 'gpt-5.4-mini', 'o3'] },
+        { id: 'anthropic', label: 'Anthropic', name: 'Anthropic', baseURL: 'https://api.anthropic.com/v1', wireProtocol: 'anthropic', modelHint: 'claude-sonnet-4-5', suggestedModels: ['claude-sonnet-4-5', 'claude-opus-4-1', 'claude-haiku-3-5'] },
+        { id: 'gemini', label: 'Google Gemini', name: 'Google Gemini', baseURL: 'https://generativelanguage.googleapis.com/v1beta', wireProtocol: 'gemini', modelHint: 'gemini-2.5-pro', suggestedModels: ['gemini-2.5-pro', 'gemini-2.5-flash'] },
+        { id: 'deepseek', label: 'DeepSeek', name: 'DeepSeek', baseURL: 'https://api.deepseek.com/v1', wireProtocol: 'chat_completions', modelHint: 'deepseek-chat', suggestedModels: ['deepseek-chat', 'deepseek-reasoner'] },
+        { id: 'openrouter', label: 'OpenRouter', name: 'OpenRouter', baseURL: 'https://openrouter.ai/api/v1', wireProtocol: 'chat_completions', modelHint: 'openai/gpt-5.4', suggestedModels: ['openai/gpt-5.4', 'anthropic/claude-sonnet-4.5', 'google/gemini-2.5-pro'] },
+        { id: 'ollama', label: 'Ollama', name: 'Ollama', baseURL: 'http://127.0.0.1:11434/v1', wireProtocol: 'chat_completions', modelHint: 'llama3.2', suggestedModels: ['llama3.2', 'qwen2.5-coder:14b', 'deepseek-r1:14b'] },
+        { id: 'custom', label: '', name: '', baseURL: '', wireProtocol: 'chat_completions', modelHint: '', suggestedModels: [] },
     ] as const;
+
+    const isZh = $derived($locale.startsWith('zh'));
 
     let { profiles, stageOnly, onCreate }: { profiles: RemoteProfile[]; stageOnly: boolean; onCreate: (profile: RemoteProfile, apiKey?: string) => Promise<string | null> } = $props();
     let dialog: HTMLDialogElement;
@@ -44,7 +46,9 @@
     const draftSnapshot = () => JSON.stringify([endpointId, endpointName, baseURL, apiKey, wireProtocol, modelName, displayName, priority, temperature, topP, topK, capabilities, executionCapabilities]);
     const dirty = $derived(opened && draftSnapshot() !== baseline);
     const activePreset = $derived(providerPresets.find(p => p.id !== 'custom' && p.baseURL === baseURL.trim() && p.wireProtocol === wireProtocol)?.id ?? 'custom');
-    const activePresetHint = $derived(providerPresets.find(p => p.id === activePreset)?.modelHint || '');
+    const activePresetObj = $derived(providerPresets.find(p => p.id === activePreset));
+    const activePresetHint = $derived(activePresetObj?.modelHint || '');
+    const activeSuggestedModels = $derived(activePresetObj?.suggestedModels ?? []);
 
     function applyPreset(preset: typeof providerPresets[number]) {
         submitError = '';
@@ -138,25 +142,41 @@
         <header><h2>{t($locale, endpointId ? 'remote.add_model' : 'remote.add_endpoint_model')}</h2><button type="button" class="close" disabled={saving} aria-label={t($locale, 'shell.cancel')} onclick={() => close()}><PrototypeIcon name="close" /></button></header>
         <div class="fields" inert={saving}>
             {#if !endpointId}
+                <div class="setup-steps-bar" aria-hidden="true">
+                    <span class="step-pill done"><b>1</b> {isZh ? '选择服务商' : 'Provider'}</span>
+                    <span class="step-sep">›</span>
+                    <span class="step-pill" class:done={validEndpointURL(baseURL)}><b>2</b> {isZh ? '接口与密钥' : 'Endpoint & Key'}</span>
+                    <span class="step-sep">›</span>
+                    <span class="step-pill" class:done={Boolean(modelName.trim())}><b>3</b> {isZh ? '选择模型' : 'Model'}</span>
+                </div>
                 <div class="presets" role="group" aria-label={t($locale, 'remote.presets')}>
-                    <span class="presets-label">{t($locale, 'remote.presets')}</span>
+                    <span class="presets-label">1. {t($locale, 'remote.presets')}</span>
                     {#each providerPresets as preset (preset.id)}
                         <button type="button" class="preset-chip" aria-pressed={activePreset === preset.id} onclick={() => applyPreset(preset)}>{preset.label || t($locale, 'remote.preset.custom')}</button>
                     {/each}
                 </div>
+                <div class="step-group-label">2. {isZh ? '填写提供方名称、接口地址与密钥' : 'Provider Name, Endpoint & Credentials'}</div>
+                <label>{t($locale, 'remote.endpoint_name')}<input bind:value={endpointName} maxlength="512" placeholder={suggestedEndpointName || (isZh ? '例如：我的中转站 / OpenCode Go' : 'e.g. My Provider')} /></label>
                 <label>{t($locale, 'remote.base_url')}<input type="url" bind:value={baseURL} placeholder="https://api.example.com/v1" required /></label>
-            {:else}
-                <p class="muted">{endpointName} · {baseURL}</p>
-            {/if}
-            <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={activePresetHint} required /></label>
-            {#if !endpointId}
                 <label>{t($locale, 'remote.api_key_optional')}
                     <div class="secret-input-row">
-                        <input type={showApiKey ? 'text' : 'password'} bind:value={apiKey} autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder={t($locale, 'remote.api_key_placeholder')} />
+                        <input type={showApiKey ? 'text' : 'password'} bind:value={apiKey} autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder={activePreset === 'ollama' ? (isZh ? '本地 Ollama 可留空' : 'Optional for local Ollama') : t($locale, 'remote.api_key_placeholder')} />
                         <button type="button" class="toggle-secret-btn" onclick={() => (showApiKey = !showApiKey)}>{t($locale, showApiKey ? 'shell.login.hide' : 'shell.login.show')}</button>
                     </div>
                 </label>
+                <div class="step-group-label">3. {isZh ? '选择或输入模型 ID' : 'Choose or Enter Model ID'}</div>
+            {:else}
+                <p class="muted">{endpointName} · {baseURL}</p>
             {/if}
+            {#if activeSuggestedModels.length > 0}
+                <div class="suggested-models" role="group" aria-label={isZh ? '常用模型快选' : 'Quick-pick models'}>
+                    <span class="presets-label">{isZh ? '常用模型快选' : 'Popular models'}</span>
+                    {#each activeSuggestedModels as m (m)}
+                        <button type="button" class="preset-chip" aria-pressed={modelName.trim() === m} onclick={() => (modelName = m)}>{m}</button>
+                    {/each}
+                </div>
+            {/if}
+            <label>{t($locale, 'remote.model_id')}<input data-model-id bind:value={modelName} autocapitalize="none" spellcheck="false" maxlength="512" placeholder={activePresetHint || (isZh ? '输入服务商提供的模型 ID' : 'Enter model ID from provider')} required /></label>
             <details class="disclosure" bind:open={advancedOpen}>
                 <summary>{t($locale, 'remote.advanced')}</summary>
                 <div class="advanced-fields">
@@ -169,7 +189,6 @@
                     </div>
                     <p class="muted">{t($locale, 'remote.execution_confirm_add')}</p>
                     {#if !endpointId}
-                        <label>{t($locale, 'remote.endpoint_name')}<input bind:value={endpointName} maxlength="512" placeholder={suggestedEndpointName} /></label>
                         <label>{t($locale, 'remote.protocol')}<select bind:value={wireProtocol}><option value="chat_completions">Chat Completions</option><option value="responses">Responses</option><option value="anthropic">Anthropic Messages</option><option value="gemini">Google Gemini</option></select></label>
                     {/if}
                     {@render samplingInput('models.temperature', temperature, v => (temperature = v), 0, 2, 'any')}
@@ -193,4 +212,4 @@
         <div class="actions"><button type="button" disabled={saving} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={saving || !valid}>{t($locale, saving ? 'models.saving' : stageOnly ? 'remote.stage_changes' : 'remote.add_model')}</button></div>
     </form>
 </dialog>
-<style>dialog{overflow:hidden}dialog form{display:flex;flex-direction:column;gap:16px;max-height:calc(100dvh - 96px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px}header h2{margin:0}.close{display:grid;place-items:center;width:44px;min-height:44px;padding:0;border-color:transparent;background:transparent}.close:hover:not(:disabled){border-color:transparent}header,.actions,form>.validation-hint{flex:none}.fields{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;border:0;padding:2px;margin:0;min-inline-size:0}.secret-input-row{display:flex;align-items:center;gap:8px}.secret-input-row input{flex:1;min-width:0}.toggle-secret-btn{flex:none;white-space:nowrap}.validation-hint{margin:0;color:var(--warning);font-size:12.5px;overflow-wrap:anywhere}.presets{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.presets-label{flex-basis:100%;font-size:12px;color:var(--muted)}.preset-chip{min-height:34px;padding:4px 10px;font-size:12.5px;border-radius:999px;background:var(--choice-bg);border-color:var(--choice-border)}.preset-chip[aria-pressed='true']{background:var(--primary-bg);border-color:var(--primary-border);color:var(--on-primary-btn,var(--on-primary));font-weight:600}.preset-chip[aria-pressed='true']:hover:not(:disabled),.preset-chip[aria-pressed='true']:active:not(:disabled){background:var(--primary-hover-bg);border-color:var(--primary-hover-border);color:var(--on-primary-btn,var(--on-primary))}.advanced-fields{display:grid;gap:12px;padding-top:10px}.uses{display:flex;flex-wrap:wrap;gap:8px 12px;font-size:12px}.uses span{flex-basis:100%;color:var(--muted)}.uses label{display:flex;align-items:center;gap:5px}.uses input{width:auto}.muted{color:var(--muted);overflow-wrap:anywhere}</style>
+<style>dialog{overflow:hidden}dialog form{display:flex;flex-direction:column;gap:16px;max-height:calc(100dvh - 96px)}header{display:flex;justify-content:space-between;align-items:center;gap:16px}header h2{margin:0}.close{display:grid;place-items:center;width:44px;min-height:44px;padding:0;border-color:transparent;background:transparent}.close:hover:not(:disabled){border-color:transparent}header,.actions,form>.validation-hint{flex:none}.fields{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;border:0;padding:2px;margin:0;min-inline-size:0}.secret-input-row{display:flex;align-items:center;gap:8px}.secret-input-row input{flex:1;min-width:0}.toggle-secret-btn{flex:none;white-space:nowrap}.validation-hint{margin:0;color:var(--warning);font-size:12.5px;overflow-wrap:anywhere}.setup-steps-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 10px;border-radius:12px;background:var(--choice-bg);border:1px solid var(--border);font-size:12px;color:var(--muted)}.step-pill{display:inline-flex;align-items:center;gap:5px}.step-pill b{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;background:var(--border);color:var(--muted)}.step-pill.done{color:var(--content);font-weight:550}.step-pill.done b{background:var(--primary-bg);color:var(--on-primary-btn,var(--on-primary))}.step-sep{opacity:.45}.step-group-label{font-size:12px;font-weight:600;color:var(--muted);margin-top:4px}.suggested-models{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.presets{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.presets-label{flex-basis:100%;font-size:12px;color:var(--muted)}.preset-chip{min-height:34px;padding:4px 10px;font-size:12.5px;border-radius:999px;background:var(--choice-bg);border-color:var(--choice-border)}.preset-chip[aria-pressed='true']{background:var(--primary-bg);border-color:var(--primary-border);color:var(--on-primary-btn,var(--on-primary));font-weight:600}.preset-chip[aria-pressed='true']:hover:not(:disabled),.preset-chip[aria-pressed='true']:active:not(:disabled){background:var(--primary-hover-bg);border-color:var(--primary-hover-border);color:var(--on-primary-btn,var(--on-primary))}.advanced-fields{display:grid;gap:12px;padding-top:10px}.uses{display:flex;flex-wrap:wrap;gap:8px 12px;font-size:12px}.uses span{flex-basis:100%;color:var(--muted)}.uses label{display:flex;align-items:center;gap:5px}.uses input{width:auto}.muted{color:var(--muted);overflow-wrap:anywhere}</style>

@@ -1052,9 +1052,13 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "projection_snapshot" => dispatch_projection_snapshot(store, suite, args),
         "conversation_runtime_snapshot" => {
             let rt = crate::shared_conversation_runtime();
-            to_json_val(&crate::runtime_state::hydrated_conversation_snapshot(store, &rt, req_conv_param(args)?))
+            let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
+            to_json_val(&crate::runtime_state::hydrated_conversation_snapshot(store, &rt, &conv_id))
         }
-        "conversation_control_get" => to_json_val(&crate::runtime_state::load_conversation_control_state(store, req_conv_param(args)?)),
+        "conversation_control_get" => {
+            let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
+            to_json_val(&crate::runtime_state::load_conversation_control_state(store, &conv_id))
+        }
         "slash_commands_list" => {
             let locale = args.str_non_empty(&["locale"]);
             let running = args.bool_any(&["running"]).unwrap_or(false);
@@ -1066,6 +1070,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let locale = args.str_non_empty(&["locale"]);
             crate::slash_commands::execute_slash_command(store, suite, conv_id, input, locale)
         }
+        "model_presets_list" => Ok(json!({"presets": crate::web_api::canonical_model_provider_presets()})),
         "execution_backends_list" => {
             let with_usage = args.bool_any(&["with_usage", "withUsage", "include_usage", "includeUsage"]).unwrap_or(false);
             let force_refresh = args.bool_any(&["refresh", "force"]).unwrap_or(false);
@@ -1074,6 +1079,345 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "execution_backends_usage" => {
             let force_refresh = args.bool_any(&["refresh", "force"]).unwrap_or(false);
             Ok(json!({"backends": crate::execution_backends::query_usage(args.str_non_empty(&["backend_id", "id"]), force_refresh)}))
+        }
+        "external_terminal_snapshot" => {
+            let conv_id = args.req_str(&["conversation_id", "conversationId", "id"], "invalid_argument", "missing conversation_id")?;
+            Ok(crate::external_pty::snapshot_external_terminal(conv_id))
+        }
+        "external_terminal_takeover" => {
+            let conv_id = args.req_str(&["conversation_id", "conversationId", "id"], "invalid_argument", "missing conversation_id")?;
+            let backend = args.req_str(&["backend", "execution_backend", "executionBackend"], "invalid_argument", "missing backend")?;
+            let ws = args.str_non_empty(&["workspace", "workspace_root"]).map(std::path::PathBuf::from);
+            let cols = args.u64_any(&["cols"]).unwrap_or(120) as u16;
+            let rows = args.u64_any(&["rows"]).unwrap_or(32) as u16;
+            crate::external_pty::takeover_external_pty(store, conv_id, backend, ws.as_deref(), cols, rows)
+        }
+        "external_terminal_input" => {
+            let conv_id = args.req_str(&["conversation_id", "conversationId", "id"], "invalid_argument", "missing conversation_id")?;
+            let input = args.str_any(&["input", "text", "data"]).ok_or(("invalid_argument", "missing input".to_string()))?;
+            crate::external_pty::write_external_pty(conv_id, input)
+        }
+        "external_terminal_resize" => {
+            let conv_id = args.req_str(&["conversation_id", "conversationId", "id"], "invalid_argument", "missing conversation_id")?;
+            let cols = args.u64_any(&["cols"]).unwrap_or(120) as u16;
+            let rows = args.u64_any(&["rows"]).unwrap_or(32) as u16;
+            crate::external_pty::resize_external_pty(conv_id, cols, rows)
+        }
+        "external_terminal_stop" => {
+            let conv_id = args.req_str(&["conversation_id", "conversationId", "id"], "invalid_argument", "missing conversation_id")?;
+            crate::external_pty::stop_external_pty(conv_id)
+        }
+        "worktree_fanout_create" => {
+            let parent_id = args.str_non_empty(&["parent_conversation_id", "conversation_id"]);
+            let repo_root = args.str_non_empty(&["repo_root", "workspace_root"])
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| suite.workspace_root.clone());
+            let prompt = args.str_or(&["prompt"], "");
+            let targets: Vec<crate::worktree_fanout::FanoutTargetInput> = args
+                .get("targets")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| ("invalid_params", format!("invalid fanout targets: {e}")))?
+                .unwrap_or_default();
+            crate::worktree_fanout::create_worktree_fanout(store, parent_id, &repo_root, prompt, targets)
+        }
+        "worktree_fanout_list" => {
+            let parent_id = args.str_non_empty(&["parent_conversation_id", "conversation_id"]);
+            Ok(crate::worktree_fanout::list_worktree_fanouts(store, parent_id))
+        }
+        "worktree_fanout_status" => {
+            let fanout_id = args.req_str(&["fanout_id", "id"], "invalid_argument", "missing fanout_id")?;
+            crate::worktree_fanout::get_worktree_fanout_status(store, fanout_id)
+        }
+        "worktree_fanout_cleanup" => {
+            let fanout_id = args.req_str(&["fanout_id", "id"], "invalid_argument", "missing fanout_id")?;
+            let keep = args.str_non_empty(&["keep_conversation_id", "keepConversationId"]);
+            crate::worktree_fanout::cleanup_worktree_fanout(store, fanout_id, keep)
+        }
+        "bots_list" => {
+            let mobile_only = args.bool_any(&["mobile_only", "mobileOnly", "mobile_client", "mobileClient"]).unwrap_or(false);
+            let tag = args.str_non_empty(&["tag"]);
+            let bots = nola_modules::bots::list_bots_filtered(store, mobile_only, tag);
+            Ok(json!({ "bots": bots }))
+        }
+        "bot_get" => {
+            let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
+            let mobile_client = args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false);
+            let mut bot = nola_modules::bots::get_bot(store, bot_id)
+                .ok_or(("not_found", format!("bot '{bot_id}' not found")))?;
+            if mobile_client && (!bot.enabled || !bot.mobile_accessible) {
+                return Err(("forbidden", format!("bot '{bot_id}' is not enabled for mobile access")));
+            }
+            let bots_root = nola_modules::bots::default_bots_root(
+                suite.user_home.as_deref(),
+                &suite.workspace_root,
+            );
+            let ws = nola_modules::bots::ensure_writable_bot_workspace(store, &bots_root, &mut bot)
+                .unwrap_or_else(|_| std::path::PathBuf::from(&bot.workspace_path));
+            let docs = nola_modules::bots::read_bot_workspace_docs(&ws);
+            let mut recent_conversations: Vec<Value> = Vec::new();
+            let mut conversation_count: usize = 0;
+            if let Ok(sessions) = store.list_sessions(500) {
+                for s in sessions {
+                    if let Ok(Some(meta)) = store.get_kv(&crate::web_api::session_meta_key(&s.id)) {
+                        if meta.str_non_empty(&["botId", "bot_id"]) == Some(bot.id.as_str()) {
+                            conversation_count += 1;
+                            if recent_conversations.len() < 12 {
+                                recent_conversations.push(json!({
+                                    "conversation_id": s.id,
+                                    "conversationId": s.id,
+                                    "title": s.title,
+                                    "updated_at_ms": s.updated_at_ms,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(json!({
+                "bot": bot,
+                "docs": docs,
+                "conversation_count": conversation_count,
+                "recent_conversations": recent_conversations,
+            }))
+        }
+        "bot_upsert" => {
+            let bots_root = nola_modules::bots::default_bots_root(
+                suite.user_home.as_deref(),
+                &suite.workspace_root,
+            );
+            let id = args
+                .str_non_empty(&["id", "bot_id", "botId"])
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("bot-{}", nola_types::new_id()));
+            let existing = nola_modules::bots::get_bot(store, &id);
+            let name = args
+                .str_non_empty(&["name"])
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().map(|b| b.name.clone()))
+                .ok_or(("invalid_argument", "missing bot name".to_string()))?;
+            let description = args
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().map(|b| b.description.clone()))
+                .unwrap_or_default();
+            let avatar_color = args
+                .str_non_empty(&["avatar_color", "avatarColor", "color"])
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().and_then(|b| b.avatar_color.clone()));
+            let avatar_image = if args.get("avatar_image").is_some() || args.get("avatarImage").is_some() {
+                args.str_non_empty(&["avatar_image", "avatarImage"]).map(str::to_string)
+            } else {
+                existing.as_ref().and_then(|b| b.avatar_image.clone())
+            };
+            let workspace_path = args
+                .str_non_empty(&["workspace_path", "workspacePath"])
+                .map(str::to_string)
+                .or_else(|| existing.as_ref().map(|b| b.workspace_path.clone()))
+                .unwrap_or_default();
+            let execution_backend = if args.get("execution_backend").is_some() || args.get("executionBackend").is_some() {
+                args.str_non_empty(&["execution_backend", "executionBackend"]).map(str::to_string)
+            } else {
+                existing.as_ref().and_then(|b| b.execution_backend.clone())
+            };
+            let model_override = if args.get("model_override").is_some() || args.get("modelOverride").is_some() {
+                args.str_non_empty(&["model_override", "modelOverride"]).map(str::to_string)
+            } else {
+                existing.as_ref().and_then(|b| b.model_override.clone())
+            };
+            let reasoning_effort = if args.get("reasoning_effort").is_some() || args.get("reasoningEffort").is_some() {
+                args.str_non_empty(&["reasoning_effort", "reasoningEffort"]).map(str::to_string)
+            } else {
+                existing.as_ref().and_then(|b| b.reasoning_effort.clone())
+            };
+            let permission_profile = if args.get("permission_profile").is_some() || args.get("permissionProfile").is_some() {
+                args.str_non_empty(&["permission_profile", "permissionProfile"]).map(str::to_string)
+            } else {
+                existing.as_ref().and_then(|b| b.permission_profile.clone())
+            };
+            let enabled = args
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| existing.as_ref().map(|b| b.enabled).unwrap_or(true));
+            let mobile_accessible = args
+                .bool_any(&["mobile_accessible", "mobileAccessible"])
+                .unwrap_or_else(|| existing.as_ref().map(|b| b.mobile_accessible).unwrap_or(false));
+            let tags = if let Some(arr) = args.get("tags").and_then(|v| v.as_array()) {
+                arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
+            } else {
+                existing.as_ref().map(|b| b.tags.clone()).unwrap_or_default()
+            };
+
+            let record = nola_modules::bots::BotRecord {
+                id,
+                name,
+                description,
+                avatar_color,
+                avatar_image,
+                workspace_path,
+                execution_backend,
+                model_override,
+                reasoning_effort,
+                permission_profile,
+                enabled,
+                mobile_accessible,
+                tags,
+                created_at_ms: existing.as_ref().map(|b| b.created_at_ms).unwrap_or(0),
+                updated_at_ms: 0,
+            };
+            let saved = nola_modules::bots::upsert_bot(store, &bots_root, record)
+                .map_err(|e| ("invalid_argument", e))?;
+            append_projection_event(store, "__conversations__", json!({"type": "invalidate_projection"}));
+            let ws = std::path::PathBuf::from(&saved.workspace_path);
+            let docs = nola_modules::bots::read_bot_workspace_docs(&ws);
+            Ok(json!({ "bot": saved, "docs": docs }))
+        }
+        "bot_delete" => {
+            let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
+            let deleted = nola_modules::bots::delete_bot(store, bot_id)
+                .map_err(|e| ("storage_error", e))?;
+            if deleted {
+                append_projection_event(store, "__conversations__", json!({"type": "invalidate_projection"}));
+            }
+            Ok(json!({ "ok": true, "deleted": deleted, "bot_id": bot_id }))
+        }
+        "bot_doc_read" => {
+            let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
+            let mobile_client = args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false);
+            let doc_raw = args.req_str(&["doc", "file", "name"], "invalid_argument", "missing doc")?;
+            let kind = nola_modules::bots::BotDocKind::parse(doc_raw)
+                .ok_or(("invalid_argument", format!("unsupported bot doc '{doc_raw}'")))?;
+            let mut bot = nola_modules::bots::get_bot(store, bot_id)
+                .ok_or(("not_found", format!("bot '{bot_id}' not found")))?;
+            if mobile_client && (!bot.enabled || !bot.mobile_accessible) {
+                return Err(("forbidden", format!("bot '{bot_id}' is not enabled for mobile access")));
+            }
+            let bots_root = nola_modules::bots::default_bots_root(
+                suite.user_home.as_deref(),
+                &suite.workspace_root,
+            );
+            let ws = nola_modules::bots::ensure_writable_bot_workspace(store, &bots_root, &mut bot)
+                .map_err(|e| ("io_error", e))?;
+            let content = nola_modules::bots::read_bot_doc(&ws, kind)
+                .map_err(|e| ("io_error", e))?;
+            Ok(json!({
+                "bot_id": bot.id,
+                "doc": kind.filename(),
+                "workspace_path": bot.workspace_path,
+                "content": content,
+            }))
+        }
+        "bot_doc_write" => {
+            let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
+            let mobile_client = args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false);
+            let doc_raw = args.req_str(&["doc", "file", "name"], "invalid_argument", "missing doc")?;
+            let kind = nola_modules::bots::BotDocKind::parse(doc_raw)
+                .ok_or(("invalid_argument", format!("unsupported bot doc '{doc_raw}'")))?;
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let mut bot = nola_modules::bots::get_bot(store, bot_id)
+                .ok_or(("not_found", format!("bot '{bot_id}' not found")))?;
+            if mobile_client && (!bot.enabled || !bot.mobile_accessible) {
+                return Err(("forbidden", format!("bot '{bot_id}' is not enabled for mobile access")));
+            }
+            let bots_root = nola_modules::bots::default_bots_root(
+                suite.user_home.as_deref(),
+                &suite.workspace_root,
+            );
+            let ws = nola_modules::bots::ensure_writable_bot_workspace(store, &bots_root, &mut bot)
+                .map_err(|e| ("io_error", e))?;
+            nola_modules::bots::write_bot_doc(&ws, kind, content)
+                .map_err(|e| ("io_error", e))?;
+            Ok(json!({
+                "ok": true,
+                "bot_id": bot.id,
+                "doc": kind.filename(),
+                "workspace_path": bot.workspace_path,
+            }))
+        }
+        "bot_conversation_create" => {
+            let bot_id = args.req_str(&["bot_id", "botId", "id"], "invalid_argument", "missing bot_id")?;
+            let mobile_client = args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false);
+            let mut bot = nola_modules::bots::get_bot(store, bot_id)
+                .ok_or(("not_found", format!("bot '{bot_id}' not found")))?;
+            if mobile_client && (!bot.enabled || !bot.mobile_accessible) {
+                return Err(("forbidden", format!("bot '{bot_id}' is not enabled for mobile access")));
+            }
+            let bots_root = nola_modules::bots::default_bots_root(
+                suite.user_home.as_deref(),
+                &suite.workspace_root,
+            );
+            let _ws = nola_modules::bots::ensure_writable_bot_workspace(store, &bots_root, &mut bot)
+                .map_err(|e| ("io_error", e))?;
+            let conv_id = args
+                .str_non_empty(&["conversation_id", "conversationId"])
+                .map(str::to_string)
+                .unwrap_or_else(nola_types::new_id);
+            let now = nola_types::now_ms();
+            let title = args
+                .str_non_empty(&["title"])
+                .map(str::to_string)
+                .unwrap_or_else(|| bot.name.clone());
+            let session = nola_types::Session {
+                id: conv_id.clone(),
+                title: title.clone(),
+                workspace_root: bot.workspace_path.clone(),
+                model_connection: bot.execution_backend.clone(),
+                model_id: bot.model_override.clone(),
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            store.upsert_session(&session).map_err(|e| ("storage_error", e.to_string()))?;
+            let mut meta = json!({
+                "title": title,
+                "botId": bot.id,
+                "bot_id": bot.id,
+                "botName": bot.name,
+                "botAvatarColor": bot.avatar_color,
+                "botAvatarImage": bot.avatar_image,
+                "workspaceRoot": bot.workspace_path,
+                "revision": 1,
+                "configurationRevision": 1,
+            });
+            if let Some(ref backend) = bot.execution_backend {
+                meta["executionBackend"] = json!(backend);
+            }
+            if let Some(ref model) = bot.model_override {
+                meta["selectedModelId"] = json!(model);
+            }
+            if let Some(ref effort) = bot.reasoning_effort {
+                meta["reasoningEffort"] = json!(effort);
+            }
+            if let Some(ref perm) = bot.permission_profile {
+                meta["permissionProfile"] = json!(perm);
+            }
+            let _ = store.set_kv(&crate::web_api::session_meta_key(&conv_id), &meta);
+            let mut settings = json!({
+                "botId": bot.id,
+                "botName": bot.name,
+                "botAvatarColor": bot.avatar_color,
+                "botAvatarImage": bot.avatar_image,
+            });
+            if let Some(ref model) = bot.model_override {
+                settings["botModelOverride"] = json!(model);
+            }
+            if let Some(ref effort) = bot.reasoning_effort {
+                settings["reasoningEffort"] = json!(effort);
+            }
+            if let Some(ref perm) = bot.permission_profile {
+                settings["permissionModeRawValue"] = json!(perm);
+                settings["permissionProfile"] = json!(perm);
+            }
+            let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &settings);
+            Ok(json!({
+                "conversation_id": conv_id,
+                "conversationId": conv_id,
+                "title": title,
+                "bot": bot,
+                "workspace_root": bot.workspace_path,
+                "workspaceRoot": bot.workspace_path,
+            }))
         }
         "chatgpt_plan_status" | "chatgpt_plan_action" => {
             let (action, body) = if cmd_type == "chatgpt_plan_status" {
@@ -1167,7 +1511,8 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "conversation_control_patch" => {
             let rt = crate::shared_conversation_runtime();
-            to_json_val(&crate::runtime_state::patch_conversation_control_state(store, &rt, req_conv_param(args)?, args.get("patch").unwrap_or(args))?)
+            let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
+            to_json_val(&crate::runtime_state::patch_conversation_control_state(store, &rt, &conv_id, args.get("patch").unwrap_or(args))?)
         }
         "conversation_queue_enqueue" => {
             let rt = crate::shared_conversation_runtime();
@@ -1210,6 +1555,45 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "plugin_model_providers_list" => Ok(json!({
             "ok": true, "providers": nola_modules::list_plugin_model_providers(store, &suite.workspace_root)
         })),
+        "runtime_environments_list" => {
+            crate::execution_backends::hydrate_external_provider_env_policies(store);
+            let mut summary = nola_tools::RuntimeManager::summary_json();
+            if let Some(obj) = summary.as_object_mut() {
+                obj.insert(
+                    "external_provider_policies".into(),
+                    json!(crate::execution_backends::list_external_provider_env_policies(store)),
+                );
+                obj.insert("ok".into(), json!(true));
+            }
+            Ok(summary)
+        }
+        "runtime_environment_policy_set" => {
+            let provider_id = args.req_str_non_empty(&["provider_id", "backend_id", "id"], "invalid_params", "missing provider_id")?;
+            let raw_policy = args.req_str_non_empty(&["policy", "environment_policy"], "invalid_params", "missing policy")?;
+            let policy = nola_tools::ExecutionEnvironmentPolicy::parse_strict(raw_policy)
+                .map_err(|e| ("invalid_params", e))?;
+            let plugin_id = args.str_non_empty(&["plugin_id"]).map(ToString::to_string);
+            let binding = crate::execution_backends::set_external_provider_env_policy(store, provider_id, policy, plugin_id)
+                .map_err(|e| ("invalid_params", e))?;
+            Ok(json!({
+                "ok": true,
+                "provider_id": provider_id.trim().to_ascii_lowercase(),
+                "binding": binding,
+                "external_provider_policies": crate::execution_backends::list_external_provider_env_policies(store),
+            }))
+        }
+        "runtime_plugin_env_ensure" => {
+            let plugin_id = args.req_str_non_empty(&["plugin_id", "id"], "invalid_params", "missing plugin_id")?;
+            let prepared = nola_tools::RuntimeManager::ensure_plugin_environment(plugin_id, None)
+                .map_err(|e| ("invalid_params", e))?;
+            Ok(json!({ "ok": true, "environment": prepared }))
+        }
+        "runtime_plugin_env_remove" => {
+            let plugin_id = args.req_str_non_empty(&["plugin_id", "id"], "invalid_params", "missing plugin_id")?;
+            let removed = nola_tools::RuntimeManager::remove_plugin_environment(plugin_id)
+                .map_err(|e| ("invalid_params", e))?;
+            Ok(json!({ "ok": true, "plugin_id": plugin_id, "removed": removed }))
+        }
         "plugin_model_provider_activate" => {
             let provider_id = args.req_str_non_empty(&["provider_id", "id"], "invalid_params", "missing provider_id")?;
             let plugin_filter = args.str_non_empty(&["plugin_id"]);
@@ -1328,9 +1712,20 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "sessions_list" | "list_conversations" | "list_root_conversations" => {
             let roots = cmd_type == "list_root_conversations";
             let query = args.get("query").unwrap_or(args);
+            let include_automation = query.bool_any(&["include_automation"]) == Some(true);
             let limit = query.u64_any(&["limit"]).unwrap_or(200).clamp(1, 1024) as usize;
             let offset = query.u64_any(&["offset"]).unwrap_or(0).min(i64::MAX as u64) as usize;
-            let sessions = store.list_session_page(limit, offset, roots).storage_err()?;
+            let mut sessions = store.list_session_page(limit, offset, roots).storage_err()?;
+            if !include_automation {
+                sessions.retain(|s| {
+                    !s.id.starts_with("automation:")
+                        && !s.id.starts_with("auto-")
+                        && store
+                            .kv_opt(&format!("conv_meta:{}", s.id))
+                            .and_then(|v| v.get("origin").and_then(Value::as_str).map(|o| o.eq_ignore_ascii_case("automation")))
+                            != Some(true)
+                });
+            }
             // Mobile directories need settings and revisions, never reconstructed histories.
             let compact = query.bool_any(&["directory_only"]) == Some(true);
             let mut directory = if compact {
@@ -1346,7 +1741,11 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 }
                 let meta = directory.remove(&crate::web_api::session_meta_key(&session.id)).unwrap_or(Value::Null);
                 let settings = directory.remove(&format!("conv_settings:{}", session.id));
-                let settings_json = settings.and_then(context::settings_json_string).unwrap_or_else(|| "{}".to_owned());
+                let settings_json = merge_live_bot_fields_into_settings(
+                    store,
+                    &meta,
+                    settings.and_then(context::settings_json_string),
+                ).unwrap_or_else(|| "{}".to_owned());
                 let last_user_message_at_ms = store.last_user_message_at_ms(&session.id).ok().flatten();
                 conversations.push(json!({
                     "id": session.id, "title": session.title, "workspace_root": session.workspace_root,
@@ -1379,12 +1778,19 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                         overrides.insert(key.to_owned(), json!(nola_modules::source_access::canonical_override(&value).unwrap_or("disabled")));
                     }
                 }
+                let header_settings = merge_live_bot_fields_into_settings(
+                    store,
+                    &meta,
+                    load_conversation_settings_str(store, &sess.id),
+                );
                 return Ok(json!({
                     "id": sess.id, "title": sess.title, "created_at_ms": sess.created_at_ms, "updated_at_ms": sess.updated_at_ms,
                     "revision": crate::web_api::session_revision(&meta),
                     "configuration_revision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1),
-                    "settings_json": load_conversation_settings_str(store, &sess.id),
-                    "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false), "source_overrides": include_sources.then_some(overrides),
+                    "settings_json": header_settings,
+                    "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
+                    "isArchived": meta.bool_any(&["isArchived", "is_archived"]).unwrap_or(false),
+                    "source_overrides": include_sources.then_some(overrides),
                     "messages": []
                 }));
             }
@@ -1418,7 +1824,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "load_session_projection" => {
             crate::execution_backends::ensure_external_expert_runner_registered();
-            let id = args.req_str(&["conversation_id", "session_id", "id"], "invalid_argument", "missing conversation_id")?;
+            let raw_id = args.req_str(&["conversation_id", "session_id", "id"], "invalid_argument", "missing conversation_id")?;
+            let id_owned = resolve_canonical_session_id(store, raw_id);
+            let id = id_owned.as_str();
             let durable_proj = build_daemon_task_projection(suite, id, id);
             let has_durable_tasks = durable_proj.arr_any(&["order"]).is_some_and(|a| !a.is_empty());
             if let Ok(Some(mut stored)) = store.get_kv(&format!("session_projection:{id}")) {
@@ -1567,11 +1975,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "load_conversation_export_page" => {
             let id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing conversation_id")?;
-            let sess = store.get_session(id).storage_err()?.ok_or(("not_found", format!("conversation '{id}' not found")))?;
-            let rev = check_conversation_revision(store, id, args.i64_any(&["expected_revision"]))?;
+            let sess = get_session_case_insensitive(store, id).storage_err()?.ok_or(("not_found", format!("conversation '{id}' not found")))?;
+            let eff_id = sess.id.as_str();
+            let rev = check_conversation_revision(store, eff_id, args.i64_any(&["expected_revision"]))?;
             let after_ordinal = args.i64_any(&["after_ordinal"]).unwrap_or(0);
             let limit = args.u64_any(&["limit", "page_size"]).unwrap_or(100).clamp(1, 500) as usize;
-            let (raw_messages, _) = crate::web_api::reconstruct_v2_messages(store, id);
+            let (raw_messages, _) = crate::web_api::reconstruct_v2_messages(store, eff_id);
             let all_pages: Vec<Value> = raw_messages.iter().enumerate().filter(|(idx, _)| (*idx as i64 + 1) > after_ordinal).map(|(idx, m)| {
                     let msg_id = m.str_or(&["id"], "msg");
                     let parts: Vec<Value> = if let Some(ps) = m.arr_any(&["parts"]) {
@@ -1638,7 +2047,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "load_today_facts" => {
             let today = Utc::now().date_naive();
             let start_of_day_ms = today.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc().timestamp_millis()).unwrap_or(0);
-            let sessions = store.list_sessions(200).storage_err()?;
+            let sessions = store.list_root_sessions(200).storage_err()?;
             // The directory needs only the metadata revision, never a history/token projection.
             let keys: Vec<_> = sessions.iter().flat_map(|s| [
                 crate::web_api::session_meta_key(&s.id),
@@ -2030,7 +2439,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 val
             };
             if cmd_type == "create_conversation" {
-                if let Some(existing) = store.get_session(&id).storage_err()? { return Ok(wrap_sess(&existing, false)); }
+                if let Some(existing) = get_session_case_insensitive(store, &id).storage_err()? { return Ok(wrap_sess(&existing, false)); }
             }
             let s = Session {
                 id, title: pick_str(&[input, args], &["title"]).unwrap_or("New conversation").to_string(),
@@ -2065,7 +2474,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             })?;
             if title.is_none() && edit.receipt.is_none() { return Ok(Value::Null); }
             let (merged_settings_str, next_rev) = edit.receipt.ok_or(("storage_error", "missing title receipt".to_owned()))?;
-            append_projection_event(store, id, json!({"type": "set_title", "title": sess.title, "revision": next_rev}));
+            append_projection_event(store, &sess.id, json!({"type": "set_title", "title": sess.title, "revision": next_rev}));
             append_projection_event(store, "__conversations__", json!({"type": "invalidate_projection", "revision": next_rev}));
             if title.is_none() { return Ok(json!({"title": sess.title, "revision": next_rev, "__committed_revision": next_rev})); }
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
@@ -2217,9 +2626,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
                 Err(("invalid_permission_profile", message)) => return Err(("invalid_command", message)),
                 Err(error) => return Err(error),
             };
-            let merged_settings_str = load_conversation_settings_str(store, id).unwrap_or_default();
+            let merged_settings_str = load_conversation_settings_str(store, &sess.id).unwrap_or_default();
             let settings_map = serde_json::from_str::<serde_json::Map<String, Value>>(&merged_settings_str).storage_err()?;
-            invalidate_conv_and_list(store, id, next_cfg);
+            invalidate_conv_and_list(store, &sess.id, next_cfg);
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
             if let Some(obj) = conv_json.as_object_mut() {
                 for (k, v) in &settings_map { obj.insert(k.clone(), v.clone()); }
@@ -2235,11 +2644,23 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "session_delete" | "delete_conversation" => {
             let id = args.req_str(&["id", "conversation_id"], "invalid_argument", "missing 'id'")?;
             let rt = crate::shared_conversation_runtime();
-            crate::runtime_state::delete_conversation_control_state(store, &rt, id).storage_err()?;
+            let mut target_ids: Vec<String> = vec![id.to_string()];
+            if let Ok(sessions) = store.list_sessions(2000) {
+                for s in sessions {
+                    if s.id.eq_ignore_ascii_case(id) && !target_ids.iter().any(|t| t == &s.id) {
+                        target_ids.push(s.id);
+                    }
+                }
+            }
+            for target_id in &target_ids {
+                crate::runtime_state::delete_conversation_control_state(store, &rt, target_id).storage_err()?;
+            }
             Ok(json!({"deleted": id, "ok": true}))
         }
         "events_after" => {
-            match store.events_after(args.str_or(&["scope", "conversation_id"], ""), args.i64_any(&["after_seq"]).unwrap_or(0), 200).storage_err()? {
+            let raw_scope = args.str_or(&["scope", "conversation_id"], "");
+            let eff_scope = if raw_scope.is_empty() { String::new() } else { resolve_canonical_session_id(store, raw_scope) };
+            match store.events_after(&eff_scope, args.i64_any(&["after_seq"]).unwrap_or(0), 200).storage_err()? {
                 EventPage::Events(ev) => Ok(json!({"status": "ok", "events": ev})),
                 EventPage::ResyncRequired { earliest_retained_seq, latest_seq } => Ok(json!({
                     "status": "resync_required", "earliest_retained_seq": earliest_retained_seq, "latest_seq": latest_seq
@@ -2661,11 +3082,37 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             let rev = crate::web_api::session_revision(&sess_meta);
             let config_rev = sess_meta.i64_any(&["configurationRevision", "configuration_revision"]).unwrap_or(1).max(1);
             let mut settings_json = load_conversation_settings_str(store, eff_id);
-            // Mac reads settings_json. Web writes the authoritative flag in session metadata.
-            if let Some(pin) = sess_meta.bool_any(&["isPinned"]) {
+            // Mac reads settings_json. Merge authoritative session metadata fields (isPinned + Bot identity).
+            let bot_id = sess_meta.str_non_empty(&["botId", "bot_id"]).map(str::to_string);
+            let resolved_bot = bot_id.as_deref().and_then(|bid| nola_modules::bots::get_bot(store, bid));
+            let bot_name = resolved_bot.as_ref().map(|b| b.name.clone())
+                .or_else(|| sess_meta.str_non_empty(&["botName", "bot_name"]).map(str::to_string));
+            let bot_avatar_color = resolved_bot.as_ref().and_then(|b| b.avatar_color.clone())
+                .or_else(|| sess_meta.str_non_empty(&["botAvatarColor", "bot_avatar_color"]).map(str::to_string));
+            let bot_avatar_image = resolved_bot.as_ref().and_then(|b| b.avatar_image.clone())
+                .or_else(|| sess_meta.str_non_empty(&["botAvatarImage", "bot_avatar_image"]).map(str::to_string));
+            let pin = sess_meta.bool_any(&["isPinned"]);
+            if pin.is_some() || bot_id.is_some() {
                 let raw = settings_json.as_deref().unwrap_or("{}");
                 if let Ok(Value::Object(mut fields)) = serde_json::from_str(raw) {
-                    fields.insert("isPinned".into(), json!(pin));
+                    if let Some(pin) = pin {
+                        fields.insert("isPinned".into(), json!(pin));
+                    }
+                    if let Some(ref bid) = bot_id {
+                        fields.insert("botId".into(), json!(bid));
+                    }
+                    if let Some(ref bname) = bot_name {
+                        fields.insert("botName".into(), json!(bname));
+                    }
+                    if let Some(ref bcolor) = bot_avatar_color {
+                        fields.insert("botAvatarColor".into(), json!(bcolor));
+                    }
+                    if let Some(ref bimg) = bot_avatar_image {
+                        fields.insert("botAvatarImage".into(), json!(bimg));
+                    }
+                    if let Some(ref bmodel) = resolved_bot.as_ref().and_then(|b| b.model_override.clone()).filter(|s| !s.trim().is_empty()) {
+                        fields.insert("botModelOverride".into(), json!(bmodel));
+                    }
                     settings_json = Some(Value::Object(fields).to_string());
                 }
             }
@@ -2678,8 +3125,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         "patch_conversation_metadata" => {
             let input = args.get("input").unwrap_or(args);
             let id = pick_str(&[input, args], &["conversation_id", "id"]).ok_or(("invalid_argument", "missing conversation_id".into()))?;
-            let mut sess = store.get_session(id).storage_err()?.ok_or(("not_found", format!("conversation '{id}' not found")))?;
-            let mut meta = store.get_kv(&format!("conv_metadata:{id}")).ok().flatten().unwrap_or_else(|| json!({}));
+            let mut sess = get_session_case_insensitive(store, id).storage_err()?.ok_or(("not_found", format!("conversation '{id}' not found")))?;
+            let eff_id = sess.id.clone();
+            let mut meta = store.get_kv(&format!("conv_metadata:{eff_id}")).ok().flatten().unwrap_or_else(|| json!({}));
             let patch_src = input.get("metadata").or_else(|| input.get("patch")).or_else(|| input.get("patch_json")).unwrap_or(input);
             let patch_obj = if let Some(s) = patch_src.as_str() {
                 serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({}))
@@ -2689,22 +3137,25 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             }
             if let Some(title) = patch_obj.get("title").or_else(|| input.get("title")).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())
             { sess.title = title.to_string(); }
-            let sess_meta_key = crate::web_api::session_meta_key(id);
+            let sess_meta_key = crate::web_api::session_meta_key(&eff_id);
             let mut smeta = store.get_kv(&sess_meta_key).ok().flatten().unwrap_or_else(
                 || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
             );
             if let Some(pinned) = patch_obj.get("is_pinned").or_else(|| patch_obj.get("isPinned")).or_else(|| input.get("is_pinned"))
                 .or_else(|| input.get("isPinned")).and_then(|v| v.as_bool())
             { smeta["isPinned"] = json!(pinned); }
+            if let Some(archived) = patch_obj.get("is_archived").or_else(|| patch_obj.get("isArchived")).or_else(|| input.get("is_archived"))
+                .or_else(|| input.get("isArchived")).and_then(|v| v.as_bool())
+            { smeta["isArchived"] = json!(archived); }
             let next_rev = smeta.i64_any(&["revision"]).unwrap_or(1) + 1;
             smeta["revision"] = json!(next_rev);
             let _ = store.set_kv(&sess_meta_key, &smeta);
-            store.set_kv(&format!("conv_metadata:{id}"), &meta).storage_err()?;
+            store.set_kv(&format!("conv_metadata:{eff_id}"), &meta).storage_err()?;
             sess.updated_at_ms = now_ms();
             store.upsert_session(&sess).storage_err()?;
             let conv = crate::web_api::session_to_conversation_json(store, &sess);
             Ok(json!({
-                "status": "committed", "conversation_id": id, "metadata": meta, "snapshot": conv, "conversation": conv,
+                "status": "committed", "conversation_id": eff_id, "metadata": meta, "snapshot": conv, "conversation": conv,
                 "revision": next_rev, "ok": true
             }))
         }
@@ -4281,10 +4732,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             Ok(json!({"found": true, "resource_id": resource_id, "resource": rec}))
         }
         "list_conversation_resources" => {
-            let conv_id = args.str_non_empty(&["conversation_id", "id"]);
+            let conv_id = args.str_non_empty(&["conversation_id", "id"]).map(|cid| resolve_canonical_session_id(store, cid));
             let include_content = args.bool_any(&["include_content"]).unwrap_or(false);
             let resources: Vec<Value> = store.list_module_records::<Value>("conversation_resource").storage_err()?.into_iter()
-                .filter(|r| conv_id.is_none_or(|cid| r.str_any(&["conversation_id"]) == Some(cid))).map(|mut r| {
+                .filter(|r| conv_id.as_deref().is_none_or(|cid| r.str_any(&["conversation_id"]).is_some_and(|rc| rc.eq_ignore_ascii_case(cid)))).map(|mut r| {
                     if !include_content { if let Some(obj) = r.as_object_mut() { obj.remove("data_base64"); } }
                     r
                 }).collect();
@@ -4292,8 +4743,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "delete_conversation_resource" => {
             let input = args.get("input").unwrap_or(args);
-            let conv_id = pick_str_non_empty(&[input, args], &["conversation_id"])
+            let raw_conv_id = pick_str_non_empty(&[input, args], &["conversation_id"])
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
+            let conv_id = resolve_canonical_session_id(store, raw_conv_id);
             let resource_id = pick_str_non_empty(&[input, args], &["resource_id", "id"])
                 .ok_or(("invalid_argument", "missing 'resource_id'".into()))?;
             let deleted = store.delete_module_record("conversation_resource", &format!("{conv_id}:{resource_id}")).storage_err()?;
@@ -4301,8 +4753,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "admit_conversation_user_message" => {
             let input = args.get("input").unwrap_or(args);
-            let conv_id = pick_str_non_empty(&[input, args], &["conversation_id"])
+            let raw_conv_id = pick_str_non_empty(&[input, args], &["conversation_id"])
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
+            let conv_id_owned = resolve_canonical_session_id(store, raw_conv_id);
+            let conv_id = conv_id_owned.as_str();
             let message_id = input.str_non_empty(&["message_id", "id"]).map(str::to_owned).unwrap_or_else(new_id);
             let adm_key = format!("msg_admission:{conv_id}:{message_id}");
             if let Some(existing) = store.kv_opt(&adm_key) { return Ok(existing); }
@@ -4332,7 +4786,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "begin_queued_user_turn" => {
             let input = args.get("input").unwrap_or(args);
-            let conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
+            let raw_conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
+            let conv_id_owned = resolve_canonical_session_id(store, raw_conv_id);
+            let conv_id = conv_id_owned.as_str();
             let run_id = input.str_non_empty(&["command_id", "run_id"]).map(ToString::to_string).unwrap_or_else(new_id);
             let assistant_message_id = input.str_non_empty(&["assistant_message_id"]).map(ToString::to_string).unwrap_or_else(|| format!("{run_id}:assistant"));
             let core_config = input.get("core_config").cloned().unwrap_or_else(|| json!({}));
@@ -4380,7 +4836,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "validate_mobile_run_recovery_authority" | "validate_run_recovery_authority" => {
             let input = args.get("input").unwrap_or(args);
-            let conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
+            let raw_conv_id = pick_str_non_empty(&[input, args], &["conversation_id"]).ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
+            let conv_id_owned = resolve_canonical_session_id(store, raw_conv_id);
+            let conv_id = conv_id_owned.as_str();
             let expected_run_id = pick_str_non_empty(&[input, args], &["expected_run_id", "run_id"]).ok_or(("invalid_argument", "missing 'expected_run_id'".into()))?;
             let expected_assistant = pick_str_non_empty(&[input, args], &["assistant_message_id"]).ok_or(("invalid_argument", "missing 'assistant_message_id'".into()))?;
             let expected_digest = pick_str_non_empty(&[input, args], &["expected_invocation_config_digest", "invocation_config_digest"]).ok_or(("invalid_argument", "missing 'expected_invocation_config_digest'".into()))?;
@@ -5279,11 +5737,117 @@ fn compute_scheduled_automation_occurrences(def_id: Option<&str>, input: &Value,
     out
 }
 
+fn merge_live_bot_fields_into_settings(
+    store: &Store,
+    sess_meta: &Value,
+    settings_json: Option<String>,
+) -> Option<String> {
+    let raw = settings_json.as_deref().unwrap_or("{}");
+    let mut fields = match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    let bot_id = sess_meta
+        .str_non_empty(&["botId", "bot_id"])
+        .map(str::to_string)
+        .or_else(|| {
+            fields
+                .get("botId")
+                .or_else(|| fields.get("bot_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+    let Some(bot_id) = bot_id else {
+        return settings_json;
+    };
+    let resolved_bot = nola_modules::bots::get_bot(store, &bot_id);
+    let (bot_name, bot_avatar_color, bot_avatar_image, bot_model_override) = if let Some(ref b) = resolved_bot {
+        (
+            Some(b.name.clone()),
+            b.avatar_color.clone().filter(|s| !s.trim().is_empty()),
+            b.avatar_image.clone().filter(|s| !s.trim().is_empty()),
+            b.model_override.clone().filter(|s| !s.trim().is_empty()),
+        )
+    } else {
+        (
+            sess_meta.str_non_empty(&["botName", "bot_name"]).map(str::to_string),
+            sess_meta.str_non_empty(&["botAvatarColor", "bot_avatar_color"]).map(str::to_string),
+            sess_meta.str_non_empty(&["botAvatarImage", "bot_avatar_image"]).map(str::to_string),
+            None,
+        )
+    };
+
+    fields.insert("botId".into(), json!(bot_id));
+    if let Some(bname) = bot_name {
+        fields.insert("botName".into(), json!(bname));
+    } else {
+        fields.remove("botName");
+    }
+    if let Some(bcolor) = bot_avatar_color {
+        fields.insert("botAvatarColor".into(), json!(bcolor));
+    } else {
+        fields.remove("botAvatarColor");
+    }
+    if let Some(bimg) = bot_avatar_image {
+        fields.insert("botAvatarImage".into(), json!(bimg));
+    } else {
+        fields.remove("botAvatarImage");
+    }
+    if let Some(bmodel) = bot_model_override {
+        fields.insert("botModelOverride".into(), json!(bmodel));
+    } else {
+        fields.remove("botModelOverride");
+    }
+    Some(Value::Object(fields).to_string())
+}
+
+fn session_has_bot_binding(store: &Store, id: &str) -> bool {
+    if let Ok(Some(meta)) = store.get_kv(&crate::web_api::session_meta_key(id)) {
+        if meta.str_non_empty(&["botId", "bot_id"]).is_some() {
+            return true;
+        }
+    }
+    if let Ok(Some(raw)) = store.get_kv(&format!("conv_settings:{id}")) {
+        if let Some(s) = context::settings_json_string(raw) {
+            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&s) {
+                if map.get("botId").or_else(|| map.get("bot_id")).and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn resolve_canonical_session_id(store: &Store, id: &str) -> String {
+    get_session_case_insensitive(store, id)
+        .ok()
+        .flatten()
+        .map(|s| s.id)
+        .unwrap_or_else(|| id.to_string())
+}
+
 fn get_session_case_insensitive(store: &Store, id: &str) -> Result<Option<Session>, nola_store::StoreError> {
-    if let Some(s) = store.get_session(id)? { return Ok(Some(s)); }
     let lower = id.to_ascii_lowercase();
-    if lower != id { if let Some(s) = store.get_session(&lower)? { return Ok(Some(s)); } }
     let upper = id.to_ascii_uppercase();
-    if upper != id && upper != lower { if let Some(s) = store.get_session(&upper)? { return Ok(Some(s)); } }
-    Ok(None)
+    let mut candidates: Vec<Session> = Vec::new();
+    for key in [id, lower.as_str(), upper.as_str()] {
+        if let Some(s) = store.get_session(key)? {
+            if !candidates.iter().any(|c| c.id == s.id) {
+                candidates.push(s);
+            }
+        }
+    }
+    if candidates.len() <= 1 {
+        return Ok(candidates.into_iter().next());
+    }
+    // If both uppercase and lowercase rows exist (e.g. from an earlier iOS shadow),
+    // always prefer the canonical Bot-bound session.
+    if let Some(pos) = candidates.iter().position(|s| session_has_bot_binding(store, &s.id)) {
+        return Ok(Some(candidates.swap_remove(pos)));
+    }
+    candidates.sort_by_key(|s| std::cmp::Reverse(s.updated_at_ms));
+    Ok(candidates.into_iter().next())
 }

@@ -14,6 +14,7 @@
 
 pub mod a2ui;
 pub mod automations_messaging;
+pub mod bots;
 pub mod code_memory;
 pub mod custom_tools;
 pub mod data_sources;
@@ -167,5 +168,6 @@ impl ModulesSuite {
         automations_messaging::register_tools(self, registry);
         local_models_plugins::register_tools(self, registry);
         custom_tools::register_tools(self, registry);
+        bots::register_tools(self, registry);
     }
 }

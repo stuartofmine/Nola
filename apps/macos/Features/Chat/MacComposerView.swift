@@ -26,6 +26,16 @@ final class MacAttachmentPasteTextView: NSTextView {
     private var appliedReadingFont: AppleReadingFontPreference?
     private var appliedFontScale: CGFloat?
 
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        needsDisplay = true
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        needsDisplay = true
+    }
+
     override func didChangeText() {
         super.didChangeText()
         typingAttributes[.foregroundColor] = resolvedTextColor
@@ -296,6 +306,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
         let scrollView = MacComposerScrollView()
         scrollView.drawsBackground = false; scrollView.backgroundColor = .clear; scrollView.contentView.drawsBackground = false
         scrollView.borderType = .noBorder; scrollView.hasHorizontalScroller = false; scrollView.hasVerticalScroller = true; scrollView.autohidesScrollers = true
+        scrollView.automaticallyAdjustsContentInsets = false; scrollView.contentInsets = NSEdgeInsetsZero; scrollView.scrollerInsets = NSEdgeInsetsZero
 
         // Explicit TextKit 1 stack up front to avoid macOS 15+ TextKit 2 -> 1 fallback.
         let textStorage = NSTextStorage()
@@ -605,14 +616,17 @@ struct MacComposerView: View {
         Task.detached(priority: .userInitiated) {
             let response = try? runtime.steerQueuedMessageNow(conversationID: conversationID, itemID: item.id)
             await MainActor.run {
+                guard state.conversationID == conversationID else { return }
                 if let response { setQueuedMessagesAnimated(response.queuedMessages) }
                 if wasRunning {
                     _ = actions.perform(.stop(conversationID: conversationID))
                     Task { @MainActor in
                         for _ in 0..<40 {
+                            guard state.conversationID == conversationID else { return }
                             if !state.isVisiblyRunning { break }
                             try? await Task.sleep(for: .milliseconds(50))
                         }
+                        guard state.conversationID == conversationID else { return }
                         if !state.isVisiblyRunning && !queuedMessages.isEmpty { drainNextQueuedMessage() }
                     }
                 } else { drainNextQueuedMessage() }
@@ -626,7 +640,8 @@ struct MacComposerView: View {
         Task.detached(priority: .userInitiated) {
             let response = try? runtime.removeQueuedMessage(conversationID: conversationID, itemID: item.id)
             await MainActor.run {
-                if let response { setQueuedMessagesAnimated(response.queuedMessages) }
+                guard state.conversationID == conversationID, let response else { return }
+                setQueuedMessagesAnimated(response.queuedMessages)
                 if shouldRestoreDraft { _ = actions.perform(.updateDraft(conversationID: conversationID, value: item.content)) }
             }
         }
@@ -640,11 +655,15 @@ struct MacComposerView: View {
             let response = try? runtime.popNextQueuedMessage(conversationID: conversationID)
             await MainActor.run {
                 defer { isDrainingQueue = false }
-                guard let response else { return }
+                guard state.conversationID == conversationID, let response else { return }
                 setQueuedMessagesAnimated(response.queuedMessages)
                 guard let nextItem = response.item, !nextItem.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                 _ = actions.perform(.updateDraft(conversationID: conversationID, value: nextItem.content))
-                Task { @MainActor in await Task.yield(); _ = actions.perform(.submit(conversationID: conversationID)) }
+                Task { @MainActor in
+                    await Task.yield()
+                    guard state.conversationID == conversationID else { return }
+                    _ = actions.perform(.submit(conversationID: conversationID))
+                }
             }
         }
     }

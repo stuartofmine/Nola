@@ -58,18 +58,27 @@ pub fn builtin_skills() -> Vec<SkillDescriptor> {
             "1. Preserve the author's core intent and factual claims.\n2. Tighten structure, eliminate redundancy, and improve clarity.\n3. Match the requested tone, audience, and language."),
         ("meeting-summary", "Distill notes and discussions into decisions, owners, and action items",
             "1. Summarize key context and outcomes in 3-5 bullet points.\n2. List explicit decisions made and open questions remaining.\n3. Extract concrete action items with owner and due date where stated."),
-        ("nola-plugin-builder", "Design, scaffold, validate, and end-to-end test Nola native plugins (universal model providers, MCP servers, UI pages, skills, and hooks)",
+        ("nola-plugin-builder", "Design, scaffold, validate, and end-to-end test Nola native plugins (universal model providers, model registration APIs, dedicated plugin runtime environments, MCP servers, UI pages, skills, and hooks)",
             "1. Layout: Create `<workspace>/.nola/plugins/<plugin-id>/nola-plugin.json` (lowercase kebab-case id, no symlinks, stay within 64 files / 2 MiB per file).\n\
 2. Manifest (`nola-plugin.json`) fields:\n\
    - Required metadata: `id`, `name`, `version`, `description`, `enabled: true`.\n\
    - Universal Model Providers (`providers` array): each item declares `id`, `name`, `protocol` (`chat_completions` | `responses` | `anthropic` | `gemini`), `endpoint` (`http://` or `https://`), optional `api_key_env`, optional `headers`, `default_model`, `supports_discovery`, and `models` (`[{id, display_name, context_window, max_output_tokens, reasoning, tool_calls, vision}]`).\n\
    - UI Pages (`pages` array — ONLY include when the plugin genuinely provides a dedicated UI page): `{id, title, render_mode: \"html\"|\"a2ui\"|\"local_service\", entry}` (relative file inside plugin dir, or loopback URL for `local_service`).\n\
-   - MCP Servers (`mcp_servers` array): stdio/http/sse tool servers.\n\
+   - MCP Servers (`mcp_servers` array): stdio/http/sse tool servers. Stdio MCP servers declared by plugins automatically execute inside the plugin's dedicated runtime environment managed by Core `RuntimeManager` (`<runtime_root>/environments/plugins/<plugin-id>/`, with isolated `HOME`, `TMPDIR`, `XDG_*`, and plugin `bin`/`venv/bin`/`node_modules/.bin` prepended to `PATH`).\n\
    - Bundled Skills: place under `skills/<skill-name>/SKILL.md`.\n\
    - Lifecycle Hooks: optional `hooks.json` (`PreToolUse`, `PostToolUse`, `SessionStart`, `Stop`).\n\
-3. Mandatory Real Verification:\n\
+3. Model Provider & Model Profile Registration Interfaces:\n\
+   - List plugin-declared providers: HTTP `GET /api/plugins/model-providers` or Daemon/FFI RPC `plugin_model_providers_list` (`{}`).\n\
+   - Activate / register a plugin provider into Nola's active model connections: HTTP `POST /api/plugins/model-providers/activate` or RPC `plugin_model_provider_activate` with `{ \"provider_id\": \"<id>\", \"plugin_id\": \"<plugin-id>\", \"api_key\": \"<optional-key>\" }`. This creates connection `plugin:<plugin-id>:<provider-id>`, persists the canonical `model_connection` record, and exposes its models in Model Center.\n\
+   - Direct model connection / profile registration (when registering or updating any OpenAI/Anthropic/Gemini-compatible endpoint directly): HTTP `POST /api/model-profiles` (alias `POST /api/models/config`) with `{ \"connection_id\": \"<id>\", \"endpoint\": \"https://...\", \"protocol\": \"chat_completions|responses|anthropic|gemini\", \"model\": \"<model-id>\", \"api_key\": \"<optional>\", \"clear_api_key\": false, \"default_image_model\": \"<optional>\", \"default_subagent_model\": \"<optional>\", \"fast_model\": \"<optional>\", \"strong_model\": \"<optional>\" }`.\n\
+   - Inspect / probe / bulk-replace registered models: `GET /api/model-profiles`, `GET /api/model-profiles/presets`, `GET /api/model-connections`, `POST /api/model-connections/probe`, `POST /api/model-profiles/catalog/replace`.\n\
+4. Core Runtime Manager & Execution Environment Interfaces:\n\
+   - Inspect all managed execution environments & external provider policies: HTTP `GET /api/runtime/environments` or RPC `runtime_environments_list`.\n\
+   - Provision a plugin's dedicated runtime environment (`home/`, `tmp/`, `cache/`, `bin/`, `venv/`, `node_modules/`): HTTP `POST /api/runtime/environments/plugin/ensure` or RPC `runtime_plugin_env_ensure` (`{ \"plugin_id\": \"<plugin-id>\" }`).\n\
+   - Configure an external provider's execution environment policy (`user_environment` | `isolated_agent` | `plugin_dedicated`): HTTP `PATCH /api/runtime/environments/policy` or RPC `runtime_environment_policy_set` (`{ \"provider_id\": \"<codex|claude_code|antigravity|opencode>\", \"policy\": \"...\", \"plugin_id\": \"<required when plugin_dedicated>\" }`).\n\
+5. Mandatory Real Verification:\n\
    - Run `plugin_manage` with `action: \"test\"` (or `plugin_test` RPC) and verify `ok: true`, `errors: []`, and that every declared `providers`, `pages`, and `skills` entry is discovered.\n\
-   - If the plugin declares `providers`, verify activation via `plugin_model_provider_activate` (`POST /api/plugins/model-providers/activate`) and confirm the connection appears in active model connections without leaking secrets.\n\
+   - If the plugin declares `providers`, verify activation via `plugin_model_provider_activate` (`POST /api/plugins/model-providers/activate`) and confirm the connection appears in `GET /api/model-connections` / `GET /api/model-profiles` without leaking secrets.\n\
    - If the plugin declares `pages`, verify `plugin_page_read` loads the HTML/A2UI document cleanly with valid relative assets.\n\
    - Report exact file paths, test output, and any required API key environment variables."),
     ].into_iter().map(|(name, desc, body)| SkillDescriptor {

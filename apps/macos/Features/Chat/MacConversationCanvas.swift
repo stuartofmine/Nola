@@ -130,9 +130,10 @@ struct MacConversationCanvas: View {
                                 }.padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
                             }
                         }
-                    } else if model.isSelectedConversationLoading {
+                    } else if model.isSelectedConversationLoading
+                        || (model.isSelectedConversationPendingLoad && model.selectedMessages.isEmpty) {
                         MacConversationLoadingView()
-                    } else if model.selectedMessages.isEmpty && !model.isSelectedConversationPendingLoad {
+                    } else if model.selectedMessages.isEmpty {
                         if modelSetupRequired {
                             modelControls.frame(maxWidth: 520).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
@@ -166,7 +167,8 @@ struct MacConversationCanvas: View {
                             onLocateCompactionSource: model.locateCompactionSource,
                             previewUI: model.previewUISurface, readUIChanges: model.readUISurfaceChanges,
                             readUIRevision: model.readUISurfaceRevision, pendingUI: model.pendingUIInteraction,
-                            submitUI: model.submitUIInteraction, readLocalSource: { try model.isLocalConversationSource(cid) }
+                            submitUI: model.submitUIInteraction, readLocalSource: { try model.isLocalConversationSource(cid) },
+                            botIdentity: model.selectedConversation?.botReplyIdentity
                         )
                     }
                 }
@@ -482,7 +484,7 @@ struct MacConversationCanvas: View {
               expertMentionCandidates.contains(where: { $0.id == id }),
               let agent = workspace.directory.first(where: { $0.id == id }), let query = currentQuery else { return }
         performExpertMention(.init(query: query, agent: agent, owner: model.selectedComposerState.conversationID,
-                                   draft: draft, persisted: model.selectedConversation?.isPersisted == true), allowReintroduction: false)
+                                   draft: draft, persisted: model.selectedConversation?.isPersisted == true), allowReintroduction: true)
     }
 
     private func performExpertMention(_ intent: ExpertMentionIntent, allowReintroduction: Bool) {

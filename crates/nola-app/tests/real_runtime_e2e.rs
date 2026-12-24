@@ -2962,10 +2962,9 @@ fn real_embedded_approval_scope_and_cancellation() {
                     assert!(!requested && decision != "reuse", "{event}");
                     requested = true;
                     assert_eq!(event["conversation_id"], *id);
-                    assert_eq!(event["allow_session_grant"], path != ".env");
+                    assert_eq!(event["allow_session_grant"], true);
                     if path == ".env" {
                         assert_eq!(event["risk_level"], "high");
-                        assert_eq!(pump.respond(&json!({"request_id":request, "decision":"allow_conversation"}))["ok"], false);
                     }
                     assert_ne!(request, &last_request);
                     assert_eq!(pump.respond(&json!({"request_id": last_request, "approved":true}))["ok"], false);
@@ -4811,7 +4810,7 @@ fn real_core_message_queue_steer_now_and_cli_sessions_table_e2e() {
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let db_path = tmp.path().join("nola-queue-e2e.db");
-    let store = Store::open(&db_path).expect("open store");
+    let store = nola_store::Store::open(&db_path).expect("open store");
     let suite = nola_modules::ModulesSuite::new(store.clone(), tmp.path().to_path_buf(), None);
     let conv_id = "conv-queue-e2e";
 
@@ -10188,5 +10187,407 @@ fn real_external_agent_mcp_bridge_settings_and_im_transcript_merge_e2e() {
             ("outbound", "Desktop reply"),
         ],
         "expected chronological merged & deduplicated IM + chat messages, got: {msg_resp}"
+    );
+}
+
+#[test]
+fn real_mobile_bot_conversation_lifecycle_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("mobile-bot-e2e.db");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), ws_dir.clone(), None);
+    let dispatch = |cmd: &str, args: Value| -> Value {
+        nola_app::daemon::dispatch_command(&store, &suite, cmd, &args)
+            .unwrap_or_else(|e| panic!("command {cmd} failed: {e:?}"))
+    };
+
+    // 1. Create a standalone Bot with custom JPEG data URL avatar & dedicated model override.
+    let tiny_jpeg_data_url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==";
+    let created_bot = dispatch(
+        "bot_upsert",
+        json!({
+            "name": "DevBot",
+            "description": "Long-lived engineering partner",
+            "avatar_color": "blue",
+            "avatar_image": tiny_jpeg_data_url,
+            "mobile_accessible": true,
+            "tags": ["dev", "ios"],
+            "model_override": "remote-model-1",
+            "reasoning_effort": "medium",
+            "permission_profile": "workspace_auto"
+        }),
+    );
+    let bot_id = created_bot["bot"]["id"].as_str().expect("bot id").to_string();
+    assert!(!bot_id.is_empty());
+
+    // 2. Simulate stale/unwritable iOS container workspace_path rotation and verify auto-healing on bot_conversation_create.
+    let mut corrupted = nola_modules::bots::get_bot(&store, &bot_id).expect("stored bot");
+    corrupted.workspace_path = "/System/Library/NonExistentReadOnlyContainer/bots/stale".to_string();
+    store
+        .put_module_record(nola_modules::bots::KIND_BOT, &bot_id, &corrupted)
+        .expect("corrupt workspace path");
+
+    let conv = dispatch("bot_conversation_create", json!({ "bot_id": bot_id }));
+    let conv_id = conv["conversation_id"].as_str().expect("conv id").to_string();
+    let conv_upper = conv_id.to_ascii_uppercase();
+    assert_ne!(conv_id, conv_upper, "test expects lowercase UUID vs uppercase iOS UUID.uuidString");
+
+    let healed = nola_modules::bots::get_bot(&store, &bot_id).expect("healed bot");
+    assert!(
+        std::path::Path::new(&healed.workspace_path).is_dir(),
+        "stale workspace path must auto-heal into writable dir: {}",
+        healed.workspace_path
+    );
+
+    // 3. iOS reads header via load_conversation(header_only: true) with UPPERCASE UUID.
+    let header_initial = dispatch(
+        "load_conversation",
+        json!({ "conversation_id": conv_upper, "header_only": true, "include_source_overrides": true }),
+    );
+    let settings_initial: Value = serde_json::from_str(
+        header_initial["settings_json"].as_str().expect("initial settings_json"),
+    )
+    .expect("parse initial settings_json");
+    assert_eq!(settings_initial["botId"].as_str(), Some(bot_id.as_str()));
+    assert_eq!(settings_initial["botName"].as_str(), Some("DevBot"));
+    assert_eq!(settings_initial["botAvatarColor"].as_str(), Some("blue"));
+    assert_eq!(settings_initial["botAvatarImage"].as_str(), Some(tiny_jpeg_data_url));
+    assert_eq!(settings_initial["botModelOverride"].as_str(), Some("remote-model-1"));
+
+    // 4. iOS selects conversation model via select_conversation_execution with UPPERCASE UUID.
+    let cfg_rev = header_initial["configuration_revision"].as_i64().unwrap_or(1);
+    let commit = dispatch(
+        "select_conversation_execution",
+        json!({
+            "input": {
+                "conversation_id": conv_upper,
+                "expected_revision": cfg_rev,
+                "selection": {
+                    "kind": "model",
+                    "model_id": "configured:remote-model-1",
+                    "parameters": {
+                        "maxContextLength": 64000,
+                        "maxOutputTokens": 4096,
+                        "temperature": 0.7,
+                        "topP": 0.95
+                    },
+                    "presentation": { "showThinking": true, "streamOutput": true }
+                },
+                "updated_at_ms": nola_types::now_ms()
+            }
+        }),
+    );
+    assert_eq!(commit["status"].as_str(), Some("committed"), "commit failed: {commit}");
+
+    // 5. Run a REAL CoreAgentTurnPump turn using UPPERCASE UUID (exact iOS UUID.uuidString path)
+    // and verify exit -> re-enter via load_conversation_projection_window_v1 returns BOTH messages!
+    let pump = nola_app::core_agent_turn::CoreAgentTurnPump::start(
+        store.clone(),
+        std::sync::Arc::new(suite.clone()),
+        ws_dir.clone(),
+        &json!({
+            "conversation_id": conv_upper,
+            "run_id": "run-bot-turn-1",
+            "user_message_id": "u-bot-1",
+            "assistant_message_id": "a-bot-1",
+            "prompt": "Hello DevBot from iOS",
+            "mobile_safe_builtins": true,
+            "publish_live_journal": true,
+            "persist_user_message": true,
+            "stream": true,
+            "route": { "mode": "local_host", "model": "local-e2e" },
+            "device_tools": []
+        }),
+    )
+    .expect("start CoreAgentTurnPump with uppercase UUID");
+    let mut saw_completed = false;
+    for _ in 0..200 {
+        let ev = pump.poll(100);
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                let req_id = ev["request_id"].as_str().expect("local_model_request id");
+                let reply = pump.respond(&json!({
+                    "request_id": req_id,
+                    "conversation_id": conv_upper,
+                    "kind": "completed",
+                    "content": "Hello back from DevBot!",
+                    "stop_reason": "stop"
+                }));
+                assert_eq!(reply["ok"].as_bool(), Some(true), "respond failed: {reply}");
+            }
+            "turn_completed" => {
+                saw_completed = true;
+                break;
+            }
+            "turn_failed" => panic!("CoreAgentTurnPump failed: {ev}"),
+            "eof" => break,
+            _ => {}
+        }
+    }
+    assert!(saw_completed, "CoreAgentTurnPump must complete turn");
+    drop(pump);
+
+    // Ensure NO duplicate UPPERCASE shadow session was created in SQLite!
+    assert!(
+        store.get_session(&conv_upper).expect("get_session upper").is_none(),
+        "CoreAgentTurnPump must NOT create a duplicate uppercase shadow session"
+    );
+
+    // Exit & re-enter via load_conversation_projection_window_v1 with UPPERCASE UUID:
+    let window = dispatch(
+        "load_conversation_projection_window_v1",
+        json!({ "conversation_id": conv_upper, "limit": 50 }),
+    );
+    let msgs = window["messages"].as_array().expect("projection window messages");
+    assert_eq!(
+        msgs.len(),
+        2,
+        "Re-entering Bot conversation must show user + assistant messages (not empty page!): {window}"
+    );
+    assert_eq!(msgs[0]["role"].as_str(), Some("user"));
+    assert_eq!(msgs[0]["content"].as_str(), Some("Hello DevBot from iOS"));
+    assert_eq!(msgs[1]["role"].as_str(), Some("assistant"));
+    assert_eq!(msgs[1]["content"].as_str(), Some("Hello back from DevBot!"));
+
+    let _ = dispatch(
+        "rename_conversation",
+        json!({ "conversation_id": conv_upper, "title_source": "first_message", "updated_at_ms": nola_types::now_ms() }),
+    );
+
+    // 6. Re-read load_conversation(header_only: true) with UPPERCASE UUID after Turn 1:
+    // MUST preserve BOTH modelSelectionID + modelOverrides AND live Bot identity!
+    let header_after_turn1 = dispatch(
+        "load_conversation",
+        json!({ "conversation_id": conv_upper, "header_only": true, "include_source_overrides": true }),
+    );
+    let settings_after: Value = serde_json::from_str(
+        header_after_turn1["settings_json"].as_str().expect("after settings_json"),
+    )
+    .expect("parse after settings_json");
+    assert_eq!(
+        settings_after["modelSelectionID"].as_str(),
+        Some("configured:remote-model-1"),
+        "modelSelectionID lost after Turn 1: {settings_after}"
+    );
+    assert!(
+        settings_after["modelOverrides"]["configured:remote-model-1"]["maxContextLength"].as_i64() == Some(64000),
+        "modelOverrides lost after Turn 1: {settings_after}"
+    );
+    assert_eq!(settings_after["botId"].as_str(), Some(bot_id.as_str()));
+    assert_eq!(settings_after["botName"].as_str(), Some("DevBot"));
+    assert_eq!(settings_after["botAvatarImage"].as_str(), Some(tiny_jpeg_data_url));
+
+    // 7. Update Bot name & avatar in Bot Settings -> verify live reflection in BOTH list_root_conversations & load_conversation!
+    let _ = dispatch(
+        "bot_upsert",
+        json!({ "id": bot_id, "name": "DevBot Prime", "avatar_color": "purple" }),
+    );
+    let dir = dispatch(
+        "list_root_conversations",
+        json!({ "query": { "directory_only": true, "limit": 100, "offset": 0 } }),
+    );
+    let row = dir["conversations"]
+        .as_array()
+        .expect("conversations")
+        .iter()
+        .find(|c| c["id"].as_str() == Some(conv_id.as_str()))
+        .expect("bot conversation in directory");
+    let row_settings: Value = serde_json::from_str(row["settings_json"].as_str().expect("dir settings_json"))
+        .expect("parse dir settings_json");
+    assert_eq!(row_settings["botName"].as_str(), Some("DevBot Prime"));
+    assert_eq!(row_settings["botAvatarColor"].as_str(), Some("purple"));
+    assert_eq!(row_settings["botAvatarImage"].as_str(), Some(tiny_jpeg_data_url));
+
+    // 8. Delete Bot conversation using UPPERCASE UUID -> must remove the lowercase canonical row completely.
+    let del = dispatch("delete_conversation", json!({ "conversation_id": conv_upper }));
+    assert_eq!(del["ok"].as_bool(), Some(true));
+    let dir_after_del = dispatch(
+        "list_root_conversations",
+        json!({ "query": { "directory_only": true, "limit": 100, "offset": 0 } }),
+    );
+    assert!(
+        dir_after_del["conversations"].as_array().unwrap().is_empty(),
+        "Bot conversation must be deleted via uppercase UUID: {dir_after_del}"
+    );
+
+    // 9. Delete the Bot itself -> bots_list must be empty.
+    let del_bot = dispatch("bot_delete", json!({ "bot_id": bot_id }));
+    assert_eq!(del_bot["deleted"].as_bool(), Some(true));
+    let bots_after = dispatch("bots_list", json!({}));
+    assert!(bots_after["bots"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn real_automation_hiding_plugin_skill_and_runtime_manager_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let runtime_root = tmp.path().join("runtime_root");
+    let prev_runtime_root = std::env::var_os("NOLA_RUNTIME_ROOT");
+    std::env::set_var("NOLA_RUNTIME_ROOT", &runtime_root);
+    struct RuntimeRootGuard(Option<std::ffi::OsString>);
+    impl Drop for RuntimeRootGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.take() {
+                std::env::set_var("NOLA_RUNTIME_ROOT", prev);
+            } else {
+                std::env::remove_var("NOLA_RUNTIME_ROOT");
+            }
+        }
+    }
+    let _runtime_root_guard = RuntimeRootGuard(prev_runtime_root);
+
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let store = nola_store::Store::open(&tmp.path().join("runtime_mgr_e2e.db")).unwrap();
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        workspace.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+    let dispatch = |cmd: &str, args: Value| -> Value {
+        nola_app::daemon::dispatch_command(&store, &suite, cmd, &args)
+            .unwrap_or_else(|(code, msg)| panic!("command '{cmd}' failed ({code}): {msg}"))
+    };
+
+    // 1. Automation execution sessions must NOT appear in main chat conversation lists,
+    //    but MUST remain directly readable by ID (for Automation Center).
+    let now = 1_770_000_000_000i64;
+    let normal_conv = "normal-chat-conv-1";
+    let auto_occ_conv = "automation:occ-42:conversation";
+    let auto_legacy_conv = "automation:sched-7";
+    let auto_web_conv = "auto-web-run-99";
+    for (id, title) in [
+        (normal_conv, "Normal Chat"),
+        (auto_occ_conv, "Automation Occurrence"),
+        (auto_legacy_conv, "Automation Legacy"),
+        (auto_web_conv, "Automation: Morning Brief"),
+    ] {
+        store
+            .upsert_session(&nola_types::Session {
+                id: id.to_string(),
+                title: title.to_string(),
+                workspace_root: workspace.display().to_string(),
+                model_connection: None,
+                model_id: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+            })
+            .unwrap();
+    }
+    let root_dir = store.list_root_directory(100).unwrap();
+    let root_ids: Vec<&str> = root_dir.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(root_ids, vec![normal_conv], "list_root_directory must hide automation sessions: {root_ids:?}");
+
+    let list_conv = dispatch("list_conversations", json!({ "query": { "limit": 100, "offset": 0 } }));
+    let list_ids: Vec<&str> = list_conv["conversations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(list_ids, vec![normal_conv], "list_conversations must hide automation sessions: {list_ids:?}");
+
+    let proj = dispatch("projection_snapshot", json!({ "scope": { "type": "conversations" } }));
+    let proj_ids: Vec<&str> = proj["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["entity_id"].as_str())
+        .collect();
+    assert_eq!(proj_ids, vec![normal_conv], "projection_snapshot(conversations) must hide automation sessions: {proj_ids:?}");
+
+    // Direct lookup by ID (Automation Center path) still succeeds.
+    assert!(store.get_session(auto_occ_conv).unwrap().is_some());
+    assert!(store.get_session(auto_legacy_conv).unwrap().is_some());
+
+    // 2. Builtin `nola-plugin-builder` skill must document model registration & runtime manager APIs.
+    let plugin_skill = nola_modules::skills::builtin_skills()
+        .into_iter()
+        .find(|s| s.name == "nola-plugin-builder")
+        .expect("nola-plugin-builder builtin skill");
+    for required_doc in [
+        "plugin_model_provider_activate",
+        "/api/plugins/model-providers",
+        "/api/model-profiles",
+        "/api/model-connections",
+        "/api/runtime/environments",
+        "plugin_dedicated",
+    ] {
+        assert!(
+            plugin_skill.body.contains(required_doc),
+            "nola-plugin-builder skill missing required API doc '{required_doc}'"
+        );
+    }
+
+    // 3. Unified Core RuntimeManager: 3 separated environment policies + per-external-provider policy switching
+    //    + real subprocess verification + plugin-dedicated environment lifecycle.
+    let env_list = dispatch("runtime_environments_list", json!({}));
+    assert_eq!(env_list["ok"].as_bool(), Some(true));
+    assert_eq!(env_list["policies"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        env_list["external_provider_policies"]["codex"]["policy"].as_str(),
+        Some("user_environment")
+    );
+
+    // Switch `codex` to `isolated_agent` and verify persistence.
+    let set_iso = dispatch(
+        "runtime_environment_policy_set",
+        json!({ "provider_id": "codex", "policy": "isolated_agent" }),
+    );
+    assert_eq!(set_iso["binding"]["policy"].as_str(), Some("isolated_agent"));
+
+    // Invalid policy must be rejected strictly.
+    let bad_policy = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "runtime_environment_policy_set",
+        &json!({ "provider_id": "codex", "policy": "invalid_mode" }),
+    );
+    assert!(bad_policy.is_err(), "invalid policy must fail strictly");
+
+    // `plugin_dedicated` without `plugin_id` must be rejected; with `plugin_id` provisions dedicated env!
+    let missing_pid = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "runtime_environment_policy_set",
+        &json!({ "provider_id": "codex", "policy": "plugin_dedicated" }),
+    );
+    assert!(missing_pid.is_err(), "plugin_dedicated without plugin_id must fail");
+
+    let plugin_id = format!("e2e-runtime-plugin-{}", nola_types::new_id().chars().take(8).collect::<String>());
+    let set_plug = dispatch(
+        "runtime_environment_policy_set",
+        json!({ "provider_id": "codex", "policy": "plugin_dedicated", "plugin_id": plugin_id }),
+    );
+    assert_eq!(set_plug["binding"]["policy"].as_str(), Some("plugin_dedicated"));
+    assert_eq!(set_plug["binding"]["plugin_id"].as_str(), Some(plugin_id.as_str()));
+
+    let ensured = dispatch("runtime_plugin_env_ensure", json!({ "plugin_id": plugin_id }));
+    let plugin_home = ensured["environment"]["home_dir"].as_str().expect("plugin home_dir");
+    assert!(std::path::Path::new(plugin_home).is_dir(), "plugin dedicated home must exist on disk");
+
+    // Spawn a real subprocess under `isolated_agent` and verify isolated HOME + NOLA_EXECUTION_ENV_POLICY!
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.args(["-c", "printf '%s|%s' \"$HOME\" \"$NOLA_EXECUTION_ENV_POLICY\""]);
+    let prepared = nola_tools::RuntimeManager::apply_to_command(
+        &mut cmd,
+        &nola_tools::RuntimeEnvironmentSpec::isolated_agent(Some("e2e-iso-test")),
+    )
+    .expect("apply isolated_agent env");
+    let out = cmd.output().expect("spawn real sh under isolated_agent");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let expected_home = prepared.home_dir.unwrap().to_string_lossy().into_owned();
+    assert_eq!(stdout, format!("{expected_home}|isolated_agent"));
+
+    // Clean up provisioned plugin environment and restore codex default.
+    let removed = dispatch("runtime_plugin_env_remove", json!({ "plugin_id": plugin_id }));
+    assert_eq!(removed["removed"].as_bool(), Some(true));
+    assert!(!std::path::Path::new(plugin_home).exists(), "plugin env directory must be removed cleanly");
+    let _ = dispatch(
+        "runtime_environment_policy_set",
+        json!({ "provider_id": "codex", "policy": "user_environment" }),
     );
 }

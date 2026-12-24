@@ -1219,9 +1219,15 @@ private struct MacExtensionDetail: View {
                 Divider()
 
                 if document.isEditable {
-                    TextEditor(text: $draft)
-                        .font(.system(size: 12, design: .monospaced)).scrollContentBackground(.hidden)
-                        .padding(.horizontal, 10).padding(.vertical, 8).background(MacDesignColor.panel)
+                    MacInspectorDocumentEditor(
+                        text: $draft,
+                        placeholder: "",
+                        minHeight: 200,
+                        fontSize: 12,
+                        isMonospaced: true,
+                        fillsHeight: true,
+                        showsChrome: false
+                    )
                 } else {
                     ScrollView([.horizontal, .vertical]) {
                         Text(draft.isEmpty ? macExtensionsText("mac.extensions.detail.no_content", "No content available.") : draft)

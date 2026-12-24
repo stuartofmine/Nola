@@ -420,16 +420,12 @@ private struct MacMemoryEditor: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(macMemoryText("mac.memory.content", "Memory content"))
                     .font(.system(size: 11.5, weight: .semibold))
-                TextEditor(text: $content)
-                    .font(.system(size: 13))
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 150)
-                    .padding(12)
-                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-                    }
+                MacInspectorDocumentEditor(
+                    text: $content,
+                    placeholder: macMemoryText("mac.memory.content", "Memory content"),
+                    minHeight: 150,
+                    fontSize: 13
+                )
             }
 
             TextField(macMemoryText("mac.memory.summary", "Optional summary"), text: $summary)

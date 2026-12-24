@@ -2993,4 +2993,55 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         await notifStore.markAllRead()
         XCTAssertTrue(markedReadIDs.contains(where: { $0 == nil }))
     }
+
+    func testBotCreateStartConversationAndComposerDraftInput() async throws {
+        let root = try makeTempDirectory("bot-start-chat-e2e")
+        let dbURL = root.appendingPathComponent("nola.db")
+        let botWorkspace = root.appendingPathComponent("my-bot-workspace")
+        let port = try MacApplicationPort(databaseURL: dbURL)
+
+        let sampleAvatar = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        let created = try port.botUpsert(
+            name: "研发搭档",
+            description: "长期负责架构与代码评审",
+            avatarColor: "teal",
+            avatarImage: sampleAvatar,
+            workspacePath: botWorkspace.path,
+            executionBackend: nil,
+            modelOverride: nil,
+            reasoningEffort: "medium",
+            permissionProfile: "workspace_auto",
+            enabled: true,
+            mobileAccessible: true,
+            tags: ["研发", "长期"]
+        )
+        XCTAssertEqual(created.bot.name, "研发搭档")
+        XCTAssertEqual(created.bot.avatar_image, sampleAvatar)
+        XCTAssertTrue(created.bot.isMobileAccessible)
+        XCTAssertEqual(created.bot.resolvedTags, ["研发", "长期"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: botWorkspace.appendingPathComponent("soul.md").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: botWorkspace.appendingPathComponent("agents.md").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: botWorkspace.appendingPathComponent("memory.md").path))
+
+        let model = try makeIsolatedWorkspaceModel(root: root, port: port)
+        let started = try port.botConversationCreate(botID: created.bot.id)
+        XCTAssertFalse(started.conversation_id.isEmpty)
+
+        // Exact transition performed by MacChatWorkspaceView case .bots:
+        model.reloadPersistentData()
+        model.selectedConversationID = started.conversation_id
+        XCTAssertTrue(model.conversations.contains(where: { $0.id == started.conversation_id }))
+        XCTAssertEqual(model.selectedConversation?.botId, created.bot.id)
+        XCTAssertEqual(model.selectedConversation?.botName, "研发搭档")
+        XCTAssertEqual(model.selectedConversation?.botAvatarColor, "teal")
+        XCTAssertEqual(model.selectedConversation?.botAvatarImage, sampleAvatar)
+        XCTAssertEqual(model.selectedConversation?.botReplyIdentity?.name, "研发搭档")
+        XCTAssertEqual(model.selectedConversation?.botReplyIdentity?.initial, "研")
+        XCTAssertEqual(model.selectedConversation?.botReplyIdentity?.avatarImage, sampleAvatar)
+
+        model.draft = "你好 Bot，测试从 Bot 页面进入对话后的真实输入"
+        XCTAssertEqual(model.draft, "你好 Bot，测试从 Bot 页面进入对话后的真实输入")
+        model.setDraft("二次输入确认", conversationID: started.conversation_id)
+        XCTAssertEqual(model.draft, "二次输入确认")
+    }
 }

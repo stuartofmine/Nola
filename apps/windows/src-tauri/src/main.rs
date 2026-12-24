@@ -619,8 +619,13 @@ fn main() {
                         is_starting,
                         installer_shutdown,
                     ) {
-                        stop_host(event_window.app_handle());
-                        event_window.app_handle().exit(0);
+                        api.prevent_close();
+                        let _ = event_window.hide();
+                        let shutdown_app = event_window.app_handle().clone();
+                        std::thread::spawn(move || {
+                            stop_host(&shutdown_app);
+                            shutdown_app.exit(0);
+                        });
                         return;
                     }
                     api.prevent_close();

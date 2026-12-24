@@ -21,7 +21,7 @@ struct DesignTokens {
     static let onAccentColor = onActionColor
     static let accentSubtleColor = mobileColor(0xE8E8ED, 0x2A2A2D)
     static let activePillColor = mobileColor(0xE8E8ED, 0x2A2A2D)
-    static let chatBackgroundColor = mobileColor(0xF6F6F8, 0x000000)
+    static let chatBackgroundColor = mobileColor(0xF6F6F7, 0x000000)
     static let successColor = Color("NolaSuccess")
     static let warningColor = Color("NolaWarning")
     static let dangerColor = Color("NolaDanger")
@@ -233,7 +233,8 @@ extension ButtonStyle where Self == NolaTactilePressStyle {
 }
 
 struct NolaPageBackground: View {
-    var body: some View { DesignTokens.backgroundColor.ignoresSafeArea().accessibilityHidden(true) }
+    @Environment(\.colorScheme) private var colorScheme
+    var body: some View { IOSHubPalette.canvas(colorScheme).ignoresSafeArea().accessibilityHidden(true) }
 }
 
 struct NolaPage<Content: View>: View {
@@ -258,6 +259,7 @@ struct NolaPage<Content: View>: View {
 
 struct NolaPageHeader: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
     let icon: String?
     let title: String
     let subtitle: String?
@@ -292,14 +294,23 @@ struct NolaPageHeader: View {
         return layout {
             if let icon, !icon.isEmpty {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(tint.opacity(0.09)).frame(width: 40, height: 40)
-                    Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundColor(tint)
+                    Image(systemName: icon)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
                 }
+                .frame(width: 38, height: 38)
+                .hubGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous), showShadow: false)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(.title2, design: .default, weight: .semibold)).foregroundColor(DesignTokens.contentColor).fixedSize(horizontal: false, vertical: true)
+                Text(title)
+                    .font(.system(.title2, design: .default, weight: .semibold))
+                    .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.subheadline).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: DesignTokens.spacing_sm) }
@@ -308,17 +319,14 @@ struct NolaPageHeader: View {
 }
 
 struct NolaCard<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
     let content: Content
     init(@ViewBuilder content: () -> Content) { self.content = content() }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-        return VStack(alignment: .leading, spacing: DesignTokens.spacing_md) { content }
+        VStack(alignment: .leading, spacing: DesignTokens.spacing_md) { content }
             .padding(DesignTokens.spacing_lg)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DesignTokens.surfaceColor, in: shape)
-            .overlay(shape.strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75))
+            .hubGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), showShadow: true)
     }
 }
 

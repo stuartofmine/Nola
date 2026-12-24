@@ -27,7 +27,8 @@ use crate::process_util::child_exited_without_reap;
 use crate::process_util::{
     configure_process_group, finish_pipe_readers, kill_process_group, prune_exited_entries,
 };
-use crate::sandbox::build_shell_command;
+use crate::runtime_manager::{RuntimeEnvironmentSpec, RuntimeManager};
+use crate::sandbox::{build_shell_command_with_env_root, os_sandbox_would_apply};
 use crate::{ToolContext, ToolHandler};
 
 const MAX_CAPTURED_BYTES: usize = 256 * 1024;
@@ -727,10 +728,35 @@ impl ToolHandler for BashTool {
             })
             .collect();
 
-        let mut cmd = match build_shell_command(command, &ctx.workspace_root, &cwd, ctx.sandbox_mode, ctx.permission_profile, ctx.network_allowed) {
+        let env_spec = if os_sandbox_would_apply(ctx.sandbox_mode, ctx.permission_profile) {
+            let scope = if ctx.session_id.trim().is_empty() { None } else { Some(ctx.session_id.as_str()) };
+            RuntimeEnvironmentSpec::isolated_agent(scope)
+        } else {
+            RuntimeEnvironmentSpec::user_environment()
+        };
+        let prepared_env = RuntimeManager::prepare(&env_spec).ok();
+        let mut cmd = match build_shell_command_with_env_root(
+            command,
+            &ctx.workspace_root,
+            &cwd,
+            ctx.sandbox_mode,
+            ctx.permission_profile,
+            ctx.network_allowed,
+            prepared_env.as_ref().and_then(|e| e.root_dir.as_deref()),
+        ) {
             Ok(c) => c,
             Err(e) => return ToolExecutionResult::err_structured("sandbox_error", e, None),
         };
+        if let Some(ref prepared) = prepared_env {
+            for key in &prepared.env_remove {
+                cmd.env_remove(key);
+            }
+            for (key, val) in &prepared.env_set {
+                // Keep PATH merged with any workspace plugin bins already prepended by sandbox.rs
+                if key == "PATH" { continue; }
+                cmd.env(key, val);
+            }
+        }
 
         if background {
             let expected_secs = args.get("expected_duration_secs").and_then(Value::as_u64).filter(|&n| n > 0).unwrap_or(30).clamp(5, 1800);

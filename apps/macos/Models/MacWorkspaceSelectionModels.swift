@@ -112,13 +112,14 @@ enum MacResponseStyle: String, CaseIterable, Identifiable {
 
 enum MacWorkspaceSection: String, Identifiable {
     case chat
+    case bots
     case models
     case extensions
     case automations
     case memory
     case pluginPage
 
-    static let sidebarSections: [Self] = [.chat, .models, .extensions, .automations, .memory]
+    static let sidebarSections: [Self] = [.chat, .bots, .models, .extensions, .automations, .memory]
     var id: String { rawValue }
 
     static func initialSection(environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
@@ -133,6 +134,7 @@ enum MacWorkspaceSection: String, Identifiable {
     var title: LocalizedStringKey {
         switch self {
         case .chat: return "Conversations"
+        case .bots: return "Bots"
         case .models: return "mac.window.model_center"
         case .extensions: return "Capability library"
         case .pluginPage: return "Runtime plugins"
@@ -144,6 +146,7 @@ enum MacWorkspaceSection: String, Identifiable {
     var symbol: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right"
+        case .bots: return "person.crop.rectangle.stack"
         case .models: return "square.stack.3d.up"
         case .extensions: return "puzzlepiece.extension"
         case .pluginPage: return "rectangle.on.rectangle"

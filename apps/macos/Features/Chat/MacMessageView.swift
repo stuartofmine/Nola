@@ -59,6 +59,7 @@ struct MacMessageView: View {
     let onRequestTaskCancellation: (String) -> Void
     var canControlTasks = true
     var userDisplayName: String? = nil
+    var botIdentity: AppleBotReplyIdentity? = nil
     var showsAnimatedStatusLight = true
     var showsRoleAvatar = true
     var assistantBubbleFill: Color? = nil
@@ -196,15 +197,8 @@ struct MacMessageView: View {
                     onSendGuidance: onSendTaskGuidance, onRequestCancellation: onRequestTaskCancellation,
                     onOpenAttachment: { openAttachmentURI($0) })
                     .id(MacCanonicalReadingOwner(conversationID: conversationID, messageID: canonical.message.messageID, source: canonical.source))
-            } else if assistantOutputIsComplete,
-               !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                // Semantic phrase nodes keep streaming layout stable, but
-                // Markdown constructs can span several nodes. Once the
-                // response is durable, render the canonical text as one
-                // document so headings, lists and tables regain context.
-                MacMarkdownView(markdown: message.text, isStreaming: false, animatesAppends: false)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else if let presentation = message.presentation,
+            } else if !assistantOutputIsComplete,
+                      let presentation = message.presentation,
                       !presentation.renderedTextNodes.isEmpty {
                 MacAssistantPresentationView(
                     nodes: presentation.renderedTextNodes,
@@ -216,12 +210,14 @@ struct MacMessageView: View {
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                // Noncanonical optimistic/model-test messages
-                // still render their explicit plain text. An existing
-                // presentation owns reveal timing, including an
-                // empty committed prefix while prose is buffered.
-                MacMarkdownView(markdown: message.text, isStreaming: isStreaming, animatesAppends: isStreaming)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // Keep one MacMarkdownView identity across streaming -> completed
+                // so finishing a reply settles in place without tearing down the subtree.
+                MacMarkdownView(
+                    markdown: message.text,
+                    isStreaming: !assistantOutputIsComplete && isStreaming,
+                    animatesAppends: !assistantOutputIsComplete && isStreaming
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             let sources = (message.presentation?.renderedSourceReferences ?? []).filter { source in
                 guard let identity = message.journalReference?.cursor.identity else { return true }
@@ -246,6 +242,7 @@ struct MacMessageView: View {
         .padding(.vertical, 3)
         .accessibilityIdentifier("mac-assistant-response-bubble")
         .frame(maxWidth: .infinity, alignment: .leading)
+        .transaction { $0.animation = nil }
     }
 
     private var uncoveredTraceItems: [MacAssistantTrace] {
@@ -328,9 +325,9 @@ struct MacMessageView: View {
                     AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
                     VStack(alignment: .leading, spacing: 10) {
                         if let attribution = message.replyAttribution, !attribution.isDefaultNola {
-                            AppleReplyAttributionHeader(attribution: attribution)
+                            AppleReplyAttributionHeader(attribution: attribution, botIdentity: botIdentity)
                         } else if showsRoleAvatar && assistantBubbleFill == nil {
-                            AppleConversationSignature()
+                            AppleConversationSignature(botIdentity: botIdentity)
                         }
                         // Retire only exact Parts successfully adopted by the
                         // committed reader, not all traces of a broad kind.
@@ -363,22 +360,6 @@ struct MacMessageView: View {
                         }
                         if hasAssistantResponse {
                             assistantResponseBody
-                        }
-                        if isActivelyResponding {
-                            let statusLabel = liveRespondingStatusLabel
-                            HStack(spacing: 6) {
-                                Text(statusLabel)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                AppleReplyWaitingDots(label: Text(statusLabel))
-                                    .accessibilityHidden(true)
-                            }
-                            .padding(.top, 2)
-                            .transition(.opacity)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("chat.assistant.processing")
                         }
                         if MacAssistantFailurePresentationPolicy.hasPartialToolResults(
                             deliveryState: message.deliveryState,
@@ -420,7 +401,8 @@ struct MacMessageView: View {
                                 .accessibilityIdentifier("mac-assistant-failure")
                         }
                     }
-                    .animation(.easeOut(duration: 0.24), value: isActivelyResponding)
+                    // Never animate this VStack on isActivelyResponding: animating the
+                    // prose container causes a visible cross-fade/jump when streaming settles.
                     // The journal/text reader uses an infinite maximum; give expert
                     // prose a measured proposal so a short reply remains a short bubble.
                     .frame(width: assistantBubbleFill == nil ? nil : MacExpertBubbleLayout.contentWidth(
@@ -553,15 +535,40 @@ struct MacMessageView: View {
                 }
 
                 if message.role == .assistant || showsMessageMetadata {
-                    MacMessageHoverFooter(createdAt: message.createdAt, isAssistant: message.role == .assistant, copied: copied) {
-                        messageFooterActions
+                    // Share one fixed 32pt footer slot between the live responding indicator
+                    // and the completed action footer so completion causes zero vertical jump.
+                    ZStack(alignment: .leading) {
+                        MacMessageHoverFooter(createdAt: message.createdAt, isAssistant: message.role == .assistant, copied: copied) {
+                            messageFooterActions
+                        }
+                        .accessibilityElement(children: .contain)
+                        .opacity(showsMessageMetadata ? 1 : 0)
+                        .animation(.easeOut(duration: 0.18), value: showsMessageMetadata)
+                        .allowsHitTesting(showsMessageMetadata)
+                        .accessibilityHidden(!showsMessageMetadata)
+
+                        if isActivelyResponding {
+                            let statusLabel = liveRespondingStatusLabel
+                            HStack(spacing: 6) {
+                                Text(statusLabel)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .id(statusLabel)
+                                    .transition(.opacity.combined(with: .offset(y: 3)))
+                                    .animation(.easeOut(duration: 0.2), value: statusLabel)
+                                AppleReplyWaitingDots(label: Text(statusLabel))
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(minHeight: 32, alignment: .leading)
+                            .transition(.opacity)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("chat.assistant.processing")
+                        }
                     }
-                    .accessibilityElement(children: .contain)
-                    .opacity(showsMessageMetadata ? 1 : 0)
-                    .offset(y: showsMessageMetadata ? 0 : 4)
-                    .animation(.easeOut(duration: 0.24), value: showsMessageMetadata)
-                    .allowsHitTesting(showsMessageMetadata)
-                    .accessibilityHidden(!showsMessageMetadata)
+                    .frame(minHeight: 32, alignment: message.role == .assistant ? .leading : .trailing)
+                    .animation(.easeOut(duration: 0.18), value: isActivelyResponding)
                 }
             }
         }

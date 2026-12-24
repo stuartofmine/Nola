@@ -329,16 +329,8 @@ struct ChatConversationsList: View {
     }
 
     private var ambientCanvas: some View {
-        ZStack {
-            DesignTokens.backgroundColor
-            LinearGradient(
-                colors: colorScheme == .dark
-                    ? [Color.white.opacity(0.055), Color.accentColor.opacity(0.035), Color.clear]
-                    : [Color.white.opacity(0.75), Color.accentColor.opacity(0.03), Color.clear],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            )
-        }
-        .ignoresSafeArea()
+        (colorScheme == .dark ? Color.black : IOSHubPalette.canvas(colorScheme))
+            .ignoresSafeArea()
     }
 
     var body: some View {
@@ -374,8 +366,11 @@ struct ChatConversationsList: View {
                     Section {
                         ForEach(pinnedConversations, id: \.id) { conversationRow($0) }
                     } header: {
-                        Label(String(localized: "chat.conversations.section.pinned", defaultValue: "Pinned"), systemImage: "pin.fill")
-                            .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor).textCase(nil)
+                        IOSHubSectionHeader(
+                            title: String(localized: "chat.conversations.section.pinned", defaultValue: "Pinned"),
+                            dotColor: IOSHubPalette.amberDot
+                        )
+                        .textCase(nil)
                     }
                 }
                 if !regularConversations.isEmpty {
@@ -383,7 +378,8 @@ struct ChatConversationsList: View {
                         ForEach(regularConversations, id: \.id) { conversationRow($0) }
                     } header: {
                         if !pinnedConversations.isEmpty {
-                            Text("workspace.today.recent").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor).textCase(nil)
+                            IOSHubSectionHeader(title: String(localized: "workspace.today.recent"))
+                                .textCase(nil)
                         }
                     }
                 }
@@ -502,34 +498,60 @@ struct ChatConversationsList: View {
     private func conversationSummary(_ conversation: IOSConversationDirectoryEntry, isActive: Bool) -> some View {
         let preview = previews[conversation.id]
         let date = conversation.lastActiveAt
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                if waiting(conversation.id) {
-                    Image(systemName: "hand.raised.fill").font(.caption).foregroundStyle(DesignTokens.warningColor)
-                        .accessibilityLabel(Text("workspace.today.needsResponse"))
-                }
-                Text(title(conversation)).font(.callout.weight(isActive ? .semibold : .medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.month().day())
-                    .font(.caption.monospacedDigit()).foregroundStyle(DesignTokens.mutedContentColor).fixedSize(horizontal: true, vertical: false)
+        let bot = conversation.botReplyIdentity
+        let displayTitle = title(conversation)
+        return HStack(alignment: .center, spacing: 11) {
+            if let bot {
+                AppleBotAvatarBadge(bot: bot, size: 38)
             }
-            HStack(spacing: 6) {
-                if let experts = preview?.experts, !experts.isEmpty {
-                    Label(experts.count == 1 ? experts[0] : String(experts.count), systemImage: "person.2")
-                        .font(.caption).lineLimit(1).frame(maxWidth: 100, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    if waiting(conversation.id) {
+                        Image(systemName: "hand.raised.fill").font(.caption).foregroundStyle(DesignTokens.warningColor)
+                            .accessibilityLabel(Text("workspace.today.needsResponse"))
+                    }
+                    if let bot {
+                        HStack(spacing: 4) {
+                            Text(verbatim: bot.name)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(DesignTokens.contentColor)
+                                .lineLimit(1)
+                            if displayTitle.caseInsensitiveCompare(bot.name) != .orderedSame {
+                                Text(verbatim: "·")
+                                    .font(.callout)
+                                    .foregroundStyle(.tertiary)
+                                Text(displayTitle)
+                                    .font(.callout.weight(isActive ? .semibold : .regular))
+                                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(displayTitle).font(.callout.weight(isActive ? .semibold : .medium)).foregroundStyle(DesignTokens.contentColor).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.month().day())
+                        .font(.caption.monospacedDigit()).foregroundStyle(DesignTokens.mutedContentColor).fixedSize(horizontal: true, vertical: false)
                 }
-                if let draft = preview?.draft, !draft.isEmpty {
-                    Text("chat.history.draft").foregroundStyle(DesignTokens.warningColor).fixedSize()
-                    Text(verbatim: draft).lineLimit(1)
-                } else if let error = preview?.error {
-                    Text(verbatim: error).font(.caption).lineLimit(3)
-                        .accessibilityIdentifier("chat.conversation.previewError.\(conversation.id.uuidString.lowercased())")
-                } else if let execution = container.chatManager.executionForConversation(conversation.id) {
-                    ChatConversationLivePreview(execution: execution, fallback: preview?.message ?? "")
-                } else if let preview {
-                    Text(verbatim: preview.message.isEmpty ? String(localized: "chat.history.no_messages") : preview.message).lineLimit(1)
+                HStack(spacing: 6) {
+                    if let experts = preview?.experts, !experts.isEmpty {
+                        Label(experts.count == 1 ? experts[0] : String(experts.count), systemImage: "person.2")
+                            .font(.caption).lineLimit(1).frame(maxWidth: 100, alignment: .leading)
+                    }
+                    if let draft = preview?.draft, !draft.isEmpty {
+                        Text("chat.history.draft").foregroundStyle(DesignTokens.warningColor).fixedSize()
+                        Text(verbatim: draft).lineLimit(1)
+                    } else if let error = preview?.error {
+                        Text(verbatim: error).font(.caption).lineLimit(3)
+                            .accessibilityIdentifier("chat.conversation.previewError.\(conversation.id.uuidString.lowercased())")
+                    } else if let execution = container.chatManager.executionForConversation(conversation.id) {
+                        ChatConversationLivePreview(execution: execution, fallback: preview?.message ?? "")
+                    } else if let preview {
+                        Text(verbatim: preview.message.isEmpty ? String(localized: "chat.history.no_messages") : preview.message).lineLimit(1)
+                    }
                 }
+                .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
             }
-            .font(.subheadline).foregroundStyle(DesignTokens.secondaryContentColor)
         }
         .padding(.vertical, 11)
         .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
@@ -597,17 +619,21 @@ struct ChatConversationsList: View {
             }
             if expandedParents.contains(conversation.id) {
                 IOSExpertChildrenBranch(parentID: conversation.canonicalID, runtime: container.applicationRuntime, refreshRevision: previewRefreshRevision, onContinue: onContinueExpert)
-                    .padding(.leading, 20)
+                    .padding(.leading, 18)
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 0)
         .listRowSeparator(.visible)
-        .listRowSeparatorTint(DesignTokens.hairlineBorderColor(for: colorScheme))
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: 2, leading: pageInset, bottom: 2, trailing: pageInset))
+        .listRowSeparatorTint(IOSHubPalette.hairline(colorScheme))
+        .listRowBackground(
+            isActive
+                ? (colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                : Color.clear
+        )
+        .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button { togglePin(conversation.id) } label: { Label(pinLabel, systemImage: pinIcon) }
-                .tint(DesignTokens.choiceSelectedFillColor)
+                .tint(.orange)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if isLocalCanonical {
@@ -620,7 +646,7 @@ struct ChatConversationsList: View {
                 } label: {
                     Label(String(localized: "chat.conversations.rename", defaultValue: "Rename"), systemImage: "pencil")
                 }
-                .tint(DesignTokens.choiceSelectedFillColor)
+                .tint(Color(red: 72 / 255, green: 72 / 255, blue: 78 / 255))
             }
             Button { toggleArchive(conversation.id) } label: { Label(archiveLabel, systemImage: archiveIcon) }.tint(.indigo)
         }

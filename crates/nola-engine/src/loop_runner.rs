@@ -703,6 +703,8 @@ impl AgentEngine {
             .with_route_disclosure(move || dc.discloses_externally(&dr))
             .with_session_id(session_id.clone())
             .with_cancel(Arc::clone(&cfg.cancel));
+        run_ctx.network_allowed =
+            run_ctx.network_allowed && cfg.policy.network_allowed && cfg.host_capabilities.network_allowed;
 
         let state_key = format!("session_state:{session_id}");
         let mut active_policy = cfg.policy.clone();

@@ -732,6 +732,11 @@ nonisolated struct MacJournalProcessProjection {
             }
             return Self.stage(for: tool).runningNarrative
         }
+        let hasRunningReasoning = activities.contains { part in
+            if case .reasoning(let activity) = part.metadata { return activity.isRunning }
+            return false
+        }
+        if hasRunningReasoning { return String(localized: "Thinking") }
         if hasStreamingText { return MacExecutionStage.draftingReplyNarrative }
         return String(localized: "Thinking")
     }
@@ -2161,7 +2166,7 @@ struct MacJournalProcessView<Content: View>: View {
     @State private var liveStartedAt: Date?
     private var expanded: Bool {
         AppleMessagePartFlow.isExpanded(choices: partIDs.compactMap { (owner?.processChoices ?? localChoices)[$0] },
-            defaultExpanded: requiresAttention || (!hasStartedText && (hasLiveReasoning || (hasTasks && delivery == .running))))
+            defaultExpanded: requiresAttention || (!hasStartedText && delivery == .running && (hasLiveReasoning || hasReasoning || hasTasks)))
     }
 
     private var heading: String {
@@ -2193,17 +2198,19 @@ struct MacJournalProcessView<Content: View>: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Group {
-                        if delivery == .running {
-                            ProgressView().controlSize(.mini).scaleEffect(0.82).tint(MacDesignColor.info).frame(width: 14, height: 14).accessibilityHidden(true)
-                                .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                        } else {
-                            Image(systemName: reasoningOnly ? "sparkles" : "checkmark.circle").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-                                .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                        }
+                    if delivery == .running {
+                        ProgressView().controlSize(.mini).scaleEffect(0.82).tint(MacDesignColor.info).frame(width: 14, height: 14).accessibilityHidden(true)
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    } else if !reasoningOnly {
+                        Image(systemName: "checkmark.circle").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     }
-                    .animation(reduceMotion ? nil : ReasoningMotion.surface, value: delivery == .running)
-                    Text(verbatim: heading).font(.system(size: 13, weight: .medium)).foregroundStyle(Color("NolaTextPrimary")).lineLimit(1)
+                    Text(verbatim: heading)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color("NolaTextPrimary"))
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: heading)
                     if delivery == .running, let targetChip = activeTargetChip {
                         Text(verbatim: targetChip).font(.system(size: 11, weight: .medium, design: .monospaced)).foregroundStyle(.tertiary)
                             .lineLimit(1).truncationMode(.middle).padding(.horizontal, 6).padding(.vertical, 1.5)
@@ -2264,7 +2271,17 @@ struct MacJournalProcessView<Content: View>: View {
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("mac-journal-process-scroll")) } action: { frame in
                             let height = frame.height
                             let nearBottom = (frame.maxY - min(height, maxViewportHeight)) <= 28
-                            if height > 0 && abs(contentHeight - height) > 1.0 {
+                            if isLiveCompact {
+                                // Keep the live process viewport monotonic while running so
+                                // switching between reasoning and tool stages never shrinks
+                                // and re-expands the outer transcript row.
+                                if height > contentHeight + 2.0 {
+                                    contentHeight = height
+                                    if nearBottom { isLivePinnedToBottom = true }
+                                } else {
+                                    isLivePinnedToBottom = nearBottom
+                                }
+                            } else if height > 0 && abs(contentHeight - height) > 1.0 {
                                 contentHeight = height
                                 if nearBottom { isLivePinnedToBottom = true }
                             } else { isLivePinnedToBottom = nearBottom }
@@ -2414,7 +2431,9 @@ private struct MacJournalActivityView: View {
     private var activityLabel: some View {
         HStack(spacing: 6) {
             if isReasoning {
-                Image(systemName: "sparkles")
+                if activity.isRunning {
+                    MacBreathingStatusLight(diameter: 10)
+                }
             } else if activity.isRunning {
                 MacBreathingStatusLight(diameter: 10)
             } else { Image(systemName: MacJournalActivityTitle.symbol(state: activity.state)) }

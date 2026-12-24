@@ -3,10 +3,16 @@ export interface ChatConversation {
     expertContextOwner?: {roomId:string;participantId:string;agentId:string;agentRevision:number|null;isCurrent:boolean};
     expertParentConversationId?: string;
     isPinned: boolean;
+    isAutoArchived?: boolean;
     conversationId: string; title: string; createdAt: string; updatedAt: string;
     lastUserMessageAt?: string;
     selectedModelSource: string; selectedModelId: string; executionBackend: string;
     workspaceRoot?: string;
+    botId?: string;
+    botName?: string;
+    botAvatarColor?: string;
+    botAvatarImage?: string;
+    botModelOverride?: string;
     preview?: string;
     revision: number; configurationRevision: number;
 }
@@ -17,7 +23,7 @@ export function workspaceDisplayName(workspaceRoot: string | undefined, defaultL
     return parts[parts.length - 1] || cleaned;
 }
 export function isConversationAutoArchived(
-    conversation: Pick<ChatConversation, 'conversationId' | 'isPinned' | 'lastUserMessageAt' | 'createdAt' | 'updatedAt'>,
+    conversation: Pick<ChatConversation, 'conversationId' | 'isPinned' | 'isAutoArchived' | 'lastUserMessageAt' | 'createdAt' | 'updatedAt'>,
     autoArchiveDays: number,
     activeId: string | null,
     nowMs = Date.now(),
@@ -25,6 +31,7 @@ export function isConversationAutoArchived(
     if (!Number.isFinite(autoArchiveDays) || autoArchiveDays <= 0) return false;
     if (conversation.isPinned) return false;
     if (activeId && conversation.conversationId === activeId) return false;
+    if (typeof conversation.isAutoArchived === 'boolean') return conversation.isAutoArchived;
     const refIso = conversation.lastUserMessageAt || conversation.createdAt || conversation.updatedAt;
     const refMs = Date.parse(refIso);
     if (!Number.isFinite(refMs)) return false;
@@ -69,7 +76,37 @@ export function parseChatConversation(value: unknown): ChatConversation {
           : typeof object.last_message_preview === 'string'
             ? object.last_message_preview.trim()
             : '';
-    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
+    const rawBotId = typeof object.botId === 'string' && object.botId.trim()
+        ? object.botId.trim()
+        : typeof object.bot_id === 'string' && object.bot_id.trim()
+          ? object.bot_id.trim()
+          : '';
+    const rawBotName = typeof object.botName === 'string' && object.botName.trim()
+        ? object.botName.trim()
+        : typeof object.bot_name === 'string' && object.bot_name.trim()
+          ? object.bot_name.trim()
+          : '';
+    const rawBotAvatarColor = typeof object.botAvatarColor === 'string' && object.botAvatarColor.trim()
+        ? object.botAvatarColor.trim()
+        : typeof object.bot_avatar_color === 'string' && object.bot_avatar_color.trim()
+          ? object.bot_avatar_color.trim()
+          : '';
+    const rawBotAvatarImage = typeof object.botAvatarImage === 'string' && object.botAvatarImage.trim()
+        ? object.botAvatarImage.trim()
+        : typeof object.bot_avatar_image === 'string' && object.bot_avatar_image.trim()
+          ? object.bot_avatar_image.trim()
+          : '';
+    const rawBotModelOverride = typeof object.botModelOverride === 'string' && object.botModelOverride.trim()
+        ? object.botModelOverride.trim()
+        : typeof object.bot_model_override === 'string' && object.bot_model_override.trim()
+          ? object.bot_model_override.trim()
+          : '';
+    const rawAutoArchived = typeof object.is_auto_archived === 'boolean'
+        ? object.is_auto_archived
+        : typeof object.isAutoArchived === 'boolean'
+          ? object.isAutoArchived
+          : undefined;
+    return {...(expertContextOwner ? {expertContextOwner} : {}),...(typeof object.expertParentConversationId === 'string' ? {expertParentConversationId:object.expertParentConversationId} : {}), ...(rawWorkspaceRoot ? { workspaceRoot: rawWorkspaceRoot } : {}), ...(rawBotId ? { botId: rawBotId } : {}), ...(rawBotName ? { botName: rawBotName } : {}), ...(rawBotAvatarColor ? { botAvatarColor: rawBotAvatarColor } : {}), ...(rawBotAvatarImage ? { botAvatarImage: rawBotAvatarImage } : {}), ...(rawBotModelOverride ? { botModelOverride: rawBotModelOverride } : {}), ...(rawAutoArchived !== undefined ? { isAutoArchived: rawAutoArchived } : {}), ...(rawPreview ? { preview: rawPreview } : {}), ...(lastUserMessageAt ? { lastUserMessageAt } : {}), isPinned: object.isPinned, conversationId: object.conversationId as string, title: object.title as string, createdAt: object.createdAt as string, updatedAt: object.updatedAt as string, selectedModelSource: object.selectedModelSource as string, selectedModelId: object.selectedModelId as string, executionBackend: object.executionBackend as string,
         revision: object.revision as number, configurationRevision: object.configurationRevision as number };
 }
 export function conversationPinRequest(configuration: unknown, expectedPinned: boolean): { expectedRevision: number; isPinned: boolean } {

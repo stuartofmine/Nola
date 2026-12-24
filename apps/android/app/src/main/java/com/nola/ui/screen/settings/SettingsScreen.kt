@@ -2,11 +2,13 @@ package com.nola.ui.screen.settings
 
 import android.app.LocaleManager
 import android.content.*
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.LocaleList
 import android.provider.Settings
 import android.text.format.Formatter
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -27,7 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -51,6 +55,9 @@ import com.nola.R
 import com.nola.data.local.datastore.*
 import com.nola.ui.components.*
 import com.nola.ui.screen.chat.AndroidConversationOrganizationPrefs
+import com.nola.ui.screen.models.ModelsViewModel
+import com.nola.ui.screen.models.SubagentRoutingSection
+import com.nola.ui.screen.models.buildSubagentRoutingModelOptions
 import com.nola.ui.screen.notifications.NotificationCenterScreen
 import com.nola.ui.theme.NolaContinuousShape
 import com.nola.util.DiagnosticLevel
@@ -89,7 +96,7 @@ fun SettingsScreen(
                 SettingsMain(
                     onNotifications = { activeScreen = "notifications" }, onOpenDataSources = onOpenDataSources,
                     onOpenModels = onOpenModels, onOpenIntelligence = onOpenIntelligence,
-                    onOpenExperts = onOpenExperts, detailState = detailState,
+                    onOpenExperts = onOpenExperts, onOpenConversation = onOpenConversation, detailState = detailState,
                 )
             }
         }
@@ -104,6 +111,7 @@ fun SettingsMain(
     onOpenModels: () -> Unit = {},
     onOpenIntelligence: () -> Unit = {},
     onOpenExperts: () -> Unit = {},
+    onOpenConversation: ((String) -> Unit)? = null,
     viewModel: SettingsViewModel = hiltViewModel(),
     detailState: MutableState<String?> = rememberSaveable { mutableStateOf<String?>(null) },
 ) {
@@ -122,6 +130,9 @@ fun SettingsMain(
         onConsumeExportResult = viewModel::consumeExportResult, onNotifications = onNotifications,
         onOpenDataSources = onOpenDataSources, onOpenModels = onOpenModels,
         onOpenIntelligence = onOpenIntelligence, onOpenExperts = onOpenExperts,
+        onLoadBots = viewModel::loadBots,
+        onCreateBot = { name, desc, color, img, tags, done -> viewModel.createBot(name, desc, color, img, tags, done) },
+        onStartBotConversation = { botId -> viewModel.startBotConversation(botId) { convId -> onOpenConversation?.invoke(convId) } },
         onLoadSecurityPolicy = viewModel::loadSecurityPolicy, onPatchSecurityPolicy = viewModel::patchSecurityPolicy,
         onRevokeSecurityPolicyRule = viewModel::revokeSecurityPolicyRule, onRefreshSecurityPolicy = viewModel::refreshSecurityPolicy,
         onApplySecurityPolicyPatch = viewModel::applySecurityPolicyPatch, onApplySecurityPolicyPrefixEdit = viewModel::applySecurityPolicyPrefixEdit,
@@ -151,6 +162,9 @@ internal fun SettingsContent(
     onOpenModels: () -> Unit = {},
     onOpenIntelligence: () -> Unit = {},
     onOpenExperts: () -> Unit = {},
+    onLoadBots: () -> Unit = {},
+    onCreateBot: (String, String, String, String?, List<String>, () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onStartBotConversation: (String) -> Unit = {},
     onLoadSecurityPolicy: suspend () -> Result<AndroidSecurityPolicyState> = { Result.success(AndroidSecurityPolicyState.localFallback()) },
     onPatchSecurityPolicy: suspend (JsonObject) -> Result<AndroidSecurityPolicyState> = { Result.failure(UnsupportedOperationException("Offline")) },
     onRevokeSecurityPolicyRule: suspend (String?) -> Result<AndroidSecurityPolicyState> = { Result.failure(UnsupportedOperationException("Offline")) },
@@ -280,6 +294,8 @@ internal fun SettingsContent(
                 MobileSettingsGroup(R.string.settings_group_connections) {
                     IMSettingsRow(R.drawable.nola_models, R.string.models_title, onOpenModels)
                     HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
+                    IMSettingsRow(Icons.Outlined.SmartToy, "Bots") { detailSection = "bots" }
+                    HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
                     IMSettingsRow(R.drawable.nola_person, R.string.chat_experts, onOpenExperts)
                     HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
                     IMSettingsRow(Icons.Outlined.Extension, R.string.settings_capabilities, onOpenIntelligence)
@@ -288,6 +304,140 @@ internal fun SettingsContent(
                     IMSettingsRow(Icons.Outlined.Shield, R.string.settings_permissions_and_data) { detailSection = "privacy" }
                     HorizontalDivider(color = NolaColors.hairlineBorder, thickness = 0.5.dp, modifier = Modifier.padding(start = 34.dp))
                     IMSettingsRow(Icons.Outlined.Info, R.string.settings_about) { detailSection = "about" }
+                }
+                return@SettingsPage
+            }
+
+            if (activeDetail == "bots") {
+                val isZh = java.util.Locale.getDefault().language.startsWith("zh")
+                val modelsViewModel: ModelsViewModel = hiltViewModel()
+                val modelsState by modelsViewModel.uiState.collectAsStateWithLifecycle()
+                val modelChoices = remember(
+                    modelsState.activeHostOnline, modelsState.hostModelProfiles, modelsState.configuredApiModels,
+                    modelsState.officialModels, modelsState.chatGptPlan, modelsState.installedLocalModels,
+                ) { buildSubagentRoutingModelOptions(modelsState).map { it.value to it.label } }
+                var botEditorVisible by rememberSaveable { mutableStateOf(false) }
+                var editingBotId by rememberSaveable { mutableStateOf<String?>(null) }
+                var pendingDeleteBot by remember { mutableStateOf<MobileBotRecord?>(null) }
+                val deleteScope = rememberCoroutineScope()
+                val deleteContext = LocalContext.current
+                LaunchedEffect(Unit) { onLoadBots() }
+                pendingDeleteBot?.let { target ->
+                    NolaAlertDialog(
+                        onDismissRequest = { pendingDeleteBot = null },
+                        title = { Text(if (isZh) "删除 Bot" else "Delete Bot") },
+                        text = { Text(if (isZh) "确定删除「${target.name}」吗？该 Bot 的配置和独立工作区文档将被移除。" else "Delete \"${target.name}\"? Its configuration and workspace docs will be removed.") },
+                        confirmButton = {
+                            NolaActionButton(
+                                onClick = {
+                                    pendingDeleteBot = null
+                                    deleteScope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val rt = dagger.hilt.android.EntryPointAccessors.fromApplication(
+                                                    deleteContext.applicationContext,
+                                                    com.nola.ui.screen.chat.HistoricalPartRuntimeEntryPoint::class.java,
+                                                ).applicationRuntime()
+                                                rt.execute(kotlinx.serialization.json.buildJsonObject {
+                                                    put("type", kotlinx.serialization.json.JsonPrimitive("bot_delete"))
+                                                    put("id", kotlinx.serialization.json.JsonPrimitive(target.id))
+                                                })
+                                            }
+                                        }
+                                        onLoadBots()
+                                    }
+                                },
+                                destructive = true,
+                            ) { Text(if (isZh) "删除" else "Delete") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingDeleteBot = null }) {
+                                Text(if (isZh) "取消" else "Cancel")
+                            }
+                        },
+                    )
+                }
+                if (botEditorVisible) {
+                    AndroidBotSettingsSheet(
+                        botId = editingBotId,
+                        availableModelChoices = modelChoices,
+                        onSaved = { onLoadBots() },
+                        onDeleted = { onLoadBots() },
+                        onDismiss = { botEditorVisible = false },
+                    )
+                }
+                if (state.botsError != null) {
+                    SettingsFeedbackCard(state.botsError, true) { onLoadBots() }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    NolaActionButton(
+                        onClick = {
+                            editingBotId = null
+                            botEditorVisible = true
+                        },
+                        modifier = Modifier.heightIn(min = 40.dp),
+                    ) {
+                        Text(if (isZh) "新建 Bot" else "New Bot")
+                    }
+                }
+                if (state.botsLoading && state.bots.isEmpty()) {
+                    NolaCard(plain = true) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(if (isZh) "正在加载 Bot…" else "Loading Bots…", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                } else if (state.bots.isEmpty()) {
+                    NolaCard(plain = true) {
+                        Text(if (isZh) "暂无长期 Bot" else "No Bots Yet", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            if (isZh) "点击上方「新建 Bot」直接在本机创建，无需连接宿主机；若已配对宿主机，授权的 Bot 也会自动显示。"
+                            else "Tap New Bot above to create one on-device without a Host, or pair a Host to see mobile-enabled Bots.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    state.bots.forEach { bot ->
+                        NolaCard(plain = true) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                NolaBotAvatarBadge(name = bot.name, avatarColor = bot.avatarColor, avatarImage = bot.avatarImage, size = 40.dp)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(bot.name, style = MaterialTheme.typography.titleSmall)
+                                    if (bot.description.isNotBlank()) {
+                                        Text(bot.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                                    }
+                                    if (bot.tags.isNotEmpty()) {
+                                        Text(bot.tags.joinToString("  ") { "#$it" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                if (!bot.isFromHost) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(onClick = {
+                                            editingBotId = bot.id
+                                            botEditorVisible = true
+                                        }) {
+                                            Icon(Icons.Filled.Tune, contentDescription = if (isZh) "Bot 设置" else "Bot Settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        IconButton(onClick = { pendingDeleteBot = bot }) {
+                                            Icon(Icons.Filled.Delete, contentDescription = if (isZh) "删除 Bot" else "Delete Bot", tint = NolaColors.danger)
+                                        }
+                                    }
+                                }
+                            }
+                            NolaActionButton(
+                                onClick = { onStartBotConversation(bot.id) },
+                                enabled = state.startingBotId == null,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                            ) {
+                                if (state.startingBotId == bot.id) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                                } else {
+                                    Text(if (isZh) "开始对话" else "Start Chat")
+                                }
+                            }
+                        }
+                    }
                 }
                 return@SettingsPage
             }
@@ -352,6 +502,7 @@ internal fun SettingsContent(
                 }
                 SettingsLanguageCard()
                 SettingsNotificationsCard(onNotifications, { openNotificationSettings(context) }, notificationsAllowed)
+                SettingsSubagentRoutingCard()
             }
 
             if (activeDetail == "privacy") {
@@ -605,16 +756,21 @@ private fun SettingsPage(
 ) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), horizontalAlignment = Alignment.CenterHorizontally) {
         if (section != null) {
-            val title = when (section) {
-                "general" -> R.string.settings_general
-                "privacy" -> R.string.settings_permissions_and_data
-                "about" -> R.string.settings_about
-                "notifications" -> R.string.notifications_title
-                else -> R.string.settings_title
+            val titleText = if (section == "bots") {
+                "Bots"
+            } else {
+                val title = when (section) {
+                    "general" -> R.string.settings_general
+                    "privacy" -> R.string.settings_permissions_and_data
+                    "about" -> R.string.settings_about
+                    "notifications" -> R.string.notifications_title
+                    else -> R.string.settings_title
+                }
+                stringResource(title)
             }
             Row(Modifier.widthIn(max = 840.dp).fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = nolaPageGutter()), verticalAlignment = Alignment.CenterVertically) {
                 NolaIconButton(stringResource(R.string.common_back), onBack) { Icon(painterResource(R.drawable.nola_back), stringResource(R.string.common_back)) }
-                Text(stringResource(title), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = NolaSpacing.xs))
+                Text(titleText, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(start = NolaSpacing.xs))
             }
         }
         NolaPage(scrollKey = section ?: "root", topPadding = 0.dp, savedScrollOffsets = scrollOffsets, fillViewport = fillViewport, content = content)
@@ -669,15 +825,88 @@ private fun IMSettingsRow(icon: Int, label: Int, onClick: () -> Unit) =
 
 @Composable
 private fun IMSettingsRow(icon: ImageVector, label: Int, onClick: () -> Unit) =
+    IMSettingsRowContainer(stringResource(label), onClick) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
+
+@Composable
+private fun IMSettingsRow(icon: ImageVector, label: String, onClick: () -> Unit) =
     IMSettingsRowContainer(label, onClick) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
 
 @Composable
-private fun IMSettingsRowContainer(label: Int, onClick: () -> Unit, iconContent: @Composable () -> Unit) {
+private fun IMSettingsRowContainer(label: Int, onClick: () -> Unit, iconContent: @Composable () -> Unit) =
+    IMSettingsRowContainer(stringResource(label), onClick, iconContent)
+
+@Composable
+private fun IMSettingsRowContainer(label: String, onClick: () -> Unit, iconContent: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 50.dp).padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { iconContent() }
-        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         Icon(painterResource(R.drawable.nola_chevron), null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f))
+    }
+}
+
+@Composable
+private fun SettingsSubagentRoutingCard(modelsViewModel: ModelsViewModel = hiltViewModel()) {
+    val modelsState by modelsViewModel.uiState.collectAsStateWithLifecycle()
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val options = remember(
+        modelsState.activeHostOnline, modelsState.hostModelProfiles, modelsState.configuredApiModels,
+        modelsState.officialModels, modelsState.chatGptPlan, modelsState.installedLocalModels,
+    ) { buildSubagentRoutingModelOptions(modelsState) }
+    SubagentRoutingSection(
+        config = modelsState.subagentRouting,
+        options = options,
+        saving = modelsState.subagentRoutingSaving,
+        error = modelsState.subagentRoutingError,
+        expanded = expanded,
+        onToggleExpanded = { expanded = !expanded },
+        onSelectDefaultSubagent = modelsViewModel::setDefaultSubagentModel,
+        onSelectFastModel = modelsViewModel::setFastModel,
+        onSelectStrongModel = modelsViewModel::setStrongModel,
+        onRetry = modelsViewModel::reloadSubagentRouting,
+    )
+}
+
+@Composable
+private fun MobileBotAvatarBadge(bot: MobileBotRecord) {
+    val bitmap = remember(bot.avatarImage) {
+        val raw = bot.avatarImage?.trim().orEmpty()
+        if (!raw.startsWith("data:image/")) return@remember null
+        val comma = raw.indexOf(',')
+        if (comma < 0) return@remember null
+        runCatching {
+            val bytes = Base64.decode(raw.substring(comma + 1), Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    val accent = remember(bot.avatarColor) {
+        when (bot.avatarColor?.lowercase()) {
+            "blue" -> Color(0xFF2563EB)
+            "purple", "indigo" -> Color(0xFF4F46E5)
+            "green", "emerald" -> Color(0xFF059669)
+            "orange", "amber" -> Color(0xFFD97706)
+            "red", "pink", "rose" -> Color(0xFFE11D48)
+            else -> Color(0xFF0D9488)
+        }
+    }
+    Box(
+        modifier = Modifier.size(40.dp).clip(CircleShape).background(accent),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = bot.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = bot.name.trim().take(1).uppercase().ifEmpty { "B" },
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+            )
+        }
     }
 }
 

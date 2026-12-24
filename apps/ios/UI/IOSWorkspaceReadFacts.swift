@@ -15,7 +15,21 @@ nonisolated struct IOSConversationDirectoryEntry: Identifiable, Sendable {
     var hostCertificate: String?
     var workspaceRoot: String? = nil
     var lastUserMessageAt: Date? = nil
+    var botId: String? = nil
+    var botName: String? = nil
+    var botAvatarColor: String? = nil
+    var botAvatarImage: String? = nil
     var canonicalID: String { sourceID ?? id.uuidString }
+
+    var botReplyIdentity: AppleBotReplyIdentity? {
+        guard let id = botId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return nil }
+        let name = botName?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmptyBotDir ?? "Bot"
+        return AppleBotReplyIdentity(id: id, name: name, avatarColor: botAvatarColor, avatarImage: botAvatarImage)
+    }
+}
+
+private extension String {
+    nonisolated var nilIfEmptyBotDir: String? { isEmpty ? nil : self }
 }
 
 nonisolated enum IOSWorkspaceReadFacts {
@@ -27,8 +41,7 @@ nonisolated enum IOSWorkspaceReadFacts {
 
     static func conversationDirectory(runtime: IOSApplicationRuntime,
                                       summaries: [IOSCanonicalConversationSummary]) throws -> [IOSConversationDirectoryEntry] {
-        var result: [IOSConversationDirectoryEntry] = []
-        var seen = Set<UUID>()
+        var byID: [UUID: IOSConversationDirectoryEntry] = [:]
         for summary in summaries {
             try Task.checkCancellation()
             guard let id = UUID(uuidString: summary.id) else { continue }
@@ -43,15 +56,17 @@ nonisolated enum IOSWorkspaceReadFacts {
             }
             let settings = try IOSConversationSettingsObject.decode(settingsJSON)
             let binding = settings["executionHostBinding"] as? [String: Any]
-            if let owner = settings["agentRoomOwner"] {
+            if let owner = settings["agentRoomOwner"], !(owner is NSNull) {
                 _ = try ConversationAgentRoomOwner.read(owner)
                 continue
             }
-            guard seen.insert(id).inserted else {
-                throw IOSApplicationRuntimeError.rejected(String(localized: "chat.history.ambiguousIDs"))
-            }
             let trimmedWorkspace = summary.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines)
-            result.append(.init(id: id, title: summary.title,
+            let botId = (settings["botId"] as? String) ?? (settings["bot_id"] as? String)
+            let botName = (settings["botName"] as? String) ?? (settings["bot_name"] as? String)
+            let botAvatarColor = (settings["botAvatarColor"] as? String) ?? (settings["bot_avatar_color"] as? String)
+            let botAvatarImage = (settings["botAvatarImage"] as? String) ?? (settings["bot_avatar_image"] as? String)
+            let candidate = IOSConversationDirectoryEntry(
+                id: id, title: summary.title,
                 lastActiveAt: Date(timeIntervalSince1970: Double(summary.updatedAtMs) / 1000),
                 knowledgePoints: (settings["knowledge"] as? [String: Any])?["keyPointsMarkdown"] as? String ?? "", sourceID: summary.id,
                 revision: summary.revision, isPinned: summary.isPinned ?? false,
@@ -59,9 +74,30 @@ nonisolated enum IOSWorkspaceReadFacts {
                 hostBaseURL: binding?["baseURL"] as? String,
                 hostCertificate: binding?["tlsCertificateSHA256"] as? String,
                 workspaceRoot: trimmedWorkspace?.isEmpty == false ? trimmedWorkspace : nil,
-                lastUserMessageAt: summary.lastUserMessageAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }))
+                lastUserMessageAt: summary.lastUserMessageAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) },
+                botId: botId, botName: botName, botAvatarColor: botAvatarColor, botAvatarImage: botAvatarImage
+            )
+            if let existing = byID[id] {
+                // Case-variant duplicate row (e.g. lowercase Bot session + uppercase iOS shadow):
+                // prefer the entry carrying Bot identity, or the more recently active / higher revision one.
+                let existingHasBot = existing.botId?.isEmpty == false
+                let candidateHasBot = candidate.botId?.isEmpty == false
+                let takeCandidate: Bool
+                if candidateHasBot != existingHasBot {
+                    takeCandidate = candidateHasBot
+                } else if candidate.lastActiveAt != existing.lastActiveAt {
+                    takeCandidate = candidate.lastActiveAt > existing.lastActiveAt
+                } else {
+                    takeCandidate = candidate.revision > existing.revision
+                }
+                if takeCandidate {
+                    byID[id] = candidate
+                }
+            } else {
+                byID[id] = candidate
+            }
         }
-        return result.sorted { $0.lastActiveAt > $1.lastActiveAt }
+        return byID.values.sorted { $0.lastActiveAt > $1.lastActiveAt }
     }
 
     private static func read<T: Decodable>(_ runtime: IOSApplicationRuntime,

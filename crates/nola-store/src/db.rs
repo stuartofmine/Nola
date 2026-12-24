@@ -262,7 +262,10 @@ const MEMORY_M_COLS: &str = "m.id, m.namespace, m.title, m.content, m.tags_json,
 const SYMBOL_COLS: &str = "id, workspace_root, rel_path, name, qualified_name, kind, language, start_line, end_line, signature";
 const SYMBOL_S_COLS: &str = "s.id, s.workspace_root, s.rel_path, s.name, s.qualified_name, s.kind, s.language, s.start_line, s.end_line, s.signature";
 const ROOT_SESSION_FILTER: &str = "(NOT ?3 OR instr(sessions.id, ':') = 0) AND (NOT ?2 OR (
-    NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
+    sessions.id NOT LIKE 'automation:%'
+    AND sessions.id NOT LIKE 'auto-%'
+    AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conv_meta:' || sessions.id AND json_extract(value_json, '$.origin') = 'automation')
+    AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'conversation_access_parent:' || sessions.id)
     AND NOT EXISTS (
         SELECT 1 FROM module_records
         WHERE kind='durable_task' AND id=substr(sessions.id,5)

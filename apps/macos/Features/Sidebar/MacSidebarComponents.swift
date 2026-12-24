@@ -71,24 +71,45 @@ struct MacConversationRow: View {
     let conversation: MacConversation
     var isSelected: Bool = false
     let loadParticipantNames: (String) async throws -> [String]
+    @Environment(\.colorScheme) private var colorScheme
     @State private var participantNames: [String] = []
 
     var body: some View {
         let displayTitle = MacConversationTitlePolicy.displayTitle(conversation.title, conversationID: conversation.id)
+        let botIdentity = conversation.botReplyIdentity
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .center, spacing: 6) {
                 if conversation.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(isSelected ? MacDesignColor.brand : .secondary)
                         .accessibilityHidden(true)
                 }
-                Text(displayTitle)
-                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(displayTitle)
+                if let bot = botIdentity {
+                    AppleBotAvatarBadge(bot: bot, size: 18)
+                    Text(verbatim: bot.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isSelected ? MacDesignColor.brand : bot.bubbleColor.accent(colorScheme))
+                        .lineLimit(1)
+                    if displayTitle.caseInsensitiveCompare(bot.name) != .orderedSame {
+                        Text(verbatim: "·")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                        Text(displayTitle)
+                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(displayTitle)
+                    }
+                } else {
+                    Text(displayTitle)
+                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(displayTitle)
+                }
                 Spacer(minLength: 6)
                 Text(conversation.updatedAt, format: Calendar.current.isDateInToday(conversation.updatedAt)
                      ? .dateTime.hour().minute() : .dateTime.month().day())

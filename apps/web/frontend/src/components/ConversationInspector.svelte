@@ -1607,9 +1607,9 @@
                     <p class="inspector-muted">{t($locale, 'chatKnowledge.loading')}</p>
                 {:else}
                     {#if knowledgeSubTab === 'points'}
-                        <textarea class="knowledge-textarea compact" rows="4" bind:value={keyPointsDraft} placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')} aria-label={t($locale, 'chatKnowledge.knowledgePoints')} disabled={knowledgeSaving}></textarea>
+                        <textarea class="knowledge-textarea compact" rows="4" bind:value={keyPointsDraft} onblur={() => { if (knowledgeDirty && !knowledgeSaving) void saveKnowledge(); }} placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')} aria-label={t($locale, 'chatKnowledge.knowledgePoints')} disabled={knowledgeSaving}></textarea>
                     {:else}
-                        <textarea class="knowledge-textarea compact" rows="4" bind:value={wikiDraft} placeholder={t($locale, 'chatKnowledge.wiki')} aria-label={t($locale, 'chatKnowledge.wiki')} disabled={knowledgeSaving}></textarea>
+                        <textarea class="knowledge-textarea compact" rows="4" bind:value={wikiDraft} onblur={() => { if (knowledgeDirty && !knowledgeSaving) void saveKnowledge(); }} placeholder={t($locale, 'chatKnowledge.wiki')} aria-label={t($locale, 'chatKnowledge.wiki')} disabled={knowledgeSaving}></textarea>
                     {/if}
                     <div class="inspector-btn-row">
                         <button type="button" class="primary compact-btn" disabled={knowledgeSaving || !knowledgeDirty} onclick={saveKnowledge}>{knowledgeSaving ? t($locale, 'rooms.saving') : t($locale, 'chatKnowledge.save')}</button>

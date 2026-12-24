@@ -98,10 +98,12 @@ internal fun CanonicalActivityCards(
     val singleTool = steps.singleOrNull() as? ConversationProjectionV1.Part.Tool
     val completedStageCounts = summarizeCompletedStageCounts(visible)
     val reasoningOnly = visible.all { it is ConversationProjectionV1.Part.Reasoning }
-    val activeThinkingSummary = remember(visible, isLive, hasStreamingText) {
-        if (!isLive || hasStreamingText || visible.any { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES }) null
+    val latestLiveThinkingSummary = remember(visible, isLive, hasStreamingText) {
+        if (!isLive || hasStreamingText) null
         else visible.asReversed().filterIsInstance<ConversationProjectionV1.Part.Reasoning>().firstOrNull { !it.summary.isNullOrBlank() }?.summary?.trim()
     }
+    val hasActiveTool = visible.any { it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES }
+    val activeThinkingSummary = if (hasActiveTool) null else latestLiveThinkingSummary
     val isActivelyThinking = activeThinkingSummary != null
     var thinkingStartMs by remember { mutableStateOf<Long?>(null) }
     var thinkingElapsedSec by remember { mutableStateOf<Int?>(null) }
@@ -119,11 +121,8 @@ internal fun CanonicalActivityCards(
         } else thinkingStartMs?.let { thinkingElapsedSec = ((System.currentTimeMillis() - it + 500L) / 1000L).toInt().coerceAtLeast(1); thinkingStartMs = null }
     }
     val activeThinkingHeading = remember(activeThinkingSummary) { extractActiveThinkingHeading(activeThinkingSummary) }
-    val collapsedNarrative = when {
-        isActivelyThinking -> {
-            val base = (thinkingElapsedSec ?: 0).let { if (it >= 1) stringResource(R.string.chat_thinking_live_seconds, it) else stringResource(R.string.chat_thinking) }
-            if (!activeThinkingHeading.isNullOrBlank()) "$base · $activeThinkingHeading" else base
-        }
+    val collapsedStageLabel = when {
+        isActivelyThinking -> stringResource(R.string.chat_thinking)
         reasoningOnly -> thinkingElapsedSec?.takeIf { it >= 1 }?.let { stringResource(R.string.chat_thought_for_seconds, it) }
             ?: stringResource(if (isLive && !hasStreamingText) R.string.chat_thinking else R.string.thinking_process)
         isLive -> {
@@ -138,6 +137,13 @@ internal fun CanonicalActivityCards(
         singleTool != null -> hostToolDisplayName(singleTool.capabilityId)
         completedStageCounts.isNotEmpty() -> buildList { for ((s, c) in completedStageCounts) add(stringResource(s.doneSummaryResId(), c)) }.joinToString(" · ")
         else -> stringResource(heading)
+    }
+    val liveThinkingSuffix = remember(isActivelyThinking, thinkingElapsedSec, activeThinkingHeading) {
+        if (!isActivelyThinking) null
+        else buildList {
+            thinkingElapsedSec?.takeIf { it >= 1 }?.let { add("${it}s") }
+            activeThinkingHeading?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
     val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
     val cardShape = RoundedCornerShape(12.dp)
@@ -158,7 +164,7 @@ internal fun CanonicalActivityCards(
     val containerModifier = Modifier.fillMaxWidth().clip(cardShape)
         .background(surfaceBg, cardShape)
         .border(0.75.dp, surfaceBorder, cardShape)
-        .padding(horizontal = if (reasoningOnly && !expanded) 2.dp else 12.dp, vertical = if (reasoningOnly && !expanded) 2.dp else 0.dp)
+        .padding(horizontal = if (reasoningOnly && !expanded) 2.dp else 12.dp, vertical = 0.dp)
     val shimmerAlpha by rememberInfiniteTransition(label = "thinkingShimmer").animateFloat(
         initialValue = 0.55f, targetValue = 1.0f,
         animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Reverse),
@@ -166,20 +172,37 @@ internal fun CanonicalActivityCards(
     )
     Column(containerModifier) {
         Row(Modifier.fillMaxWidth().height(32.dp).clickable(role = Role.Button) { onChoicesChanged(choices.expanded(parts, !expanded)) }, verticalAlignment = Alignment.CenterVertically) {
-            androidx.compose.animation.AnimatedContent(
-                targetState = isLive,
-                transitionSpec = { androidx.compose.animation.fadeIn(tween(180)) togetherWith androidx.compose.animation.fadeOut(tween(150)) },
-                label = "canonicalActivityStatusIcon",
-            ) { live ->
-                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                    if (live) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
-                    else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+            if (isLive || !reasoningOnly) {
+                androidx.compose.animation.AnimatedContent(
+                    targetState = isLive,
+                    transitionSpec = { androidx.compose.animation.fadeIn(tween(180)) togetherWith androidx.compose.animation.fadeOut(tween(150)) },
+                    label = "canonicalActivityStatusIcon",
+                ) { live ->
+                    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                        if (live) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
+                        else Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.animation.AnimatedContent(
+                    targetState = collapsedStageLabel,
+                    transitionSpec = {
+                        androidx.compose.animation.fadeIn(tween(200)) togetherWith androidx.compose.animation.fadeOut(tween(150))
+                    },
+                    label = "canonicalActivityNarrative",
+                ) { narrative ->
+                    Text(narrative, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = when { isActivelyThinking -> MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha); isLive -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant },
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (!liveThinkingSuffix.isNullOrBlank()) {
+                    Text(" · $liveThinkingSuffix", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            Text(collapsedNarrative, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                color = when { isActivelyThinking -> MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha); isLive -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant },
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!isLive && steps.size > 1) {
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.execution_steps_count, steps.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -189,16 +212,17 @@ internal fun CanonicalActivityCards(
             Spacer(Modifier.width(4.dp))
             NolaDisclosureChevron(expanded, reasoning = hasReasoning)
         }
-        AnimatedVisibility(isActivelyThinking && !expanded, enter = nolaDisclosureEnter(reasoning = true), exit = nolaDisclosureExit(reasoning = true)) {
-            val rawSummary = activeThinkingSummary.orEmpty()
+        AnimatedVisibility(latestLiveThinkingSummary != null && !expanded, enter = nolaDisclosureEnter(reasoning = true), exit = nolaDisclosureExit(reasoning = true)) {
+            val rawSummary = latestLiveThinkingSummary.orEmpty()
             val previewText = remember(rawSummary.length) { cleanLiveThinkingPreview(tailForLiveThinking(rawSummary)) }
             val topMaskAlpha by animateFloatAsState(if (rawSummary.length > 110 || previewText.count { it == '\n' } >= 3) 0f else 1f, tween(200), label = "thinkingTopMaskAlpha")
+            val previewAlpha by animateFloatAsState(if (isActivelyThinking) 1f else 0.55f, tween(200), label = "thinkingPreviewAlpha")
             val previewScroll = rememberScrollState()
             LaunchedEffect(rawSummary.length) { if (!previewScroll.isScrollInProgress) previewScroll.scrollTo(previewScroll.maxValue) }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 6.dp, top = 2.dp, bottom = 6.dp)) {
+            Row(Modifier.fillMaxWidth().height(74.dp).padding(start = 6.dp, top = 2.dp, bottom = 6.dp).alpha(previewAlpha)) {
                 Box(Modifier.width(2.dp).fillMaxHeight().background(NolaColors.hairlineBorder))
                 Spacer(Modifier.width(10.dp))
-                Box(Modifier.weight(1f).heightIn(max = 78.dp).graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+                Box(Modifier.weight(1f).fillMaxHeight().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
                     drawContent()
                     if (topMaskAlpha < 0.99f) drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = topMaskAlpha), 0.3f to Color.Black, 1f to Color.Black), blendMode = BlendMode.DstIn)
                 }.verticalScroll(previewScroll)) {

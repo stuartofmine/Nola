@@ -1066,7 +1066,15 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
             );
             let worker_name = format!("nola-child-pump-{}", &pump_id[..pump_id.len().min(8)]);
             let handle = std::thread::Builder::new().name(worker_name).spawn(move || {
-                let conv_id = req.str_non_empty(&["conversation_id"]).map(ToString::to_string).unwrap_or_else(new_id);
+                let raw_conv_id = req.str_non_empty(&["conversation_id"]).map(ToString::to_string).unwrap_or_else(new_id);
+                let conv_id = store.get_session(&raw_conv_id).ok().flatten()
+                    .map(|s| s.id)
+                    .or_else(|| {
+                        store.list_sessions(2000).ok().and_then(|list| {
+                            list.into_iter().find(|s| s.id.eq_ignore_ascii_case(&raw_conv_id)).map(|s| s.id)
+                        })
+                    })
+                    .unwrap_or(raw_conv_id);
                 let run_id = req.str_non_empty(&["run_id", "task_id"]).map(ToString::to_string).unwrap_or_else(new_id);
                 let assistant_message_id = req.str_non_empty(&["assistant_message_id"]).map(ToString::to_string)
                     .unwrap_or_else(|| format!("{run_id}:assistant"));
@@ -1192,9 +1200,13 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     turn_policy.network_allowed,
                                     control_state.plan_mode,
                                 );
+                                let mut frozen_blocks = vec![FrozenSystemBlock { id: "child_system".into(), text: sys_prompt.into() }];
+                                if let Some(bot_block) = crate::web_api::conversation_bot_context_block(&store, &conv_id) {
+                                    frozen_blocks.push(bot_block);
+                                }
                                 let run_cfg = AgentRunConfig {
                                     session_id: Some(conv_id.clone()), resume: true, route,
-                                    frozen_system_blocks: vec![FrozenSystemBlock { id: "child_system".into(), text: sys_prompt.into() }],
+                                    frozen_system_blocks: frozen_blocks,
                                     host_capabilities: HostCapabilities::default(), policy: child_policy, hooks: HookRunner::default(),
                                     approval: Some(approval_cb), max_steps, force_tool_set: ForceToolSet::default(),
                                     stream: true, json_schema: None, cancel: Arc::clone(&cancel_w), auto_recall_memory: false, inbox: None,

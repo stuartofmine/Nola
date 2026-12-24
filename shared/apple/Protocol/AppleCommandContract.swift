@@ -37,6 +37,9 @@ nonisolated enum AppleCommandContract {
         "automation.run.load",
         "auxiliary_invocation.inspect",
         "auxiliary_invocation.inspect_source",
+        "bot_doc_read",
+        "bot_get",
+        "bots_list",
         "build_memory_worker_plan",
         "canonical_run_terminal",
         "chatgpt_plan_status",
@@ -64,6 +67,7 @@ nonisolated enum AppleCommandContract {
         "events_after",
         "execution_backends_list",
         "execution_backends_usage",
+        "external_terminal_snapshot",
         "get_conversation_access",
         "get_conversation_system_sources",
         "get_product_setting",
@@ -156,6 +160,7 @@ nonisolated enum AppleCommandContract {
         "model.list_accounts",
         "model.list_connections",
         "model.list_profiles",
+        "model_presets_list",
         "module_list",
         "native_expert_host_operation.derive_peer_authority",
         "native_expert_host_operation.get",
@@ -226,6 +231,7 @@ nonisolated enum AppleCommandContract {
         "resolve_model_reasoning",
         "resolve_remote_model_profile",
         "run_message_admission_reception_state",
+        "runtime_environments_list",
         "runtime_task.get",
         "runtime_task.list",
         "runtime_task.list_all",
@@ -246,6 +252,8 @@ nonisolated enum AppleCommandContract {
         "validate_run_process_observations",
         "validate_run_recovery_authority",
         "workspace_review",
+        "worktree_fanout_list",
+        "worktree_fanout_status",
     ]
 
     static let writeGuards: [String: [String]] = [

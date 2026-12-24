@@ -92,6 +92,7 @@ extension ChatManager {
         if !isConversationExecution, let session = selectedExecution,
            !session.processingState.blocksInput, session.activeCoreAgentTurnTask == nil {
             session.selectedModelInfo = model
+            session.modelFallbackNotice = nil
             session.executionClient = (container.llmClient as? ModelService)?.makeScopedClient()
                 ?? ModelService(provider: container.llmClient)
         }
@@ -329,7 +330,17 @@ extension ChatManager {
     public func conversation(for conversationId: UUID? = nil) -> Conversation? {
         guard let store = container.conversationStore else { return nil }
         guard let resolvedId = conversationId ?? currentConversationId else { return nil }
-        guard let loaded = try? store.getConversation(conversationId: resolvedId) else { return nil }
+        let loaded: Conversation
+        do {
+            guard let found = try store.getConversation(conversationId: resolvedId) else { return nil }
+            loaded = found
+        } catch {
+            logger.log(.warn, "ChatManager", "Failed to load conversation metadata", metadata: [
+                "conversationId": resolvedId.uuidString,
+                "error": error.localizedDescription
+            ])
+            return nil
+        }
         updateCachedHostPinnedSHA256(for: resolvedId, model: loaded.selectedModelInfo)
         return loaded
     }

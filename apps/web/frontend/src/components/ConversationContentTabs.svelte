@@ -7,7 +7,7 @@
     import VerifyNodesStatusIndicator from './VerifyNodesStatusIndicator.svelte';
 
     type PrimarySectionMeta = {
-        icon: 'models' | 'puzzle' | 'automation' | 'brain' | 'settings';
+        icon: 'models' | 'puzzle' | 'automation' | 'brain' | 'settings' | 'person';
         labelKey: string;
         subtitleKey?: string;
     };
@@ -18,6 +18,9 @@
             pathname = new URL(path, 'http://nola.invalid').pathname;
         } catch {
             // Keep raw path when URL parsing fails.
+        }
+        if (pathname === '/bots') {
+            return { icon: 'person', labelKey: 'Bots' };
         }
         if (pathname === '/models' || pathname.startsWith('/models/')) {
             return { icon: 'models', labelKey: 'shell.nav.models', subtitleKey: 'models.subtitle' };

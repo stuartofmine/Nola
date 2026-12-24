@@ -234,7 +234,8 @@ nonisolated enum IOSCoreAgentTurnRunner {
                     let tool = event["tool"] as? String ?? ""
                     let reason = event["reason"] as? String ?? ""
                     let failure = NSLocalizedString("chat.agent.permission_inactive", comment: "")
-                    guard !reqId.isEmpty, (event["conversation_id"] as? String ?? conversationID) == conversationID,
+                    guard !reqId.isEmpty,
+                          (event["conversation_id"] as? String ?? conversationID).caseInsensitiveCompare(conversationID) == .orderedSame,
                           (event["run_id"] as? String ?? runID) == runID else { throw NolaError.llm(.invalidResponse(reason: failure)) }
                     let expiry = event["expires_at_ms"] as? Int64 ?? Int64(Date().timeIntervalSince1970 * 1000) + 300_000
                     let request = IOSAgentPermissionRequest(
