@@ -20,6 +20,7 @@ nonisolated final class MacRunSubmissionTicket: @unchecked Sendable {
     let identity: Identity
     private let lock = NSLock()
     private var storedPhase: Phase = .preparing
+    private var acceptanceHandler: (@Sendable () -> Void)?
 
     init(identity: Identity) { self.identity = identity }
 
@@ -71,12 +72,23 @@ nonisolated final class MacRunSubmissionTicket: @unchecked Sendable {
         return true
     }
 
+    func onAcceptance(_ handler: @escaping @Sendable () -> Void) {
+        lock.lock()
+        let accepted = storedPhase == .accepted
+        if !accepted { acceptanceHandler = handler }
+        lock.unlock()
+        if accepted { handler() }
+    }
+
     @discardableResult
     func markAccepted() -> Bool {
         lock.lock()
-        defer { lock.unlock() }
-        guard storedPhase == .dispatching else { return false }
+        guard storedPhase == .dispatching else { lock.unlock(); return false }
         storedPhase = .accepted
+        let handler = acceptanceHandler
+        acceptanceHandler = nil
+        lock.unlock()
+        handler?()
         return true
     }
 

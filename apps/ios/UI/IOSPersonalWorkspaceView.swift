@@ -1291,6 +1291,11 @@ struct IOSWorkspacePageHeading: View {
 private enum IOSActivityHubSegment: String, CaseIterable, Identifiable {
     case all, attention, running, automation
     var id: String { rawValue }
+    func query(after cursor: AppleActivityCursor?) -> AppleActivityQuery {
+        AppleActivityQuery(source: self == .automation ? "background" : nil,
+            needs_response: self == .attention, query: "", cursor: cursor, limit: 40,
+            section: self == .running || self == .attention ? rawValue : nil)
+    }
     var title: String {
         switch self {
         case .all: return IOSHubL10n.segmentAll
@@ -1311,6 +1316,7 @@ struct IOSConversationActivityView: View {
     @State private var cursor: AppleActivityCursor?
     @State private var queuedPlans: [AppleTodayQueuedInstance] = []
     @State private var loadedAt: Date?
+    @State private var loadRevision = 0
     @State private var isLoading = false
     @State private var isLoadingMore = false
     @State private var loadError: String?
@@ -1329,13 +1335,6 @@ struct IOSConversationActivityView: View {
 
     private var briefingEntries: [AppleActivityEntry] {
         entries.filter { $0.section == "outcome" }
-    }
-
-    private var automationEntries: [AppleActivityEntry] {
-        entries.filter {
-            let src = $0.source.lowercased()
-            return src == "background" || src == "automation" || src == "scheduled" || src == "agent" || $0.section == "outcome"
-        }
     }
 
     var body: some View {
@@ -1420,7 +1419,7 @@ struct IOSConversationActivityView: View {
                         automationSegmentContent
                     }
 
-                    if cursor != nil && selectedSegment != .attention && selectedSegment != .running {
+                    if cursor != nil {
                         Button { Task { await loadMore() } } label: {
                             Text("activity.loadMore")
                                 .font(.subheadline.weight(.medium))
@@ -1429,7 +1428,7 @@ struct IOSConversationActivityView: View {
                         }
                         .buttonStyle(NolaPressableButtonStyle())
                         .hubGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous), showShadow: false)
-                        .disabled(isLoadingMore)
+                        .disabled(isLoading || isLoadingMore)
                         .accessibilityIdentifier("activity.loadMore")
                     }
                 }
@@ -1482,7 +1481,8 @@ struct IOSConversationActivityView: View {
                 )
             }
         }
-        .task { await reloadAll(force: false) }
+        .task(id: selectedSegment) { await reloadAll(force: false) }
+        .onDisappear { loadRevision &+= 1; isLoading = false; isLoadingMore = false }
     }
 
     private var topBarActionButtons: some View {
@@ -1514,6 +1514,18 @@ struct IOSConversationActivityView: View {
         }
     }
 
+    private func selectSegment(_ segment: IOSActivityHubSegment) {
+        guard selectedSegment != segment else { return }
+        loadRevision &+= 1
+        entries = []
+        cursor = nil
+        loadedAt = nil
+        loadError = nil
+        isLoadingMore = false
+        isLoading = true
+        withAnimation(.snappy(duration: 0.18)) { selectedSegment = segment }
+    }
+
     private var segmentPillBar: some View {
         HStack(spacing: 4) {
             ForEach(IOSActivityHubSegment.allCases) { segment in
@@ -1524,7 +1536,7 @@ struct IOSConversationActivityView: View {
                 default: 0
                 }
                 Button {
-                    withAnimation(.snappy(duration: 0.18)) { selectedSegment = segment }
+                    selectSegment(segment)
                 } label: {
                     HStack(spacing: 4) {
                         Text(segment.title)
@@ -1905,9 +1917,10 @@ struct IOSConversationActivityView: View {
             }
         }
 
-        if !automationEntries.isEmpty {
-            briefingsSection(automationEntries)
-        } else if queuedPlans.isEmpty && !isLoading {
+        if !attentionEntries.isEmpty { attentionSection(attentionEntries) }
+        if !runningEntries.isEmpty { runningSection(runningEntries) }
+        if !briefingEntries.isEmpty { briefingsSection(briefingEntries) }
+        if entries.isEmpty && queuedPlans.isEmpty && !isLoading && loadError == nil {
             emptyStateCard
         }
     }
@@ -1926,7 +1939,7 @@ struct IOSConversationActivityView: View {
             .foregroundStyle(IOSHubPalette.secondaryText(colorScheme))
             .multilineTextAlignment(.center)
             if selectedSegment != .all {
-                Button("activity.resetFilters") { selectedSegment = .all }
+                Button("activity.resetFilters") { selectSegment(.all) }
                     .buttonStyle(.plain)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(IOSHubPalette.primaryText(colorScheme))
@@ -1975,45 +1988,55 @@ struct IOSConversationActivityView: View {
 
     private func reloadAll(force: Bool) async {
         guard force || loadedAt.map({ Date().timeIntervalSince($0) >= 30 }) ?? true else { return }
+        guard !Task.isCancelled else { return }
+        loadRevision &+= 1
+        let revision = loadRevision
         let runtime = container.applicationRuntime
+        let query = selectedSegment.query(after: nil)
+        let includePlans = selectedSegment == .automation
         isLoading = true
-        defer { isLoading = false }
+        isLoadingMore = false
+        defer { if revision == loadRevision { isLoading = false } }
         do {
             let result: (AppleActivityPage, [AppleTodayQueuedInstance]) = try await Task.detached {
                 let page = try IOSWorkspaceReadFacts.activity(
                     runtime: runtime,
-                    query: .init(source: nil, needs_response: false, query: "", cursor: nil, limit: 40)
+                    query: query
                 )
-                let plans = (try? IOSWorkspaceReadFacts.snapshot(runtime: runtime).queued_instances) ?? []
+                let plans = includePlans ? try IOSWorkspaceReadFacts.snapshot(runtime: runtime).queued_instances : []
                 return (page, plans.sorted { $0.scheduled_for_ms < $1.scheduled_for_ms })
             }.value
             try Task.checkCancellation()
+            guard revision == loadRevision else { return }
             entries = result.0.entries
             cursor = result.0.next_cursor
             queuedPlans = result.1
             loadedAt = Date()
             loadError = nil
         } catch is CancellationError { }
-        catch { loadError = error.localizedDescription }
+        catch { if revision == loadRevision && !Task.isCancelled { loadError = error.localizedDescription } }
     }
 
     private func loadMore() async {
-        guard let nextCursor = cursor, !isLoadingMore else { return }
+        guard let nextCursor = cursor, !isLoading, !isLoadingMore else { return }
+        let query = selectedSegment.query(after: nextCursor)
+        let revision = loadRevision
         let runtime = container.applicationRuntime
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer { if revision == loadRevision { isLoadingMore = false } }
         do {
             let page = try await Task.detached {
                 try IOSWorkspaceReadFacts.activity(
                     runtime: runtime,
-                    query: .init(source: nil, needs_response: false, query: "", cursor: nextCursor, limit: 40)
+                    query: query
                 )
             }.value
             try Task.checkCancellation()
+            guard revision == loadRevision else { return }
             var seen = Set(entries.map(\.id))
             entries.append(contentsOf: page.entries.filter { seen.insert($0.id).inserted })
             cursor = page.next_cursor
         } catch is CancellationError { }
-        catch { loadError = error.localizedDescription }
+        catch { if revision == loadRevision && !Task.isCancelled { loadError = error.localizedDescription } }
     }
 }

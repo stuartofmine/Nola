@@ -1691,4 +1691,5 @@
     <string name="activity_tag_briefing">レポート</string>
     <string name="activity_tag_automation">自動</string>
     <string name="activity_tag_highlight">注目</string>
+    <string name="chat_queue_error">キューを更新できません。再読み込みして再試行してください。</string>
 </resources>

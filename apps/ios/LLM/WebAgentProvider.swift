@@ -666,7 +666,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         guard MobileHostTransportPolicy.allows(baseURL) else { throw NolaError.llm(.invalidResponse(reason: insecureHostMessage)) }
     }
 
-    private static func makeEndpoint(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, registerPairedTailcat: Bool = true) throws -> AppleRemoteHostEndpoint {
+    static func makeEndpoint(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil, registerPairedTailcat: Bool = true) throws -> AppleRemoteHostEndpoint {
         try requireAllowedTransport(baseURL)
         if registerPairedTailcat {
             NolaTailcatTransport.register(baseURL: baseURL, token: token, hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL), certificatePin: pinnedCertificateSHA256)

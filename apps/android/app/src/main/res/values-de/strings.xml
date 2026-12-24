@@ -1689,4 +1689,5 @@
     <string name="activity_tag_briefing">Bericht</string>
     <string name="activity_tag_automation">Auto</string>
     <string name="activity_tag_highlight">Fokus</string>
+    <string name="chat_queue_error">Warteschlange konnte nicht aktualisiert werden. Bitte neu laden und erneut versuchen.</string>
 </resources>

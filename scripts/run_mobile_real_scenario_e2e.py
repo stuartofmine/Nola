@@ -490,6 +490,17 @@ class StrictVisionToolModelServer:
                     ])
                     return
 
+                if "[E2E_SCROLL_STREAM]" in last_user_text:
+                    chunks = [
+                        {"id": "cmpl-scroll", "object": "chat.completion.chunk",
+                         "choices": [{"index": 0, "delta": {"content": f"**Section {i}** — 滚动阅读与内容更新。\n\n"},
+                                      "finish_reason": None}]} for i in range(400)
+                    ]
+                    chunks.append({"id": "cmpl-scroll", "object": "chat.completion.chunk",
+                                   "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                    self._send_sse(chunks, delay_after_first=0.02)
+                    return
+
                 if "[E2E_SLOW_STREAM]" in last_user_text:
                     chunks = [
                         {"id": "cmpl-s1", "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "SLOW_REASONING_PARTIAL"}, "finish_reason": None}]},

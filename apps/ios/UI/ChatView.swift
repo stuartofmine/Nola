@@ -361,6 +361,8 @@ private struct ChatComposerMentions: View {
     }
 }
 
+extension IOSApplicationRuntime: AppleLocalQueue {}
+
 struct ChatView: View {
     @State private var composerReasoningEfforts: [String] = []
     @State private var composerReasoningPreference = "automatic"
@@ -704,7 +706,11 @@ struct ChatView: View {
 
     @State private var availableModels: [ModelInfo] = []
     @State private var queuedMessages: [AppleQueuedMessageItem] = []
-    @State private var isDrainingQueue = false
+    @State private var queueOwner: UUID?
+    @State private var queueRevision = UUID()
+    @State private var queueBusy = false
+    @State private var queueFailed = false
+    @State private var submittingQueueID: String?
 
     private var isEditable: Bool {
         true
@@ -2636,8 +2642,11 @@ struct ChatView: View {
             if composerHostName != nil {
                 hostComposerToolbar
             }
-            if !queuedMessages.isEmpty {
-                iosQueuedMessagesTray
+            if queueFailed && queueOwner == container.chatManager.currentConversationId {
+                Text(AppleQueueCopy.failure).font(.caption).foregroundStyle(.red)
+            }
+            if queueOwner == container.chatManager.currentConversationId && !queuedMessages.isEmpty {
+                iosQueuedMessagesTray.disabled(queueBusy || submittingQueueID != nil)
                     .transition(.asymmetric(
                         insertion: .move(edge: .bottom).combined(with: .opacity),
                         removal: .opacity
@@ -2646,11 +2655,22 @@ struct ChatView: View {
             composerEditor
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: queuedMessages)
-        .task(id: container.chatManager.currentConversationId) {
-            guard let conversationID = container.chatManager.currentConversationId else { queuedMessages = []; return }
-            let loaded = (try? await container.applicationRuntime.conversationRuntimeSnapshotAsync(conversationID: conversationID.uuidString.lowercased()))?.queuedMessages ?? []
-            guard !Task.isCancelled, container.chatManager.currentConversationId == conversationID else { return }
-            queuedMessages = loaded
+        .task(id: queueSelection) {
+            let revision = UUID()
+            queueRevision = revision
+            queueOwner = container.chatManager.currentConversationId
+            queuedMessages = []
+            queueBusy = false
+            queueFailed = false
+            submittingQueueID = nil
+            guard let conversationID = queueOwner else { return }
+            do {
+                let items = try await conversationQueue.load(conversationID.uuidString.lowercased())
+                guard !Task.isCancelled, queueRevision == revision else { return }
+                queuedMessages = items
+            } catch {
+                if !Task.isCancelled && queueRevision == revision { queueFailed = true }
+            }
         }
         .onChange(of: processingState.blocksInput) { wasBlocking, nowBlocking in
             guard wasBlocking && !nowBlocking && !queuedMessages.isEmpty else { return }
@@ -2696,60 +2716,77 @@ struct ChatView: View {
         .padding(.horizontal, 12).accessibilityElement(children: .contain).accessibilityIdentifier("chat.composer.queued-tray")
     }
 
+    private var queueSelection: String {
+        (container.chatManager.currentConversationId?.uuidString ?? "") + "|" + (selectedModel?.id ?? "")
+    }
+
+    private var conversationQueue: AppleConversationQueue {
+        guard let model = selectedModel ?? container.chatManager.getCurrentModel(), model.isWebBackend else {
+            return .local(container.applicationRuntime)
+        }
+        guard let (url, token, _) = model.pairedHostConnection,
+              let endpoint = try? WebAgentProvider.makeEndpoint(baseURL: url, token: token, pinnedCertificateSHA256: model.tlsCertificateSHA256)
+        else { return .unavailable }
+        return .remote(endpoint)
+    }
+
     private func mutateQueue(
-        _ op: @escaping @Sendable (IOSApplicationRuntime, String) throws -> AppleConversationQueueResponse,
-        onComplete: @escaping @MainActor (AppleConversationQueueResponse?) -> Void = { _ in }
+        _ op: AppleConversationQueue.Action,
+        onComplete: @escaping @MainActor (AppleConversationQueueResponse) -> Void = { _ in }
     ) {
-        guard let conversationID = container.chatManager.currentConversationId else { return }
-        let key = conversationID.uuidString.lowercased()
-        let runtime = container.applicationRuntime
-        Task.detached(priority: .userInitiated) {
-            let response = try? op(runtime, key)
-            await MainActor.run {
-                if let response {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) { queuedMessages = response.queuedMessages }
-                }
-                onComplete(response)
-            }
+        guard !queueBusy, submittingQueueID == nil, let owner = queueOwner,
+              container.chatManager.currentConversationId == owner else { return }
+        let runtime = conversationQueue, revision = UUID()
+        queueRevision = revision
+        queueBusy = true
+        queueFailed = false
+        Task { @MainActor in
+            let result = try? await runtime.apply(op, to: owner.uuidString.lowercased())
+            guard queueRevision == revision, container.chatManager.currentConversationId == owner else { return }
+            queueBusy = false
+            guard let result else { queueFailed = true; return }
+            queuedMessages = result.queuedMessages
+            onComplete(result)
         }
     }
 
     private func enqueueCurrentDraft() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, container.chatManager.currentConversationId != nil else { return }
-        inputText = ""
-        mutateQueue { try $0.enqueueConversationMessage(conversationID: $1, content: trimmed, mode: "queue") }
+        guard !trimmed.isEmpty else { return }
+        let ticket = composerDrafts.textSubmissionTicket()
+        mutateQueue(.enqueue(trimmed)) { _ in
+            composerDrafts.acknowledgeSubmittedText(ticket)
+            if !processingState.blocksInput { drainNextQueuedMessage() }
+        }
     }
 
     private func steerQueuedMessage(_ item: AppleQueuedMessageItem) {
-        let wasRunning = processingState.blocksInput
         NolaHaptics.selection()
-        mutateQueue({ try $0.steerQueuedMessageNow(conversationID: $1, itemID: item.id) }) { _ in
-            if wasRunning {
-                stopGeneration()
-                Task { @MainActor in
-                    for _ in 0..<40 where processingState.blocksInput { try? await Task.sleep(for: .milliseconds(50)) }
-                    if !processingState.blocksInput && !queuedMessages.isEmpty { drainNextQueuedMessage() }
-                }
+        mutateQueue(.steer(item.id)) { response in
+            if processingState.blocksInput {
+                if !response.cancelledActiveRun { stopGeneration() }
             } else { drainNextQueuedMessage() }
         }
     }
 
     private func removeQueuedMessage(_ item: AppleQueuedMessageItem) {
-        let shouldRestore = inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        mutateQueue({ try $0.removeQueuedMessage(conversationID: $1, itemID: item.id) }) { _ in
-            if shouldRestore { inputText = item.content }
+        mutateQueue(.remove(item.id)) { response in
+            if response.removed && inputText.isEmpty { inputText = item.content }
         }
     }
 
     private func drainNextQueuedMessage() {
-        guard !isDrainingQueue, !queuedMessages.isEmpty, container.chatManager.currentConversationId != nil else { return }
-        isDrainingQueue = true
-        mutateQueue({ try $0.popNextQueuedMessage(conversationID: $1) }) { response in
-            defer { isDrainingQueue = false }
-            guard let next = response?.item, !next.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            inputText = next.content
-            Task { @MainActor in await Task.yield(); sendMessage() }
+        guard !queueBusy, !queueFailed, submittingQueueID == nil, !processingState.blocksInput,
+              queueOwner == container.chatManager.currentConversationId, let next = queuedMessages.first else { return }
+        sendMessage(skipSlashCommands: true, queued: next)
+    }
+
+    private func acknowledgeQueueItem(_ item: AppleQueuedMessageItem, owner: UUID, runtime: AppleConversationQueue) {
+        Task { @MainActor in
+            let result = try? await runtime.apply(.remove(item.id), to: owner.uuidString.lowercased())
+            guard owner == container.chatManager.currentConversationId, queueOwner == owner else { return }
+            submittingQueueID = nil
+            if let result { queuedMessages = result.queuedMessages } else { queueFailed = true }
         }
     }
 
@@ -3356,7 +3393,7 @@ struct ChatView: View {
         }
     }
 
-    private func sendMessage(skipSlashCommands: Bool = false) {
+    private func sendMessage(skipSlashCommands: Bool = false, queued: AppleQueuedMessageItem? = nil) {
         if !skipSlashCommands, executeComposerCommand() { return }
         guard !processingState.blocksInput else { return }
         errorPresentation.clear()
@@ -3376,16 +3413,16 @@ struct ChatView: View {
         expertSendError = nil
         let selectedExpertSourceEpoch = expertRemoteSource?.epoch
         let selectedExperts: [AppleMainExpertSelectionEntry]
-        do { selectedExperts = try capturedMainExperts() }
+        do { selectedExperts = queued == nil ? try capturedMainExperts() : [] }
         catch { expertSendError = error.localizedDescription; return }
-        let mentionSegments = AppleDraftMention.segments(composerDrafts.current.mentions, in: inputText)
+        let mentionSegments = queued == nil ? AppleDraftMention.segments(composerDrafts.current.mentions, in: inputText) : nil
         if !selectedExperts.isEmpty, pendingAttachments.isEmpty,
            mentionSegments?.segments.contains(where: { $0.agentID == nil && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) != true {
             expertSendError = String(localized: "Write what you want the expert to do.")
             return
         }
-        let typedMessage = mentionSegments == nil ? inputText.trimmingCharacters(in: .whitespacesAndNewlines) : inputText
-        let attachmentsToSend = pendingAttachments
+        let typedMessage = queued?.content ?? (mentionSegments == nil ? inputText.trimmingCharacters(in: .whitespacesAndNewlines) : inputText)
+        let attachmentsToSend = queued == nil ? pendingAttachments : []
         guard !isImportingAttachments else { return }
         guard !typedMessage.isEmpty || !attachmentsToSend.isEmpty else { return }
         if container.chatManager.currentConversationId == nil, !restoreUnsentConfiguration() { return }
@@ -3411,9 +3448,18 @@ struct ChatView: View {
 
         let prepared: SendConversationTurnUseCase.Prepared
         do {
-            prepared = try container.chatManager.submissionUseCase.prepare(
-                initialParameters: container.chatManager.currentConversationId == nil ? composerDrafts.current.configuration?.parameters : nil,
-                drafts: &composerDrafts)
+            if let queued, let owner = queueOwner {
+                // The Core queue owns this text until admission. Leave the editor's CAS ticket untouched.
+                var submission = ConversationComposerDraftStore()
+                submission.select(owner)
+                submission.current.text = queued.content
+                prepared = try container.chatManager.submissionUseCase.prepare(initialParameters: nil, drafts: &submission)
+                submittingQueueID = queued.id
+            } else {
+                prepared = try container.chatManager.submissionUseCase.prepare(
+                    initialParameters: container.chatManager.currentConversationId == nil ? composerDrafts.current.configuration?.parameters : nil,
+                    drafts: &composerDrafts)
+            }
         } catch { attachmentImportMessage = error.localizedDescription; return }
         // Keep the keyboard dismissed when the editor becomes editable again.
         composerFocused = false
@@ -3431,8 +3477,10 @@ struct ChatView: View {
         let submittedAttachments = attachmentsToSend
         let submittedMentions = composerDrafts.current.mentions
 
-        inputText = ""
-        pendingAttachments = []
+        if queued == nil {
+            inputText = ""
+            pendingAttachments = []
+        }
         attachmentImportMessage = nil
         messages.append(ChatMessage(
             id: userMessageId,
@@ -3462,13 +3510,16 @@ struct ChatView: View {
             hybridCalendarEnabled ? "calendar" : nil,
         ].compactMap { $0 })
 
+        let queue = queued == nil ? nil : conversationQueue
         container.chatManager.submissionUseCase.start(prepared, input: .init(
             prompt: promptMessage, displayText: userMessage, metadata: userAttachmentMeta,
             attachments: ChatAttachmentDraft.modelAttachments(for: attachmentsToSend),
             responseStyle: selectedResponseStyle, retrievalEnabled: enableRetrieval,
             preferredHostID: container.chatManager.preferredNativeAppHostId,
             hybridToolsEnabled: hybridSurfaceActive, hybridCapabilities: capabilities, selectedExperts: selectedExperts, expertMentions: mentionSegments, expertSelectionSourceEpoch: selectedExpertSourceEpoch),
-            observers: [responseStateCancellable].compactMap { $0 }) { result in
+            observers: [responseStateCancellable].compactMap { $0 }, onCommit: {
+                if let queued, let queue { acknowledgeQueueItem(queued, owner: conversationId, runtime: queue) }
+            }) { result in
             // Completion below applies final state synchronously. Cancel any queued
             // intermediate frame first so it cannot overwrite the result/error.
             responseStateCancellable?.cancel()
@@ -3516,6 +3567,10 @@ struct ChatView: View {
 
                 loadConversationState(for: container.chatManager.currentConversationId)
             } catch {
+                if let queued, submittingQueueID == queued.id {
+                    submittingQueueID = nil
+                    queueFailed = true
+                }
                 if error is CancellationError {
                     let hasPartial = !execution.currentResponse.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || !execution.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3542,7 +3597,7 @@ struct ChatView: View {
                 }
                 if case IOSLocalRunAdmissionError.blocked(let owner, let run) = error {
                     do {
-                        _ = try composerDrafts.restoreRejectedSubmission(prepared.draft, conversationID: conversationId)
+                        if queued == nil { _ = try composerDrafts.restoreRejectedSubmission(prepared.draft, conversationID: conversationId) }
                     } catch { attachmentImportMessage = error.localizedDescription }
                     submittedTurns.removeValue(forKey: conversationId)
                     if container.chatManager.currentConversationId == owner {
@@ -3580,7 +3635,7 @@ struct ChatView: View {
                     messages.removeAll { $0.id == userMessageId || $0.id == assistantMessageId }
                     submittedTurns.removeValue(forKey: conversationId)
                     if container.chatManager.currentConversationId == conversationId {
-                        if inputText.isEmpty && pendingAttachments.isEmpty {
+                        if queued == nil && inputText.isEmpty && pendingAttachments.isEmpty {
                             inputText = submittedInputText
                             pendingAttachments = submittedAttachments
                             composerDrafts.current.mentions = submittedMentions
@@ -4090,7 +4145,7 @@ struct ChatView: View {
         selectedExternalModelID = ""
         selectedReasoningEffort = ""
         currentHostModelOverride = nil
-        if let convId {
+        if let convId, (selectedModel ?? container.chatManager.getCurrentModel())?.isWebBackend != true {
             let runtime = container.applicationRuntime
             Task { @MainActor in
                 guard let localSnap = try? await runtime.conversationRuntimeSnapshotAsync(conversationID: convId.uuidString),

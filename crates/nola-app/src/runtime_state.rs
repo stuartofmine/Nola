@@ -7,7 +7,7 @@
 
 use crate::json_args::JsonValueExt;
 use nola_engine::{
-    is_plan_mode, BackgroundTaskSummary, ConversationControlState, ConversationRuntime,
+    planning::decode_plan_mode, BackgroundTaskSummary, ConversationControlState, ConversationRuntime,
     ConversationSnapshot,
 };
 use nola_engine::conversation_title::{first_title, read_settings};
@@ -16,6 +16,13 @@ use nola_types::{now_ms, PermissionProfile};
 use serde_json::{json, Value};
 
 use crate::web_api::session_meta_key;
+
+pub(crate) fn parse_execution_backend(value: &Value) -> Option<&'static str> {
+    match value.as_str()?.trim() {
+        "nola-v2" => Some("nola"),
+        id => nola_types::canonical_execution_backend_id(id),
+    }
+}
 
 pub fn session_draft_key(conversation_id: &str) -> String {
     format!("session_draft:{conversation_id}")
@@ -34,16 +41,6 @@ pub fn normalize_reasoning_effort(raw: Option<&str>) -> Option<String> {
         "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" => Some(trimmed),
         _ => None,
     }
-}
-
-fn conversation_projection_sequence(store: &Store, conversation_id: &str) -> u64 {
-    let raw = store
-        .latest_event_sequence(conversation_id)
-        .unwrap_or(0)
-        .max(0) as u64;
-    let proj_scope = Store::conversation_projection_scope(conversation_id);
-    let proj = store.latest_event_sequence(&proj_scope).unwrap_or(0).max(0) as u64;
-    raw.max(proj)
 }
 
 /// The stored profile owns a running turn. An older client can supply the
@@ -113,16 +110,19 @@ pub fn load_conversation_control_state(
 ) -> ConversationControlState {
     let conversation_id_owned = crate::daemon::resolve_canonical_session_id(store, conversation_id);
     let conversation_id = conversation_id_owned.as_str();
-    let draft_kv = store
-        .get_kv(&session_draft_key(conversation_id))
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
-    let meta_kv = store
-        .get_kv(&session_meta_key(conversation_id))
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
+    store.with_read_snapshot(|snapshot| read_control(snapshot, conversation_id))
+        .unwrap_or_else(|_| ConversationControlState {
+            permission_profile: PermissionProfile::Cautious.as_canonical_str().to_owned(),
+            ..ConversationControlState::default()
+        })
+}
+
+fn read_control(
+    store: &nola_store::db::StoreSnapshot<'_>,
+    conversation_id: &str,
+) -> Result<ConversationControlState, nola_store::StoreError> {
+    let draft_kv = store.get_kv(&session_draft_key(conversation_id))?.unwrap_or_default();
+    let meta_kv = store.get_kv(&session_meta_key(conversation_id))?.unwrap_or_default();
 
     let draft_text = draft_kv.str_or(&["draft_text"], "").to_string();
     let draft_attachments = draft_kv
@@ -148,20 +148,21 @@ pub fn load_conversation_control_state(
             .or_else(|| meta_kv.str_non_empty(&["reasoningEffort", "reasoning_effort"])),
     );
     let persisted_cursor = draft_kv.u64_any(&["projection_cursor"]).unwrap_or(0);
-    let live_seq = conversation_projection_sequence(store, conversation_id);
+    let projection = Store::conversation_projection_scope(conversation_id);
+    let live_seq = store.latest_event_sequence(conversation_id)?
+        .max(store.latest_event_sequence(&projection)?).max(0) as u64;
     let updated_at_ms = draft_kv.i64_any(&["updated_at_ms"]).unwrap_or(0);
 
-    let permission_profile = store
-        .with_kv_snapshot(|get| stored_permission(get, conversation_id))
-        .unwrap_or(Some(PermissionProfile::Cautious))
-        .unwrap_or_else(|| crate::web_api::global_default_permission_profile(store))
-        .as_canonical_str()
-        .to_owned();
-    let plan_mode = is_plan_mode(store, conversation_id);
+    let permission_profile = match stored_permission(&|key| store.get_kv(key), conversation_id) {
+        Ok(Some(profile)) => profile,
+        Ok(None) => crate::web_api::permission_from_settings(store.get_kv("agent_settings")?),
+        Err(_) => PermissionProfile::Cautious,
+    }.as_canonical_str().to_owned();
+    let plan_mode = decode_plan_mode(store.get_kv(&format!("plan_mode:{conversation_id}"))?);
 
     let active_toolset_ids = nola_engine::toolsets::conversation_toolset_ids(&draft_kv, &meta_kv);
 
-    ConversationControlState {
+    Ok(ConversationControlState {
         draft_text,
         draft_attachments,
         draft_experts: draft_kv["draft_experts"]
@@ -175,7 +176,7 @@ pub fn load_conversation_control_state(
         reasoning_effort,
         active_toolset_ids,
         updated_at_ms,
-    }
+    })
 }
 
 /// The status badge is localized by each client. Do not duplicate the engine's
@@ -710,6 +711,12 @@ pub(crate) fn configure_with_settings(
         if let Some(pin) = pinned {
             meta["isPinned"] = json!(pin);
         }
+        if let Some(backend) = body.get("executionBackend").or_else(|| body.get("execution_backend")) {
+            let backend = parse_execution_backend(backend)
+                .ok_or_else(|| abort("invalid_argument", "invalid execution_backend".into()))?;
+            meta["executionBackend"] = json!(backend);
+            if let Some(fields) = meta.as_object_mut() { fields.remove("execution_backend"); }
+        }
         if let Some(source) = body.str_any(&["selectedModelSource"]) {
             session.model_connection = (!source.is_empty()).then(|| source.to_owned());
         }
@@ -754,6 +761,7 @@ pub(crate) fn configure_with_settings(
         }
         let settings_changed = is_native && body["pinOnly"] != true
             || patch != json!({})
+            || body.get("executionBackend").is_some() || body.get("execution_backend").is_some()
             || body.get("selectedModelSource").is_some()
             || body.get("knowledge").is_some();
         let revision =

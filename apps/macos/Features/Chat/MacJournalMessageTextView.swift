@@ -2480,6 +2480,9 @@ private struct MacJournalTextPreview: View {
                       !projection.presentation.isComplete {
                 MacAssistantPresentationView(nodes: projection.presentation.renderedTextNodes,
                     animateNewNodes: projection.hasStreamed, contentIsFinal: projection.presentation.isComplete,
+                    // A batch arriving mid-gesture should not start a separate
+                    // 60 Hz reveal for every newly mounted paragraph.
+                    animatesInitialContent: !MacTranscriptScrollActivity.isScrolling(in: reference.cursor.identity.conversation_id),
                     previouslyRevealedNodeIDs: state.revealedNodeIDs,
                     mutableNodeID: projection.presentation.mutableTextNode?.id)
             } else if presentation == .markdown {

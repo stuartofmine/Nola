@@ -1516,10 +1516,10 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "conversation_queue_enqueue" => {
             let rt = crate::shared_conversation_runtime();
-            let conv_id = req_conv_param(args)?;
+            let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
             let content = args.req_str_non_empty(&["content", "text", "message"], "invalid_params", "missing content")?;
             let mode = args.str_or(&["mode"], "queue");
-            match rt.enqueue_message(conv_id, content.to_string(), mode) {
+            match rt.enqueue_message(&conv_id, content.to_string(), mode) {
                 Ok((item, queued_messages, cancelled_active)) => Ok(json!({
                     "ok": true, "item": item, "queued_messages": queued_messages, "cancelled_active": cancelled_active
                 })),
@@ -1528,9 +1528,9 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "conversation_queue_steer_now" => {
             let rt = crate::shared_conversation_runtime();
-            let conv_id = req_conv_param(args)?;
+            let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
             let item_id = args.req_str_non_empty(&["item_id", "itemId", "id"], "invalid_params", "missing item_id")?;
-            match rt.steer_queued_message_now(conv_id, item_id) {
+            match rt.steer_queued_message_now(&conv_id, item_id) {
                 Some((item, queued_messages, cancelled_active)) => Ok(json!({
                     "ok": true, "item": item, "queued_messages": queued_messages, "cancelled_active": cancelled_active
                 })),
@@ -1539,15 +1539,15 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
         }
         "conversation_queue_remove" => {
             let rt = crate::shared_conversation_runtime();
-            let conv_id = req_conv_param(args)?;
+            let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
             let item_id = args.req_str_non_empty(&["item_id", "itemId", "id"], "invalid_params", "missing item_id")?;
-            let (removed, queued_messages) = rt.remove_queued_message(conv_id, item_id);
+            let (removed, queued_messages) = rt.remove_queued_message(&conv_id, item_id);
             Ok(json!({ "ok": true, "removed": removed, "queued_messages": queued_messages }))
         }
         "conversation_queue_pop" => {
             let rt = crate::shared_conversation_runtime();
-            let conv_id = req_conv_param(args)?;
-            let (item, queued_messages) = rt.pop_next_queued_message(conv_id);
+            let conv_id = resolve_canonical_session_id(store, req_conv_param(args)?);
+            let (item, queued_messages) = rt.pop_next_queued_message(&conv_id);
             Ok(json!({ "ok": true, "item": item, "queued_messages": queued_messages }))
         }
         "custom_tools_list" => Ok(json!({"ok": true, "tools": nola_modules::custom_tools::list_custom_tools(store).storage_err()?})),
@@ -2500,6 +2500,7 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
 
             let mut patch = json!({});
             for (field, aliases) in [
+                ("executionBackend", &["execution_backend", "executionBackend"][..]),
                 ("selectedModelSource", &["selected_model_source", "selectedModelSource", "model_connection", "connection_id"][..]),
                 ("selectedModelId", &["selected_model_id", "selectedModelId", "model_id"][..]),
                 ("reasoningEffort", &["reasoning_effort", "reasoningEffort"][..]),

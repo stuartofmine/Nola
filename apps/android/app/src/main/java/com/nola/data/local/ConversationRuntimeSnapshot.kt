@@ -175,6 +175,7 @@ data class ConversationQueueResponse(
     val item: QueuedMessageItem? = null,
     val queuedMessages: List<QueuedMessageItem> = emptyList(),
     val cancelledActiveRun: Boolean = false,
+    val removed: Boolean = false,
 )
 
 data class ConversationRuntimeSnapshot(
@@ -383,7 +384,8 @@ internal object ConversationRuntimeSnapshotDecoder {
         return ConversationQueueResponse(
             item = item,
             queuedMessages = decodeQueuedMessages(obj["queued_messages"]),
-            cancelledActiveRun = obj.bool("cancelled_active_run") ?: false,
+            cancelledActiveRun = obj.bool("cancelled_active") ?: obj.bool("cancelled_active_run") ?: false,
+            removed = obj.bool("removed") ?: false,
         )
     }
 

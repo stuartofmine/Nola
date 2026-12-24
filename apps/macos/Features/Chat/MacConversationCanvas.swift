@@ -81,6 +81,14 @@ struct MacConversationCanvas: View {
         _composerActions = State(initialValue: MacComposerActionSink { action in
             switch action {
             case .updateDraft(let cid, let draft): model.setDraft(draft, conversationID: cid); return true
+            case .replaceDraft(let cid, let expected, let value):
+                guard model.selectedConversationID == cid, model.draft == expected else { return false }
+                model.setDraft(value, conversationID: cid)
+                return true
+            case .submitQueued(let cid, let text, let accepted):
+                guard model.submitQueuedText(text, conversationID: cid, accepted: accepted) else { return false }
+                scrollTrigger.token &+= 1
+                return true
             case .submit(let cid):
                 guard model.selectedConversationID == cid, model.selectedComposerState.canSend else { return false }
                 if let prefix = consumeQuoteForSend?(cid), !prefix.isEmpty {
@@ -384,7 +392,8 @@ struct MacConversationCanvas: View {
         if !modelSetupRequired || !model.selectedMessages.isEmpty { modelControls }
         conversationControls
         MacComposerView(
-            toolsetRuntime: model.composerToolsetRuntime, state: model.selectedComposerState, actions: composerActions,
+            toolsetRuntime: model.composerToolsetRuntime, queueIsRemote: model.composerQueueIsRemote,
+            resolveQueue: { model.composerQueue() }, state: model.selectedComposerState, actions: composerActions,
             composerFocused: composerFocused, focusRequest: composerFocusRequest &+ localComposerFocusRequest,
             isModelConfigured: !modelSetupRequired, leadingControls: leadingComposerControls, trailingControls: trailingComposerControls,
             mentionCommand: handleComposerKey,

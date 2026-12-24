@@ -32,6 +32,7 @@
 
 <script lang="ts">
     import { onMount, tick } from 'svelte';
+    import { slide } from 'svelte/transition';
     import { locale, t } from '../lib/i18n';
     import { darkAppearance, toggleAppearance } from '../lib/appearance';
     import { api, ApiError, errorMessage, isAbortError } from '../lib/api';
@@ -58,7 +59,7 @@
         mergeV2ToolCall, extractPendingInteractionsFromSnapshot, fetchV2AgentRoomsDirectory, formatPermissionSummary,
         getV2Conversation, parseReplyAttribution, getV2ConversationConfiguration, getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot, getV2ExecutionBackendsUsage, isActiveConversationPhase, isActiveBackgroundTask,
-        enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage, popV2QueuedMessage,
+        enqueueV2ConversationMessage, steerV2QueuedMessageNow, removeV2QueuedMessage,
         listV2Conversations, listV2ModelChoices, listV2WorkspaceDirectories, loadV2MessagesWithUsage, messageRenderKey,
         normalizeV2PermissionProfile, normalizeV2ReasoningEffort, observeV2ConversationProgress, parseV2ExpertReplies,
         patchV2ConversationConfiguration, patchV2ConversationRuntimeState, reconcileCanonicalMessages, respondV2Permission,
@@ -217,7 +218,7 @@
         void getV2ConversationRuntimeSnapshot(convId)
             .then(snap => {
                 if (serial === generation && active?.conversationId === convId) {
-                    runtimeSnapshot = snap;
+                    applyRuntimeSnapshot(snap);
                 }
             })
             .catch(() => {});
@@ -271,32 +272,35 @@
     let surfaceCommitConversation = $state<string | null>(null);
     let streaming = $state(false);
     let queuedMessages = $state<V2QueuedMessageItem[]>([]);
-    let queueBusy = $state(false);
-    $effect(() => {
-        const snapQueue = runtimeSnapshot?.queued_messages;
-        if (Array.isArray(snapQueue) && runtimeSnapshot?.conversation_id === active?.conversationId) {
-            queuedMessages = snapQueue;
-        } else if (!active) {
-            queuedMessages = [];
-        }
-    });
+    let queueMutation = $state(false);
+    let admittingItem = $state<string | null>(null);
+    const queueBusy = $derived(queueMutation || admittingItem !== null);
+    function applyRuntimeSnapshot(snap: V2ConversationRuntimeSnapshot) {
+        if (snap.conversation_id !== active?.conversationId) return;
+        if (runtimeSnapshot && snap.revision < runtimeSnapshot.revision) return;
+        runtimeSnapshot = snap;
+        if (!queueBusy) queuedMessages = snap.queued_messages ?? [];
+    }
 
-    async function runQueueMutation(fn: (convId: string, expectedGen: number) => Promise<void>, ignoreNotFound = false) {
-        if (!active || queueBusy) return;
+    async function runQueueMutation(fn: (convId: string, expectedGen: number) => Promise<void>) {
+        if (!active || queueBusy || hydratingControls) return;
         const convId = active.conversationId, expectedGen = generation;
-        queueBusy = true;
+        queueMutation = true;
         try { await fn(convId, expectedGen); }
-        catch (cause) { const msg = errorMessage(cause); if (!ignoreNotFound || !/not[_\s]?found/i.test(msg)) error = msg; }
-        finally { queueBusy = false; }
+        catch (cause) { if (expectedGen === generation) error = errorMessage(cause); }
+        finally { if (expectedGen === generation) queueMutation = false; }
     }
 
     const enqueueActiveDraft = (mode: 'queue' | 'steer' = 'queue') => {
         const text = draft.trim();
         if (!text) return;
-        return runQueueMutation(async convId => {
+        const submitted = conversationDrafts.get(currentDraftKey());
+        return runQueueMutation(async (convId, serial) => {
             const res = await enqueueV2ConversationMessage(convId, text, mode);
-            if (active?.conversationId === convId) {
-                queuedMessages = res.queued_messages ?? []; draft = '';
+            if (isCurrentConversation(convId, serial)) {
+                queuedMessages = res.queued_messages ?? [];
+                if (conversationDrafts.get(convId) !== submitted || draft.trim() !== text) return;
+                draft = '';
                 saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
             }
         });
@@ -304,30 +308,29 @@
 
     const steerQueuedNow = (itemId: string) => runQueueMutation(async (convId, expectedGen) => {
         const res = await steerV2QueuedMessageNow(convId, itemId);
-        if (active?.conversationId !== convId) return;
+        if (!isCurrentConversation(convId, expectedGen)) return;
         queuedMessages = res.queued_messages ?? [];
         if (res.cancelled_active) cancellationNotice = 'chatPage.cancelPending';
-        else if (!streaming && !sending) { queueBusy = false; await drainNextQueuedMessage(convId, expectedGen); }
-    }, true);
+        else if (!streaming && !sending) { queueMutation = false; void drainNextQueuedMessage(convId, expectedGen); }
+    });
 
-    const removeQueuedItem = (itemId: string, restoreText?: string) => runQueueMutation(async convId => {
+    const removeQueuedItem = (itemId: string, restoreText?: string) => runQueueMutation(async (convId, expectedGen) => {
         const res = await removeV2QueuedMessage(convId, itemId);
-        if (active?.conversationId !== convId) return;
+        if (!isCurrentConversation(convId, expectedGen)) return;
         queuedMessages = res.queued_messages ?? [];
-        if (restoreText && !draft.trim()) { draft = restoreText; saveDraftForKey(currentDraftKey()); composerEl?.focus(); }
+        if (res.removed && restoreText && !draft.trim()) { draft = restoreText; saveDraftForKey(currentDraftKey()); composerEl?.focus(); }
     });
 
     async function drainNextQueuedMessage(convId: string, expectedGen: number) {
-        if (expectedGen !== generation || active?.conversationId !== convId || streaming || sending) return;
+        if (!isCurrentConversation(convId, expectedGen) || streaming || sending || queueBusy || hydratingControls) return;
+        const next = queuedMessages[0];
+        if (!next) return;
+        admittingItem = next.id;
         try {
-            const res = await popV2QueuedMessage(convId);
-            if (expectedGen !== generation || active?.conversationId !== convId) return;
-            queuedMessages = res.queued_messages ?? [];
-            if (res.item?.content?.trim()) {
-                await sendPrompt(res.item.content, []);
-            }
-        } catch {
-            // Non-fatal; queued items stay in Core runtime until next refresh.
+            // Retain the Core item through admission. Never borrow the live editor for queued text.
+            await sendPrompt(next.content, [], undefined, { preserveDraft: true, queueItemId: next.id });
+        } finally {
+            if (expectedGen === generation && admittingItem === next.id) admittingItem = null;
         }
     }
     let lastCompositionEndMs = 0;
@@ -471,24 +474,62 @@
     });
 
     // Interactive prompts (FIFO queues) & submitting locks
-    let pendingPermissions = $state<V2PermissionPrompt[]>([]);
+    type Prompt = { requestId: string; permission?: V2PermissionPrompt; question?: V2UserQuestion };
+    let prompts = $state<Prompt[]>([]);
     let permissionSubmitting = $state(false);
-    let pendingQuestions = $state<V2UserQuestion[]>([]);
     let questionSubmitting = $state(false);
     let questionAnswerDraft = $state('');
 
     function clearPendingInteractions() {
-        pendingPermissions = [];
+        prompts = [];
         permissionSubmitting = false;
-        pendingQuestions = [];
         questionSubmitting = false;
         questionAnswerDraft = '';
     }
-    function enqueueQuestion(q: V2UserQuestion) {
-        const wasEmpty = pendingQuestions.length === 0;
-        pendingQuestions = enqueueByRequestId(pendingQuestions, q);
-        if (wasEmpty) questionAnswerDraft = '';
+    function enqueuePermission(permission: V2PermissionPrompt) {
+        prompts = enqueueByRequestId(prompts, { requestId: permission.requestId, permission });
     }
+    function enqueueQuestion(question: V2UserQuestion) {
+        prompts = enqueueByRequestId(prompts, { requestId: question.requestId, question });
+    }
+    function resolvePrompt(id: string) {
+        if (prompts[0]?.requestId === id) questionAnswerDraft = '';
+        prompts = dequeueByRequestId(prompts, id);
+    }
+    function restorePrompts(snapshot: V2ConversationRuntimeSnapshot) {
+        const { permissions, questions } = extractPendingInteractionsFromSnapshot(snapshot);
+        const ordered = snapshot.pending_interactions.map(({ request_id: requestId }) => ({
+            requestId, permission: permissions.find(p => p.requestId === requestId),
+            question: questions.find(q => q.requestId === requestId),
+        }));
+        if (ordered[0]?.requestId !== prompts[0]?.requestId) questionAnswerDraft = '';
+        prompts = ordered;
+    }
+
+    // Device requests are completed out of band. Retain their FIFO slot until
+    // the Host confirms a different head, including after a reconnect.
+    $effect(() => {
+        const head = prompts[0], id = active?.conversationId, serial = generation;
+        if (!id || !head || head.permission || head.question) return;
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout>;
+        const check = async () => {
+            try {
+                const snap = await getV2ConversationRuntimeSnapshot(id, controller.signal);
+                if (controller.signal.aborted || !isCurrentConversation(id, serial) || prompts[0] !== head) return;
+                if (snap.pending_interactions[0]?.request_id !== head.requestId) {
+                    restorePrompts(snap);
+                    return;
+                }
+            } catch (cause) {
+                if (controller.signal.aborted) return;
+                error = errorMessage(cause);
+            }
+            timer = setTimeout(check, 1500);
+        };
+        timer = setTimeout(check, 500);
+        return () => { clearTimeout(timer); controller.abort(); };
+    });
 
     // Inline Edit & Resend confirmation
     let confirmEditIndex = $state<number | null>(null);
@@ -721,8 +762,8 @@
         });
     });
 
-    const pendingPermission = $derived(pendingPermissions[0] ?? null);
-    const pendingQuestion = $derived(pendingQuestions[0] ?? null);
+    const pendingPermission = $derived(prompts[0]?.permission ?? null);
+    const pendingQuestion = $derived(prompts[0]?.question ?? null);
     const permissionSummary = $derived(pendingPermission ? formatPermissionSummary(pendingPermission) : null);
 
     const formattedError = $derived(error ? formatDisplayError(error) : '');
@@ -751,6 +792,7 @@
     const NEW_DRAFT_STORAGE_KEY = 'nola:pending-draft:' + NEW_DRAFT_KEY;
     const draftSyncTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: (keepalive?: boolean) => void }>();
     let newDraftTimer: { timer: ReturnType<typeof setTimeout>; flush: () => void } | null = null;
+    const dirtyDrafts = new Set<string>();
     const draftWrites = new Map<string, Promise<void>>();
     const draftSyncedMetaSigs = new Map<string, { attSig: string; expSig: string }>();
     const draftWriteControllers = new Map<string, AbortController>();
@@ -824,6 +866,7 @@
             return;
         }
 
+        dirtyDrafts.add(key);
         cancelDraftSyncTimer(key);
         const push = (keepalive = false) => {
             let controller = draftWriteControllers.get(key);
@@ -835,8 +878,8 @@
             const save = async () => {
                 if (signal.aborted) return;
                 try {
-                    const attSig = draft_attachments.map(a => `${a.name}:${a.mimeType}:${a.dataUrl?.length ?? 0}`).join('|');
-                    const expSig = draft_experts.map(e => e.id).join('|');
+                    const attSig = JSON.stringify(draft_attachments);
+                    const expSig = JSON.stringify(draft_experts);
                     const prevMeta = draftSyncedMetaSigs.get(key);
                     const patch: { draft_text: string; draft_attachments?: V2Attachment[]; draft_experts?: V2Expert[] } = { draft_text: text };
                     if (!prevMeta || prevMeta.attSig !== attSig) patch.draft_attachments = draft_attachments;
@@ -845,7 +888,10 @@
                     if (signal.aborted) return;
                     draftSyncedMetaSigs.set(key, { attSig, expSig });
                     const entry = conversationDrafts.get(key);
-                    if (entry && snap.control?.updated_at_ms) entry.updatedAtMs = snap.control.updated_at_ms;
+                    if (entry === staged) {
+                        dirtyDrafts.delete(key);
+                        if (entry && snap.control?.updated_at_ms) entry.updatedAtMs = snap.control.updated_at_ms;
+                    }
                 } catch (cause) {
                     if (!signal.aborted && !isAbortError(cause) && currentDraftKey() === key) error = errorMessage(cause);
                 }
@@ -1529,10 +1575,10 @@
             onPermissionRequested: prompt => {
                 if (serial !== generation) return;
                 flushDeltas();
-                pendingPermissions = enqueueByRequestId(pendingPermissions, prompt);
+                enqueuePermission(prompt);
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
-            onPermissionResolved: requestId => { if (serial === generation) pendingPermissions = dequeueByRequestId(pendingPermissions, requestId); },
+            onPermissionResolved: requestId => { if (serial === generation) resolvePrompt(requestId); },
             onUserQuestion: question => {
                 if (serial !== generation) return;
                 flushDeltas(); enqueueQuestion(question);
@@ -1540,13 +1586,12 @@
             },
             onUserQuestionResolved: requestId => {
                 if (serial !== generation) return;
-                const wasCurrent = pendingQuestions[0]?.requestId === requestId;
-                pendingQuestions = dequeueByRequestId(pendingQuestions, requestId);
-                if (wasCurrent) questionAnswerDraft = '';
+                resolvePrompt(requestId);
             },
             onDeviceToolRequest: request => {
                 if (serial !== generation) return;
                 flushDeltas();
+                prompts = enqueueByRequestId(prompts, { requestId: request.requestId });
                 updateMessage(m => ({ ...m, toolCalls: mergeV2ToolCall(m.toolCalls ?? [], { callId: request.requestId, name: request.toolName, arguments: request.arguments, status: 'running' }) }));
                 if (scrollOnToolAndInteraction) void scrollToBottom(false);
             },
@@ -1590,7 +1635,7 @@
         try {
             const obs = await observeV2ConversationProgress(convId);
             if (!isCurrentConversation(convId, serial)) return;
-            if (obs.pendingPermission) pendingPermissions = enqueueByRequestId(pendingPermissions, obs.pendingPermission);
+            if (obs.pendingPermission) enqueuePermission(obs.pendingPermission);
             if (obs.pendingQuestion) enqueueQuestion(obs.pendingQuestion);
             if (!obs.active) {
                 if (streaming || messages.some(m => m.streaming || m.toolCalls?.some(tc => tc.status === 'running'))) {
@@ -1633,11 +1678,12 @@
                             toolCalls: snap.toolCalls?.length ? snap.toolCalls : m.toolCalls,
                         }));
                         if (snap.pendingPermission !== undefined) {
-                            pendingPermissions = snap.pendingPermission ? enqueueByRequestId(pendingPermissions, snap.pendingPermission) : [];
+                            if (snap.pendingPermission) enqueuePermission(snap.pendingPermission);
+                            else prompts = prompts.filter(p => !p.permission);
                         }
                         if (snap.pendingQuestion !== undefined) {
                             if (snap.pendingQuestion) enqueueQuestion(snap.pendingQuestion);
-                            else { pendingQuestions = []; questionAnswerDraft = ''; }
+                            else { prompts = prompts.filter(p => !p.question); questionAnswerDraft = ''; }
                         }
                         void scrollToBottom(false);
                     },
@@ -1669,10 +1715,8 @@
                 if (serial !== generation || controller.signal.aborted) return;
                 const snapshot = await getV2ConversationRuntimeSnapshot(convId);
                 if (serial !== generation || controller.signal.aborted) return;
-                runtimeSnapshot = snapshot;
-                const pending = extractPendingInteractionsFromSnapshot(snapshot);
-                pendingPermissions = pending.permissions; pendingQuestions = pending.questions;
-                if (!pending.questions.length) questionAnswerDraft = '';
+                applyRuntimeSnapshot(snapshot);
+                restorePrompts(snapshot);
                 if (isActiveConversationPhase(snapshot.phase)) queueObservation(convId, serial, 0);
                 else {
                     liveStream.flushDeltas();
@@ -1840,7 +1884,7 @@
         try {
             const snap = await patchV2ConversationRuntimeState(targetId, { permission_profile: normalized });
             if (active?.conversationId === targetId) {
-                runtimeSnapshot = snap; permissionProfile = snap.control.permission_profile;
+                applyRuntimeSnapshot(snap); permissionProfile = snap.control.permission_profile;
                 if (snap.control.reasoning_effort !== undefined) reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
                 pushToast(t($locale, streaming ? 'chatPermissionMode.active' : 'chatPermissionMode.saved'), 'info');
             }
@@ -1856,6 +1900,37 @@
         return choice.source === 'local' ? 'local' : (choice.endpointId || '');
     }
 
+    let modelSaving = $state(false);
+    let hydratingControls = $state(false);
+
+    async function selectBackend(backend: string, model?: string) {
+        if (modelSaving) return;
+        const previous = { backend: selectedExecutionBackend, model: selectedExternalModelId, effort: reasoningEffort };
+        if (backend !== selectedExecutionBackend) applyBackendPrefs(backend, true);
+        if (model !== undefined) selectedExternalModelId = model;
+        if (!active) return;
+        const id = active.conversationId, serial = generation;
+        const selected = backend === 'nola' ? selectedModelId : selectedExternalModelId;
+        const source = backend === 'nola' ? resolveModelSource(selected) : '';
+        modelSaving = true;
+        try {
+            await patchV2ConversationConfiguration(id, {
+                executionBackend: backend, selectedModelId: selected, selectedModelSource: source,
+            });
+            if (isCurrentConversation(id, serial)) {
+                active = { ...active, executionBackend: backend, selectedModelId: selected, selectedModelSource: source };
+            }
+        } catch (cause) {
+            if (!isCurrentConversation(id, serial)) return;
+            selectedExecutionBackend = previous.backend;
+            selectedExternalModelId = previous.model;
+            reasoningEffort = previous.effort;
+            error = errorMessage(cause);
+        } finally {
+            if (serial === generation) modelSaving = false;
+        }
+    }
+
     async function handleModelChange(nextModelId: string) {
         const prevModelId = selectedModelId;
         selectedModelId = nextModelId;
@@ -1863,7 +1938,7 @@
         if (!active) return;
         const targetId = active.conversationId;
         try {
-            await patchV2ConversationConfiguration(targetId, { selectedModelId: nextModelId, selectedModelSource: nextModelSource });
+            await patchV2ConversationConfiguration(targetId, { executionBackend: 'nola', selectedModelId: nextModelId, selectedModelSource: nextModelSource });
             if (active?.conversationId === targetId && selectedModelId === nextModelId) {
                 active = { ...active, selectedModelId: nextModelId, selectedModelSource: nextModelSource };
             }
@@ -1880,7 +1955,7 @@
         try {
             const snap = await patchV2ConversationRuntimeState(targetId, { reasoning_effort: normalized });
             if (active?.conversationId === targetId) {
-                runtimeSnapshot = snap; permissionProfile = snap.control.permission_profile;
+                applyRuntimeSnapshot(snap); permissionProfile = snap.control.permission_profile;
                 reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
             }
         } catch (cause) {
@@ -1996,6 +2071,11 @@
             accessOpen = false;
         }
         ++generation;
+        modelSaving = false;
+        hydratingControls = false;
+        queueMutation = false;
+        admittingItem = null;
+        queuedMessages = [];
         clearTimeout(observeRetry);
         clearTimeout(loadingIndicatorTimer);
         showLoadingIndicator = false;
@@ -2022,6 +2102,7 @@
         leaveConversation();
         active = conv;
         if (conv === null) {
+            transcriptRevealed = true;
             messages = [];
         }
         reasoningOpenByMessage = {};
@@ -2067,7 +2148,7 @@
 
     async function createAndOpenFreshConversation(serial: number, preserveDraft: boolean) {
         const fresh = await createV2Conversation({
-            ...(selectedModelId ? { selectedModelId, selectedModelSource: resolveModelSource(selectedModelId) } : {}),
+            ...executionSelection(),
             permissionProfile: defaultPermissionProfile,
             reasoningEffort,
         });
@@ -2117,26 +2198,34 @@
     async function openConversation(conv: ChatConversation, preserveTab = false) {
         beginConversation(conv);
         const serial = generation;
+        hydratingControls = true;
+        permissionProfile = defaultPermissionProfile;
+        reasoningEffort = 'automatic';
+        const draftOwner = conv.conversationId;
+        const initialDraft = conversationDrafts.get(draftOwner);
+        const localWritePending = dirtyDrafts.has(draftOwner);
         isPinnedToBottom = true; lastScrollTop = 0;
-        const initialModel = conv.selectedModelId ?? '';
-        selectedModelId = initialModel;
         const restoredBackend = normalizeExecutionBackendId(conv.executionBackend);
+        const initialModel = restoredBackend === 'nola' ? conv.selectedModelId ?? '' : fallbackModelId(modelChoices);
+        selectedModelId = initialModel;
         selectedExecutionBackend = restoredBackend;
-        selectedExternalModelId = restoredBackend !== 'nola' ? (readWebPreferences().externalAgentDefaults?.[restoredBackend]?.modelId ?? '') : '';
+        selectedExternalModelId = restoredBackend !== 'nola' ? (conv.selectedModelId || readWebPreferences().externalAgentDefaults?.[restoredBackend]?.modelId || '') : '';
         if (!preserveTab) { contentTabs = selectContentTab(contentTabs, conversationTabKey); syncUrl(conv.conversationId, null); }
         else syncUrl(conv.conversationId);
 
         const cached = getCachedConversation(conv.conversationId);
-        transcriptRevealed = false;
+        transcriptRevealed = Boolean(cached);
         if (cached) {
             messages = cached.messages; sessionUsage = cached.usage; sessionContextBreakdown = cached.contextBreakdown;
             historyCursor = cached.beforeOrdinal; historySequence = cached.eventSequence;
             loading = false; showLoadingIndicator = false;
-            void scrollToBottom(true).then(() => {
-                if (serial === generation) transcriptRevealed = true;
-            });
+            void scrollToBottom(true);
         } else {
-            loading = true; showLoadingIndicator = true;
+            messages = [];
+            loading = true;
+            loadingIndicatorTimer = setTimeout(() => {
+                if (serial === generation && loading) showLoadingIndicator = true;
+            }, 150);
         }
         const loadController = new AbortController();
         conversationLoadController = loadController;
@@ -2150,7 +2239,9 @@
                 const page = await loadV2MessagesWithUsage(conv.conversationId, loadSignal);
                 if (serial !== generation || loadSignal.aborted || sending || streaming) return;
                 clearTimeout(loadingIndicatorTimer); showLoadingIndicator = false;
-                messages = page.messages; applyHistoryUsage(page);
+                if (cached) applyCanonicalMessages(page.messages);
+                else messages = page.messages;
+                applyHistoryUsage(page);
                 setCachedConversation(conv.conversationId, {
                     messages: page.messages, usage: page.usage, contextBreakdown: page.contextBreakdown ?? null,
                     beforeOrdinal: page.beforeOrdinal, eventSequence: page.eventSequence,
@@ -2169,12 +2260,12 @@
 
             const [cfgResult, runtimeResult] = await hydration;
             if (serial !== generation || loadSignal.aborted || sending || streaming) return;
-            if (cfgResult.status === 'fulfilled') {
+            if (runtimeResult.status === 'rejected' && cfgResult.status === 'fulfilled') {
                 permissionProfile = cfgResult.value.permissionProfile;
                 reasoningEffort = cfgResult.value.reasoningEffort;
                 hasPerConversationReasoningOverride = cfgResult.value.reasoningEffort !== 'automatic';
             }
-            if (selectedModelId === initialModel) {
+            if (restoredBackend === 'nola' && selectedExecutionBackend === 'nola' && selectedModelId === initialModel) {
                 selectedModelId = (runtimeResult.status === 'fulfilled' ? runtimeResult.value.control.model_override : null)
                     ?? (cfgResult.status === 'fulfilled' ? cfgResult.value.selectedModelId : null) ?? initialModel;
             }
@@ -2182,21 +2273,21 @@
             let shouldReconnect = false;
             if (runtimeResult.status === 'fulfilled') {
                 const snap = runtimeResult.value;
-                runtimeSnapshot = snap;
+                applyRuntimeSnapshot(snap);
                 if (snap.live_turn?.execution_backend) {
                     const liveBackend = normalizeExecutionBackendId(snap.live_turn.execution_backend);
                     selectedExecutionBackend = liveBackend;
                     selectedExternalModelId = liveBackend !== 'nola' && snap.live_turn.model ? snap.live_turn.model : liveBackend === 'nola' ? '' : selectedExternalModelId;
                 }
                 activeToolsetIds = [...(snap.control.active_toolset_ids ?? [])];
-                if (cfgResult.status === 'rejected') {
-                    permissionProfile = snap.control.permission_profile;
-                    reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
+                permissionProfile = snap.control.permission_profile;
+                reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
+                hasPerConversationReasoningOverride = reasoningEffort !== 'automatic';
+                restorePrompts(snap);
+                if (!localWritePending && !dirtyDrafts.has(draftOwner) && conversationDrafts.get(draftOwner) === initialDraft) {
+                    draftSyncedMetaSigs.delete(draftOwner);
+                    restoreRuntimeDraft(draftOwner, snap.control);
                 }
-                const extracted = extractPendingInteractionsFromSnapshot(snap);
-                for (const p of extracted.permissions) pendingPermissions = enqueueByRequestId(pendingPermissions, p);
-                for (const q of extracted.questions) pendingQuestions = enqueueByRequestId(pendingQuestions, q);
-                restoreRuntimeDraft(conv.conversationId, snap.control);
                 if (snap.control.plan_mode) {
                     conversationPlan = { ...conversationPlan, enabled: true };
                     void getV2ConversationPlan(conv.conversationId, loadSignal)
@@ -2225,13 +2316,16 @@
                 }
             }
             await scrollToBottom(false);
-            if (shouldReconnect) void reconnectActiveTurn(conv.conversationId, serial);
+            if (shouldReconnect && isCurrentConversation(conv.conversationId, serial)) void reconnectActiveTurn(conv.conversationId, serial);
         } catch (cause) {
             if (serial !== generation) return;
             error = errorMessage(cause);
         } finally {
             if (conversationLoadController === loadController) conversationLoadController = null;
-            if (serial === generation) loading = false;
+            if (serial === generation) {
+                loading = false;
+                hydratingControls = false;
+            }
         }
     }
 
@@ -2292,15 +2386,16 @@
         }
     }
 
+    function executionSelection() {
+        return selectedExecutionBackend === 'nola'
+            ? { selectedModelId, selectedModelSource: resolveModelSource(selectedModelId) }
+            : { executionBackend: selectedExecutionBackend, selectedModelId: selectedExternalModelId };
+    }
+
     async function ensureActiveConversation(serial?: number): Promise<ChatConversation | null> {
         if (active) return active;
         const created = await createV2Conversation({
-            ...(selectedModelId
-                ? {
-                      selectedModelId,
-                      selectedModelSource: resolveModelSource(selectedModelId),
-                  }
-                : {}),
+            ...executionSelection(),
             permissionProfile,
             reasoningEffort,
             ...(conversationWorkspacePath ? { workspace_root: conversationWorkspacePath } : {}),
@@ -2450,10 +2545,10 @@
         rawText: string,
         attached: V2Attachment[] = [],
         uiAction?: V2UiActionPayload,
-        options: { preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
+        options: { queueItemId?: string; preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
     ) {
         const preserveDraft = Boolean(options.preserveDraft);
-        if (!preserveDraft && importingFiles) return;
+        if (hydratingControls || modelSaving || (!preserveDraft && importingFiles)) return;
         const draftKeyBeforeSend = currentDraftKey();
         let text = rawText.trim();
         if ((!text && !attached.length && !uiAction) || toolsetSaving || streaming || cancelling || sending) return;
@@ -2466,6 +2561,7 @@
         conversationLoadController = null;
         sending = true;
         const serial = generation;
+        let queueAck: Promise<boolean> | undefined;
         let reconnectAfterSendConvId: string | null = null;
         try {
             error = '';
@@ -2479,7 +2575,7 @@
 
             // Core-converged CLI-style slash commands
             let resolvedPromptText = text;
-            if (!options.replacement && text.startsWith('/')) {
+            if (!options.queueItemId && !options.replacement && text.startsWith('/')) {
                 const lowerCommand = text.trim().toLowerCase();
                 if (lowerCommand === '/command' || lowerCommand === '/commands') {
                     draft = '/'; slashQuery = ''; slashHighlightIdx = 0; slashPickerOpen = true;
@@ -2539,7 +2635,7 @@
                 }
             }
             text = resolvedPromptText;
-            if (!options.replacement && text === '/compact' && active) {
+            if (!options.queueItemId && !options.replacement && text === '/compact' && active) {
                 const convId = active.conversationId;
                 try {
                     const res = await compactV2Conversation(convId);
@@ -2558,7 +2654,7 @@
                 }
                 return;
             }
-            if (!options.replacement && text === '/clear') {
+            if (!options.queueItemId && !options.replacement && text === '/clear') {
                 const hasUnsaved = attachments.length > 0 || selectedExperts.length > 0 || (draft.trim().length > 0 && draft.trim() !== '/clear');
                 if (!(await confirmDiscardDraftIfNeeded(hasUnsaved)) || serial !== generation) return;
                 try { await createAndOpenFreshConversation(serial, preserveDraft); }
@@ -2700,6 +2796,18 @@
                     {
                         onAccepted: () => {
                             acceptedByHost = true;
+                            if (options.queueItemId) {
+                                queueAck = removeV2QueuedMessage(sentConversationId, options.queueItemId).then(result => {
+                                    if (isCurrentConversation(sentConversationId, serial)) {
+                                        queuedMessages = result.queued_messages;
+                                        if (admittingItem === options.queueItemId) admittingItem = null;
+                                    }
+                                    return result.removed;
+                                }).catch(cause => {
+                                    if (isCurrentConversation(sentConversationId, serial)) error = errorMessage(cause);
+                                    return false;
+                                });
+                            }
                             if (options.replacement && isCurrentConversation(conv.conversationId, serial)) {
                                 confirmEditIndex = null;
                                 messages = messages.filter(m => (m.seq !== undefined && m.seq < options.replacement!.fromSeq) || m.id === userId || m.id === assistantId);
@@ -2767,7 +2875,7 @@
                     try {
                         const snap = await getV2ConversationRuntimeSnapshot(conv.conversationId);
                         if (serial !== generation) return;
-                        runtimeSnapshot = snap;
+                        applyRuntimeSnapshot(snap);
                         if (isActiveConversationPhase(snap.phase)) {
                             reconnectAfterSendConvId = conv.conversationId;
                         } else if (snap.phase === 'failed' && snap.last_error) {
@@ -2837,14 +2945,17 @@
         } finally {
             if (serial === generation) sending = false;
         }
+        const canDrain = !options.queueItemId || (queueAck && await queueAck);
+        if (serial === generation && admittingItem === options.queueItemId) admittingItem = null;
         if (reconnectAfterSendConvId && serial === generation && active?.conversationId === reconnectAfterSendConvId) {
             void reconnectActiveTurn(reconnectAfterSendConvId, serial);
-        } else if (serial === generation && active?.conversationId && queuedMessages.length > 0 && !streaming && !sending) {
-            void drainNextQueuedMessage(active.conversationId, serial);
+        } else if (canDrain && serial === generation && active?.conversationId && queuedMessages.length > 0 && !streaming && !sending) {
+            await drainNextQueuedMessage(active.conversationId, serial);
         }
     }
 
     async function send() {
+        if (hydratingControls || modelSaving) return;
         if ((streaming || cancelling) && active) {
             await enqueueActiveDraft('queue');
             return;
@@ -2874,17 +2985,21 @@
         if (kind === 'permission') permissionSubmitting = true;
         else questionSubmitting = true;
         error = '';
-        const dequeue = () => {
-            if (kind === 'permission') pendingPermissions = dequeueByRequestId(pendingPermissions, requestId);
-            else { pendingQuestions = dequeueByRequestId(pendingQuestions, requestId); questionAnswerDraft = ''; }
-        };
+        const dequeue = () => resolvePrompt(requestId);
         try {
             await sendFn(convId);
             if (isCurrentConversation(convId, serial)) dequeue();
         } catch (cause) {
             if (isCurrentConversation(convId, serial)) {
                 if (cause instanceof ApiError && [404, 409, 410].includes(cause.status)) {
-                    dequeue();
+                    try {
+                        const current = await getV2ConversationRuntimeSnapshot(convId);
+                        if (!isCurrentConversation(convId, serial)) return;
+                        restorePrompts(current);
+                    } catch (refreshError) {
+                        if (isCurrentConversation(convId, serial)) error = errorMessage(refreshError);
+                        return;
+                    }
                     setStatusNotice(t($locale, 'chatPermission.inactive'), 4000);
                 } else {
                     error = errorMessage(cause);
@@ -3117,22 +3232,11 @@
         nolaModels={modelChoices}
         {externalBackends}
         {enabledExternalModelIds}
-        disabled={streaming || loading}
-        onSelectExecutionBackend={backendId => applyBackendPrefs(backendId, true)}
+        disabled={streaming || loading || hydratingControls || modelSaving}
+        onSelectExecutionBackend={backend => void selectBackend(backend)}
         onSelectNolaModel={modelId => void handleModelChange(modelId)}
-        onSelectExternalModel={modelId => {
-            selectedExternalModelId = modelId;
-            if (activeConversationId) {
-                void patchConversationRuntimeState(activeConversationId, { model_override: modelId || null }).catch(() => {});
-            }
-        }}
-        onSelectExternalBackendAndModel={(backendId, modelId) => {
-            applyBackendPrefs(backendId, true);
-            selectedExternalModelId = modelId;
-            if (activeConversationId) {
-                void patchConversationRuntimeState(activeConversationId, { model_override: modelId || null }).catch(() => {});
-            }
-        }}
+        onSelectExternalModel={modelId => void selectBackend(selectedExecutionBackend, modelId)}
+        onSelectExternalBackendAndModel={(backend, modelId) => void selectBackend(backend, modelId)}
         onSelectReasoningEffort={effort => void handleReasoningEffortChange(effort)}
         onConfigureModels={() => openManagementTab('/models')}
     />
@@ -3270,6 +3374,8 @@
                         if (ev.type === 'deleted') {
                             cancelDraftWrites(ev.conversationId);
                             conversationDrafts.delete(ev.conversationId);
+                            dirtyDrafts.delete(ev.conversationId);
+                            draftSyncedMetaSigs.delete(ev.conversationId);
                             conversationMessageCache.delete(ev.conversationId);
                             if (ev.conversationId === active?.conversationId) {
                                 beginConversation(null);
@@ -3436,7 +3542,7 @@
                                     <label class="access-mode">
                                         {t($locale, 'chatSession.permission')}
                                         <select class="toolbar-select" aria-label={t($locale, 'chatSession.permission')}
-                                            value={permissionProfile} disabled={permissionSaving || loading}
+                                            value={permissionProfile} disabled={permissionSaving || loading || hydratingControls}
                                             onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}>
                                             <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
                                             <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
@@ -3451,7 +3557,7 @@
                                         {#if hasReadOnlySet}<small>{t($locale, 'customTools.readOnly')}</small>{/if}
                                     </summary>
                                     <button type="button" class="toolset-popover-item" class:selected={activeToolsetIds.length === 0}
-                                        aria-pressed={activeToolsetIds.length === 0} disabled={toolsetSaving || streaming || sending || loading}
+                                        aria-pressed={activeToolsetIds.length === 0} disabled={toolsetSaving || streaming || sending || loading || hydratingControls}
                                         onclick={() => { void updateActiveToolsets([]); accessOpen = false; }}>
                                         <span class="toolset-popover-title">{t($locale, 'customTools.inherit')}</span>
                                     </button>
@@ -3461,7 +3567,7 @@
                                         {#each availableToolsets as ts (ts.id)}
                                             {@const tsDesc = localizedChatToolset(ts, 'desc')}
                                             <button type="button" class="toolset-popover-item" class:selected={activeToolsetIds.includes(ts.id)}
-                                                aria-pressed={activeToolsetIds.includes(ts.id)} disabled={toolsetSaving || streaming || sending || loading}
+                                                aria-pressed={activeToolsetIds.includes(ts.id)} disabled={toolsetSaving || streaming || sending || loading || hydratingControls}
                                                 onclick={() => toggleConversationToolset(ts.id)}>
                                                 <span class="toolset-popover-row">
                                                     <span class="toolset-popover-title">{localizedChatToolset(ts, 'name')}</span>
@@ -3557,7 +3663,7 @@
                         bind:this={transcriptEl}
                         use:transcriptScrollListeners
                     >
-                        {#if (loading || showLoadingIndicator) && messages.length === 0}
+                        {#if showLoadingIndicator && messages.length === 0}
                             <div class="transcript-opening-loader" role="status" aria-live="polite">
                                 <span class="opening-loader-dot" aria-hidden="true"></span>
                                 <span>{t($locale, 'chatPage.loading')}</span>
@@ -3579,29 +3685,20 @@
                                 {/if}
                                 {#each messages as msg, msgIndex (messageRenderKey(msg))}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
-                                    {@const activeBotIdentity = activeConversation?.botId ? { id: activeConversation.botId, name: activeConversation.botName || 'Bot', avatarColor: activeConversation.botAvatarColor, avatarImage: activeConversation.botAvatarImage } : null}
+                                    {@const activeBotIdentity = active?.botId ? { id: active.botId, name: active.botName || 'Bot', avatarColor: active.botAvatarColor, avatarImage: active.botAvatarImage } : null}
                                     <ChatMessageItem {msg} {msgIndex} botIdentity={activeBotIdentity} activeError={msgIndex === messages.length - 1 ? error : ''} isLast={msgIndex === messages.length - 1} streaming={isStreamingMsg} liveTurn={isStreamingMsg ? (runtimeSnapshot?.live_turn ?? null) : null} sending={sending || streaming} copied={Boolean(copiedMessageIds[msg.id])} confirmingEdit={confirmEditIndex === msgIndex} reasoningOpen={isReasoningOpen(msg.id, false)} searchHighlighted={activeSearchMatchId === msg.id} resolveAccent={resolveExpertAccent} oncopy={copyMessage} onquote={quoteMessage} onrequestEdit={requestEditAndResend} onconfirmEdit={replaceMessage} oncancelEdit={cancelEditMessage} onregenerate={regenerateFrom} onopenAttachment={openAttachmentPreview} ontoggleReasoning={toggleMessageReasoning} onsurfaceInteraction={handleSurfaceInteraction} onsurfaceRefresh={handleSurfaceRefresh} />
                                 {/each}
 
                                 {#if pendingPermission && permissionSummary}
-                                    <ChatPermissionCard prompt={pendingPermission} summary={permissionSummary} queueCount={pendingPermissions.length} submitting={permissionSubmitting} ondecision={decision => void handlePermissionDecision(decision)} />
+                                    <ChatPermissionCard prompt={pendingPermission} summary={permissionSummary} queueCount={prompts.length} submitting={permissionSubmitting} ondecision={decision => void handlePermissionDecision(decision)} />
                                 {/if}
 
                                 {#if pendingQuestion}
-                                    <ChatQuestionCard question={pendingQuestion} queueCount={pendingQuestions.length} submitting={questionSubmitting} bind:draft={questionAnswerDraft} onanswer={answer => void handleQuestionAnswer(answer)} onskip={() => void handleQuestionAnswer(null)} />
+                                    <ChatQuestionCard question={pendingQuestion} queueCount={prompts.length} submitting={questionSubmitting} bind:draft={questionAnswerDraft} onanswer={answer => void handleQuestionAnswer(answer)} onskip={() => void handleQuestionAnswer(null)} />
                                 {/if}
                             </div>
                         {/if}
                     </div>
-
-                    {#if !transcriptRevealed && messages.length > 0}
-                        <div class="transcript-opening-overlay" role="status" aria-live="polite">
-                            <div class="transcript-opening-loader">
-                                <span class="opening-loader-dot" aria-hidden="true"></span>
-                                <span>{t($locale, 'chatPage.loading')}</span>
-                            </div>
-                        </div>
-                    {/if}
 
                     {#if !isPinnedToBottom && messages.length > 0 && transcriptRevealed}
                         <div class="scroll-anchor-bar">
@@ -3681,8 +3778,9 @@
                                         {/each}
                                     </div>
                                 {/if}
+                                {#key active?.conversationId}
                                 {#if queuedMessages.length > 0}
-                                    <div class="queued-messages-tray" data-testid="queued-messages-tray" role="region" aria-label={t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}>
+                                    <div class="queued-messages-tray" transition:slide={{ duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 160 }} data-testid="queued-messages-tray" role="region" aria-label={t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}>
                                         <div class="queued-tray-head"><span class="queued-tray-dot" aria-hidden="true"></span><span>{t($locale, 'chatPage.queuedHeader', { count: queuedMessages.length })}</span></div>
                                         <div class="queued-tray-list">
                                             {#each queuedMessages as item (item.id)}
@@ -3697,6 +3795,7 @@
                                         </div>
                                     </div>
                                 {/if}
+                                {/key}
                                 {#if quotedMessage}
                                     <div class="composer-quote-bar" data-testid="composer-quote-bar">
                                         <span class="composer-quote-accent" aria-hidden="true"></span>
@@ -3720,7 +3819,7 @@
                                             <div class="composer-toolbar" bind:this={toolbarEl} onscroll={updateToolbarOverflow}>
                                                 {@render modelPicker()}
                                                 {#if availableReasoningEfforts.length > 0}
-                                                    <select class="composer-effort-pill" data-testid="composer-reasoning-effort" aria-label={t($locale, 'chatSession.reasoning')} title={t($locale, 'chatSession.reasoning')} value={availableReasoningEfforts.includes(reasoningEffort) ? reasoningEffort : 'automatic'} disabled={streaming || loading} onchange={event => void handleReasoningEffortChange(event.currentTarget.value as V2ReasoningEffort)}>
+                                                    <select class="composer-effort-pill" data-testid="composer-reasoning-effort" aria-label={t($locale, 'chatSession.reasoning')} title={t($locale, 'chatSession.reasoning')} value={availableReasoningEfforts.includes(reasoningEffort) ? reasoningEffort : 'automatic'} disabled={streaming || loading || hydratingControls} onchange={event => void handleReasoningEffortChange(event.currentTarget.value as V2ReasoningEffort)}>
                                                         {#each availableReasoningEfforts as effort (effort)}
                                                             <option value={effort}>{t($locale, `chatSession.${effort}`)}</option>
                                                         {/each}
@@ -3741,7 +3840,7 @@
                                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /></svg>
                                             </button>
                                         {:else}
-                                            <button type="submit" class="primary composer-send-btn" title={t($locale, 'chatPage.send')} aria-label={t($locale, 'chatPage.send')} disabled={importingFiles || (!draft.trim() && !attachments.length) || loading || sending}>
+                                            <button type="submit" class="primary composer-send-btn" title={t($locale, 'chatPage.send')} aria-label={t($locale, 'chatPage.send')} disabled={importingFiles || (!draft.trim() && !attachments.length) || loading || hydratingControls || modelSaving || sending}>
                                                 <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
                                             </button>
                                         {/if}
@@ -4011,7 +4110,7 @@
     .composer-toolbar { flex: 0 1 auto; min-width: 0; height: 34px; display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
     .composer-toolbar::-webkit-scrollbar { display: none; }
     .composer-staged-chips { padding-bottom: 8px; border-bottom: 1px solid var(--hairline); }
-    .queued-messages-tray { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--hairline); animation: queueTrayIn 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+    .queued-messages-tray { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 12px; background: var(--surface-subtle); border: 1px solid var(--hairline); }
     @keyframes queueTrayIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
     .queued-tray-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
     .queued-tray-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: 0.7; }
@@ -4112,7 +4211,6 @@
     .transcript-search-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .messages-list { transition: opacity 160ms ease-out; }
     .messages-list.transcript-hydrating { opacity: 0; pointer-events: none; transition: none; }
-    .transcript-opening-overlay { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 2; }
     .transcript-opening-loader { display: inline-flex; align-items: center; gap: 10px; padding: 10px 18px; border-radius: 999px; background: var(--glass-pill-bg, var(--surface)); border: 1px solid var(--hairline); color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: var(--glass-pill-shadow, none); backdrop-filter: blur(12px); margin: auto; }
     .opening-loader-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent, var(--info)); animation: nola-opening-pulse 1.1s ease-in-out infinite; }
     @keyframes nola-opening-pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.1); } }

@@ -23,7 +23,7 @@ internal data class ActivityCursor(val created_at_ms: Long, val run_id: String)
 @Serializable
 internal data class ActivityQuery(val source: String?, val needs_response: Boolean,
     val query: String, val cursor: ActivityCursor?, val limit: Int,
-    val locale: String = java.util.Locale.getDefault().toLanguageTag())
+    val locale: String = java.util.Locale.getDefault().toLanguageTag(), val section: String? = null)
 @Serializable
 internal data class ActivityAction(
     val id: String,
@@ -73,21 +73,20 @@ internal data class ActivityState(val entries: List<ActivityEntry> = emptyList()
 internal data class ActivityDetailState(val entry: ActivityEntry, val detail: ActivityDetail? = null,
     val loading: Boolean = true, val failed: Boolean = false)
 
-internal data class ActivityQueryKey(
-    val source: String?,
-    val needsResponse: Boolean,
-    val query: String,
-)
+// Cache only complete first-page queries, including the locale. A pagination
+// cursor is valid only for the query that produced its rows.
+private class ActivityPageCache {
+    private val pages = LinkedHashMap<ActivityQuery, ActivityPage>(8, 0.75f, true)
 
-internal object ActivitySwrCache {
-    private val pages = java.util.concurrent.ConcurrentHashMap<ActivityQueryKey, ActivityPage>()
+    @Synchronized fun get(key: ActivityQuery): ActivityPage? = pages[key]
 
-    fun get(key: ActivityQueryKey): ActivityPage? = pages[key]
-
-    fun put(key: ActivityQueryKey, page: ActivityPage) {
+    @Synchronized fun put(key: ActivityQuery, page: ActivityPage) {
         pages[key] = page
+        if (pages.size > 5) pages.remove(pages.keys.first())
     }
 }
+
+private val sharedActivityPages = ActivityPageCache()
 
 /** Reads canonical Core projections. All decisions stay in the source conversation. */
 @HiltViewModel
@@ -106,61 +105,38 @@ internal class ActivityViewModel internal constructor(
         useSwrCache = true,
     )
     private val json = NolaJson.Default
-    private val queryCache = LinkedHashMap<ActivityQueryKey, ActivityPage>()
+    private val queryCache = if (useSwrCache) sharedActivityPages else ActivityPageCache()
+    private var query = ActivityQuery(null, false, "", null, 40)
     private val mutableState = MutableStateFlow(
-        if (useSwrCache) {
-            ActivitySwrCache.get(ActivityQueryKey(null, false, ""))?.let { cached ->
-                ActivityState(entries = cached.entries, cursor = cached.next_cursor, hasLoaded = true)
-            } ?: ActivityState()
-        } else {
-            ActivityState()
-        }
+        queryCache.get(query)?.let { ActivityState(entries = it.entries, cursor = it.next_cursor, hasLoaded = true) }
+            ?: ActivityState()
     )
     val state = mutableState.asStateFlow()
     private val mutableDetail = MutableStateFlow<ActivityDetailState?>(null)
     val detail = mutableDetail.asStateFlow()
-    private var query = ActivityQuery(null, false, "", null, 40)
     private var listJob: Job? = null
     private var detailJob: Job? = null
     private var listGeneration = 0L
     private var detailGeneration = 0L
     private var lastLoadedAt = 0L
 
-    fun resume(source: String?, needsResponse: Boolean, search: String) {
-        val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40)
+    fun resume(source: String?, needsResponse: Boolean, search: String, section: String? = null) {
+        val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40, section = section)
         if (requested == query && (mutableState.value.loading || listJob?.isActive == true ||
                 (!mutableState.value.failed && lastLoadedAt > 0L &&
                     elapsedRealtime() - lastLoadedAt < 30_000L))) return
-        refresh(source, needsResponse, search)
+        refresh(source, needsResponse, search, section)
     }
 
-    fun refresh(source: String?, needsResponse: Boolean, search: String) {
-        val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40)
-        val sameQuery = requested == query
-        val key = ActivityQueryKey(requested.source, requested.needs_response, requested.query)
-        val cached = queryCache[key] ?: if (useSwrCache) ActivitySwrCache.get(key) else null
+    fun refresh(source: String?, needsResponse: Boolean, search: String, section: String? = null) {
+        val requested = ActivityQuery(source, needsResponse, search.trim(), null, 40, section = section)
+        val cached = queryCache.get(requested)
         query = requested
         listGeneration++
         listJob?.cancel()
-        mutableState.value = when {
-            cached != null -> ActivityState(
-                entries = cached.entries,
-                cursor = cached.next_cursor,
-                loading = false,
-                hasLoaded = true,
-            )
-            mutableState.value.hasLoaded -> mutableState.value.copy(
-                loading = false,
-                loadingMore = false,
-                failedRequest = null,
-            )
-            sameQuery -> mutableState.value.copy(
-                loading = true,
-                loadingMore = false,
-                failedRequest = null,
-            )
-            else -> ActivityState(loading = true)
-        }
+        mutableState.value = if (cached != null) {
+            ActivityState(entries = cached.entries, cursor = cached.next_cursor, hasLoaded = true, loading = true)
+        } else ActivityState(loading = true)
         load(query, append = false)
     }
 
@@ -173,7 +149,7 @@ internal class ActivityViewModel internal constructor(
 
     fun retry() {
         val request = mutableState.value.failedRequest ?: return
-        if (request.cursor == null) refresh(request.source, request.needs_response, request.query)
+        if (request.cursor == null) refresh(request.source, request.needs_response, request.query, request.section)
         else loadMore()
     }
 
@@ -189,12 +165,7 @@ internal class ActivityViewModel internal constructor(
                 if (generation != listGeneration) return@launch
                 lastLoadedAt = elapsedRealtime()
                 val nextEntries = if (append) (mutableState.value.entries + page.entries).distinctBy { it.run_id } else page.entries
-                val key = ActivityQueryKey(input.source, input.needs_response, input.query)
-                val cachedPage = ActivityPage(entries = nextEntries, next_cursor = page.next_cursor)
-                queryCache[key] = cachedPage
-                if (useSwrCache) {
-                    ActivitySwrCache.put(key, cachedPage)
-                }
+                queryCache.put(query, ActivityPage(entries = nextEntries, next_cursor = page.next_cursor))
                 mutableState.value = ActivityState(
                     entries = nextEntries,
                     cursor = page.next_cursor,
@@ -253,7 +224,7 @@ internal class ActivityViewModel internal constructor(
         viewModelScope.launch {
             try {
                 withContext(ioDispatcher) { executeCommand(command) }
-                refresh(query.source, query.needs_response, query.query)
+                refresh(query.source, query.needs_response, query.query, query.section)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) {
                 mutableState.value = mutableState.value.copy(failedRequest = query)

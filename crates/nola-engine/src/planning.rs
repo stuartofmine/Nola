@@ -276,7 +276,11 @@ pub fn set_plan_mode(store: &Store, session_id: &str, enabled: bool) -> Result<(
 /// Returns true when Plan Mode is currently active for `session_id`.
 pub fn is_plan_mode(store: &Store, session_id: &str) -> bool {
     let key = format!("plan_mode:{session_id}");
-    match store.get_kv(&key).ok().flatten() {
+    decode_plan_mode(store.get_kv(&key).ok().flatten())
+}
+
+pub fn decode_plan_mode(value: Option<Value>) -> bool {
+    match value {
         Some(Value::Bool(b)) => b,
         Some(Value::String(s)) => matches!(
             s.trim().to_ascii_lowercase().as_str(),

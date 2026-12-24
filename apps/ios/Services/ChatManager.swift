@@ -57,7 +57,7 @@ import UniformTypeIdentifiers
         return Prepared(conversationID: conversationID, identity: identity, execution: execution, draft: submittedDraft, configurationRevision: configurationRevision)
     }
 
-    func start(_ prepared: Prepared, input: Input, observers: [AnyCancellable], completed: @escaping @MainActor (Result<String, Error>) async -> Void) {
+    func start(_ prepared: Prepared, input: Input, observers: [AnyCancellable], onCommit: (@MainActor @Sendable () -> Void)? = nil, completed: @escaping @MainActor (Result<String, Error>) async -> Void) {
         let owner = prepared.conversationID
         guard runs[owner] == nil else { return }
         let identity = prepared.identity.visibleAssistantMessageID, execution = prepared.execution, submittedDraft = prepared.draft
@@ -67,7 +67,10 @@ import UniformTypeIdentifiers
         execution.hybridDeviceToolsEnabled = input.hybridToolsEnabled
         execution.hybridDeviceCapabilities = input.hybridCapabilities
         let task = Task { [self] in
-            execution.submissionCommitted = { try? submittedDraft.committed() }
+            execution.submissionCommitted = {
+                try? submittedDraft.committed()
+                if let onCommit { Task { @MainActor in onCommit() } }
+            }
             defer {
                 execution.submissionCommitted = nil
                 observers.forEach { $0.cancel() }
@@ -377,17 +380,25 @@ public final class ChatManager: ObservableObject {
     func recordRuntimeSnapshot(_ snapshot: AppleConversationRuntimeSnapshot, for conversationID: UUID? = nil) {
         let rawKey = (conversationID?.uuidString ?? snapshot.conversationID).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawKey.isEmpty else { return }
-        runtimeSnapshotByConversation[rawKey] = snapshot
         runtimeSnapshotByConversation[rawKey.lowercased()] = snapshot
         guard let currentID = currentConversationId, currentID.uuidString.caseInsensitiveCompare(rawKey) == .orderedSame, !processingState.blocksInput else { return }
 
-        if snapshot.phase == .waitingInteraction || !snapshot.pendingInteractions.isEmpty {
-            for interaction in snapshot.pendingQuestions {
+        let head = snapshot.pendingInteractions.first
+        pendingV2UserQuestions.removeAll {
+            $0.conversationID.caseInsensitiveCompare(rawKey) == .orderedSame && $0.requestID != head?.requestID
+        }
+        if pendingHostPermissionConversationId == currentID && pendingHostPermissionRequest?.id != head?.requestID {
+            pendingHostPermissionRequest = nil
+            pendingHostPermissionConversationId = nil
+        }
+        if let interaction = head {
+            if interaction.kind == "user_question" {
                 let question = interaction.question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                guard !question.isEmpty else { continue }
+                guard !question.isEmpty else { return }
                 enqueuePendingV2UserQuestion(V2UserQuestionPrompt(requestID: interaction.requestID, conversationID: interaction.conversationID, question: question, options: interaction.options ?? []))
             }
-            if pendingHostPermissionRequest == nil, let approval = snapshot.pendingApprovals.first {
+            if pendingHostPermissionRequest == nil, interaction.kind == "approval" {
+                let approval = interaction
                 pendingHostPermissionRequest = HostAgentPermissionRequest(
                     id: approval.requestID, allowConversation: approval.allowSessionGrant ?? true,
                     toolName: approval.toolName ?? "", argsPreview: approval.targetPreview ?? approval.targetKey ?? "",

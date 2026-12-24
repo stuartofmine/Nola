@@ -38,6 +38,7 @@ internal class ChatRunSession(
     var submittedDraft: ConversationComposerDrafts.SubmissionTicket? = null
     var submittedDraftRunId: String? = null
     var draftRetired = false
+    var queuedMessageId: String? = null
     val runtime = ChatTurnRuntime()
     val permission = ChatPermissionSession()
     val taskObservation = RemoteTaskObservation()

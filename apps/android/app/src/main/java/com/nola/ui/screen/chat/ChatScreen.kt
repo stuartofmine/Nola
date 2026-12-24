@@ -1732,45 +1732,25 @@ internal fun ChatScreen(
                 }
             } else key(composerDraft) {
                 val queueScope = rememberCoroutineScope()
-                var queuedMessages by remember(state.conversationId) {
-                    mutableStateOf<List<com.nola.data.local.QueuedMessageItem>>(emptyList())
-                }
+                val queuedMessages = state.queuedMessages
                 var wasGeneratingForQueue by remember(state.conversationId) {
                     mutableStateOf(state.processingState.isGenerating)
                 }
-                var isDrainingQueue by remember(state.conversationId) { mutableStateOf(false) }
-
-                LaunchedEffect(state.conversationId) {
-                    val convId = state.conversationId ?: return@LaunchedEffect
-                    queuedMessages = viewModel.loadQueuedMessages(convId)
-                }
-
+                var queueBusy by remember(state.conversationId) { mutableStateOf(false) }
                 fun drainNextQueued() {
-                    val convId = state.conversationId ?: return
-                    if (isDrainingQueue || queuedMessages.isEmpty()) return
-                    isDrainingQueue = true
+                    val id = state.conversationId ?: return
+                    if (!queueBusy && viewModel.sendQueuedMessage(id)) scrollToBottomNonce += 1
+                }
+                fun queueAction(block: suspend (String) -> Unit) {
+                    val id = state.conversationId ?: return
+                    if (queueBusy) return
+                    queueBusy = true
                     queueScope.launch {
-                        try {
-                            val response = viewModel.popNextQueuedMessage(convId)
-                            if (response != null) {
-                                queuedMessages = response.queuedMessages
-                                val nextText = response.item?.content?.trim().orEmpty()
-                                if (nextText.isNotEmpty()) {
-                                    scrollToBottomNonce += 1
-                                    viewModel.sendMessage(
-                                        nextText,
-                                        expertParticipantAgentIds = selectedExpertIds,
-                                        inlineMentions = emptyList(),
-                                    )
-                                }
-                            }
-                        } finally {
-                            isDrainingQueue = false
-                        }
+                        try { block(id) } finally { queueBusy = false }
                     }
                 }
 
-                LaunchedEffect(state.processingState.isGenerating, queuedMessages.size) {
+                LaunchedEffect(state.conversationId, state.processingState.isGenerating, queuedMessages.size) {
                     val nowGenerating = state.processingState.isGenerating
                     if (wasGeneratingForQueue && !nowGenerating && queuedMessages.isNotEmpty()) {
                         kotlinx.coroutines.delay(70)
@@ -1795,47 +1775,31 @@ internal fun ChatScreen(
                 placeholderText = hostPlaceholder,
                 queuedMessages = queuedMessages,
                 onQueueMessage = {
-                    val convId = state.conversationId
-                    val trimmed = inputText.trim()
-                    if (convId != null && trimmed.isNotEmpty()) {
-                        applyEdit(MentionEdit(TextFieldValue(""), emptyList()))
-                        queueScope.launch {
-                            viewModel.enqueueQueuedMessage(convId, trimmed)?.let { resp ->
-                                queuedMessages = resp.queuedMessages
-                            }
+                    val original = inputText
+                    if (original.isNotBlank()) queueAction { id ->
+                        val result = viewModel.enqueueQueuedMessage(id, original.trim())
+                        if (result != null && viewModel.uiState.value.conversationId == id && inputText == original) {
+                            applyEdit(MentionEdit(TextFieldValue(""), emptyList()))
                         }
                     }
                 },
                 onSteerQueuedNow = { item ->
-                    val convId = state.conversationId
-                    if (convId != null) {
-                        val runningNow = state.processingState.isGenerating
-                        queueScope.launch {
-                            viewModel.steerQueuedMessageNow(convId, item.id)?.let { resp ->
-                                queuedMessages = resp.queuedMessages
+                    queueAction { id ->
+                        val result = viewModel.steerQueuedMessageNow(id, item.id) ?: return@queueAction
+                        val current = viewModel.uiState.value
+                        if (current.conversationId != id) return@queueAction
+                        if (current.processingState.isGenerating) {
+                            if (!result.cancelledActiveRun && current.activeResponseId == state.activeResponseId) {
+                                viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(id), current.activeResponseId)
                             }
-                            if (runningNow) {
-                                viewModel.cancelGeneration(
-                                    viewModel.composerDrafts.ownerKey(state.conversationId),
-                                    state.activeResponseId,
-                                )
-                            } else {
-                                drainNextQueued()
-                            }
-                        }
+                        } else if (viewModel.sendQueuedMessage(id)) scrollToBottomNonce += 1
                     }
                 },
                 onRemoveQueued = { item ->
-                    val convId = state.conversationId
-                    if (convId != null) {
-                        val shouldRestore = inputText.trim().isEmpty()
-                        queueScope.launch {
-                            viewModel.removeQueuedMessage(convId, item.id)?.let { resp ->
-                                queuedMessages = resp.queuedMessages
-                            }
-                            if (shouldRestore) {
-                                applyEdit(MentionEdit(TextFieldValue(item.content, TextRange(item.content.length)), emptyList()))
-                            }
+                    queueAction { id ->
+                        val result = viewModel.removeQueuedMessage(id, item.id)
+                        if (result?.removed == true && viewModel.uiState.value.conversationId == id && inputText.isEmpty()) {
+                            applyEdit(MentionEdit(TextFieldValue(item.content, TextRange(item.content.length)), emptyList()))
                         }
                     }
                 },

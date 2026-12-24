@@ -101,6 +101,7 @@ class WebHostApiService @Inject constructor(
         client: HttpClient = httpClientFactory.controlClientFor(hostBaseUrl, pinnedCertificateSha256),
         onRoute: ((VerifiedHostTransport) -> Unit)? = null,
         allowNotFound: Boolean = false,
+        readDeleteResult: Boolean = false,
     ): JsonObject {
         val url = webHostV2ApiUrl(hostBaseUrl, path)
         val useMobileCrypto = token.isNotBlank()
@@ -123,7 +124,7 @@ class WebHostApiService @Inject constructor(
         }
         val status = response.status.value
         if (allowNotFound && status == 404) return JsonObject(emptyMap())
-        val text = if (method == HttpMethod.Delete && status in 200..299) "" else response.body<String>()
+        val text = if (!readDeleteResult && method == HttpMethod.Delete && status in 200..299) "" else response.body<String>()
         if (status !in 200..299) {
             if (method == HttpMethod.Delete) error("WebHost v2 DELETE $path failed ($status)")
             val decryptedBody = decryptErrorText(text, token)
@@ -269,6 +270,25 @@ class WebHostApiService @Inject constructor(
         val body = patchV2Json(hostBaseUrl, token, "chat/conversations/$conversationId/workspace",
             buildJsonObject { put("workspace_root", workspaceRoot) }, pinnedCertificateSha256)
         return (body.nonBlankString("workspace_root") ?: workspaceRoot) to (body["is_scratch_workspace"]?.jsonPrimitive?.booleanOrNull ?: false)
+    }
+
+    enum class QueueAction { Enqueue, Steer, Remove }
+
+    suspend fun mutateQueue(
+        hostBaseUrl: String, token: String, conversationId: String, action: QueueAction,
+        value: String, pinnedCertificateSha256: String,
+    ): com.nola.data.local.ConversationQueueResponse {
+        val path = "chat/conversations/${encodeUrlSegment(conversationId)}/queue"
+        val result = when (action) {
+            QueueAction.Enqueue -> postV2Json(hostBaseUrl, token, path,
+                buildJsonObject { put("content", value); put("mode", "queue") }, pinnedCertificateSha256)
+            QueueAction.Steer -> postV2Json(hostBaseUrl, token, "$path/${encodeUrlSegment(value)}/steer",
+                buildJsonObject {}, pinnedCertificateSha256)
+            QueueAction.Remove -> requestV2Json(HttpMethod.Delete, hostBaseUrl, token,
+                "$path/${encodeUrlSegment(value)}", pinnedCertificateSha256 = pinnedCertificateSha256, readDeleteResult = true)
+        }
+        require(result["queued_messages"] is JsonArray)
+        return ConversationRuntimeSnapshotDecoder.decodeQueueResponse(result)
     }
 
     suspend fun getConversationRuntimeSnapshot(hostBaseUrl: String, token: String, conversationId: String, pinnedCertificateSha256: String = ""): ConversationRuntimeSnapshot =

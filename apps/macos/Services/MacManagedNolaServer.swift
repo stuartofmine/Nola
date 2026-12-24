@@ -307,11 +307,14 @@ final class MacManagedNolaServer {
                     for try await line in errors.fileHandleForReading.bytes.lines {
                         guard !Task.isCancelled else { return }
                         startupStderr.append(line)
-                        await Logger.shared.log(.debug, "MacNolaServer", line)
+                        // Raw subprocess output requires explicit detailed logging.
+                        if Logger.shared.shouldRecord(.debug) {
+                            Logger.shared.log(.debug, "MacNolaServer", line)
+                        }
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    await Logger.shared.log(.debug, "MacNolaServer", "Server stderr stream closed: \(error.localizedDescription)")
+                    Logger.shared.log(.debug, "MacNolaServer", "Server stderr stream closed: \(error.localizedDescription)")
                 }
             }
             let deadline = Task {
@@ -344,11 +347,14 @@ final class MacManagedNolaServer {
                 do {
                     for try await line in output.fileHandleForReading.bytes.lines {
                         guard !Task.isCancelled else { return }
-                        await Logger.shared.log(.debug, "MacNolaServer", line)
+                        // Raw subprocess output requires explicit detailed logging.
+                        if Logger.shared.shouldRecord(.debug) {
+                            Logger.shared.log(.debug, "MacNolaServer", line)
+                        }
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
-                    await Logger.shared.log(.debug, "MacNolaServer", "Server stdout stream closed: \(error.localizedDescription)")
+                    Logger.shared.log(.debug, "MacNolaServer", "Server stdout stream closed: \(error.localizedDescription)")
                 }
             }
             let advertisedOrigin: URL

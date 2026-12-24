@@ -69,7 +69,7 @@ struct MacMemoryCenterView: View {
     @State private var records: [MacAgentHostMemoryRecord]
     @State private var hasLoadedOnce: Bool
     @State private var query = ""
-    @State private var isLoading = false
+    @State private var readRevision = 0
 
     init(databaseURL: URL? = nil) {
         self.databaseURL = databaseURL
@@ -87,11 +87,7 @@ struct MacMemoryCenterView: View {
     @State private var isDeleting = false
     @State private var showsHistory = false
 
-    private var supersededIDs: Set<String> {
-        Set(records.flatMap(\.supersedes))
-    }
-
-    private var filteredRecords: [MacAgentHostMemoryRecord] {
+    private func matchingRecords(excluding supersededIDs: Set<String>) -> [MacAgentHostMemoryRecord] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let visible = showsHistory ? records : records.filter { !supersededIDs.contains($0.id) }
         guard !needle.isEmpty else { return visible }
@@ -102,7 +98,9 @@ struct MacMemoryCenterView: View {
     }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
+        let supersededIDs = Set(records.flatMap(\.supersedes))
+        let filteredRecords = matchingRecords(excluding: supersededIDs)
+        return LazyVStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     MacSectionLabel(LocalizedStringKey(macMemoryText("mac.memory.title", "Long-term Memory")))
@@ -170,7 +168,7 @@ struct MacMemoryCenterView: View {
                 })
             }
 
-            if isLoading && records.isEmpty && !hasLoadedOnce {
+            if !hasLoadedOnce && errorMessage == nil {
                 ProgressView(macMemoryText("mac.memory.loading", "Loading memory…"))
                     .frame(maxWidth: .infinity, minHeight: 220)
             } else if let errorMessage, records.isEmpty {
@@ -204,7 +202,7 @@ struct MacMemoryCenterView: View {
                 }
             }
         }
-        .task { await reload() }
+        .task(id: databaseURL) { await reload() }
         .sheet(isPresented: $isPresentingEditor) {
             MacMemoryEditor(record: editorRecord, isSaving: isSaving, errorMessage: editorError) { draft in
                 guard !isSaving else { return }
@@ -296,15 +294,18 @@ struct MacMemoryCenterView: View {
     }
 
     private func reload() async {
-        isLoading = true
-        defer { isLoading = false }
+        guard !Task.isCancelled else { return }
+        readRevision &+= 1
+        let revision = readRevision
         do {
             let loaded = try await MacAgentHostRuntime.shared.listMemoryRecords(databaseURL: databaseURL)
+            guard !Task.isCancelled, revision == readRevision else { return }
             records = loaded
             hasLoadedOnce = true
             MacMemoryCenterCache.recordsByDatabaseKey[MacMemoryCenterCache.key(for: databaseURL)] = loaded
             errorMessage = nil
         } catch {
+            guard !Task.isCancelled, revision == readRevision else { return }
             errorMessage = error.localizedDescription
         }
     }

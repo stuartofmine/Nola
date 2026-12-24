@@ -1505,6 +1505,7 @@ struct MacChatWorkspaceView: View {
             Image(systemName: "square.and.pencil")
                 .font(.system(size: 14, weight: .medium))
                 .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
         .macPlainTitlebarIcon()
         .help(String(localized: "New Conversation"))
@@ -1610,6 +1611,7 @@ struct MacChatWorkspaceView: View {
             Image(systemName: "sidebar.left")
                 .font(.system(size: 14, weight: .medium))
                 .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
         .macPlainTitlebarIcon(isActive: layoutMode == .compactOverlay && activeOverlay == .sidebar)
         .help(String(localized: "Toggle Sidebar"))

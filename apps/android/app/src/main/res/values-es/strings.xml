@@ -1689,4 +1689,5 @@
     <string name="activity_tag_briefing">Informe</string>
     <string name="activity_tag_automation">Auto</string>
     <string name="activity_tag_highlight">Foco</string>
+    <string name="chat_queue_error">No se pudo actualizar la cola. Recarga e inténtalo de nuevo.</string>
 </resources>

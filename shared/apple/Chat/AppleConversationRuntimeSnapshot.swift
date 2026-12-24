@@ -252,10 +252,12 @@ nonisolated struct AppleQueuedMessageItem: Codable, Equatable, Identifiable, Sen
 }
 
 nonisolated struct AppleConversationQueueResponse: Decodable, Sendable {
+    let removed: Bool
     let item: AppleQueuedMessageItem?; let queuedMessages: [AppleQueuedMessageItem]; let cancelledActiveRun: Bool
-    enum CodingKeys: String, CodingKey { case item, queuedMessages = "queued_messages", cancelledActive = "cancelled_active", cancelledActiveRun = "cancelled_active_run" }
+    enum CodingKeys: String, CodingKey { case removed, item, queuedMessages = "queued_messages", cancelledActive = "cancelled_active", cancelledActiveRun = "cancelled_active_run" }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        removed = try c.decodeIfPresent(Bool.self, forKey: .removed) ?? false
         item = try c.decodeIfPresent(AppleQueuedMessageItem.self, forKey: .item)
         queuedMessages = try c.decodeIfPresent([AppleQueuedMessageItem].self, forKey: .queuedMessages) ?? []
         cancelledActiveRun = try c.decodeIfPresent(Bool.self, forKey: .cancelledActive) ?? (try c.decodeIfPresent(Bool.self, forKey: .cancelledActiveRun)) ?? false
@@ -273,11 +275,22 @@ enum AppleQueueCopy {
         "fr": ("File d’attente", "Mettre en file", "Traiter maintenant", "Retirer de la file"),
         "ru": ("Очередь", "В очередь", "Сразу обработать", "Убрать из очереди"),
     ]
-    private static var current: (header: String, send: String, steer: String, remove: String) {
+    private static var language: String {
         let p = Locale.preferredLanguages.first?.lowercased() ?? "en"
-        let code = ["zh-hant", "zh-tw", "zh-hk", "zh-mo"].contains(where: p.hasPrefix) ? "zh-Hant"
+        return ["zh-hant", "zh-tw", "zh-hk", "zh-mo"].contains(where: p.hasPrefix) ? "zh-Hant"
             : p.hasPrefix("zh") ? "zh-Hans" : (["ja", "ko", "de", "es", "fr", "ru"].first(where: p.hasPrefix) ?? "en")
-        return strings[code] ?? ("Queued", "Queue message", "Send now", "Remove from queue")
+    }
+    static var failure: String {
+        ["zh-Hans": "队列更新失败，请刷新后重试。", "zh-Hant": "佇列更新失敗，請重新整理後再試。",
+         "ja": "キューを更新できません。再読み込みして再試行してください。", "ko": "대기열을 업데이트하지 못했습니다. 새로 고친 후 다시 시도하세요.",
+         "de": "Warteschlange konnte nicht aktualisiert werden. Bitte neu laden und erneut versuchen.",
+         "es": "No se pudo actualizar la cola. Recarga e inténtalo de nuevo.",
+         "fr": "Échec de la mise à jour de la file. Actualisez et réessayez.",
+         "ru": "Не удалось обновить очередь. Обновите страницу и повторите попытку."][language]
+            ?? "Could not update the queue. Refresh and try again."
+    }
+    private static var current: (header: String, send: String, steer: String, remove: String) {
+        return strings[language] ?? ("Queued", "Queue message", "Send now", "Remove from queue")
     }
     static func queuedHeader(count: Int) -> String { "\(current.header) · \(count)" }
     static var queueSend: String { current.send }

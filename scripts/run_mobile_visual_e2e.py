@@ -152,16 +152,34 @@ def run_android_visual_e2e(out_dir: Path, avd: str):
                 run([ADB, "shell", "cmd", "uimode", "night", night_val], check=False)
                 run([ADB, "shell", "am", "force-stop", "com.nola"], check=False)
                 run([ADB, "shell", "am", "start", "-n", "com.nola/.MainActivity"])
-                time.sleep(4)
-
-                # 1. Conversations list
+                # Wait for the conversations search field before capturing a cold launch.
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    time.sleep(1)
+                    list_xml = adb_dump_xml()
+                    if any(node.get("package") == "com.nola" and node.get("class") == "android.widget.EditText"
+                           and (bounds := parse_bounds(node.get("bounds"))) and bounds[1] < 1000
+                           for node in ET.fromstring(list_xml).iter("node")):
+                        break
+                else:
+                    raise RuntimeError(f"Conversations search field did not appear in {mode} mode")
                 adb_screencap(out_dir / f"android_conversations_{mode}.png")
-                list_xml = adb_dump_xml()
 
                 # 2. Activity tab
                 adb_tap_matching(list_xml, ("activity", "活动", "动态"), fallback_xy=(405, 2240))
                 time.sleep(1.5)
                 adb_screencap(out_dir / f"android_activity_{mode}.png")
+
+                for tab, labels in (("running", ("running", "运行中")), ("automation", ("automation", "自动化")), ("all", ("all", "全部"))):
+                    if not adb_tap_matching(adb_dump_xml(), labels):
+                        raise RuntimeError(f"Missing Android activity filter {tab}")
+                    current = ET.fromstring(adb_dump_xml())
+                    if not any(node.get("selected") == "true" and any(
+                            child.get("text", "").lower() in labels or child.get("content-desc", "").lower() in labels
+                            for child in node.iter("node")) for node in current.iter("node")):
+                        raise RuntimeError(f"Activity filter {tab} did not activate on first tap")
+                    if tab == "automation":
+                        adb_screencap(out_dir / f"android_automation_filter_{mode}.png")
 
                 # 3. Library tab
                 adb_tap_matching(list_xml, ("library", "资料", "资料库"), fallback_xy=(675, 2240))

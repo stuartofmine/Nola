@@ -529,6 +529,7 @@ export async function createV2Conversation(
     body: {
         title?: string;
         selectedModelSource?: string;
+        executionBackend?: string;
         selectedModelId?: string;
         permissionProfile?: V2PermissionProfile;
         reasoningEffort?: V2ReasoningEffort;
@@ -665,6 +666,7 @@ export async function patchV2ConversationConfiguration(
         permissionProfile?: V2PermissionProfile;
         reasoningEffort?: V2ReasoningEffort;
         knowledge?: string | { keyPointsMarkdown?: string; wikiMarkdown?: string; summary?: string };
+        executionBackend?: string;
         selectedModelId?: string;
         selectedModelSource?: string;
         memoryEnabledOverride?: boolean | null;

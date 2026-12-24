@@ -118,6 +118,7 @@ data class ChatUiState(
     val expertContextOwner: com.nola.domain.model.AgentRoomContextOwner? = null,
     val expertContextParentId: String? = null,
     val taskChildOwner: com.nola.domain.projection.ConversationProjectionV1.TaskChildOwner? = null,
+    val queuedMessages: List<com.nola.data.local.QueuedMessageItem> = emptyList(),
     val rejectedQueuedUiAction: com.nola.data.remote.api.RemoteSubmissionReceipt? = null,
     val cancellingQueuedUiAction: Boolean = false,
     val messages: List<ConversationMessage> = emptyList(),

@@ -52,6 +52,7 @@
     const outcomeEntries = $derived(entries.filter(e => e.section === 'outcome'));
     let controller: AbortController | undefined, detailController: AbortController | undefined;
     let disposed = false, prevQuery = '', effectInitialized = false;
+    let showLoader = $state(false);
     let pendingRefresh: ReturnType<typeof setTimeout> | undefined;
     let snapshotQuery: string | undefined = initialCached ? initialKey : undefined;
     let requestedQuery: string | undefined, lastRequestedOwner: ActivityOwner | undefined;
@@ -108,6 +109,12 @@
     }
 
     $effect(() => {
+        if (!loading || entries.length || hasCached) { showLoader = false; return; }
+        const timer = setTimeout(() => { showLoader = true; }, 150);
+        return () => clearTimeout(timer);
+    });
+
+    $effect.pre(() => {
         const key = queryKey();
         const currentQuery = query;
         const shouldDebounce = untrack(() => currentQuery !== prevQuery);
@@ -120,7 +127,12 @@
                 if (cached.attentionCount !== undefined) attentionCount = cached.attentionCount;
                 snapshotQuery = key; hasCached = true;
             } else {
-                hasCached = false; if (snapshotQuery !== key) cursor = null;
+                hasCached = false;
+                if (snapshotQuery !== key) {
+                    entries = [];
+                    cursor = null;
+                    snapshotQuery = undefined;
+                }
             }
             error = ''; loading = true; visibleRefresh = isFilterChange || !hasCached;
         });
@@ -182,7 +194,7 @@
             <button type="button" class="act-refresh" onclick={() => load(false, true)} disabled={loading}>{t($locale, 'activity.refresh')}</button>
         </div>
     </div>
-    {#if loading && entries.length === 0 && !hasCached}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
+    {#if showLoader && loading && entries.length === 0 && !hasCached}<p class="muted" role="status">{t($locale, 'shell.pageLoading')}</p>{/if}
     {#if error}<div class="act-glass-card is-failed" role="alert"><p class="error">{t($locale, error)}</p><button type="button" onclick={() => load(retryMore)}>{t($locale, 'activity.retry')}</button></div>{/if}
 
     {#snippet sectionGroup(titleKey: string, dotClass: string, list: ActivityEntry[])}
