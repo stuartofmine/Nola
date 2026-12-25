@@ -745,6 +745,7 @@
 "chat.markdown.code" = "代碼";
 "chat.markdown.code.copied" = "已複製";
 "chat.markdown.code.copy" = "複製";
+"chat.markdown.expand" = "放大檢視";
 "chat.message.copied" = "已複製";
 "chat.message.copy" = "複製消息";
 "chat.model.manage" = "管理模型與參數";

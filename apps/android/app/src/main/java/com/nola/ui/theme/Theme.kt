@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -110,75 +111,122 @@ fun com.nola.data.local.datastore.ReadingFontPreference.toComposeFontFamily(): a
     }
 
 private fun buildNolaTypography(fontFamily: androidx.compose.ui.text.font.FontFamily): Typography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = 36.sp,
+        lineHeight = 42.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.9).sp,
+        lineBreak = LineBreak.Heading
+    ),
+    displayMedium = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.75).sp,
+        lineBreak = LineBreak.Heading
+    ),
+    displaySmall = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.6).sp,
+        lineBreak = LineBreak.Heading
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.55).sp,
+        lineBreak = LineBreak.Heading
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = fontFamily,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.4).sp,
+        lineBreak = LineBreak.Heading
+    ),
     headlineSmall = TextStyle(
         fontFamily = fontFamily,
         fontSize = 28.sp,
-        lineHeight = 36.sp,
+        lineHeight = 34.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.sp
+        letterSpacing = (-0.6).sp,
+        lineBreak = LineBreak.Heading
     ),
     titleLarge = TextStyle(
         fontFamily = fontFamily,
         fontSize = 20.sp,
-        lineHeight = 28.sp,
+        lineHeight = 26.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.sp
+        letterSpacing = (-0.35).sp,
+        lineBreak = LineBreak.Heading
     ),
     titleMedium = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 17.sp,
-        lineHeight = 24.sp,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.1).sp
+        letterSpacing = (-0.15).sp,
+        lineBreak = LineBreak.Heading
     ),
     titleSmall = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 15.5.sp,
-        lineHeight = 22.sp,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.sp
+        letterSpacing = (-0.08).sp,
+        lineBreak = LineBreak.Heading
     ),
     bodyLarge = TextStyle(
         fontFamily = fontFamily,
         fontSize = 17.sp,
-        lineHeight = 29.sp,
+        lineHeight = 28.sp,
         fontWeight = FontWeight.Normal,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.sp,
+        lineBreak = LineBreak.Paragraph
     ),
     bodyMedium = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 16.sp,
-        lineHeight = 26.sp,
+        fontSize = 15.5.sp,
+        lineHeight = 25.sp,
         fontWeight = FontWeight.Normal,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.sp,
+        lineBreak = LineBreak.Paragraph
     ),
     bodySmall = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 14.sp,
-        lineHeight = 21.sp,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
         fontWeight = FontWeight.Normal,
-        letterSpacing = 0.sp
+        letterSpacing = 0.sp,
+        lineBreak = LineBreak.Paragraph
     ),
     labelLarge = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.sp
     ),
     labelMedium = TextStyle(
         fontFamily = fontFamily,
-        fontSize = 13.5.sp,
-        lineHeight = 19.sp,
-        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
         letterSpacing = 0.sp
     ),
     labelSmall = TextStyle(
         fontFamily = fontFamily,
         fontSize = 12.sp,
-        lineHeight = 18.sp,
+        lineHeight = 16.sp,
         fontWeight = FontWeight.Medium,
-        letterSpacing = 0.sp
+        letterSpacing = 0.1.sp
     )
 )
 

@@ -25,7 +25,7 @@ struct ChatSmoothStreamingMarkdownView: View {
 
     var body: some View {
         let current = isStreaming ? presentation.snapshot : AppleMarkdownRenderSnapshot(content: content, isStreaming: false)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             if !current.isStreaming {
                 ChatMarkdownView(content: current.content, isMutableTail: false, conversationID: conversationID)
                     .environment(\.appleStreamingRevealMode, presentation.hasStreamed ? .settling : .inactive)
@@ -145,13 +145,24 @@ struct ChatMarkdownView: View {
 
     var body: some View {
         let renderedBlocks = blocks
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(renderedBlocks) { rendered in
-                blockView(rendered.block, isMutableTail: isMutableTail && rendered.id == renderedBlocks.last?.id)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(renderedBlocks.enumerated()), id: \.element.id) { index, rendered in
+                blockView(rendered.block, isMutableTail: isMutableTail && index == renderedBlocks.count - 1)
+                    .padding(.top, index == 0 ? 0 : blockTopSpacing(before: rendered.block, after: renderedBlocks[index - 1].block))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fontDesign(nil)
+    }
+
+    private func blockTopSpacing(before block: ChatMarkdownBlock, after previous: ChatMarkdownBlock) -> CGFloat {
+        if case .heading = previous { return 6 }
+        if case .heading(let level, _) = block { return level <= 2 ? 22 : 18 }
+        return 10
+    }
+
+    private func headingTracking(_ level: Int) -> CGFloat {
+        switch level { case 1: -0.4; case 2: -0.3; case 3: -0.18; default: -0.08 }
     }
 
     @ViewBuilder
@@ -160,8 +171,7 @@ struct ChatMarkdownView: View {
         switch block {
         case .heading(let level, let text):
             ChatMarkdownInlineText(text)
-                .font(headingFont(level)).foregroundColor(.primary)
-                .padding(.top, level <= 2 ? 8 : 5).padding(.bottom, 2)
+                .font(headingFont(level)).tracking(headingTracking(level)).foregroundColor(.primary)
                 .accessibilityElement(children: .combine).accessibilityLabel(Text(text)).accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("chat.assistant.markdown.heading.\(level)")
         case .paragraph(let text):
@@ -234,10 +244,10 @@ struct ChatMarkdownView: View {
 
     private func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: scaledFont(for: .title3, weight: .bold)
-        case 2: scaledFont(for: .headline, weight: .bold)
-        case 3: scaledFont(for: .subheadline, weight: .bold)
-        default: scaledFont(for: .callout, weight: .semibold)
+        case 1: readingFont.swiftUIFont(size: UIFontMetrics(forTextStyle: .title2).scaledValue(for: 22) * fontScale, weight: .bold)
+        case 2: readingFont.swiftUIFont(size: UIFontMetrics(forTextStyle: .title3).scaledValue(for: 19.5) * fontScale, weight: .semibold)
+        case 3: readingFont.swiftUIFont(size: UIFontMetrics(forTextStyle: .headline).scaledValue(for: 18) * fontScale, weight: .semibold)
+        default: readingFont.swiftUIFont(size: UIFontMetrics(forTextStyle: .callout).scaledValue(for: 16.5) * fontScale, weight: .semibold)
         }
     }
 }
@@ -402,47 +412,132 @@ enum ChatMarkdownTableAlignment {
 
 private struct ChatMarkdownTableBlock: View {
     let table: ChatMarkdownTableData
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
     @AppStorage(AppleFontScalePreference.storageKey) private var fontScaleRaw = AppleFontScalePreference.standard.rawValue
     @ScaledMetric(relativeTo: .subheadline) private var columnWidth: CGFloat = 128
+    @State private var copied = false
+    @State private var isExpanded = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     private var readingFont: AppleReadingFontPreference { AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system }
     private var scaledSubheadlineSize: CGFloat {
         UIFont.preferredFont(forTextStyle: .callout).pointSize * (AppleFontScalePreference(rawValue: fontScaleRaw) ?? .standard).multiplier
     }
     private var columnCount: Int { max(1, table.headers.count, table.rows.map(\.count).max() ?? 0) }
+    private var markdownSource: String { AppleMarkdownTableSerializer.markdownSource(headers: table.headers, rows: table.rows) }
+    private var copyLabel: String { NSLocalizedString("chat.markdown.code.copy", value: "Copy", comment: "Copy table") }
+    private var copiedLabel: String { NSLocalizedString("chat.markdown.code.copied", value: "Copied", comment: "Table copied") }
+    private var expandLabel: String { NSLocalizedString("chat.markdown.expand", value: "Expand", comment: "Expand table") }
+    private var iconForeground: Color { colorScheme == .dark ? Color.white.opacity(0.82) : Color.black.opacity(0.70) }
+
+    private func copyMarkdown() {
+        guard AppleMarkdownClipboard.copy(markdownSource) else { return }
+        NolaHaptics.success()
+        copyResetTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { copied = true }
+        copyResetTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.16)) { copied = false }
+        }
+    }
+
+    @ViewBuilder
+    private func tableGrid(minimum: CGFloat) -> some View {
+        let count = columnCount, rows = [table.headers] + table.rows, cellSize = scaledSubheadlineSize
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows.indices, id: \.self) { rowIndex in
+                HStack(alignment: .top, spacing: 0) {
+                    let row = rows[rowIndex]
+                    ForEach(0..<count, id: \.self) { columnIndex in
+                        let alignment = table.alignments.indices.contains(columnIndex) ? table.alignments[columnIndex] : .leading
+                        ChatMarkdownInlineText(columnIndex < row.count ? row[columnIndex] : "")
+                            .font(readingFont.swiftUIFont(size: cellSize, weight: rowIndex == 0 ? .semibold : .regular).monospacedDigit())
+                            .foregroundColor(.primary).lineSpacing(3.5)
+                            .multilineTextAlignment(alignment.textAlignment)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10)
+                            .containerRelativeFrame(.horizontal, alignment: alignment.frameAlignment) { width, _ in max(minimum, width / CGFloat(count)) }
+                            .padding(.vertical, 8).frame(maxHeight: .infinity, alignment: .top)
+                            .background(rowIndex == 0 ? Color.primary.opacity(0.07) : Color.clear)
+                            .overlay(alignment: .topLeading) {
+                                Rectangle().fill(DesignTokens.borderColor).frame(width: 1).opacity(columnIndex == 0 ? 0 : 1)
+                            }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .overlay(alignment: .top) { Rectangle().fill(DesignTokens.borderColor).frame(height: 1).opacity(rowIndex == 0 ? 0 : 1) }
+            }
+        }
+    }
+
+    private var copyIconButton: some View {
+        Button { copyMarkdown() } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(copied ? Color.green : iconForeground)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(copied ? copiedLabel : copyLabel)
+    }
 
     var body: some View {
-        let count = columnCount, minimum = columnWidth + 20, rows = [table.headers] + table.rows, cellSize = scaledSubheadlineSize
-        ScrollView(.horizontal, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(rows.indices, id: \.self) { rowIndex in
-                    HStack(alignment: .top, spacing: 0) {
-                        let row = rows[rowIndex]
-                        ForEach(0..<count, id: \.self) { columnIndex in
-                            let alignment = table.alignments.indices.contains(columnIndex) ? table.alignments[columnIndex] : .leading
-                            ChatMarkdownInlineText(columnIndex < row.count ? row[columnIndex] : "")
-                                .font(readingFont.swiftUIFont(size: cellSize, weight: rowIndex == 0 ? .semibold : .regular))
-                                .foregroundColor(.primary).lineSpacing(3.5)
-                                .multilineTextAlignment(alignment.textAlignment)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 10)
-                                .containerRelativeFrame(.horizontal, alignment: alignment.frameAlignment) { width, _ in max(minimum, width / CGFloat(count)) }
-                                .padding(.vertical, 8).frame(maxHeight: .infinity, alignment: .top)
-                                .background(rowIndex == 0 ? Color.primary.opacity(0.07) : Color.clear)
-                                .overlay(alignment: .topLeading) {
-                                    Rectangle().fill(DesignTokens.borderColor).frame(width: 1).opacity(columnIndex == 0 ? 0 : 1)
-                                }
-                        }
+        let minimum = columnWidth + 20
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                copyIconButton
+                Button { isExpanded = true } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(iconForeground)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expandLabel)
+            }
+            .padding(.horizontal, 4)
+            .background(Color.primary.opacity(0.035))
+            Rectangle().fill(DesignTokens.borderColor).frame(height: 0.75)
+            ScrollView(.horizontal, showsIndicators: true) {
+                tableGrid(minimum: minimum)
+            }
+        }
+        .overlay(shape.stroke(DesignTokens.borderColor, lineWidth: 1))
+        .clipShape(shape)
+        .fontDesign(nil)
+        .onDisappear { copyResetTask?.cancel(); copied = false }
+        .sheet(isPresented: $isExpanded) {
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    Spacer(minLength: 0)
+                    copyIconButton
+                    Button { isExpanded = false } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(iconForeground)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .overlay(alignment: .top) { Rectangle().fill(DesignTokens.borderColor).frame(height: 1).opacity(rowIndex == 0 ? 0 : 1) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(NSLocalizedString("common.close", comment: "Close"))
+                }
+                .padding(.horizontal, 12)
+                .background(Color.primary.opacity(0.035))
+                Divider()
+                ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                    tableGrid(minimum: minimum + 24)
+                        .padding(16)
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous).stroke(DesignTokens.borderColor, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
+            .presentationDragIndicator(.visible)
         }
-        .fontDesign(nil)
     }
 }
 
@@ -897,7 +992,7 @@ struct SelectableMessageText: UIViewRepresentable {
             return
         }
 
-        let cacheKey = "\(value.characters.count):\(value.hashValue)|f=\(String(describing: font))|s=\(Int((spacing * 10).rounded()))|u=\(userBubble)|rf=\(signature.readingFontRaw)|fs=\(signature.fontScaleRaw)|d=\(signature.isDark)|dt=\(signature.dynamicTypeSize)"
+        let cacheKey = "v2|\(value.characters.count):\(value.hashValue)|f=\(String(describing: font))|s=\(Int((spacing * 10).rounded()))|u=\(userBubble)|rf=\(signature.readingFontRaw)|fs=\(signature.fontScaleRaw)|d=\(signature.isDark)|dt=\(signature.dynamicTypeSize)"
         let color = userBubble ? UIColor(DesignTokens.userBubbleForegroundColor) : UIColor.label
         let output: NSAttributedString, naturalWidth: CGFloat
 
@@ -935,7 +1030,10 @@ struct SelectableMessageText: UIViewRepresentable {
                 let resolved: UIFont
                 if #available(iOS 26, *) {
                     let baseResolved = face.resolve(in: context.environment.fontResolutionContext).ctFont as UIFont
-                    if !intent.contains(.code), readingFontPref == .serif, !baseResolved.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) {
+                    if intent.contains(.code) {
+                        let codeSize = max(11, (baseResolved.pointSize * 0.865 * 2).rounded() / 2)
+                        resolved = UIFont.monospacedSystemFont(ofSize: codeSize, weight: traits.contains(.traitBold) ? .semibold : .regular)
+                    } else if readingFontPref == .serif, !baseResolved.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) {
                         let existingCascade = baseResolved.fontDescriptor.object(forKey: .cascadeList) as? [UIFontDescriptor]
                         if existingCascade != nil && traits.isEmpty { resolved = baseResolved }
                         else {
@@ -948,10 +1046,15 @@ struct SelectableMessageText: UIViewRepresentable {
                     } else { resolved = baseResolved }
                 } else {
                     let targetPref: AppleReadingFontPreference = intent.contains(.code) ? .mono : readingFontPref
-                    resolved = targetPref.uiFont(size: baseBodyFont.pointSize * fontScaleMultiplier, weight: traits.contains(.traitBold) ? .bold : .regular, traits: traits)
+                    let rawSize = baseBodyFont.pointSize * fontScaleMultiplier
+                    let targetSize = intent.contains(.code) ? max(11, (rawSize * 0.865 * 2).rounded() / 2) : rawSize
+                    resolved = targetPref.uiFont(size: targetSize, weight: traits.contains(.traitBold) ? .bold : .regular, traits: traits)
                 }
                 mutable.addAttribute(.font, value: resolved, range: range)
                 mutable.addAttribute(.foregroundColor, value: run.swiftUI.foregroundColor.map { UIColor($0) } ?? color, range: range)
+                if intent.contains(.code), !userBubble {
+                    mutable.addAttribute(.backgroundColor, value: UIColor.label.withAlphaComponent(signature.isDark ? 0.11 : 0.06), range: range)
+                }
             }
             output = mutable; naturalWidth = ceil(mutable.size().width)
             SelectableMessageTextCache.storeAttributed(output, value: value, naturalWidth: naturalWidth, for: cacheKey)

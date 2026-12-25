@@ -249,12 +249,22 @@ struct AppleMermaidV11DiagramView: View {
     }
     private func copyButton(fontSize: CGFloat) -> some View {
         Button { copySource() } label: {
-            Label(copied ? String(localized: "Copied") : String(localized: "Copy"), systemImage: copied ? "checkmark" : "doc.on.doc")
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: fontSize, weight: .medium))
-                .fixedSize(horizontal: true, vertical: false)
+                .contentTransition(.symbolEffect(.replace))
+                #if os(iOS)
+                .frame(minWidth: 34, minHeight: 34)
+                #else
+                .frame(minWidth: 26, minHeight: 26)
+                #endif
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(copied ? Color.green : Color.secondary)
+        .foregroundStyle(copied ? Color.green : (colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68)))
+        .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
+        #if os(macOS)
+        .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
+        #endif
     }
     @ViewBuilder
     private func zoomControls(modal: Bool, zoomPercent: Int, command: Binding<MermaidViewportCommand?>) -> some View {
@@ -307,8 +317,24 @@ struct AppleMermaidV11DiagramView: View {
                 Spacer(minLength: 0)
                 zoomControls(modal: true, zoomPercent: modalZoomPercent, command: $modalCommand)
                 Divider().frame(height: 14)
-                copyButton(fontSize: 12)
-                Button(String(localized: "Close")) { isExpanded = false }.keyboardShortcut(.cancelAction)
+                copyButton(fontSize: 12.5)
+                Button { isExpanded = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        #if os(iOS)
+                        .frame(minWidth: 34, minHeight: 34)
+                        #else
+                        .frame(minWidth: 26, minHeight: 26)
+                        #endif
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68))
+                .accessibilityLabel(String(localized: "Close"))
+                #if os(macOS)
+                .help(String(localized: "Close"))
+                #endif
+                .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16).padding(.vertical, 10).background(Color.primary.opacity(0.035))
             Divider()
@@ -350,10 +376,21 @@ struct AppleMermaidV11DiagramView: View {
                     zoomControls(modal: false, zoomPercent: inlineZoomPercent, command: $inlineCommand)
                     Button { modalZoomPercent = 100; modalCommand = nil; isExpanded = true } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 10.5, weight: .medium)).frame(minWidth: 24, minHeight: 24)
+                            .font(.system(size: 11.5, weight: .medium))
+                            #if os(iOS)
+                            .frame(minWidth: 34, minHeight: 34)
+                            #else
+                            .frame(minWidth: 26, minHeight: 26)
+                            #endif
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    copyButton(fontSize: 10.5).padding(.leading, 4)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68))
+                    .accessibilityLabel(String(localized: "Expand"))
+                    #if os(macOS)
+                    .help(String(localized: "Expand"))
+                    #endif
+                    copyButton(fontSize: 11.5)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6).background(Color.primary.opacity(0.038))
                 Divider().opacity(0.5)

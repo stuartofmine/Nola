@@ -1,3 +1,6 @@
+import { bootstrapRelayFromLocationHash } from './lib/relayTransport';
+bootstrapRelayFromLocationHash();
+
 import { mount } from 'svelte';
 import App from './App.svelte';
 import './theme.css';

@@ -233,6 +233,7 @@ internal object CoreCommandContract {
         "read_ui_capability",
         "read_ui_surface_changes",
         "read_ui_surface_revision",
+        "relay_status",
         "resolve_chat_model",
         "resolve_model_reasoning",
         "resolve_remote_model_profile",

@@ -1,0 +1,60 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - RELAY_DOMAIN=${RELAY_DOMAIN}
+      - ACME_EMAIL=${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - nats
+      - auth-callout
+
+  nats:
+    image: nats:2.10-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      - GOMEMLIMIT=450MiB
+      - AUTH_SVC_PASS=${AUTH_SVC_PASS}
+      - NATS_ISSUER_PUBKEY=${NATS_ISSUER_PUBKEY}
+    command: ["-c", "/etc/nats/nats-server.conf"]
+    volumes:
+      - ./nats-server.conf:/etc/nats/nats-server.conf:ro
+    ports:
+      - "127.0.0.1:8222:8222"
+
+  auth-callout:
+    image: ghcr.io/stuartofmine/nola-relay-auth:v1
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      - GOMEMLIMIT=96MiB
+      - NATS_URL=nats://auth_svc:${AUTH_SVC_PASS}@nats:4222
+      - NATS_ISSUER_PUBKEY=${NATS_ISSUER_PUBKEY}
+      - NATS_ISSUER_SEED=${NATS_ISSUER_SEED}
+      - NATS_USER_ACCOUNT=NOLA_USERS
+      - BLOB_LISTEN=:8081
+      - BLOB_DIR=/var/lib/nola-blobs
+      - BLOB_MAX_FILE_BYTES=67108864
+      - BLOB_MAX_TOTAL_BYTES=8589934592
+      - BLOB_TTL_SECONDS=21600
+    volumes:
+      - relay_blobs:/var/lib/nola-blobs
+    depends_on:
+      - nats
+
+volumes:
+  caddy_data:
+  caddy_config:
+  relay_blobs:

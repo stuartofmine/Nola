@@ -23,7 +23,7 @@ export function startupPageHtml(strings: DesktopStrings, mode: "starting" | "fai
         .starting{min-height:202px}
         .card{padding:32px;border:1px solid var(--card-border);border-radius:22px;background:var(--card-surface);box-shadow:var(--card-shadow)}
         .mark{width:48px;height:48px;margin:0 auto 24px;display:grid;place-items:center;border-radius:12px;background:var(--accent);color:var(--on-accent);font:italic 600 30px/1 Georgia,serif}
-        h1{margin:0;font-size:21px;font-weight:600;letter-spacing:-.02em;overflow-wrap:anywhere}p{margin:8px auto 0;max-width:38ch;color:var(--muted);font-size:14px;line-height:1.65}
+        h1{margin:0;font-size:21px;font-weight:600;letter-spacing:-.02em;text-wrap:balance;overflow-wrap:anywhere}p{margin:8px auto 0;max-width:38ch;color:var(--muted);font-size:14px;line-height:1.65;text-wrap:pretty;text-autospace:normal}
         .pulse{display:flex;justify-content:center;gap:4px;margin:24px auto 0;color:var(--muted)}
         .pulse i{width:4px;height:4px;border-radius:50%;background:currentColor}
         @media(prefers-reduced-motion:no-preference){

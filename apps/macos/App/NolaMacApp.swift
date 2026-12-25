@@ -1224,6 +1224,8 @@ struct MacSettingsView: View {
             if case .ready(let info) = managedServer.state {
                 Divider()
                 MacServerWorkspaceSettings(info: info).id(info.hostID)
+                Divider()
+                MacServerRelaySettings(info: info).id("relay-\(info.hostID)")
             }
         }
         .padding(.vertical, 4)
@@ -2427,7 +2429,7 @@ struct MacSettingsView: View {
                         }
                     }
                 )) {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: MacDesignTokens.Spacing.xxs) {
                         Text(macSettingsText("mac.settings.schedule_after_quit", "Run scheduled tasks after quitting"))
                         Text(macSettingsText("mac.settings.schedule_after_quit.detail", "macOS checks for due tasks every minute. Browser control and sharing stop when you quit."))
                             .font(.caption)

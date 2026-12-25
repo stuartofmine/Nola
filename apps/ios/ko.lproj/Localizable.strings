@@ -745,6 +745,7 @@
 "chat.markdown.code" = "코드";
 "chat.markdown.code.copied" = "복사됨";
 "chat.markdown.code.copy" = "복사";
+"chat.markdown.expand" = "확대 보기";
 "chat.message.copied" = "복사됨";
 "chat.message.copy" = "메시지 복사";
 "chat.model.manage" = "모델 및 매개변수 관리";

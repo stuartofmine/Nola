@@ -93,10 +93,17 @@ enum MacMarkdownTypography {
     static let lineSpacing: CGFloat = 6
     static let blockSpacing: CGFloat = 14
     static let listItemSpacing: CGFloat = 8
-    static let inlineCodeSize: CGFloat = 14.5
+    static let headingBottomSpacing: CGFloat = 6
+    static let inlineCodeSize: CGFloat = 13.5
     static let secondaryBodySize: CGFloat = 15
     static func headingSize(_ level: Int) -> CGFloat {
         switch level { case 1: 24; case 2: 21; case 3: 18; default: bodySize }
+    }
+    static func headingTracking(_ level: Int) -> CGFloat {
+        switch level { case 1: -0.45; case 2: -0.32; case 3: -0.20; default: -0.08 }
+    }
+    static func headingTopSpacing(_ level: Int) -> CGFloat {
+        level <= 2 ? 22 : 20
     }
 }
 
@@ -239,6 +246,7 @@ enum MacInlineMarkdownCache {
         value = MacMarkdownInlinePreprocessor.repairUnparsedStrongEmphasis(value, source: markdown)
         for run in Array(value.runs) where run.inlinePresentationIntent?.contains(.code) == true {
             value[run.range].font = .system(size: MacMarkdownTypography.inlineCodeSize * fontScale, design: .monospaced)
+            value[run.range].backgroundColor = Color.primary.opacity(0.06)
         }
         value = AppleInlineReferenceStyle.applying(to: value, color: AppleInlineReferenceStyle.linkColor)
         if let key {
@@ -722,6 +730,12 @@ private struct MacMarkdownDocumentView: View, Equatable {
     }
 
     private func spacing(before block: MacMarkdownTextBlock, after previous: MacMarkdownTextBlock) -> CGFloat {
+        if case .heading = previous {
+            return MacMarkdownTypography.headingBottomSpacing
+        }
+        if case .heading(let level, _) = block {
+            return MacMarkdownTypography.headingTopSpacing(level)
+        }
         func isList(_ block: MacMarkdownTextBlock) -> Bool {
             switch block {
             case .listItem: return true
@@ -737,10 +751,9 @@ private struct MacMarkdownDocumentView: View, Equatable {
         case .heading(let level, let text):
             inlineText(text)
                 .font(MacMarkdownTypography.proseFont(size: MacMarkdownTypography.headingSize(level), bold: true, text: text, preference: readingFont, scale: fontScale))
+                .tracking(MacMarkdownTypography.headingTracking(level))
                 .frame(maxWidth: MacDesignTokens.Layout.chatProseMaxWidth, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, level <= 2 ? 3 : 1)
-                .padding(.bottom, level <= 2 ? 1 : 0)
 
         case .paragraph(let text):
             inlineText(text)
@@ -1051,26 +1064,31 @@ private struct MacTableBlockView<GridContent: View>: View {
 
     private func copyButton(fontSize: CGFloat) -> some View {
         Button(action: copyMarkdown) {
-            Label(copied ? String(localized: "Copied") : String(localized: "Copy"),
-                  systemImage: copied ? "checkmark" : "doc.on.doc")
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: fontSize, weight: .medium))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 28, height: 28)
         }
         .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
+        .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
+        .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 4) {
                 Spacer(minLength: 0)
-                copyButton(fontSize: 10.5)
+                copyButton(fontSize: 11.5)
                 Button { isExpanded = true } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 10.5, weight: .medium))
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(width: 28, height: 28)
                 }
-                .buttonStyle(MacActionButtonStyle())
-                .foregroundStyle(Color.secondary)
+                .buttonStyle(MarkdownToolbarButtonStyle())
                 .help(String(localized: "Expand"))
+                .accessibilityLabel(String(localized: "Expand"))
             }
-            .padding(.horizontal, 12).padding(.vertical, 4).frame(minHeight: 32)
+            .padding(.horizontal, 10).padding(.vertical, 3).frame(minHeight: 34)
             Rectangle().fill(MacDesignColor.hairline).frame(height: 0.5)
             ScrollView(.horizontal, showsIndicators: true) { makeGrid(380) }.fixedSize(horizontal: false, vertical: true)
         }
@@ -1079,11 +1097,18 @@ private struct MacTableBlockView<GridContent: View>: View {
         .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(MacDesignColor.hairline, lineWidth: 0.75) }
         .sheet(isPresented: $isExpanded) {
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     Spacer(minLength: 0)
-                    copyButton(fontSize: 12)
-                    Button(String(localized: "Close")) { isExpanded = false }
-                        .buttonStyle(MarkdownToolbarButtonStyle()).keyboardShortcut(.cancelAction)
+                    copyButton(fontSize: 12.5)
+                    Button { isExpanded = false } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(MarkdownToolbarButtonStyle())
+                    .help(String(localized: "Close"))
+                    .accessibilityLabel(String(localized: "Close"))
+                    .keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10).background(Color.primary.opacity(0.035))
                 Divider()

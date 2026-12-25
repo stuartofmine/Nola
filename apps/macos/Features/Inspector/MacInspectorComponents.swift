@@ -451,7 +451,7 @@ struct MacInspectorToggleRow: View {
                             in: Circle()
                         )
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: MacDesignTokens.Spacing.xxs) {
                         Text(title)
                             .font(.system(size: MacDesignTokens.Typography.inspectorBody, weight: .medium))
                             .lineLimit(2)

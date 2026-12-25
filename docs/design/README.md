@@ -49,7 +49,7 @@
 7. [长期记忆 v3 架构设计规范](shared/LONG_TERM_MEMORY_V3.md)：四层记忆模型（L0 Core Profile 常驻画像 + Semantic + Episodic + Procedural）、SQLite `memory_embeddings` + FTS5 混合 RRF 检索、双时间轴 `SUPERSEDE` 冲突消解、凭证硬过滤与 Sleep-Time 后台整理。
 8. [自定义工具与工具集整体架构设计规范](shared/CUSTOM_TOOLS_AND_TOOLSETS.md)：4 种安全驱动（HTTP/REST、Shell 沙箱、QuickJS、SQLite 只读）、跨来源 Toolset 编排、常驻/按需 KV-Cache 保护、统一权限与 Vault 隔离、导入导出与一键试跑。
 9. [独立交互页面插件与桌面侧栏槽位设计规范](shared/PLUGIN_WORKSPACE.md)：桌面左侧边栏原顶部「对话」位替换为插件页面专属槽位（零插件自动折叠、≤4 平铺 / >4 收纳、LRU 保活）、**零改造直接兼容 DeepSeek Harness（`dsh`/Cordis `./client` 与 `ctx.slots`）插件**、`html`/`dsh_cordis`/`a2ui`/`local_service` 四种安全渲染模式、`window.nola` 双向通信桥与 Rust Core 四通道契约。
-10. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、统一桌面 48px 顶栏（含运行中本地模型状态图标与三区检查器）与平台映射。
+10. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、1px 密集 Agent 字体阶梯与中英混排节律、统一桌面 48px 顶栏（含运行中本地模型状态图标与三区检查器）与平台映射。
 11. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：macOS 与 Web/Windows 完全统一的右侧三区（任务/产物/上下文）扁平滚动、统一上下文色板/分段知识/长期记忆开关与按需计算性能约束。
 12. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：默认 `256K` / 最低 `64K` 上下文、多模型并发下载、`llama.cpp` 异步进度与错误透传、桌面顶栏运行态图标一键停止、可退出/一键启测的模型测试页与 UTC+8 默认 ModelScope。
 13. [流式输出与 Web 性能规范](shared/PROMPT_UI_STREAMING_SOP.md)：流式状态机、Markdown 稳定前缀分离、合成层单时钟动画与 Web 对话页零卡顿状态隔离约束。

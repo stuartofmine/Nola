@@ -193,7 +193,7 @@ internal fun CanonicalActivityCards(
                     },
                     label = "canonicalActivityNarrative",
                 ) { narrative ->
-                    Text(narrative, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    Text(narrative, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
                         color = when { isActivelyThinking -> MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha); isLive -> MaterialTheme.colorScheme.onSurface; else -> MaterialTheme.colorScheme.onSurfaceVariant },
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -338,7 +338,7 @@ private fun CanonicalActivityRow(
         ) {
             ToolStatusVisualIcon(visualKind, size = 16.dp, spinnerSize = 16.dp, includeNeutral = true)
             Text(hostToolDisplayName(facts.capabilityId, facts.title), Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"), maxLines = 2, overflow = TextOverflow.Ellipsis)
             ActivityStateBadge(facts.state)
             NolaDisclosureChevron(details, Modifier.size(18.dp), reasoning = true)
         }

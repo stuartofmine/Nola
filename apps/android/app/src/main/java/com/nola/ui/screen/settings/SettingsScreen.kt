@@ -938,7 +938,7 @@ fun SettingsNavRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         NolaIconBadge(icon, size = 32.dp); Spacer(Modifier.width(NolaSpacing.sm))
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
             Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }

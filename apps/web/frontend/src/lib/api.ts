@@ -1,6 +1,7 @@
 import { get } from 'svelte/store';
 import { locale, t } from './i18n.ts';
 import { normalizeEngineStatus, type EngineStatus, type LocalEngine } from './modelAcquisition.ts';
+import { isRelayTransportActive, relayApiResponse } from './relayTransport.ts';
 
 export type ErrorCategory =
     | 'validation' | 'auth' | 'not_found' | 'conflict' | 'rate_limit'
@@ -179,6 +180,9 @@ export async function apiResponse(path: string, options: RequestInit = {}): Prom
     if (typeof options.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     const token = csrfToken(document.cookie);
     if (token && options.method && !['GET', 'HEAD'].includes(options.method.toUpperCase())) headers.set('X-Nola-CSRF', token);
+    if (isRelayTransportActive()) {
+        return relayApiResponse(path, { ...options, headers });
+    }
     return fetch(path, { ...options, headers, credentials: 'same-origin' });
 }
 

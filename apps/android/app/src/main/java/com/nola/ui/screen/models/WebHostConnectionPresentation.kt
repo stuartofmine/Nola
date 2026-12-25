@@ -10,6 +10,14 @@ import com.nola.data.remote.api.isAllowedWebHostTransport
 import java.net.URI
 import kotlinx.serialization.json.*
 
+internal fun isRelayPairingUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    val hashIdx = trimmed.indexOf('#')
+    if (hashIdx < 0) return false
+    val frag = trimmed.substring(hashIdx + 1)
+    return frag.contains("v=1") && frag.contains("r=") && frag.contains("ct=") && frag.contains("psk=")
+}
+
 internal fun sameWebHostOrigin(first: String, second: String): Boolean = runCatching {
     val a = URI(normalizeWebHostBaseUrl(first))
     val b = URI(normalizeWebHostBaseUrl(second))

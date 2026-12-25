@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `nola relay` CLI subcommand for RFC-002 Distributed Relay management, QR pairing & loopback tunnel.
+
+use std::io::{BufRead, BufReader, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use nola_store::Store;
+use serde_json::{json, Value};
+
+use crate::relay::{
+    cmd_relay_configure, cmd_relay_pair_create, cmd_relay_pair_revoke, cmd_relay_status,
+    local_proxy::RelayClientTunnel, parse_relay_pairing_url,
+};
+
+pub(super) fn handle_relay_cmd(store: &Store, args: &[String], json_mode: bool) -> Result<u8, String> {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+
+    match sub {
+        "status" => {
+            let val = cmd_relay_status(store, None).map_err(|(_, m)| m)?;
+            if json_mode || rest.iter().any(|a| a == "--json") {
+                println!("{val}");
+            } else {
+                println!("Relay enabled : {}", val["enabled"]);
+                println!("Room ID       : {}", val["room_id"].as_str().unwrap_or(""));
+                println!("Epoch         : {}", val["epoch"]);
+                println!("App URL       : {}", val["app_url"].as_str().unwrap_or(""));
+                if let Some(arr) = val["relays"].as_array() {
+                    let list: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+                    println!("Relays        : {}", list.join(", "));
+                }
+                if let Some(devs) = val["paired_devices"].as_array() {
+                    println!("Paired devices: {}", devs.len());
+                }
+            }
+            Ok(0)
+        }
+        "enable" | "disable" => {
+            let enabled = sub == "enable";
+            let mut payload = json!({ "enabled": enabled });
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--relays" => {
+                        i += 1;
+                        let raw = rest.get(i).ok_or("missing value for --relays")?;
+                        let list: Vec<String> = raw
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        payload["relays"] = json!(list);
+                    }
+                    "--app-url" => {
+                        i += 1;
+                        let raw = rest.get(i).ok_or("missing value for --app-url")?;
+                        payload["app_url"] = json!(raw);
+                    }
+                    "--reset-relays" => {
+                        payload["reset_relays"] = json!(true);
+                    }
+                    "--json" => {}
+                    other => return Err(format!("unknown flag '{other}'")),
+                }
+                i += 1;
+            }
+            let val = cmd_relay_configure(store, &payload).map_err(|(_, m)| m)?;
+            if json_mode || rest.iter().any(|a| a == "--json") {
+                println!("{val}");
+            } else {
+                println!(
+                    "Distributed relay {} (room_id: {})",
+                    if enabled { "enabled" } else { "disabled" },
+                    val["room_id"].as_str().unwrap_or("")
+                );
+            }
+            Ok(0)
+        }
+        "pair" => {
+            let mut payload = json!({ "role": "mobile" });
+            let mut i = 0;
+            let mut out_json = json_mode;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--role" => {
+                        i += 1;
+                        payload["role"] = json!(rest.get(i).ok_or("missing value for --role")?);
+                    }
+                    "--label" | "--node-id" => {
+                        i += 1;
+                        let v = rest.get(i).ok_or("missing value for --label")?;
+                        payload["label"] = json!(v);
+                        payload["node_id"] = json!(v);
+                    }
+                    "--app-url" => {
+                        i += 1;
+                        payload["app_url"] = json!(rest.get(i).ok_or("missing value for --app-url")?);
+                    }
+                    "--os" => {
+                        i += 1;
+                        payload["os"] = json!(rest.get(i).ok_or("missing value for --os")?);
+                    }
+                    "--ttl" => {
+                        i += 1;
+                        let secs: u64 = rest
+                            .get(i)
+                            .ok_or("missing value for --ttl")?
+                            .parse()
+                            .map_err(|_| "invalid --ttl seconds")?;
+                        payload["ttl_seconds"] = json!(secs);
+                    }
+                    "--json" => out_json = true,
+                    other => return Err(format!("unknown flag '{other}'")),
+                }
+                i += 1;
+            }
+            let val = cmd_relay_pair_create(store, &payload).map_err(|(_, m)| m)?;
+            if out_json {
+                println!("{val}");
+            } else {
+                if let Some(qr_txt) = val["qr_terminal"].as_str() {
+                    println!("{qr_txt}");
+                }
+                println!("Role      : {}", val["role"].as_str().unwrap_or(""));
+                println!("Device ID : {}", val["device_id"].as_str().unwrap_or(""));
+                println!("Room ID   : {}", val["room_id"].as_str().unwrap_or(""));
+                println!("Pairing   : {}", val["pairing_url"].as_str().unwrap_or(""));
+                if val["role"] == "worker" {
+                    println!("Run on worker: echo '<pairing_url>' | nola worker --relay-stdin");
+                }
+            }
+            Ok(0)
+        }
+        "revoke" => {
+            let mut payload = json!({});
+            if rest.iter().any(|a| a == "--rotate-room") {
+                payload["rotate_identity"] = json!(true);
+            } else if let Some(dev_id) = rest.first().filter(|a| !a.starts_with('-')) {
+                payload["device_id"] = json!(dev_id);
+            } else {
+                return Err("usage: nola relay revoke <device_id> | --rotate-room".into());
+            }
+            let val = cmd_relay_pair_revoke(store, &payload).map_err(|(_, m)| m)?;
+            if json_mode || rest.iter().any(|a| a == "--json") {
+                println!("{val}");
+            } else {
+                println!("Relay pairing updated: {val}");
+            }
+            Ok(0)
+        }
+        "connect" => {
+            let mut port: u16 = 0;
+            let mut out_json = json_mode;
+            let mut use_stdin = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--stdin" => use_stdin = true,
+                    "--port" => {
+                        i += 1;
+                        port = rest
+                            .get(i)
+                            .ok_or("missing --port")?
+                            .parse()
+                            .map_err(|_| "invalid --port")?;
+                    }
+                    "--json" => out_json = true,
+                    other => return Err(format!("unknown flag '{other}'")),
+                }
+                i += 1;
+            }
+            if !use_stdin {
+                return Err("provide the relay pairing URL via --stdin (never argv)".into());
+            }
+            let mut raw = String::new();
+            BufReader::new(std::io::stdin())
+                .take(8193)
+                .read_line(&mut raw)
+                .map_err(|e| format!("read stdin: {e}"))?;
+            let parsed = parse_relay_pairing_url(raw.trim())?;
+            let tunnel = RelayClientTunnel::start(parsed, port)?;
+            let info = tunnel.info_json("cli");
+            if out_json {
+                println!("{info}");
+            } else {
+                println!(
+                    "Nola Relay local proxy listening at {} (room: {}, relay: {})",
+                    tunnel.local_origin,
+                    tunnel.session.pairing.room_id,
+                    tunnel.session.active_relay_url()
+                );
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            #[cfg(unix)]
+            {
+                for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+                    let _ = signal_hook::flag::register(sig, Arc::clone(&stop));
+                }
+            }
+            while !stop.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            tunnel.stop();
+            Ok(0)
+        }
+        other => Err(format!(
+            "unknown relay subcommand '{other}' (expected status|enable|disable|pair|revoke|connect)"
+        )),
+    }
+}

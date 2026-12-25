@@ -217,6 +217,13 @@ mod static_assets;
 mod tailcat;
 pub(crate) mod tailcat_client;
 
+pub(crate) fn verified_tailcat_command_pub(
+    program: &std::path::Path,
+    expected_sha256: Option<&str>,
+) -> Result<std::process::Command, String> {
+    tailcat::verified_tailcat_command(program, expected_sha256)
+}
+
 pub use auth::{validate_native_browser_token, validate_same_origin, BoundedNonceCache};
 
 use activity::*;
@@ -259,6 +266,7 @@ struct WebServerState {
     subagent_manager: Arc<Mutex<Option<Arc<SubagentManager>>>>,
     tailcat: TailcatConfig,
     tailcat_leases: Arc<TailcatLeaseManager>,
+    relay_bridge: Arc<crate::relay::desktop_bridge::DesktopRelayBridge>,
     messaging_worker: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     self_lan_host: Option<crate::lan_discovery::DiscoveredLanHost>,
 }
@@ -368,6 +376,8 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     let mut tailcat_ingress = false;
     let mut tailcat_helper: Option<PathBuf> = None;
     let mut tailcat_helper_sha256: Option<String> = None;
+    let mut relay_enable_flag = false;
+    let mut relay_urls_override: Option<Vec<String>> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -415,6 +425,20 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
                             .ok_or_else(|| "missing value for --tailcat-helper-sha256".to_string())? }
                 };
                 if !val.is_empty() { tailcat_helper_sha256 = Some(val); }
+            }
+            "--relay" => {
+                let val = inline.map(ToString::to_string).or_else(|| {
+                    args.get(i + 1).filter(|s| !s.starts_with("--")).cloned().inspect(|_| i += 1)
+                });
+                relay_enable_flag = match val {
+                    Some(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off" | ""),
+                    None => true,
+                };
+            }
+            "--relays" => {
+                let raw = take_opt("--relays")?.ok_or_else(|| "missing value for --relays".to_string())?;
+                let items: Vec<String> = raw.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                relay_urls_override = Some(crate::relay::nats_ws::validate_relay_list(&items)?);
             }
             "--json" if inline.is_none() => json_mode = true,
             _ => return Err(format!("nola web: {arg} (nola web --help)")),
@@ -601,6 +625,28 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
     } else { println!("Nola v2 WebHost listening on http://{host}:{bound_port}"); }
     let _ = std::io::stdout().flush();
 
+    if relay_enable_flag || relay_urls_override.is_some() || std::env::var("NOLA_RELAY_ENABLED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        let mut rcfg = crate::relay::load_relay_config(&store);
+        if relay_enable_flag || std::env::var("NOLA_RELAY_ENABLED").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+            rcfg.enabled = true;
+        }
+        if let Some(urls) = relay_urls_override {
+            rcfg.relays = urls;
+        }
+        let _ = crate::relay::save_relay_config(&store, &rcfg);
+    }
+    let relay_bridge = crate::relay::desktop_bridge::DesktopRelayBridge::new(
+        crate::relay::desktop_bridge::DesktopRelayHostContext {
+            store: store.clone(),
+            host_id: host_id.clone(),
+            web_port: bound_port,
+            access_token: access_token.clone(),
+            tailcat_helper: tailcat.helper_path.clone(),
+            tailcat_helper_sha256: tailcat.helper_sha256.clone(),
+        },
+    );
+    let _ = relay_bridge.reconcile();
+
     let state = Arc::new(WebServerState {
         worker_tls: worker_tls::Listener::new(server.server_addr().to_ip().ok_or("No web address")?, self_lan_host.as_ref().map(|h|h.host.clone()), shutdown_flag.clone(), &store),
         store,
@@ -624,6 +670,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
         subagent_manager,
         tailcat,
         tailcat_leases: Arc::clone(&tailcat_leases),
+        relay_bridge: Arc::clone(&relay_bridge),
         messaging_worker: Arc::clone(&messaging_worker),
         self_lan_host,
     });
@@ -665,6 +712,7 @@ pub fn run_web_server(store: Store, suite: Arc<ModulesSuite>, args: &[String], m
         state.conversation_runtime.interactions().cancel_conversation(&conv_id, true);
     }
     state.pty_manager.close_all();
+    relay_bridge.stop_current_generation();
     tailcat_leases.shutdown_all();
     Ok(0)
 }
@@ -775,8 +823,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     // when NOLA_WEB_ACCESS_TOKEN is not set. Never bypass auth on `/api/mobile/*` or when
     // explicit auth credentials (`Authorization` / `X-Nola-Mobile-Auth`) were presented.
     let has_explicit_auth = header_value(&req, "x-nola-mobile-auth").is_some() || header_value(&req, "authorization").is_some();
+    let is_relay_ingress = req.remote_addr().is_some_and(|a| a.ip().is_loopback())
+        && req_authenticated
+        && header_value(&req, "x-nola-relay-ingress") == Some("1");
     let is_loopback_host_header = header_value(&req, "host").is_some_and(chatgpt_plan::is_loopback_host);
     let local_trust = !tailcat.ingress
+        && !is_relay_ingress
         && is_loopback_host_header
         && compute_local_trust(loopback, env_token_override, raw_path, has_explicit_auth);
     let plan_local_trust = local_trust;
@@ -822,7 +874,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
     // --- RFC-001 Heterogeneous Verification Control Plane (/api/verify/*) ---
     if is_verify_control_route {
-        workers::handle_verify_control_route(req, &state.worker_tls, &store, &suite.workspace_root, &method, path, &body, crypto_tok);
+        workers::handle_verify_control_route(req, &state.worker_tls, &state.relay_bridge, &store, &suite.workspace_root, &method, path, &body, crypto_tok);
         return;
     }
 
@@ -914,9 +966,72 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 "authenticated": session_auth || local_trust || bearer_auth,
                 "sessionAuthenticated": session_auth, "bearerAuthenticated": bearer_auth,
                 "localTrust": local_trust, "tailcatAvailable": tailcat.is_available(),
-                "transportIngress": if tailcat.ingress { "tailcat" } else { "direct" },
+                "transportIngress": if is_relay_ingress { "relay" } else if tailcat.ingress { "tailcat" } else { "direct" },
                 "desktopPlatform": desktop_platform, "hostId": host_id, "version": "2.0.0"
             }));
+        }
+        (Method::Get, "/api/relay/status") => {
+            let live = state.relay_bridge.live_health_json();
+            match crate::relay::cmd_relay_status(&store, Some(live)) {
+                Ok(mut val) => {
+                    val["tailcat_available"] = json!(tailcat.is_available() || crate::relay::default_tailcat_helper_path().is_some());
+                    val["via_relay"] = json!(is_relay_ingress);
+                    reply_ok(req, &val, crypto_tok);
+                }
+                Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+            }
+        }
+        (Method::Post, "/api/relay/config") => {
+            if is_relay_ingress {
+                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
+            } else {
+                match crate::relay::cmd_relay_configure(&store, &body) {
+                    Ok(mut val) => {
+                        let _ = state.relay_bridge.reconcile();
+                        val["relay_health"] = json!(state.relay_bridge.live_health_json());
+                        reply_ok(req, &val, crypto_tok);
+                    }
+                    Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                }
+            }
+        }
+        (Method::Post, "/api/relay/pairings") => {
+            if is_relay_ingress {
+                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
+            } else {
+                match crate::relay::cmd_relay_pair_create(&store, &body) {
+                    Ok(val) => reply_ok(req, &val, crypto_tok),
+                    Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                }
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/relay/pairings/") && p.ends_with("/revoke") => {
+            if is_relay_ingress {
+                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
+            } else {
+                let device_id = strip_id(p, "/api/relay/pairings/", "/revoke");
+                match crate::relay::cmd_relay_pair_revoke(&store, &json!({ "device_id": device_id })) {
+                    Ok(val) => {
+                        state.relay_bridge.invalidate_device(Some(&device_id));
+                        reply_ok(req, &val, crypto_tok);
+                    }
+                    Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                }
+            }
+        }
+        (Method::Post, "/api/relay/rotate") => {
+            if is_relay_ingress {
+                reply_err(req, 403, "relay_admin_local_only", crypto_tok);
+            } else {
+                match crate::relay::cmd_relay_pair_revoke(&store, &json!({ "rotate_identity": true })) {
+                    Ok(val) => {
+                        state.relay_bridge.invalidate_device(None);
+                        let _ = state.relay_bridge.reconcile();
+                        reply_ok(req, &val, crypto_tok);
+                    }
+                    Err((code, msg)) => reply_err(req, code_http_status(code), &msg, crypto_tok),
+                }
+            }
         }
         (Method::Post, "/api/transport/tailcat") => {
             let owner_tok = extract_bearer_token(&req).map(ToString::to_string).or_else(|| extract_cookie_value(&req, "nola_session"))

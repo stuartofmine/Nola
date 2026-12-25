@@ -301,6 +301,7 @@ fn respond_verify_result(req: Request, res: Result<Value, (&'static str, String)
 pub(super) fn handle_verify_control_route(
     req: Request,
     tls: &super::worker_tls::Listener,
+    relay_bridge: &crate::relay::desktop_bridge::DesktopRelayBridge,
     store: &Store,
     default_workspace: &PathBuf,
     method: &Method,
@@ -406,8 +407,10 @@ pub(super) fn handle_verify_control_route(
                 remaining_budget_usd: body["remaining_budget_usd"].as_f64().unwrap_or(DEFAULT_VERIFY_BATCH_BUDGET_USD),
                 lockfile_hash: body["lockfile_hash"].as_str().map(ToString::to_string),
             };
-            let res = create_verify_run(store, input)
-                .map(|(run, jobs)| json!({ "ok": true, "run": run, "jobs": jobs }));
+            let res = create_verify_run(store, input).map(|(run, jobs)| {
+                relay_bridge.notify_verify_dispatch(&run.run_id, run.epoch);
+                json!({ "ok": true, "run": run, "jobs": jobs })
+            });
             respond_verify_result_api(req, res, crypto_tok);
         }
         (Method::Get, p) if p.starts_with("/api/verify/runs/") && !p[17..].contains('/') => {
@@ -436,7 +439,10 @@ pub(super) fn handle_verify_control_route(
                 body["remaining_budget_usd"].as_f64().unwrap_or(DEFAULT_VERIFY_BATCH_BUDGET_USD),
                 body["lockfile_hash"].as_str().map(ToString::to_string),
             )
-            .map(|(run, jobs)| json!({ "ok": true, "run": run, "jobs": jobs }));
+            .map(|(run, jobs)| {
+                relay_bridge.notify_verify_dispatch(&run.run_id, run.epoch);
+                json!({ "ok": true, "run": run, "jobs": jobs })
+            });
             respond_verify_result_api(req, res, crypto_tok);
         }
         (Method::Post, p) if p.starts_with("/api/verify/runs/") && p.ends_with("/cancel") => {

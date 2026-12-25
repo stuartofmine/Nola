@@ -22,7 +22,7 @@ private struct MacMessageHoverFooter<Actions: View>: View {
     @State private var isHovering = false
     var body: some View {
         HStack(spacing: 8) {
-            Text(createdAt, style: .time).font(.system(size: 11.5)).foregroundStyle(Color("NolaTextSecondary")).opacity(isHovering || copied ? 0.90 : 0.55)
+            Text(createdAt, style: .time).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Color("NolaTextSecondary")).opacity(isHovering || copied ? 0.90 : 0.55)
             actions().opacity(isAssistant || isHovering || copied ? 1.0 : 0.0)
         }
         .frame(minHeight: 32).frame(maxWidth: .infinity, alignment: isAssistant ? .leading : .trailing).contentShape(Rectangle())

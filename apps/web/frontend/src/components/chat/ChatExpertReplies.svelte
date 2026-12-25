@@ -62,6 +62,6 @@
     .expert-via-pill { display: inline-flex; align-items: center; padding: 2.5px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--attr-external-accent); background: var(--attr-external-bg); border: 1px solid var(--attr-external-border); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
     .expert-reply-meta, .expert-reply-status, .expert-reply-model { padding: 1.5px 7px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--composer-pill-bg); font-size: 10.5px; color: var(--muted); }
     .expert-reply-model { font-family: var(--font-code); }
-    .expert-reply-body { font-size: 13.5px; }
+    .expert-reply-body { --text-prose: 0.875rem; --prose-leading: 1.6; font-size: 0.875rem; }
     .expert-reply-error { color: var(--danger); margin-top: 6px; }
 </style>

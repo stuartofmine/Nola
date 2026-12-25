@@ -45,6 +45,7 @@
     import PermissionsAndDataSettings from '../components/PermissionsAndDataSettings.svelte';
     import MessagingSettings from '../components/MessagingSettings.svelte';
     import HostDiagnostics from '../components/HostDiagnostics.svelte';
+    import RelayPairingCard from '../components/RelayPairingCard.svelte';
     import ProviderSettings from '../components/ProviderSettings.svelte';
     import NotificationSettings from '../components/NotificationSettings.svelte';
     import { readWebPreferences, writeWebPreferences, type FontScale, type SendShortcutMode } from '../lib/webPreferences';
@@ -592,6 +593,7 @@
         {#if session}
             <dl><dt>{t($locale, 'settings.host')}</dt><dd title={session.hostId}>{session.localTrust ? t($locale, 'chatOverview.localHost') : session.hostId}</dd><dt>{t($locale, 'settings.connection')}</dt><dd>{t($locale, session.sessionAuthenticated ? 'settings.signedIn' : session.localTrust ? 'settings.local' : 'settings.signedOut')}</dd></dl>
             {#if session.transportIngress === "tailcat"}<p class="muted">{t($locale, 'settings.tailcatIngress')}</p>{/if}
+            {#if session.transportIngress === "relay"}<p class="muted">{t($locale, 'settings.relayIngress')}</p>{/if}
             {#if session.localTrust}<p class="muted">{t($locale, 'settings.localHint')}</p>{/if}
             {#if session.sessionAuthenticated}<div class="actions"><button type="button" class="danger" disabled={busy || loading} onclick={logout}>{t($locale, 'settings.logout')}</button></div>
             {:else}
@@ -600,6 +602,7 @@
             {/if}
         {/if}
     </section>
+    {#if visited.has('connections')}<RelayPairingCard />{/if}
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-diagnostics" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-diagnostics"} hidden={selected !== 'diagnostics'}>
         {#if visited.has('diagnostics')}<HostDiagnostics />{/if}
@@ -637,8 +640,10 @@
     .settings-panels .preferences-card { gap: 0; padding: 4px 0; border-radius: 14px; border-color: var(--hairline); }
     .settings-panels .preferences-card:has(> h2) { padding: 16px 20px; gap: 4px; }
     .settings-panels .preferences-card:has(> h2) > :global(label) { padding-inline: 0; }
+    .settings-panels .preferences-card:has(> h2) > :global(label + p.muted) { margin: -2px 0 6px; font-size: var(--text-detail, 0.8125rem); line-height: 1.5; }
+    .settings-panels .preferences-card:has(> h2) > :global(p.muted + label) { margin-top: 6px; padding-top: 14px; }
     .settings-panels .preferences-card > h2 { margin-bottom: 8px; }
-    .preferences-card > :global(* + label),
+    .preferences-card > :global(:not(h2) + label),
     .preferences-card > :global(label + label) { border-top: 1px solid var(--hairline); }
     .settings-panels :global(.card) { border-radius: 14px; border-color: var(--hairline); }
     :global(:root[data-appearance='dark']) .settings-panels :global(.card) { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055); }
@@ -694,7 +699,7 @@
     .settings-sidebar [role=tablist]{display:flex;flex-direction:column;gap:14px;min-height:min(480px, 72vh)}
     .settings-group{display:flex;flex-direction:column;gap:2px}
     .settings-group.pinned-bottom{margin-top:auto;padding-top:12px;border-top:1px solid var(--hairline)}
-    .settings-group-label{font-size:11px;font-weight:600;color:var(--ink-muted, var(--muted));padding:0 11px 4px;letter-spacing:0.04em;opacity:0.85;user-select:none}
+    .settings-group-label{font-size:11px;font-weight:600;color:var(--ink-muted, var(--muted));padding:0 11px 4px;letter-spacing:0.06em;opacity:0.85;user-select:none}
     .settings-sidebar button{display:flex;align-items:center;gap:9px;border:0;background:transparent;box-shadow:none;color:var(--muted);border-radius:9px;min-height:34px;text-align:start;white-space:nowrap;padding:6px 11px;font-size:13.5px;font-weight:500;transition:background-color 140ms ease,color 140ms ease}
     .settings-sidebar button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .settings-sidebar button :global(svg){color:var(--muted);transition:color 140ms ease}

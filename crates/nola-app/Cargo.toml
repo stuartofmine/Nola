@@ -28,7 +28,9 @@ aes-gcm = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 crossterm = { workspace = true }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 getrandom = { workspace = true }
+image = { workspace = true }
 spake2 = "0.4"
 rpassword = "7"
 hex = { workspace = true }
@@ -47,14 +49,17 @@ rand_core = { version = "0.9", features = ["os_rng"] }
 region = "3"
 rustls = { version = "0.21", features = ["dangerous_configuration"] }
 url = { workspace = true }
+x25519-dalek = { version = "2", default-features = false }
 zeroize = "1"
 unicode-width = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+native-tls = "0.2"
 reqwest = { workspace = true, features = ["native-tls", "rustls-tls-manual-roots"] }
 
 [target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
 reqwest = { workspace = true, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+webpki-roots = "0.25"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"

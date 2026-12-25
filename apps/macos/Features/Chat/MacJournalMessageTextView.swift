@@ -2065,11 +2065,11 @@ struct MacJournalToolView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     if case .inline(let title) = tool.title, !title.isEmpty, title != tool.capability_id {
                         Text(verbatim: AppleToolDisplayName.localizedActionTitle(title, capabilityID: tool.capability_id))
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: MacDesignTokens.Typography.toolCall, weight: .medium))
                             .lineLimit(2)
                     } else {
                         Text(verbatim: MacToolPresentationPolicy.displayTitle(for: tool.capability_id))
-                            .font(.system(size: 13.5, weight: .medium))
+                            .font(.system(size: MacDesignTokens.Typography.toolCall, weight: .medium))
                             .lineLimit(2)
                     }
                     if !expanded, tool.state == "failed", let summary = tool.summary,

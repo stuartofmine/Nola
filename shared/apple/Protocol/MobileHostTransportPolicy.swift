@@ -28,6 +28,13 @@ nonisolated struct AppleHostConnectionSetup: Sendable {
                     accessToken: value.access_token.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    static func isRelayPairingURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let hashIdx = trimmed.firstIndex(of: "#") else { return false }
+        let fragment = String(trimmed[trimmed.index(after: hashIdx)...])
+        return fragment.contains("v=1") && fragment.contains("r=") && fragment.contains("ct=") && fragment.contains("psk=")
+    }
+
     static func endpoint(_ raw: String) -> URL? {
         guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),

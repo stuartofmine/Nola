@@ -762,6 +762,7 @@
 "chat.markdown.code" = "Código";
 "chat.markdown.code.copied" = "Copiado";
 "chat.markdown.code.copy" = "Copiar";
+"chat.markdown.expand" = "Ampliar";
 "chat.message.copied" = "Copiado";
 "chat.message.copy" = "Copiar mensaje";
 "chat.model.cloud" = "modelo de nube";

@@ -1100,6 +1100,12 @@ pub fn dispatch_command(store: &Store, suite: &ModulesSuite, cmd_type: &str, arg
             Ok(json!({ "bots": bots }))
         }
         "bot_capability_catalog" => crate::bot_conversation::catalog(store, suite, args),
+        "relay_status" => crate::relay::cmd_relay_status(store, None),
+        "relay_configure" => crate::relay::cmd_relay_configure(store, args),
+        "relay_pair_create" => crate::relay::cmd_relay_pair_create(store, args),
+        "relay_pair_revoke" => crate::relay::cmd_relay_pair_revoke(store, args),
+        "relay_client_start" => crate::relay::cmd_relay_client_start(args),
+        "relay_client_stop" => crate::relay::cmd_relay_client_stop(args),
         "bot_context_get" => {
             let raw = args.req_str(&["conversation_id"], "invalid_argument", "missing conversation_id")?;
             crate::bot_conversation::latest(store, raw, args.bool_any(&["mobile_client", "mobileClient"]).unwrap_or(false))

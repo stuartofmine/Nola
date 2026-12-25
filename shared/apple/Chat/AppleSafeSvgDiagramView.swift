@@ -310,24 +310,40 @@ struct AppleSafeSvgDiagramView: View {
                         isExpanded = true
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
+                            #if os(iOS)
+                            .frame(minWidth: 34, minHeight: 34)
+                            #else
+                            .frame(minWidth: 26, minHeight: 26)
+                            #endif
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
+                    .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68))
+                    .accessibilityLabel(String(localized: "Expand"))
+                    #if os(macOS)
+                    .help(String(localized: "Expand"))
+                    #endif
 
                     Button {
                         copySource()
                     } label: {
-                        Label(
-                            copied ? String(localized: "Copied") : String(localized: "Copy"),
-                            systemImage: copied ? "checkmark" : "doc.on.doc"
-                        )
-                        .font(.system(size: 10.5, weight: .medium))
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .contentTransition(.symbolEffect(.replace))
+                            #if os(iOS)
+                            .frame(minWidth: 34, minHeight: 34)
+                            #else
+                            .frame(minWidth: 26, minHeight: 26)
+                            #endif
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(copied ? Color.green : Color.secondary)
-                    .padding(.leading, 4)
+                    .foregroundStyle(copied ? Color.green : (colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68)))
+                    .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
+                    #if os(macOS)
+                    .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
+                    #endif
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -375,18 +391,41 @@ struct AppleSafeSvgDiagramView: View {
                         Button {
                             copySource()
                         } label: {
-                            Label(
-                                copied ? String(localized: "Copied") : String(localized: "Copy"),
-                                systemImage: copied ? "checkmark" : "doc.on.doc"
-                            )
-                            .font(.system(size: 12, weight: .medium))
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .contentTransition(.symbolEffect(.replace))
+                                #if os(iOS)
+                                .frame(minWidth: 34, minHeight: 34)
+                                #else
+                                .frame(minWidth: 26, minHeight: 26)
+                                #endif
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(copied ? Color.green : Color.secondary)
+                        .foregroundStyle(copied ? Color.green : (colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68)))
+                        .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
+                        #if os(macOS)
+                        .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
+                        #endif
 
-                        Button(String(localized: "Close")) {
+                        Button {
                             isExpanded = false
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                #if os(iOS)
+                                .frame(minWidth: 34, minHeight: 34)
+                                #else
+                                .frame(minWidth: 26, minHeight: 26)
+                                #endif
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.68))
+                        .accessibilityLabel(String(localized: "Close"))
+                        #if os(macOS)
+                        .help(String(localized: "Close"))
+                        #endif
                         .keyboardShortcut(.cancelAction)
                     }
                     .padding(.horizontal, 16)

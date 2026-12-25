@@ -19,7 +19,9 @@ use reqwest::blocking::Client;
 use serde_json::{json, Value};
 
 mod identity;
+mod relay_worker;
 mod runner;
+mod screenshot;
 mod service;
 mod code;
 #[cfg(windows)]
@@ -45,6 +47,9 @@ struct WorkerCliConfig {
     work_dir: PathBuf,
     once: bool,
     poll_ms: u64,
+    relay_uri: Option<String>,
+    tailcat_helper: Option<PathBuf>,
+    tailcat_helper_sha256: Option<String>,
 }
 
 fn default_os_name() -> &'static str {
@@ -70,6 +75,9 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
     let mut model_source = "host".to_string();
     let mut config_path = None;
     let mut poll_ms: u64 = 1500;
+    let mut relay_stdin = false;
+    let mut tailcat_helper: Option<PathBuf> = None;
+    let mut tailcat_helper_sha256: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -102,6 +110,9 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
             }
             "--work-dir" => work_dir = PathBuf::from(next_val(&mut i)?),
             "--once" => once = true,
+            "--relay-stdin" => relay_stdin = true,
+            "--tailcat-helper" => tailcat_helper = Some(PathBuf::from(next_val(&mut i)?)),
+            "--tailcat-helper-sha256" => tailcat_helper_sha256 = Some(next_val(&mut i)?),
             "--poll-ms" => {
                 poll_ms = next_val(&mut i)?
                     .parse::<u64>()
@@ -122,15 +133,42 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
         i += 1;
     }
 
+    let relay_uri = if relay_stdin {
+        let mut buf = String::new();
+        std::io::stdin()
+            .take(8193)
+            .read_to_string(&mut buf)
+            .map_err(|e| format!("failed to read relay pairing from stdin: {e}"))?;
+        let trimmed = buf.trim().to_string();
+        if trimmed.is_empty() {
+            return Err("--relay-stdin received empty input".into());
+        }
+        let uri = if trimmed.starts_with('{') {
+            let v: Value = serde_json::from_str(&trimmed)
+                .map_err(|e| format!("invalid relay stdin json: {e}"))?;
+            v["pairing_url"]
+                .as_str()
+                .ok_or("relay stdin json missing pairing_url")?
+                .to_string()
+        } else {
+            trimmed
+        };
+        Some(uri)
+    } else {
+        None
+    };
+
     let mut host = host.trim().trim_end_matches('/').to_string();
-    if host.is_empty() {
-        return Err("missing --host <url> (or NOLA_WORKER_HOST)".into());
-    }
-    if !crate::verify_runtime::model::secure_endpoint(&host) {
-        return Err("Remote workers require HTTPS. Generate a pairing command on the host.".into());
-    }
-    if token.trim().is_empty() {
-        return Err("missing --token <nola_wrk_...> (or NOLA_WORKER_TOKEN)".into());
+    if relay_uri.is_none() {
+        if host.is_empty() {
+            return Err("missing --host <url> (or NOLA_WORKER_HOST)".into());
+        }
+        if !crate::verify_runtime::model::secure_endpoint(&host) {
+            return Err("Remote workers require HTTPS. Generate a pairing command on the host.".into());
+        }
+        if token.trim().is_empty() {
+            return Err("missing --token <nola_wrk_...> (or NOLA_WORKER_TOKEN)".into());
+        }
     }
     if os != default_os_name() {
         return Err("Worker OS must match the local platform".into());
@@ -171,6 +209,9 @@ fn parse_worker_args(args: &[String]) -> Result<WorkerCliConfig, String> {
         work_dir,
         once,
         poll_ms,
+        relay_uri,
+        tailcat_helper,
+        tailcat_helper_sha256,
     })
 }
 
@@ -214,6 +255,9 @@ pub(crate) fn handle_worker_cmd(args: &[String]) -> Result<u8, String> {
         &paired[..]
     }else{args};
     let cfg = parse_worker_args(args)?;
+    if cfg.relay_uri.is_some() {
+        return run_relay_supervisor(cfg, Arc::new(AtomicBool::new(false)));
+    }
     run_supervisor(cfg, Arc::new(AtomicBool::new(false)))
 }
 
@@ -717,12 +761,25 @@ fn execute_slot_job(
             cancelled.store(true, Ordering::Release);
             return Err("Cancelled".into());
         }
-        let result = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop)?;
+        let mut result = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop)?;
+        let (screenshots, notes) = screenshot::collect_compressed_screenshots(&home);
+        for note in notes {
+            if !result.summary.is_empty() {
+                result.summary.push_str(" | ");
+            }
+            result.summary.push_str(&note);
+        }
         for (name, mime, data) in result.artifacts(slot_id, &cfg.os) {
             if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
                 return Err("Worker stopped".into());
             }
             upload_blob(client, cfg, id, Some(lease), &name, mime, data)?;
+        }
+        for (name, mime, data) in screenshots {
+            if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                return Err("Worker stopped".into());
+            }
+            upload_blob(client, cfg, id, Some(lease), &name, mime, &data)?;
         }
         Ok(result)
     })();
@@ -814,4 +871,276 @@ fn complete_job(
         return Err(format!("complete returned {}", resp.status()));
     }
     Ok(())
+}
+
+fn checkout_bundle_from_file(bundle_path: &Path, slot_dir: &Path) -> Result<PathBuf, String> {
+    let repo_dir = slot_dir.join("repo");
+    if !repo_dir.join(".git").exists() {
+        fs::create_dir_all(&repo_dir).map_err(|e| e.to_string())?;
+        run_git_local(&repo_dir, &["init"])?;
+    }
+    run_git_local(&repo_dir, &["config", "core.autocrlf", "false"])?;
+    run_git_local(&repo_dir, &["config", "core.eol", "lf"])?;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = run_git_local(&repo_dir, &["config", "core.filemode", "false"]);
+        let _ = run_git_local(&repo_dir, &["config", "core.longpaths", "true"]);
+    }
+    let bundle_name = bundle_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("snapshot.bundle");
+    let bundle_str = format!("../{bundle_name}");
+    let fetch_ref =
+        resolve_bundle_head_ref(&repo_dir, &bundle_str).unwrap_or_else(|| "HEAD".to_string());
+    run_git_local(&repo_dir, &["fetch", "--force", &bundle_str, &fetch_ref])?;
+    run_git_local(&repo_dir, &["checkout", "--force", "FETCH_HEAD"])?;
+    Ok(repo_dir)
+}
+
+fn run_relay_supervisor(cfg: WorkerCliConfig, stop_flag: Arc<AtomicBool>) -> Result<u8, String> {
+    #[cfg(windows)]
+    if cfg.tasks != "models" {
+        windows_sandbox::check()?;
+    }
+    fs::create_dir_all(&cfg.work_dir).map_err(|e| format!("failed to create work-dir: {e}"))?;
+    let raw_uri = cfg
+        .relay_uri
+        .as_deref()
+        .ok_or_else(|| "missing relay pairing URI".to_string())?;
+    let relay = Arc::new(relay_worker::WorkerRelayClient::connect_from_uri(
+        raw_uri,
+        cfg.tailcat_helper.clone(),
+        cfg.tailcat_helper_sha256.clone(),
+    )?);
+    #[cfg(unix)]
+    reap_abandoned_attempts(&cfg.work_dir);
+
+    #[cfg(unix)]
+    {
+        for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+            signal_hook::flag::register(signal, Arc::clone(&stop_flag))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
+    let (dispatch_tx, dispatch_rx) = std::sync::mpsc::channel::<Value>();
+    relay.session.set_dispatch_listener(dispatch_tx);
+
+    let active_slots = Arc::new(ActiveSlots::default());
+    relay.heartbeat(&cfg.caps, &cfg.tasks, &cfg.model_source, cfg.slots, 0)?;
+
+    let hb_stop = Arc::clone(&stop_flag);
+    let hb_active = Arc::clone(&active_slots);
+    let hb_relay = Arc::clone(&relay);
+    let hb_cfg = cfg.clone();
+    let hb_handle = std::thread::spawn(move || {
+        let mut last = Instant::now();
+        let mut reported = 0usize;
+        while !hb_stop.load(Ordering::Acquire) {
+            std::thread::park_timeout(Duration::from_millis(250));
+            if hb_stop.load(Ordering::Acquire) {
+                break;
+            }
+            let busy = hb_active.lock().unwrap_or_else(|e| e.into_inner()).len();
+            let interval = if busy != reported { 1_000 } else { HEARTBEAT_INTERVAL_MS };
+            if last.elapsed() < Duration::from_millis(interval) {
+                continue;
+            }
+            if let Ok(reply) = hb_relay.heartbeat(
+                &hb_cfg.caps,
+                &hb_cfg.tasks,
+                &hb_cfg.model_source,
+                hb_cfg.slots,
+                busy,
+            ) {
+                reported = busy;
+                if let Some(ids) = reply["cancel_job_ids"].as_array().filter(|ids| !ids.is_empty()) {
+                    let slots = hb_active.lock().unwrap_or_else(|e| e.into_inner());
+                    for job in slots.values() {
+                        if ids.iter().any(|id| id.as_str() == Some(&job.id)) {
+                            job.cancelled.store(true, Ordering::Release);
+                        }
+                    }
+                }
+            }
+            last = Instant::now();
+        }
+    });
+
+    let mut run_result = Ok(());
+    while !stop_flag.load(Ordering::Acquire) {
+        match relay.pull_job(0, &cfg.model_source, &cfg.tasks) {
+            Ok(Some(job)) => {
+                if let Err(e) = execute_relay_slot_job(&relay, &cfg, 0, &job, &active_slots, &stop_flag) {
+                    eprintln!("Relay worker slot 0: {e}");
+                    if cfg.once {
+                        run_result = Err(e);
+                        break;
+                    }
+                }
+                if cfg.once {
+                    break;
+                }
+                continue;
+            }
+            Ok(None) => {
+                if cfg.once {
+                    break;
+                }
+            }
+            Err(e) => {
+                eprintln!("Relay worker pull error: {e}");
+                if cfg.once {
+                    run_result = Err(e);
+                    break;
+                }
+            }
+        }
+        // Wait for either instant `jobs.dispatch` wakeup or poll_ms timeout.
+        let wait = Duration::from_millis(cfg.poll_ms.min(2000));
+        let _ = dispatch_rx.recv_timeout(wait);
+    }
+
+    stop_flag.store(true, Ordering::Release);
+    hb_handle.thread().unpark();
+    let _ = hb_handle.join();
+    relay.session.stop();
+    run_result.map(|()| 0)
+}
+
+fn execute_relay_slot_job(
+    relay: &Arc<relay_worker::WorkerRelayClient>,
+    cfg: &WorkerCliConfig,
+    slot_id: usize,
+    job: &Value,
+    active_slots: &ActiveSlots,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let is_model = job["command"].is_null() && job["model_source"].is_string();
+    if (cfg.tasks == "models" && !is_model) || (cfg.tasks == "commands" && is_model) {
+        return Err("Task exceeds local worker permissions".into());
+    }
+    let id = job["job_id"].as_str().ok_or("Missing job ID")?;
+    let lease = job["lease_id"]
+        .as_str()
+        .ok_or("A fenced lease is required")?;
+    let timeout = Duration::from_secs(
+        job["hard_timeout_sec"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .unwrap_or(600)
+            .min(3600),
+    );
+    let done = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let renew_done = Arc::clone(&done);
+    let renew_cancelled = Arc::clone(&cancelled);
+    let renew_relay = Arc::clone(relay);
+    let renew_job_id = id.to_string();
+    let renew_lease = lease.to_string();
+    let renew_handle = std::thread::spawn(move || {
+        let start = Instant::now();
+        let mut last = start;
+        while !renew_done.load(Ordering::Acquire) {
+            std::thread::park_timeout(Duration::from_millis(250));
+            if renew_done.load(Ordering::Acquire) {
+                break;
+            }
+            if start.elapsed() >= timeout + Duration::from_secs(120) {
+                renew_cancelled.store(true, Ordering::Release);
+                break;
+            }
+            if last.elapsed() < Duration::from_millis(JOB_RENEW_INTERVAL_MS) {
+                continue;
+            }
+            last = Instant::now();
+            let active = renew_relay
+                .renew_job(&renew_job_id, &renew_lease, "running")
+                .is_ok_and(|v| v["cancel"] == false);
+            if !active {
+                renew_cancelled.store(true, Ordering::Release);
+                break;
+            }
+        }
+    });
+
+    let _busy = BusySlotGuard::acquire(active_slots, slot_id, id, &cancelled);
+    let result = (|| {
+        if job["target_os"] != "any" && job["target_os"] != cfg.os {
+            return Err("Worker OS mismatch".to_owned());
+        }
+        let dir = cfg.work_dir.join("slots").join(format!("slot-{slot_id}"));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(ATTEMPT_PREFIX).rand_bytes(16);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let scratch = builder.tempdir_in(&dir).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        let mut lock =
+            fs::File::create_new(scratch.path().join(ATTEMPT_LOCK)).map_err(|e| e.to_string())?;
+        lock.try_lock().map_err(|e| e.to_string())?;
+        let name = scratch.path().file_name().unwrap().to_string_lossy();
+        write!(lock, "nola worker scratch v1 {name}").map_err(|e| e.to_string())?;
+        let home = scratch.path().join("home");
+        fs::create_dir(&home).map_err(|e| e.to_string())?;
+        let run = job["run_id"].as_str().ok_or("Missing run ID")?;
+        let epoch = job["epoch"].as_u64().ok_or("Missing epoch")?;
+        let bundle_path = scratch.path().join("snapshot.bundle");
+        relay.download_bundle_hybrid(run, epoch, id, lease, &bundle_path)?;
+        let repo = checkout_bundle_from_file(&bundle_path, scratch.path())?;
+        if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+            return Err("Worker stopped".into());
+        }
+        let mut out = runner::run(cfg, job, &repo, &home, timeout, &cancelled, stop)?;
+        let (screenshots, notes) = screenshot::collect_compressed_screenshots(&home);
+        for note in notes {
+            if !out.summary.is_empty() {
+                out.summary.push_str(" | ");
+            }
+            out.summary.push_str(&note);
+        }
+        for (name, mime, data) in out.artifacts(slot_id, &cfg.os) {
+            if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                return Err("Worker stopped".into());
+            }
+            relay.upload_blob(id, lease, &name, mime, data)?;
+        }
+        for (name, mime, data) in screenshots {
+            if cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                return Err("Worker stopped".into());
+            }
+            relay.upload_blob(id, lease, &name, mime, &data)?;
+        }
+        Ok(out)
+    })();
+
+    done.store(true, Ordering::Release);
+    renew_handle.thread().unpark();
+    let _ = renew_handle.join();
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if stop.load(Ordering::Acquire) {
+        return relay.complete_job(id, lease, "cancelled", None, "Worker stopping");
+    }
+    match result {
+        Ok(out) => relay.complete_job(
+            id,
+            lease,
+            if out.code == Some(0) {
+                "completed"
+            } else {
+                "failed"
+            },
+            out.code,
+            &out.summary,
+        ),
+        Err(e) => relay.complete_job(id, lease, "failed", Some(-1), &e),
+    }
 }

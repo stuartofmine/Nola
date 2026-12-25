@@ -86,7 +86,7 @@
                                             <button type="button" class="tool-switch" aria-pressed={!input} onclick={() => (selectedPayload[tc.callId] = 'out')}>{t($locale, 'chatPage.toolPreview')}</button>
                                             <button type="button" class="tool-switch" aria-pressed={input} onclick={() => (selectedPayload[tc.callId] = 'in')}>{t($locale, 'chatPage.toolInput')}</button>
                                         {:else}<span class="tool-detail-label">{t($locale, input ? 'chatPage.toolInput' : 'chatPage.toolPreview')}</span>{/if}
-                                        <button type="button" class="tool-copy-btn" onclick={() => void copyToolPayload(copyKey, input ? formattedArgs : summary)}><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="9" rx="1.5"/><path d="M3 11H2.5A1.5 1.5 0 0 1 1 9.5V3a1.5 1.5 0 0 1 1.5-1.5H9A1.5 1.5 0 0 1 10.5 3"/></svg>{t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')}</button>
+                                        <button type="button" class="tool-copy-btn" class:copied={copiedKey === copyKey} aria-label={t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')} title={t($locale, copiedKey === copyKey ? 'chatInspector.copied' : 'chatInspector.copy')} onclick={() => void copyToolPayload(copyKey, input ? formattedArgs : summary)}><svg viewBox="0 0 24 24" aria-hidden="true">{#if copiedKey === copyKey}<path d="M20 6 9 17l-5-5" />{:else}<rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />{/if}</svg></button>
                                     </div>
                                     {#if summary}<pre class="tool-summary" hidden={input}>{summary}</pre>{/if}
                                     {#if formattedArgs}<pre class="interactive-args" hidden={!input}>{formattedArgs}</pre>{/if}
@@ -138,28 +138,29 @@
     .tool-compaction-dot { background: var(--info); opacity: 0.85; } .tool-stage-dot { background: var(--outline); opacity: 0.75; } .tool-stage-dot.running { background: var(--info); opacity: 1; }
     .tool-compaction-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
     .tool-calls { display: flex; flex-direction: column; gap: 0; padding-block: 2px 6px; } .tool-calls.embedded { padding-block: 2px 4px; } .tool-calls.embedded.with-reasoning-gap { margin-top: 8px; }
-    .tool-stage-header { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); padding-inline: 2px; margin-top: 8px; }
+    .tool-stage-header { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; color: var(--muted); padding-inline: 2px; margin-top: 8px; }
     .tool-stage-count { font-weight: 500; font-variant-numeric: tabular-nums; opacity: 0.8; } .tool-stage-list, .tool-stage-group, .tool-history { min-width: 0; }
-    .tool-card { --tool-inset: 2px; --tool-end: 5px; --tool-icon: 17px; --tool-gap: 8px; --tool-body-inset: 8px; --tool-after: 6px; --state-color: var(--muted); position: relative; min-width: 0; font-size: 13px; }
+    .tool-card { --tool-inset: 2px; --tool-end: 5px; --tool-icon: 17px; --tool-gap: 8px; --tool-body-inset: 8px; --tool-after: 6px; --state-color: var(--muted); position: relative; min-width: 0; font-size: var(--text-tool, 0.8125rem); line-height: 1.385; }
     .tool-card[data-status='failed'] { --state-color: var(--danger); } .tool-card[data-status='completed'] { --state-color: var(--success); } .tool-card[data-status='running'] { --state-color: var(--info); }
     .tool-card[open]::before { content: ''; position: absolute; inset-block: 33px var(--tool-after); inset-inline-start: calc(var(--tool-inset) + (var(--tool-icon) - 1px) / 2); width: 1px; background: var(--hairline); }
     .status-mark { width: var(--tool-icon); height: var(--tool-icon); flex: none; fill: none; stroke: var(--state-color); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
     .tool-card[data-status='running'] .status-mark { stroke-dasharray: 27 11; animation: tool-turn 900ms linear infinite; }
     @keyframes tool-turn { to { transform: rotate(1turn); } }
     .subagent-tool-card .tool-name { color: var(--info); }
-    .tool-card summary { list-style: none; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: var(--tool-gap); min-height: 39px; padding-inline: var(--tool-inset) var(--tool-end); border-radius: 8px; font-size: 13px; }
+    .tool-card summary { list-style: none; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: var(--tool-gap); min-height: 39px; padding-inline: var(--tool-inset) var(--tool-end); border-radius: 8px; font-size: var(--text-tool, 0.8125rem); line-height: 1.385; }
     .tool-card summary::-webkit-details-marker { display: none; } .tool-card summary:hover { background: var(--surface-subtle); }
     .tool-detail-section { margin-block: 0 var(--tool-after); margin-inline: calc(var(--tool-inset) + var(--tool-icon) + var(--tool-gap)) var(--tool-end); min-width: 0; background: var(--surface-subtle); border-radius: 10px; padding: 0 12px var(--tool-body-inset); }
     .tool-detail-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; row-gap: 0; border-bottom: 1px solid var(--hairline); }
     .tool-detail-head button, .tool-detail-label { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 34px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
     .tool-detail-head button { cursor: pointer; } .tool-detail-head button:hover, .tool-switch[aria-pressed='true'], .tool-detail-label { color: var(--content); }
     .tool-switch[aria-pressed='true'] { font-weight: 600; box-shadow: inset 0 -2px currentColor; }
-    .tool-copy-btn { margin-inline-start: auto; } .tool-copy-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.4; }
+    .tool-copy-btn { margin-inline-start: auto; display: inline-grid; place-items: center; width: 30px; min-width: 30px; min-height: 30px; border-radius: 7px; transition: background-color 140ms ease, color 140ms ease; } .tool-copy-btn:hover, .tool-copy-btn:focus-visible { background: var(--composer-pill-hover-bg); } .tool-copy-btn.copied { color: var(--success); } .tool-copy-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
+    @media (pointer: coarse) { .tool-copy-btn { width: 44px; min-width: 44px; min-height: 44px; } }
     .tool-detail-section pre { margin: var(--tool-body-inset) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-code, monospace); color: var(--content); max-height: min(32dvh, 240px); overflow-y: auto; overscroll-behavior: contain; tab-size: 2; }
     .tool-detail-section pre[hidden] { display: none; }
     .tool-card[data-status='failed'] .tool-summary { color: color-mix(in srgb, var(--danger) 72%, var(--content)); }
     .tool-name { font-weight: 550; color: var(--content); overflow-wrap: anywhere; }
-    .tool-inline-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+    .tool-inline-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-caption, 0.75rem); line-height: 1.35; color: var(--muted); }
     .tool-duration, .tool-status { font-size: 11.5px; font-variant-numeric: tabular-nums; flex: none; }
     .tool-duration, .tool-name + .tool-status { margin-inline-start: auto; } .tool-status { color: var(--state-color); font-weight: 500; }
     @supports (interpolate-size: allow-keywords) {

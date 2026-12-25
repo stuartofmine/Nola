@@ -762,6 +762,7 @@
 "chat.markdown.code" = "コード";
 "chat.markdown.code.copied" = "コピーされました";
 "chat.markdown.code.copy" = "コピー";
+"chat.markdown.expand" = "拡大表示";
 "chat.message.copied" = "コピーされました";
 "chat.message.copy" = "メッセージをコピーする";
 "chat.model.cloud" = "クラウドモデル";
